@@ -105,8 +105,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             refresh_token=make_refresh_token(cfg.security, user_id),
         )
 
-    @router.post("/register", response_model=_TokenOut)
-    async def register(payload: RegisterIn, db: AsyncSession = Depends(cfg.get_db)):  # type: ignore[valid-type]
+    async def register(payload, db: AsyncSession = Depends(cfg.get_db)):
         invite = None
         if Invite is not None:
             invite = (await db.execute(
@@ -167,9 +166,8 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     async def me(user: Any = Depends(cfg.get_current_user)) -> dict:
         return cfg.user_out_fn(user)
 
-    @router.patch("/me")
     async def update_me(
-        payload: cfg.update_me_schema,  # type: ignore[name-defined]
+        payload,
         user: Any = Depends(cfg.get_current_user),
         db: AsyncSession = Depends(cfg.get_db),
     ) -> dict:
@@ -178,5 +176,15 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         await db.commit()
         await db.refresh(user)
         return cfg.user_out_fn(user)
+
+    # Patch annotations so FastAPI sees the dynamic Pydantic schemas as a
+    # request body. With `from __future__ import annotations`, a name like
+    # `payload: RegisterIn` would be stored as the string "RegisterIn" and
+    # FastAPI's get_type_hints resolves it against module globals — where
+    # the closure-local class doesn't exist — falling back to a query param.
+    register.__annotations__["payload"] = RegisterIn
+    update_me.__annotations__["payload"] = cfg.update_me_schema
+    router.add_api_route("/register", register, methods=["POST"], response_model=_TokenOut)
+    router.add_api_route("/me", update_me, methods=["PATCH"])
 
     return router
