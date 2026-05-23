@@ -1,0 +1,260 @@
+"""API-token auth: long-lived bearer credentials for CLIs/integrations.
+
+Token format: ``<prefix><32 url-safe bytes>`` e.g. ``mn_8s2K…``.
+Stored as a SHA-256 hash (tokens are long+random — bcrypt is unnecessary
+slowdown on a hot path; cf. GitHub PAT design).
+
+A project provides its own ``ApiToken`` SQLAlchemy model and gets:
+
+  POST   /tokens         — create, returns plaintext ONCE
+  GET    /tokens         — list (no plaintext)
+  DELETE /tokens/{id}    — revoke
+
+Required attrs on ``ApiToken`` (any SQLAlchemy model is fine):
+  id, user_id, name, prefix, last4, token_hash,
+  created_at, last_used_at, expires_at, revoked_at
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+_HASH_LEN = 64  # sha256 hex
+
+
+def hash_token(plaintext: str) -> str:
+    """Constant-time-comparable SHA-256 of a token plaintext."""
+    return hashlib.sha256(plaintext.encode()).hexdigest()
+
+
+def generate_token(prefix: str = "mk_") -> str:
+    """Return ``<prefix><32 url-safe chars>``."""
+    return f"{prefix}{secrets.token_urlsafe(24)}"
+
+
+_EXPIRY_RE = re.compile(r"^(\d+)([dy])$")
+
+
+def parse_expires_in(value: str | None) -> Optional[timedelta]:
+    """Parse ``7d``/``30d``/``90d``/``1y``/``never``/None → timedelta or None."""
+    if value in (None, "", "never"):
+        return None
+    m = _EXPIRY_RE.match(value)
+    if not m:
+        raise HTTPException(400, f"Invalid expires_in: {value}")
+    n, unit = int(m.group(1)), m.group(2)
+    return timedelta(days=n * (365 if unit == "y" else 1))
+
+
+@dataclass
+class TokensConfig:
+    """Glue for the tokens router.
+
+    token_model:       SQLAlchemy ApiToken class
+    get_db:            FastAPI dep yielding AsyncSession
+    get_current_user:  dep returning the User (JWT — not API-token)
+    prefix:            token plaintext prefix (e.g. 'mn_' for moneyinator)
+    out_extra_fn:      optional (token) → dict — append project-specific fields
+                       to the list/create response payload.
+    """
+    token_model: type
+    get_db: Callable[..., Any]
+    get_current_user: Callable[..., Any]
+    prefix: str = "mk_"
+    out_extra_fn: Optional[Callable[[Any], dict]] = None
+
+
+def _token_out(t: Any, extra: Optional[Callable[[Any], dict]] = None) -> dict:
+    status_val = "active"
+    if t.revoked_at is not None:
+        status_val = "revoked"
+    elif t.expires_at is not None and t.expires_at <= datetime.now(timezone.utc):
+        status_val = "expired"
+    body: dict[str, Any] = {
+        "id": str(t.id),
+        "name": t.name,
+        "prefix": t.prefix,
+        "last4": t.last4,
+        "created": t.created_at.isoformat() if t.created_at else None,
+        "last_used": t.last_used_at.isoformat() if t.last_used_at else None,
+        "expires": t.expires_at.isoformat() if t.expires_at else None,
+        "status": status_val,
+    }
+    if extra:
+        body.update(extra(t))
+    return body
+
+
+class _CreateTokenIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    expires_in: Optional[str] = Field(default="90d", alias="expiresIn")
+
+    model_config = {"populate_by_name": True}
+
+
+def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRouter:
+    router = APIRouter(prefix=prefix, tags=["tokens"])
+    T = cfg.token_model
+
+    @router.get("")
+    async def list_tokens(
+        user: Any = Depends(cfg.get_current_user),
+        db: AsyncSession = Depends(cfg.get_db),
+    ) -> list[dict]:
+        rows = (await db.execute(
+            select(T).where(T.user_id == user.id).order_by(T.id.desc())
+        )).scalars().all()
+        return [_token_out(t, cfg.out_extra_fn) for t in rows]
+
+    @router.post("")
+    async def create_token(
+        payload: _CreateTokenIn,
+        user: Any = Depends(cfg.get_current_user),
+        db: AsyncSession = Depends(cfg.get_db),
+    ) -> dict:
+        plaintext = generate_token(cfg.prefix)
+        ttl = parse_expires_in(payload.expires_in)
+        token = T(
+            user_id=user.id,
+            name=payload.name.strip(),
+            prefix=cfg.prefix,
+            last4=plaintext[-4:],
+            token_hash=hash_token(plaintext),
+            expires_at=(datetime.now(timezone.utc) + ttl) if ttl else None,
+        )
+        db.add(token)
+        await db.commit()
+        await db.refresh(token)
+        return {"plaintext": plaintext, **_token_out(token, cfg.out_extra_fn)}
+
+    @router.delete("/{token_id}")
+    async def revoke_token(
+        token_id: int,
+        user: Any = Depends(cfg.get_current_user),
+        db: AsyncSession = Depends(cfg.get_db),
+    ) -> dict:
+        row = (await db.execute(
+            select(T).where(T.id == token_id, T.user_id == user.id)
+        )).scalar_one_or_none()
+        if not row:
+            raise HTTPException(404, "Token not found")
+        if row.revoked_at is None:
+            row.revoked_at = datetime.now(timezone.utc)
+            await db.commit()
+        return {"ok": True}
+
+    return router
+
+
+def make_api_token_auth(
+    token_model: type,
+    user_model: type,
+    get_db: Callable[..., Any],
+    *,
+    header: str = "X-API-Token",
+    touch_threshold_seconds: int = 60,
+):
+    """Build a FastAPI dependency that resolves ``X-API-Token`` → User.
+
+    Updates ``last_used_at`` at most once per ``touch_threshold_seconds`` to
+    avoid hammering the DB with one UPDATE per request.
+    """
+    T, U = token_model, user_model
+
+    async def dep(
+        request: Request,
+        db: AsyncSession = Depends(get_db),
+    ) -> Any:
+        raw = request.headers.get(header)
+        if not raw:
+            raise HTTPException(401, "Missing API token")
+        row = (await db.execute(
+            select(T).where(T.token_hash == hash_token(raw))
+        )).scalar_one_or_none()
+        if not row:
+            raise HTTPException(401, "Invalid API token")
+        if row.revoked_at is not None:
+            raise HTTPException(401, "Token revoked")
+        if row.expires_at is not None and row.expires_at <= datetime.now(timezone.utc):
+            raise HTTPException(401, "Token expired")
+
+        now = datetime.now(timezone.utc)
+        if row.last_used_at is None or (now - row.last_used_at).total_seconds() > touch_threshold_seconds:
+            row.last_used_at = now
+            await db.commit()
+
+        user = (await db.execute(select(U).where(U.id == row.user_id))).scalar_one_or_none()
+        if not user:
+            raise HTTPException(401, "User not found")
+        return user
+
+    return dep
+
+
+def make_jwt_or_token_auth(
+    user_model: type,
+    token_model: type,
+    get_db: Callable[..., Any],
+    security,  # SecurityConfig (avoid circular import at module level)
+    *,
+    header: str = "X-API-Token",
+    touch_threshold_seconds: int = 60,
+):
+    """Build a single dependency that accepts EITHER a Bearer JWT OR an
+    ``X-API-Token`` header. JWT wins when both are present."""
+    from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+    from .security import decode_token
+
+    bearer = HTTPBearer(auto_error=False)
+    T, U = token_model, user_model
+
+    async def dep(
+        request: Request,
+        creds: HTTPAuthorizationCredentials | None = Depends(bearer),
+        db: AsyncSession = Depends(get_db),
+    ) -> Any:
+        # 1. JWT
+        if creds:
+            payload = decode_token(security, creds.credentials)
+            if not payload or payload.get("type") != "access":
+                raise HTTPException(401, "Invalid token")
+            try:
+                user_id = int(payload["sub"])
+            except (KeyError, ValueError, TypeError):
+                raise HTTPException(401, "Invalid token")
+            user = (await db.execute(select(U).where(U.id == user_id))).scalar_one_or_none()
+            if not user:
+                raise HTTPException(401, "User not found")
+            return user
+
+        # 2. API token
+        raw = request.headers.get(header)
+        if not raw:
+            raise HTTPException(401, "Missing token")
+        row = (await db.execute(select(T).where(T.token_hash == hash_token(raw)))).scalar_one_or_none()
+        if not row:
+            raise HTTPException(401, "Invalid API token")
+        if row.revoked_at is not None:
+            raise HTTPException(401, "Token revoked")
+        if row.expires_at is not None and row.expires_at <= datetime.now(timezone.utc):
+            raise HTTPException(401, "Token expired")
+        now = datetime.now(timezone.utc)
+        if row.last_used_at is None or (now - row.last_used_at).total_seconds() > touch_threshold_seconds:
+            row.last_used_at = now
+            await db.commit()
+        user = (await db.execute(select(U).where(U.id == row.user_id))).scalar_one_or_none()
+        if not user:
+            raise HTTPException(401, "User not found")
+        return user
+
+    return dep

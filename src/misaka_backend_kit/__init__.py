@@ -11,6 +11,15 @@ from .version import VersionInfo, get_git_info, make_version_router
 from .deps import make_get_current_user
 from .auth import create_auth_router, AuthConfig
 from .invites import ensure_first_invite
+from .tokens import (
+    TokensConfig,
+    create_tokens_router,
+    make_api_token_auth,
+    make_jwt_or_token_auth,
+    hash_token,
+    generate_token,
+    parse_expires_in,
+)
 
 __all__ = [
     "SecurityConfig",
@@ -26,4 +35,11 @@ __all__ = [
     "create_auth_router",
     "AuthConfig",
     "ensure_first_invite",
+    "TokensConfig",
+    "create_tokens_router",
+    "make_api_token_auth",
+    "make_jwt_or_token_auth",
+    "hash_token",
+    "generate_token",
+    "parse_expires_in",
 ]

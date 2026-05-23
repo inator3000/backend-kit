@@ -87,6 +87,58 @@ schema; everything else lives here.
 | `make_version_router`   | `/version` endpoint                                          |
 | `get_git_info`          | low-level VersionInfo dataclass                              |
 | `ensure_first_invite`   | bootstrap helper — random invite printed to stdout on startup |
+| `create_tokens_router`  | `/tokens` GET/POST/DELETE for long-lived API tokens          |
+| `make_api_token_auth`   | dep that resolves `X-API-Token` header → User                |
+| `make_jwt_or_token_auth`| dep accepting EITHER Bearer JWT OR `X-API-Token`             |
+| `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |
+
+## API tokens
+
+Long-lived bearer credentials for CLIs / scripts / integrations. Plaintext
+is shown ONCE on create, then only a SHA-256 hash is stored. Hashing is
+SHA-256 (not bcrypt) — tokens are long+random, so a KDF would just slow
+the hot auth path; cf. GitHub PAT design.
+
+Required `ApiToken` model fields:
+- `id: int` (primary key)
+- `user_id: int` (FK → users.id)
+- `name: str`
+- `prefix: str` (e.g. `mn_`)
+- `last4: str` (for display)
+- `token_hash: str` (SHA-256 hex, 64 chars)
+- `created_at: datetime`
+- `last_used_at: datetime | None`
+- `expires_at: datetime | None`
+- `revoked_at: datetime | None`
+
+Wire it up:
+
+```python
+from misaka_backend_kit import (
+    TokensConfig, create_tokens_router, make_jwt_or_token_auth,
+)
+from db.models import ApiToken, User
+
+# /tokens management — JWT-protected (only logged-in users manage their tokens)
+app.include_router(create_tokens_router(TokensConfig(
+    token_model=ApiToken,
+    get_db=get_db,
+    get_current_user=get_current_user,
+    prefix="mn_",
+), prefix="/api/tokens"))
+
+# Use this dep on data routes to accept either a JWT or X-API-Token header.
+get_user_or_token = make_jwt_or_token_auth(
+    user_model=User, token_model=ApiToken, get_db=get_db, security=SEC,
+)
+app.include_router(
+    items.router, prefix="/api/items",
+    dependencies=[Depends(get_user_or_token)],
+)
+```
+
+`last_used_at` is updated at most once per 60s (configurable via
+`touch_threshold_seconds`) to keep the hot path cheap.
 
 ## Requirements on your User / InviteCode models
 
