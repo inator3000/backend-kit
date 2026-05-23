@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .security import (
@@ -116,7 +116,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
                 raise HTTPException(400, "Invalid or used invite code")
 
         existing = (await db.execute(
-            select(U).where(U.username == payload.username)
+            select(U).where(func.lower(U.username) == payload.username.lower())
         )).scalar_one_or_none()
         if existing:
             raise HTTPException(400, "Username already taken")
@@ -143,7 +143,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     @router.post("/login", response_model=_TokenOut)
     async def login(payload: _LoginIn, db: AsyncSession = Depends(cfg.get_db)):
         user = (await db.execute(
-            select(U).where(U.username == payload.username)
+            select(U).where(func.lower(U.username) == payload.username.lower())
         )).scalar_one_or_none()
         if not user or not verify_password(payload.password, user.password_hash):
             raise HTTPException(401, "Invalid credentials")
