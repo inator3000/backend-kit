@@ -1,0 +1,29 @@
+"""Shared FastAPI building blocks for the *inator3000 family."""
+from .security import (
+    SecurityConfig,
+    hash_password,
+    verify_password,
+    make_access_token,
+    make_refresh_token,
+    decode_token,
+)
+from .version import VersionInfo, get_git_info, make_version_router
+from .deps import make_get_current_user
+from .auth import create_auth_router, AuthConfig
+from .invites import ensure_first_invite
+
+__all__ = [
+    "SecurityConfig",
+    "hash_password",
+    "verify_password",
+    "make_access_token",
+    "make_refresh_token",
+    "decode_token",
+    "VersionInfo",
+    "get_git_info",
+    "make_version_router",
+    "make_get_current_user",
+    "create_auth_router",
+    "AuthConfig",
+    "ensure_first_invite",
+]

@@ -1,0 +1,182 @@
+"""Plug-and-play /auth router factory.
+
+A project provides its User + InviteCode models plus tiny adapter
+functions for the user→dict serialization and the partial-update
+payload, and gets back a fully-wired APIRouter with:
+
+  POST /auth/register    — username + password + invite_code → tokens
+  POST /auth/login       — username + password               → tokens
+  POST /auth/refresh     — refresh_token                       → tokens
+  GET  /auth/me          — current user
+  PATCH /auth/me         — update mutable fields
+
+Invites can be disabled by passing `invite_model=None` (open signup).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Callable, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .security import (
+    SecurityConfig,
+    hash_password,
+    verify_password,
+    make_access_token,
+    make_refresh_token,
+    decode_token,
+)
+
+
+@dataclass
+class AuthConfig:
+    """Project-specific glue for the auth router.
+
+    user_model:        SQLAlchemy User class. Must expose `id`, `username`,
+                       `password_hash`. Optional: `email`.
+    get_db:            FastAPI dependency yielding an AsyncSession.
+    get_current_user:  FastAPI dependency yielding the User instance.
+    security:          SecurityConfig (JWT secret + TTLs).
+    user_out_fn:       (user) -> dict — serializer for /me responses.
+    update_me_schema:  Pydantic BaseModel class describing PATCH /me body.
+    apply_update_fn:   (user, payload) -> None — mutates user in-place.
+    invite_model:      SQLAlchemy InviteCode class (or None to disable invites).
+                       If set, must expose `code`, `used_at`, `used_by_user_id`.
+    extra_register_fields: list of attr names on `RegisterIn` to forward
+                       to `User(...)` constructor (e.g. ["email"]).
+    """
+    user_model: type
+    get_db: Callable[..., Any]
+    get_current_user: Callable[..., Any]
+    security: SecurityConfig
+    user_out_fn: Callable[[Any], dict]
+    update_me_schema: type[BaseModel]
+    apply_update_fn: Callable[[Any, BaseModel], None]
+    invite_model: Optional[type] = None
+    extra_register_fields: list[str] = field(default_factory=lambda: ["email"])
+
+
+class _LoginIn(BaseModel):
+    username: str
+    password: str
+
+
+class _RefreshIn(BaseModel):
+    refresh_token: str
+
+
+class _TokenOut(BaseModel):
+    access_token: str
+    refresh_token: str
+
+
+def _build_register_schema(extra_fields: list[str], invite_required: bool) -> type[BaseModel]:
+    """Synthesize a RegisterIn pydantic model with the project's optional
+    extra fields (e.g. email) tacked on, and `invite_code` only when invites
+    are enabled."""
+    field_map: dict[str, tuple[type, Any]] = {
+        "username": (str, Field(min_length=2, max_length=64)),
+        "password": (str, Field(min_length=6, max_length=255)),
+    }
+    if invite_required:
+        field_map["invite_code"] = (str, Field(...))
+    for name in extra_fields:
+        field_map[name] = (Optional[str], Field(default=None))
+
+    # pydantic v2: build model dynamically
+    from pydantic import create_model
+    return create_model("RegisterIn", **{k: (t, d) for k, (t, d) in field_map.items()})
+
+
+def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
+    router = APIRouter(prefix=prefix, tags=["auth"])
+    RegisterIn = _build_register_schema(cfg.extra_register_fields, invite_required=cfg.invite_model is not None)
+    U = cfg.user_model
+    Invite = cfg.invite_model
+
+    def _tokens(user_id: int) -> _TokenOut:
+        return _TokenOut(
+            access_token=make_access_token(cfg.security, user_id),
+            refresh_token=make_refresh_token(cfg.security, user_id),
+        )
+
+    @router.post("/register", response_model=_TokenOut)
+    async def register(payload: RegisterIn, db: AsyncSession = Depends(cfg.get_db)):  # type: ignore[valid-type]
+        invite = None
+        if Invite is not None:
+            invite = (await db.execute(
+                select(Invite).where(Invite.code == payload.invite_code)
+            )).scalar_one_or_none()
+            if not invite or invite.used_at is not None:
+                raise HTTPException(400, "Invalid or used invite code")
+
+        existing = (await db.execute(
+            select(U).where(U.username == payload.username)
+        )).scalar_one_or_none()
+        if existing:
+            raise HTTPException(400, "Username already taken")
+
+        user_kwargs: dict[str, Any] = {
+            "username": payload.username,
+            "password_hash": hash_password(payload.password),
+        }
+        for fname in cfg.extra_register_fields:
+            v = getattr(payload, fname, None)
+            if v is not None:
+                user_kwargs[fname] = v
+        user = U(**user_kwargs)
+        db.add(user)
+        await db.flush()
+
+        if invite is not None:
+            invite.used_by_user_id = user.id
+            invite.used_at = datetime.now(timezone.utc)
+        await db.commit()
+        await db.refresh(user)
+        return _tokens(user.id)
+
+    @router.post("/login", response_model=_TokenOut)
+    async def login(payload: _LoginIn, db: AsyncSession = Depends(cfg.get_db)):
+        user = (await db.execute(
+            select(U).where(U.username == payload.username)
+        )).scalar_one_or_none()
+        if not user or not verify_password(payload.password, user.password_hash):
+            raise HTTPException(401, "Invalid credentials")
+        return _tokens(user.id)
+
+    @router.post("/refresh", response_model=_TokenOut)
+    async def refresh(payload: _RefreshIn, db: AsyncSession = Depends(cfg.get_db)):
+        decoded = decode_token(cfg.security, payload.refresh_token)
+        if not decoded or decoded.get("type") != "refresh":
+            raise HTTPException(401, "Invalid refresh token")
+        try:
+            user_id = int(decoded["sub"])
+        except (KeyError, ValueError, TypeError):
+            raise HTTPException(401, "Invalid refresh token")
+        user = (await db.execute(select(U).where(U.id == user_id))).scalar_one_or_none()
+        if not user:
+            raise HTTPException(401, "User not found")
+        return _tokens(user.id)
+
+    @router.get("/me")
+    async def me(user: Any = Depends(cfg.get_current_user)) -> dict:
+        return cfg.user_out_fn(user)
+
+    @router.patch("/me")
+    async def update_me(
+        payload: cfg.update_me_schema,  # type: ignore[name-defined]
+        user: Any = Depends(cfg.get_current_user),
+        db: AsyncSession = Depends(cfg.get_db),
+    ) -> dict:
+        cfg.apply_update_fn(user, payload)
+        db.add(user)
+        await db.commit()
+        await db.refresh(user)
+        return cfg.user_out_fn(user)
+
+    return router
