@@ -12,7 +12,9 @@ A project provides its own ``ApiToken`` SQLAlchemy model and gets:
 
 Required attrs on ``ApiToken`` (any SQLAlchemy model is fine):
   id, user_id, name, prefix, last4, token_hash,
-  created_at, last_used_at, expires_at, revoked_at
+  created_at, last_used_at, expires_at
+
+Revocation is hard delete — no ``revoked_at`` column needed.
 """
 from __future__ import annotations
 
@@ -76,9 +78,7 @@ class TokensConfig:
 
 def _token_out(t: Any, extra: Optional[Callable[[Any], dict]] = None) -> dict:
     status_val = "active"
-    if t.revoked_at is not None:
-        status_val = "revoked"
-    elif t.expires_at is not None and t.expires_at <= datetime.now(timezone.utc):
+    if t.expires_at is not None and t.expires_at <= datetime.now(timezone.utc):
         status_val = "expired"
     body: dict[str, Any] = {
         "id": str(t.id),
@@ -186,8 +186,6 @@ def make_api_token_auth(
         )).scalar_one_or_none()
         if not row:
             raise HTTPException(401, "Invalid API token")
-        if row.revoked_at is not None:
-            raise HTTPException(401, "Token revoked")
         if row.expires_at is not None and row.expires_at <= datetime.now(timezone.utc):
             raise HTTPException(401, "Token expired")
 
@@ -247,8 +245,6 @@ def make_jwt_or_token_auth(
         row = (await db.execute(select(T).where(T.token_hash == hash_token(raw)))).scalar_one_or_none()
         if not row:
             raise HTTPException(401, "Invalid API token")
-        if row.revoked_at is not None:
-            raise HTTPException(401, "Token revoked")
         if row.expires_at is not None and row.expires_at <= datetime.now(timezone.utc):
             raise HTTPException(401, "Token expired")
         now = datetime.now(timezone.utc)
