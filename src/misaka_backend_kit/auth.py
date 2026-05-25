@@ -113,6 +113,14 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             )).scalar_one_or_none()
             if not invite or invite.used_at is not None:
                 raise HTTPException(400, "Invalid or used invite code")
+            # Honor optional fields if the project's InviteCode model has them.
+            now = datetime.now(timezone.utc)
+            revoked_at = getattr(invite, "revoked_at", None)
+            if revoked_at is not None:
+                raise HTTPException(400, "Invite has been revoked")
+            expires_at = getattr(invite, "expires_at", None)
+            if expires_at is not None and expires_at <= now:
+                raise HTTPException(400, "Invite has expired")
 
         existing = (await db.execute(
             select(U).where(func.lower(U.username) == payload.username.lower())

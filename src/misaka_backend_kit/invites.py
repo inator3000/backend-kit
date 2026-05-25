@@ -1,16 +1,43 @@
-"""Bootstrap helper — generate a single open invite on first run.
+"""Invite-code helpers: bootstrap + management router.
 
-Call once during app startup. If the invite table is empty, generates a
-random code, inserts it, and prints it to stdout so the operator can see
-it in the container logs.
+`create_invites_router(InvitesConfig)` exposes:
+
+  GET    /invites           — list (with status derived from used_at / revoked_at / expires_at)
+  POST   /invites           — generate a new invite (optional note + expiresIn)
+  DELETE /invites/{code}    — revoke (soft, sets revoked_at)
+
+The project's `InviteCode` model must expose:
+  code, created_at, used_at, used_by_user_id, created_by_user_id
+
+…and may optionally expose any of: note, expires_at, revoked_at.
+The kit uses them when present and falls back gracefully otherwise.
 """
 from __future__ import annotations
 
+import re
 import secrets
-from typing import Any
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Optional
 
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+
+_EXPIRY_RE = re.compile(r"^(\d+)([dy])$")
+
+
+def parse_expires_in(value: str | None) -> Optional[timedelta]:
+    """Parse '1d' / '7d' / '30d' / '1y' / 'never' / None → timedelta or None."""
+    if value in (None, "", "never"):
+        return None
+    m = _EXPIRY_RE.match(value)
+    if not m:
+        raise HTTPException(400, f"Invalid expires_in: {value}")
+    n, unit = int(m.group(1)), m.group(2)
+    return timedelta(days=n * (365 if unit == "y" else 1))
 
 
 async def ensure_first_invite(
@@ -29,3 +56,126 @@ async def ensure_first_invite(
     await db.commit()
     print(f"\n{log_prefix} Bootstrap invite generated:\n    {code}\n", flush=True)
     return code
+
+
+@dataclass
+class InvitesConfig:
+    """Glue for the invites router.
+
+    invite_model:     SQLAlchemy InviteCode class.
+    user_model:       SQLAlchemy User class (used to resolve redeemed_as username).
+    get_db:           FastAPI dep yielding AsyncSession.
+    get_current_user: dep returning the authed User (creator on POST, scope on
+                      GET/DELETE).
+    admin_sees_all:   if True, admins (User.is_admin == True) see every invite,
+                      not just their own. Defaults to True.
+    """
+    invite_model: type
+    user_model: type
+    get_db: Callable[..., Any]
+    get_current_user: Callable[..., Any]
+    admin_sees_all: bool = True
+
+
+def _generate_code() -> str:
+    """4-char + 2-char dash format: WI-7HX9-AS — easy to type, hard to typo."""
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
+    a = "".join(secrets.choice(alphabet) for _ in range(4))
+    b = "".join(secrets.choice(alphabet) for _ in range(2))
+    return f"WI-{a}-{b}"
+
+
+def _status(inv: Any) -> str:
+    if getattr(inv, "revoked_at", None) is not None:
+        return "revoked"
+    if inv.used_at is not None:
+        return "redeemed"
+    exp = getattr(inv, "expires_at", None)
+    if exp is not None and exp <= datetime.now(timezone.utc):
+        return "expired"
+    return "unused"
+
+
+class _GenerateInviteIn(BaseModel):
+    note: Optional[str] = Field(default=None, max_length=128)
+    expires_in: Optional[str] = Field(default=None, alias="expiresIn")
+
+    model_config = {"populate_by_name": True}
+
+
+def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> APIRouter:
+    router = APIRouter(prefix=prefix, tags=["invites"])
+    Invite = cfg.invite_model
+    User = cfg.user_model
+
+    async def _to_dict(db: AsyncSession, inv: Any) -> dict:
+        redeemed_as: Optional[str] = None
+        if inv.used_by_user_id is not None:
+            u = (await db.execute(select(User).where(User.id == inv.used_by_user_id))).scalar_one_or_none()
+            if u is not None:
+                redeemed_as = u.username
+        return {
+            "code":         inv.code,
+            "note":         getattr(inv, "note", None) or "",
+            "status":       _status(inv),
+            "created":      inv.created_at.isoformat() if inv.created_at else None,
+            "expires":      inv.expires_at.isoformat() if getattr(inv, "expires_at", None) else None,
+            "redeemed_at":  inv.used_at.isoformat() if inv.used_at else None,
+            "redeemed_as":  redeemed_as,
+        }
+
+    @router.get("")
+    async def list_invites(
+        user: Any = Depends(cfg.get_current_user),
+        db: AsyncSession = Depends(cfg.get_db),
+    ) -> list[dict]:
+        q = select(Invite).order_by(Invite.id.desc())
+        if not (cfg.admin_sees_all and getattr(user, "is_admin", False)):
+            q = q.where(Invite.created_by_user_id == user.id)
+        rows = (await db.execute(q)).scalars().all()
+        return [await _to_dict(db, r) for r in rows]
+
+    @router.post("")
+    async def create_invite(
+        payload: _GenerateInviteIn,
+        user: Any = Depends(cfg.get_current_user),
+        db: AsyncSession = Depends(cfg.get_db),
+    ) -> dict:
+        ttl = parse_expires_in(payload.expires_in)
+        kwargs: dict[str, Any] = {
+            "code": _generate_code(),
+            "created_by_user_id": user.id,
+        }
+        if hasattr(Invite, "note") and payload.note:
+            kwargs["note"] = payload.note.strip()
+        if hasattr(Invite, "expires_at") and ttl is not None:
+            kwargs["expires_at"] = datetime.now(timezone.utc) + ttl
+        inv = Invite(**kwargs)
+        db.add(inv)
+        await db.commit()
+        await db.refresh(inv)
+        return await _to_dict(db, inv)
+
+    @router.delete("/{code}")
+    async def revoke_invite(
+        code: str,
+        user: Any = Depends(cfg.get_current_user),
+        db: AsyncSession = Depends(cfg.get_db),
+    ) -> dict:
+        row = (await db.execute(select(Invite).where(Invite.code == code))).scalar_one_or_none()
+        if not row:
+            raise HTTPException(404, "Invite not found")
+        # owners + admins can revoke
+        if row.created_by_user_id != user.id and not getattr(user, "is_admin", False):
+            raise HTTPException(403, "Forbidden")
+        if row.used_at is not None:
+            raise HTTPException(400, "Invite already redeemed")
+        # Prefer soft-revoke if the model supports it; else hard delete.
+        if hasattr(Invite, "revoked_at"):
+            row.revoked_at = datetime.now(timezone.utc)
+        else:
+            await db.delete(row)
+        await db.commit()
+        return {"ok": True}
+
+    return router

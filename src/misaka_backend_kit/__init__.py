@@ -10,7 +10,12 @@ from .security import (
 from .version import VersionInfo, get_git_info, make_version_router
 from .deps import make_get_current_user
 from .auth import create_auth_router, AuthConfig
-from .invites import ensure_first_invite
+from .invites import (
+    ensure_first_invite,
+    create_invites_router,
+    InvitesConfig,
+    parse_expires_in as parse_invite_expires_in,
+)
 from .tokens import (
     TokensConfig,
     create_tokens_router,
@@ -35,6 +40,9 @@ __all__ = [
     "create_auth_router",
     "AuthConfig",
     "ensure_first_invite",
+    "create_invites_router",
+    "InvitesConfig",
+    "parse_invite_expires_in",
     "TokensConfig",
     "create_tokens_router",
     "make_api_token_auth",
