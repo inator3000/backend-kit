@@ -148,9 +148,12 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         )).scalar_one_or_none()
         if not row:
             raise HTTPException(404, "Token not found")
-        if row.revoked_at is None:
-            row.revoked_at = datetime.now(timezone.utc)
-            await db.commit()
+        # Hard delete — once revoked there's no audit reason to keep the row
+        # around. Anything still holding the plaintext would 401 anyway since
+        # the hash is gone. (Invites are different: they're soft-revoked to
+        # preserve "this code was issued" history.)
+        await db.delete(row)
+        await db.commit()
         return {"ok": True}
 
     return router
