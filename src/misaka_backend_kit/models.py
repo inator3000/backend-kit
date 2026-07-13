@@ -19,9 +19,14 @@ class AuthUserMixin:
     password_hash: Mapped[str] = mapped_column(String(255))
     avatar_url: Mapped[Optional[str]] = mapped_column(String(2048), nullable=True)
     locale: Mapped[str] = mapped_column(String(16), default="en-US")
-    display_currency: Mapped[str] = mapped_column(String(8), default="USD")
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DisplayCurrencyMixin:
+    """Optional user preference for apps that have this DB column."""
+
+    display_currency: Mapped[str] = mapped_column(String(8), default="USD")
 
 
 class InviteCodeMixin:

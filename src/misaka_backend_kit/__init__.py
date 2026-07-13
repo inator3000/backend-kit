@@ -26,7 +26,7 @@ from .tokens import (
     generate_token,
     parse_expires_in,
 )
-from .models import AuthUserMixin, InviteCodeMixin, ApiTokenMixin
+from .models import AuthUserMixin, DisplayCurrencyMixin, InviteCodeMixin, ApiTokenMixin
 from .wiring import BackendDependencies, AuthBundle, create_backend_dependencies, create_auth_bundle
 from .app import setup_inator_app
 
@@ -56,6 +56,7 @@ __all__ = [
     "generate_token",
     "parse_expires_in",
     "AuthUserMixin",
+    "DisplayCurrencyMixin",
     "InviteCodeMixin",
     "ApiTokenMixin",
     "BackendDependencies",
