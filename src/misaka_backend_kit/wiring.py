@@ -74,7 +74,7 @@ def create_auth_bundle(
     dependencies: BackendDependencies,
     token_prefix: str,
     profile_fields: Iterable[str] = ("avatar_url", "locale", "email"),
-    uppercase_fields: Iterable[str] = ("display_currency",),
+    uppercase_fields: Iterable[str] = (),
 ) -> AuthBundle:
     """Create auth, API-token and invite routers with standard profile CRUD."""
     fields = tuple(profile_fields)

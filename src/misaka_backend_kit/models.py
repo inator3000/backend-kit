@@ -23,12 +23,6 @@ class AuthUserMixin:
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class DisplayCurrencyMixin:
-    """Optional user preference for apps that have this DB column."""
-
-    display_currency: Mapped[str] = mapped_column(String(8), default="USD")
-
-
 class InviteCodeMixin:
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
