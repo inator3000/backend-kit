@@ -18,16 +18,14 @@ dependencies = [
 # backend/app.py
 from fastapi import FastAPI
 from misaka_backend_kit import (
-    SecurityConfig, create_auth_router, make_get_current_user,
+    security_config_from_env, create_auth_router, make_get_current_user,
     make_version_router, ensure_first_invite,
 )
 from pydantic import BaseModel
 from db.models import User, InviteCode
 from db.session import async_session  # your project's sessionmaker
 
-import os
-
-SEC = SecurityConfig(secret=os.environ.get("JWT_SECRET", "dev-secret-change-me"))
+SEC = security_config_from_env()
 
 async def get_db():
     async with async_session() as s:

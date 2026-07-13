@@ -1,6 +1,7 @@
 """Shared FastAPI building blocks for the *inator3000 family."""
 from .security import (
     SecurityConfig,
+    security_config_from_env,
     hash_password,
     verify_password,
     make_access_token,
@@ -29,6 +30,7 @@ from .models import AuthUserMixin, InviteCodeMixin, ApiTokenMixin
 
 __all__ = [
     "SecurityConfig",
+    "security_config_from_env",
     "hash_password",
     "verify_password",
     "make_access_token",

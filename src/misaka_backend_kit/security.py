@@ -1,12 +1,14 @@
 """Password hashing + JWT tokens.
 
 Caller passes a `SecurityConfig` (built once at app startup) into the
-token-issuing functions, so the kit never reads `os.environ` itself.
+token-issuing functions. Apps using the standard environment contract can
+build it with `security_config_from_env()`.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import os
 from typing import Any
 
 import bcrypt
@@ -19,6 +21,30 @@ class SecurityConfig:
     algorithm: str = "HS256"
     access_ttl: timedelta = timedelta(minutes=60)
     refresh_ttl: timedelta = timedelta(days=30)
+
+
+def security_config_from_env() -> SecurityConfig:
+    """Build the standard JWT config or fail fast when its secret is absent."""
+    secret = os.environ.get("JWT_SECRET")
+    if not secret:
+        raise RuntimeError(
+            "JWT_SECRET is required; generate one with: openssl rand -hex 32"
+        )
+
+    try:
+        access_minutes = int(os.environ.get("JWT_ACCESS_TTL_MIN", "60"))
+        refresh_days = int(os.environ.get("JWT_REFRESH_TTL_DAYS", "30"))
+    except ValueError as exc:
+        raise RuntimeError(
+            "JWT_ACCESS_TTL_MIN and JWT_REFRESH_TTL_DAYS must be integers"
+        ) from exc
+
+    return SecurityConfig(
+        secret=secret,
+        algorithm=os.environ.get("JWT_ALGORITHM", "HS256"),
+        access_ttl=timedelta(minutes=access_minutes),
+        refresh_ttl=timedelta(days=refresh_days),
+    )
 
 
 def hash_password(password: str) -> str:
