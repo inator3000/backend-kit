@@ -1,0 +1,90 @@
+name: Publish Python package
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify tag matches package version
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          case "${GITHUB_REF}" in
+            refs/tags/v*) TAG_VERSION="${GITHUB_REF#refs/tags/v}" ;;
+            *)
+              echo "Publish must run from a v* tag, got: ${GITHUB_REF}" >&2
+              exit 1
+              ;;
+          esac
+
+          PACKAGE_VERSION="$(python - <<'PY'
+          import tomllib
+
+          with open("pyproject.toml", "rb") as file:
+              print(tomllib.load(file)["project"]["version"])
+          PY
+          )"
+
+          if [ "${TAG_VERSION}" != "${PACKAGE_VERSION}" ]; then
+            echo "Tag v${TAG_VERSION} does not match pyproject.toml version ${PACKAGE_VERSION}." >&2
+            exit 1
+          fi
+
+      - name: Install build tools
+        run: python -m pip install --upgrade build twine
+
+      - name: Validate source
+        run: python -m compileall -q src
+
+      - name: Build wheel and source distribution
+        run: |
+          set -euo pipefail
+          rm -rf build dist
+          python -m build
+
+      - name: Validate distributions
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test "$(find dist -maxdepth 1 -type f -name '*.whl' | wc -l)" -eq 1
+          test "$(find dist -maxdepth 1 -type f -name '*.tar.gz' | wc -l)" -eq 1
+          python -m twine check dist/*
+
+          SMOKE_VENV="${RUNNER_TEMP}/inator-backend-kit-smoke"
+          rm -rf "${SMOKE_VENV}"
+          python -m venv "${SMOKE_VENV}"
+          "${SMOKE_VENV}/bin/python" -m pip install --quiet dist/*.whl
+          "${SMOKE_VENV}/bin/python" - <<'PY'
+          from importlib.metadata import version
+
+          import inator_backend_kit
+
+          assert inator_backend_kit.__name__ == "inator_backend_kit"
+          assert version("inator-backend-kit")
+          PY
+
+      - name: Publish to Gitea PyPI registry
+        env:
+          TWINE_USERNAME: ${{ secrets.REGISTRY_USER }}
+          TWINE_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: >-
+          python -m twine upload
+          --non-interactive
+          --repository-url https://gitea.misaka.ai/api/packages/inator3000/pypi
+          dist/*
