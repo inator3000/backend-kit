@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .security import SecurityConfig, decode_token
+from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 
 U = TypeVar("U")
 
@@ -24,9 +25,12 @@ def make_get_current_user(
     user_model: type[U],
     get_db: Callable[..., Any],
     config: SecurityConfig,
+    *,
+    id_parser: EntityIdParser | None = None,
 ):
     """Build a `get_current_user` FastAPI dependency for a project."""
     bearer = HTTPBearer(auto_error=False)
+    parse_user_id = entity_id_parser_for_model(user_model, id_parser)
 
     async def get_current_user(
         creds: HTTPAuthorizationCredentials | None = Depends(bearer),
@@ -38,8 +42,8 @@ def make_get_current_user(
         if not payload or payload.get("type") != "access":
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
         try:
-            user_id = int(payload["sub"])
-        except (KeyError, ValueError, TypeError):
+            user_id = parse_user_id(payload["sub"])
+        except (KeyError, InvalidEntityId, ValueError, TypeError):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
         user = (await db.execute(select(user_model).where(user_model.id == user_id))).scalar_one_or_none()
         if not user:

@@ -1,56 +1,214 @@
-"""SQLAlchemy declarative mixins for common auth tables.
+"""SQLAlchemy declarative mixins for common Inator3000 models.
 
-These are intentionally mixins, not mapped concrete models: each app keeps
-control of `Base`, `__tablename__`, Alembic history, and app-specific fields.
+These are mixins rather than concrete mapped classes: every application keeps
+control of its declarative ``Base``, table names and Alembic history.  Existing
+integer auth mixins remain source-compatible while UUIDv7 variants are
+available for new tables and gradual migrations.
 """
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
+from typing import Any, ClassVar, Optional
+from uuid import UUID
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, func
-from sqlalchemy.orm import Mapped, declared_attr, mapped_column
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Uuid, func
+from sqlalchemy.orm import Mapped, MappedColumn, declared_attr, mapped_column
+
+from .ids import uuid7
 
 
-class AuthUserMixin:
+def integer_foreign_key(
+    target: str,
+    *,
+    nullable: bool = False,
+    ondelete: str | None = None,
+    index: bool = False,
+    unique: bool = False,
+) -> MappedColumn[Any]:
+    """Build an integer foreign-key column with consistent options."""
+    return mapped_column(
+        Integer,
+        ForeignKey(target, ondelete=ondelete),
+        nullable=nullable,
+        index=index,
+        unique=unique,
+    )
+
+
+def uuid7_foreign_key(
+    target: str,
+    *,
+    nullable: bool = False,
+    ondelete: str | None = None,
+    index: bool = False,
+    unique: bool = False,
+) -> MappedColumn[Any]:
+    """Build a UUID foreign-key column intended for UUIDv7 primary keys."""
+    return mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey(target, ondelete=ondelete),
+        nullable=nullable,
+        index=index,
+        unique=unique,
+    )
+
+
+class IntegerPrimaryKeyMixin:
+    """Backward-compatible autoincrementing integer primary key."""
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+
+class UUIDv7PrimaryKeyMixin:
+    """Application-generated UUIDv7 primary key.
+
+    UUIDs are generated in Python so the mixin is database-portable and does
+    not require a PostgreSQL extension or server-specific default.
+    """
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid7,
+    )
+
+
+class CreatedAtMixin:
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+
+class UpdatedAtMixin:
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class SoftDeleteMixin:
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
+    )
+
+    @property
+    def is_deleted(self) -> bool:
+        return self.deleted_at is not None
+
+
+class UserOwnedMixin:
+    """Integer user ownership for existing applications.
+
+    Override ``__user_table__`` when the owning table is not named ``users``.
+    New UUID-based models should inherit :class:`UUIDv7UserOwnedMixin`.
+    """
+
+    __user_table__: ClassVar[str] = "users"
+    __user_ondelete__: ClassVar[str] = "CASCADE"
+
+    @declared_attr
+    def user_id(cls) -> Mapped[int]:
+        return integer_foreign_key(
+            f"{cls.__user_table__}.id",
+            ondelete=cls.__user_ondelete__,
+            index=True,
+        )
+
+
+class IntegerUserOwnedMixin(UserOwnedMixin):
+    """Explicit name for the backward-compatible integer ownership mixin."""
+
+
+class UUIDv7UserOwnedMixin:
+    """UUID user ownership for models whose users use UUID primary keys."""
+
+    __user_table__: ClassVar[str] = "users"
+    __user_ondelete__: ClassVar[str] = "CASCADE"
+
+    @declared_attr
+    def user_id(cls) -> Mapped[UUID]:
+        return uuid7_foreign_key(
+            f"{cls.__user_table__}.id",
+            ondelete=cls.__user_ondelete__,
+            index=True,
+        )
+
+
+class _AuthUserFieldsMixin:
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     email: Mapped[Optional[str]] = mapped_column(String(255), unique=True, nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     avatar_url: Mapped[Optional[str]] = mapped_column(String(2048), nullable=True)
     locale: Mapped[str] = mapped_column(String(16), default="en-US")
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class InviteCodeMixin:
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+class AuthUserMixin(IntegerPrimaryKeyMixin, CreatedAtMixin, _AuthUserFieldsMixin):
+    """Existing integer-ID auth user schema."""
+
+
+class UUIDv7AuthUserMixin(UUIDv7PrimaryKeyMixin, CreatedAtMixin, _AuthUserFieldsMixin):
+    """Auth user schema for new UUIDv7 applications."""
+
+
+class _InviteCodeFieldsMixin:
     code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     note: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
+
+class InviteCodeMixin(IntegerPrimaryKeyMixin, CreatedAtMixin, _InviteCodeFieldsMixin):
+    """Existing invite schema referencing integer user IDs."""
+
     @declared_attr
     def created_by_user_id(cls) -> Mapped[Optional[int]]:
-        return mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+        return integer_foreign_key("users.id", ondelete="SET NULL", nullable=True)
 
     @declared_attr
     def used_by_user_id(cls) -> Mapped[Optional[int]]:
-        return mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+        return integer_foreign_key("users.id", ondelete="SET NULL", nullable=True)
 
 
-class ApiTokenMixin:
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+class UUIDv7InviteCodeMixin(UUIDv7PrimaryKeyMixin, CreatedAtMixin, _InviteCodeFieldsMixin):
+    """Invite schema referencing UUID user IDs."""
+
+    @declared_attr
+    def created_by_user_id(cls) -> Mapped[Optional[UUID]]:
+        return uuid7_foreign_key("users.id", ondelete="SET NULL", nullable=True)
+
+    @declared_attr
+    def used_by_user_id(cls) -> Mapped[Optional[UUID]]:
+        return uuid7_foreign_key("users.id", ondelete="SET NULL", nullable=True)
+
+
+class _ApiTokenFieldsMixin:
     name: Mapped[str] = mapped_column(String(128))
     prefix: Mapped[str] = mapped_column(String(8))
     last4: Mapped[str] = mapped_column(String(8))
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
+
+class ApiTokenMixin(IntegerPrimaryKeyMixin, CreatedAtMixin, _ApiTokenFieldsMixin):
+    """Existing API-token schema referencing integer user IDs."""
+
     @declared_attr
     def user_id(cls) -> Mapped[int]:
-        return mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+        return integer_foreign_key("users.id", ondelete="CASCADE", index=True)
+
+
+class UUIDv7ApiTokenMixin(UUIDv7PrimaryKeyMixin, CreatedAtMixin, _ApiTokenFieldsMixin):
+    """API-token schema referencing UUID user IDs."""
+
+    @declared_attr
+    def user_id(cls) -> Mapped[UUID]:
+        return uuid7_foreign_key("users.id", ondelete="CASCADE", index=True)

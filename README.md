@@ -89,6 +89,56 @@ schema; everything else lives here.
 | `make_api_token_auth`   | dep that resolves `X-API-Token` header → User                |
 | `make_jwt_or_token_auth`| dep accepting EITHER Bearer JWT OR `X-API-Token`             |
 | `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |
+| `parse_entity_id` / `entity_id_parser_for_model` | integer-or-UUID boundary parsing |
+| `uuid7` / `UUIDv7PrimaryKeyMixin` | RFC 9562 UUIDv7 IDs without a DB extension |
+| `CreatedAtMixin` / `UpdatedAtMixin` / `SoftDeleteMixin` | shared lifecycle columns |
+| `UserOwnedMixin` / `UUIDv7UserOwnedMixin` | integer and UUID ownership FKs |
+
+## Entity IDs and UUIDv7
+
+Existing `AuthUserMixin`, `InviteCodeMixin`, `ApiTokenMixin` and
+`UserOwnedMixin` remain integer-based. New applications can use the matching
+UUID variants without changing the auth/token APIs:
+
+```python
+from sqlalchemy.orm import DeclarativeBase
+from inator_backend_kit import (
+    UUIDv7AuthUserMixin,
+    UUIDv7ApiTokenMixin,
+    UUIDv7PrimaryKeyMixin,
+    UUIDv7UserOwnedMixin,
+)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(UUIDv7AuthUserMixin, Base):
+    __tablename__ = "users"
+
+
+class ApiToken(UUIDv7ApiTokenMixin, Base):
+    __tablename__ = "api_tokens"
+
+
+class Note(UUIDv7PrimaryKeyMixin, UUIDv7UserOwnedMixin, Base):
+    __tablename__ = "notes"
+```
+
+`uuid7()` is RFC 9562-compatible, application-generated, monotonic within a
+process, and works on Python 3.11+ without a PostgreSQL extension. SQLAlchemy's
+portable `Uuid(as_uuid=True)` type stores UUID objects natively where the
+database supports them.
+
+JWT subjects are strings by specification. The auth dependencies now infer
+whether `User.id` is an integer or UUID and parse the subject accordingly. For
+a custom SQLAlchemy ID type, pass an explicit `id_parser` to
+`make_get_current_user`, `AuthConfig`, or `create_backend_dependencies`.
+
+The kit never changes an existing database column. Migrating an application
+from integer IDs to UUIDv7 still requires an app-owned Alembic migration that
+backfills new PK/FK columns and updates every referencing table.
 
 ## API tokens
 
@@ -98,8 +148,8 @@ SHA-256 (not bcrypt) — tokens are long+random, so a KDF would just slow
 the hot auth path; cf. GitHub PAT design.
 
 Required `ApiToken` model fields:
-- `id: int` (primary key)
-- `user_id: int` (FK → users.id)
+- `id: int | UUID` (primary key)
+- `user_id: int | UUID` (FK → users.id, same type as `User.id`)
 - `name: str`
 - `prefix: str` (e.g. `mn_`)
 - `last4: str` (for display)
@@ -141,7 +191,7 @@ app.include_router(
 ## Requirements on your User / InviteCode models
 
 `User` must expose:
-- `id: int` (primary key)
+- `id: int | UUID` (primary key)
 - `username: str` (unique)
 - `password_hash: str`
 - optional: `email`, anything you list in `extra_register_fields`
@@ -149,4 +199,4 @@ app.include_router(
 `InviteCode` must expose:
 - `code: str`
 - `used_at: datetime | None`
-- `used_by_user_id: int | None`
+- `used_by_user_id: int | UUID | None`

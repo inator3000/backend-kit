@@ -31,6 +31,7 @@ from .security import (
     make_refresh_token,
     decode_token,
 )
+from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 
 
 @dataclass
@@ -59,6 +60,7 @@ class AuthConfig:
     apply_update_fn: Callable[[Any, BaseModel], None]
     invite_model: Optional[type] = None
     extra_register_fields: list[str] = field(default_factory=lambda: ["email"])
+    id_parser: EntityIdParser | None = None
 
 
 class _LoginIn(BaseModel):
@@ -98,8 +100,9 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     RegisterIn = _build_register_schema(cfg.extra_register_fields, invite_required=cfg.invite_model is not None)
     U = cfg.user_model
     Invite = cfg.invite_model
+    parse_user_id = entity_id_parser_for_model(U, cfg.id_parser)
 
-    def _tokens(user_id: int) -> _TokenOut:
+    def _tokens(user_id: EntityId) -> _TokenOut:
         return _TokenOut(
             access_token=make_access_token(cfg.security, user_id),
             refresh_token=make_refresh_token(cfg.security, user_id),
@@ -162,8 +165,8 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         if not decoded or decoded.get("type") != "refresh":
             raise HTTPException(401, "Invalid refresh token")
         try:
-            user_id = int(decoded["sub"])
-        except (KeyError, ValueError, TypeError):
+            user_id = parse_user_id(decoded["sub"])
+        except (KeyError, InvalidEntityId, ValueError, TypeError):
             raise HTTPException(401, "Invalid refresh token")
         user = (await db.execute(select(U).where(U.id == user_id))).scalar_one_or_none()
         if not user:

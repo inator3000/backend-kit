@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .auth import AuthConfig, create_auth_router
 from .deps import make_get_current_user
 from .invites import InvitesConfig, create_invites_router
+from .ids import EntityIdParser, entity_id_parser_for_model, parse_entity_id
 from .security import SecurityConfig, security_config_from_env
 from .tokens import (
     TokensConfig,
@@ -26,6 +27,7 @@ class BackendDependencies:
     get_jwt_user: Callable[..., Any]
     get_current_user: Callable[..., Any]
     get_api_token_user: Callable[..., Any]
+    user_id_parser: EntityIdParser = parse_entity_id
 
 
 def create_backend_dependencies(
@@ -34,21 +36,29 @@ def create_backend_dependencies(
     token_model: type,
     session_factory: Callable[[], Any],
     security: SecurityConfig | None = None,
+    user_id_parser: EntityIdParser | None = None,
 ) -> BackendDependencies:
     """Build the standard DB and JWT/API-token FastAPI dependencies."""
     resolved_security = security or security_config_from_env()
+    resolved_id_parser = entity_id_parser_for_model(user_model, user_id_parser)
 
     async def get_db():
         async with session_factory() as session:
             yield session
 
-    get_jwt_user = make_get_current_user(user_model, get_db, resolved_security)
+    get_jwt_user = make_get_current_user(
+        user_model,
+        get_db,
+        resolved_security,
+        id_parser=resolved_id_parser,
+    )
     get_api_token_user = make_api_token_auth(token_model, user_model, get_db)
     get_current_user = make_jwt_or_token_auth(
         user_model=user_model,
         token_model=token_model,
         get_db=get_db,
         security=resolved_security,
+        user_id_parser=resolved_id_parser,
     )
     return BackendDependencies(
         security=resolved_security,
@@ -56,6 +66,7 @@ def create_backend_dependencies(
         get_jwt_user=get_jwt_user,
         get_current_user=get_current_user,
         get_api_token_user=get_api_token_user,
+        user_id_parser=resolved_id_parser,
     )
 
 
@@ -107,6 +118,7 @@ def create_auth_bundle(
                 update_me_schema=UpdateMe,
                 apply_update_fn=apply_update,
                 invite_model=invite_model,
+                id_parser=deps.user_id_parser,
             ),
             prefix="/auth",
         ),

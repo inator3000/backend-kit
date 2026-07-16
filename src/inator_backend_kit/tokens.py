@@ -30,6 +30,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
+
 
 _HASH_LEN = 64  # sha256 hex
 
@@ -74,6 +76,7 @@ class TokensConfig:
     get_current_user: Callable[..., Any]
     prefix: str = "inator_"
     out_extra_fn: Optional[Callable[[Any], dict]] = None
+    token_id_parser: EntityIdParser | None = None
 
 
 def _token_out(t: Any, extra: Optional[Callable[[Any], dict]] = None) -> dict:
@@ -105,6 +108,7 @@ class _CreateTokenIn(BaseModel):
 def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRouter:
     router = APIRouter(prefix=prefix, tags=["tokens"])
     T = cfg.token_model
+    parse_token_id = entity_id_parser_for_model(T, cfg.token_id_parser)
 
     @router.get("")
     async def list_tokens(
@@ -139,12 +143,16 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
 
     @router.delete("/{token_id}")
     async def revoke_token(
-        token_id: int,
+        token_id: str,
         user: Any = Depends(cfg.get_current_user),
         db: AsyncSession = Depends(cfg.get_db),
     ) -> dict:
+        try:
+            parsed_token_id = parse_token_id(token_id)
+        except (InvalidEntityId, ValueError, TypeError):
+            raise HTTPException(404, "Token not found")
         row = (await db.execute(
-            select(T).where(T.id == token_id, T.user_id == user.id)
+            select(T).where(T.id == parsed_token_id, T.user_id == user.id)
         )).scalar_one_or_none()
         if not row:
             raise HTTPException(404, "Token not found")
@@ -210,6 +218,7 @@ def make_jwt_or_token_auth(
     *,
     header: str = "X-API-Token",
     touch_threshold_seconds: int = 60,
+    user_id_parser: EntityIdParser | None = None,
 ):
     """Build a single dependency that accepts EITHER a Bearer JWT OR an
     ``X-API-Token`` header. JWT wins when both are present."""
@@ -218,6 +227,7 @@ def make_jwt_or_token_auth(
 
     bearer = HTTPBearer(auto_error=False)
     T, U = token_model, user_model
+    parse_user_id = entity_id_parser_for_model(U, user_id_parser)
 
     async def dep(
         request: Request,
@@ -230,8 +240,8 @@ def make_jwt_or_token_auth(
             if not payload or payload.get("type") != "access":
                 raise HTTPException(401, "Invalid token")
             try:
-                user_id = int(payload["sub"])
-            except (KeyError, ValueError, TypeError):
+                user_id = parse_user_id(payload["sub"])
+            except (KeyError, InvalidEntityId, ValueError, TypeError):
                 raise HTTPException(401, "Invalid token")
             user = (await db.execute(select(U).where(U.id == user_id))).scalar_one_or_none()
             if not user:

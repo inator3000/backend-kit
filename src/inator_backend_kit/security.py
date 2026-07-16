@@ -14,6 +14,8 @@ from typing import Any
 import bcrypt
 import jwt
 
+from .ids import EntityId
+
 
 @dataclass(frozen=True)
 class SecurityConfig:
@@ -69,11 +71,11 @@ def _make_token(cfg: SecurityConfig, sub: str, token_type: str, ttl: timedelta) 
     return jwt.encode(payload, cfg.secret, algorithm=cfg.algorithm)
 
 
-def make_access_token(cfg: SecurityConfig, user_id: int | str) -> str:
+def make_access_token(cfg: SecurityConfig, user_id: EntityId | str) -> str:
     return _make_token(cfg, str(user_id), "access", cfg.access_ttl)
 
 
-def make_refresh_token(cfg: SecurityConfig, user_id: int | str) -> str:
+def make_refresh_token(cfg: SecurityConfig, user_id: EntityId | str) -> str:
     return _make_token(cfg, str(user_id), "refresh", cfg.refresh_ttl)
 
 
