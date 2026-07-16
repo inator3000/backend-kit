@@ -1,12 +1,18 @@
-name: Publish Python package
+name: Validate and publish Python package
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
 
 jobs:
-  publish:
+  package:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -20,14 +26,23 @@ jobs:
           python-version: "3.12"
 
       - name: Verify tag matches package version
+        if: ${{ startsWith(gitea.ref, 'refs/tags/v') }}
         shell: bash
+        env:
+          RELEASE_REF: ${{ gitea.ref }}
         run: |
           set -euo pipefail
 
-          case "${GITHUB_REF}" in
-            refs/tags/v*) TAG_VERSION="${GITHUB_REF#refs/tags/v}" ;;
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "Release tags must point to a commit from main" >&2
+            exit 1
+          fi
+
+          case "${RELEASE_REF}" in
+            refs/tags/v*) TAG_VERSION="${RELEASE_REF#refs/tags/v}" ;;
             *)
-              echo "Publish must run from a v* tag, got: ${GITHUB_REF}" >&2
+              echo "Publish must run from a v* tag, got: ${RELEASE_REF}" >&2
               exit 1
               ;;
           esac
@@ -80,11 +95,16 @@ jobs:
           PY
 
       - name: Publish to Gitea PyPI registry
+        if: ${{ startsWith(gitea.ref, 'refs/tags/v') }}
         env:
           TWINE_USERNAME: ${{ secrets.REGISTRY_USER }}
           TWINE_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
-        run: >-
-          python -m twine upload
-          --non-interactive
-          --repository-url https://gitea.misaka.ai/api/packages/inator3000/pypi
-          dist/*
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$TWINE_USERNAME"
+          test -n "$TWINE_PASSWORD"
+          python -m twine upload \
+            --non-interactive \
+            --repository-url https://gitea.misaka.ai/api/packages/inator3000/pypi \
+            dist/*
