@@ -132,6 +132,10 @@ def test_integer_auth_mixins_keep_integer_columns() -> None:
     assert inspect(IntegerWorkspace).columns.personal_owner_user_id.type.python_type is int
     assert inspect(IntegerMembership).columns.workspace_id.primary_key is True
     assert inspect(IntegerMembership).columns.user_id.primary_key is True
+    assert [column.name for column in inspect(IntegerMembership).primary_key] == [
+        "workspace_id",
+        "user_id",
+    ]
     assert inspect(IntegerMembership).columns.user_id.type.python_type is int
     assert inspect(IntegerOwned).columns.user_id.type.python_type is int
     assert inspect(IntegerWorkspaceOwned).columns.workspace_id.type.python_type is UUID
@@ -151,6 +155,10 @@ def test_uuid_mixins_use_uuid_columns_and_python_defaults() -> None:
     assert inspect(UUIDWorkspace).columns.personal_owner_user_id.type.python_type is UUID
     assert inspect(UUIDMembership).columns.workspace_id.primary_key is True
     assert inspect(UUIDMembership).columns.user_id.primary_key is True
+    assert [column.name for column in inspect(UUIDMembership).primary_key] == [
+        "workspace_id",
+        "user_id",
+    ]
     assert inspect(UUIDMembership).columns.user_id.type.python_type is UUID
     assert inspect(UUIDOwned).columns.user_id.type.python_type is UUID
     assert inspect(UUIDWorkspaceOwned).columns.workspace_id.type.python_type is UUID

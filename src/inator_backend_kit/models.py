@@ -27,6 +27,7 @@ def integer_foreign_key(
     index: bool = False,
     unique: bool = False,
     primary_key: bool = False,
+    sort_order: int = 0,
 ) -> MappedColumn[Any]:
     """Build an integer foreign-key column with consistent options."""
     return mapped_column(
@@ -36,6 +37,7 @@ def integer_foreign_key(
         index=index,
         unique=unique,
         primary_key=primary_key,
+        sort_order=sort_order,
     )
 
 
@@ -47,6 +49,7 @@ def uuid7_foreign_key(
     index: bool = False,
     unique: bool = False,
     primary_key: bool = False,
+    sort_order: int = 0,
 ) -> MappedColumn[Any]:
     """Build a UUID foreign-key column intended for UUIDv7 primary keys."""
     return mapped_column(
@@ -56,6 +59,7 @@ def uuid7_foreign_key(
         index=index,
         unique=unique,
         primary_key=primary_key,
+        sort_order=sort_order,
     )
 
 
@@ -162,6 +166,7 @@ class _WorkspaceMembershipMixin:
             f"{cls.__workspace_table__}.id",
             ondelete="CASCADE",
             primary_key=True,
+            sort_order=-20,
         )
 
     role: Mapped[str] = mapped_column(String(16), default="viewer")
@@ -183,6 +188,7 @@ class IntegerWorkspaceMembershipMixin(_WorkspaceMembershipMixin):
             f"{cls.__user_table__}.id",
             ondelete="CASCADE",
             primary_key=True,
+            sort_order=-10,
         )
 
 
@@ -197,6 +203,7 @@ class UUIDv7WorkspaceMembershipMixin(_WorkspaceMembershipMixin):
             f"{cls.__user_table__}.id",
             ondelete="CASCADE",
             primary_key=True,
+            sort_order=-10,
         )
 
 
