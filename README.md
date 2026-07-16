@@ -1,6 +1,6 @@
-# misaka-backend-kit
+# inator-backend-kit
 
-Shared FastAPI building blocks for the *inator3000 family.
+Shared FastAPI building blocks for the Inator3000 family.
 
 ## Install
 
@@ -8,7 +8,7 @@ Shared FastAPI building blocks for the *inator3000 family.
 # pyproject.toml of a sister project
 [project]
 dependencies = [
-  "misaka-backend-kit @ git+https://gitea.misaka.ai/asuka/backend-kit.git",
+  "inator-backend-kit @ git+https://gitea.misaka.ai/inator3000/backend-kit.git",
 ]
 ```
 
@@ -17,7 +17,7 @@ dependencies = [
 ```python
 # backend/app.py
 from fastapi import FastAPI
-from misaka_backend_kit import (
+from inator_backend_kit import (
     security_config_from_env, create_auth_router, make_get_current_user,
     make_version_router, ensure_first_invite,
 )
@@ -112,7 +112,7 @@ Required `ApiToken` model fields:
 Wire it up:
 
 ```python
-from misaka_backend_kit import (
+from inator_backend_kit import (
     TokensConfig, create_tokens_router, make_jwt_or_token_auth,
 )
 from db.models import ApiToken, User

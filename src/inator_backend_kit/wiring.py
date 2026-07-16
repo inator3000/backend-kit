@@ -1,4 +1,4 @@
-"""High-level wiring for the common *inator authentication stack."""
+"""High-level wiring for the common Inator3000 authentication stack."""
 from __future__ import annotations
 
 from dataclasses import dataclass

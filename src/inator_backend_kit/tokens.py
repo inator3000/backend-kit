@@ -39,7 +39,7 @@ def hash_token(plaintext: str) -> str:
     return hashlib.sha256(plaintext.encode()).hexdigest()
 
 
-def generate_token(prefix: str = "mk_") -> str:
+def generate_token(prefix: str = "inator_") -> str:
     """Return ``<prefix><32 url-safe chars>``."""
     return f"{prefix}{secrets.token_urlsafe(24)}"
 
@@ -72,7 +72,7 @@ class TokensConfig:
     token_model: type
     get_db: Callable[..., Any]
     get_current_user: Callable[..., Any]
-    prefix: str = "mk_"
+    prefix: str = "inator_"
     out_extra_fn: Optional[Callable[[Any], dict]] = None
 
 

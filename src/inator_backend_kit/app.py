@@ -1,4 +1,4 @@
-"""Common FastAPI application bootstrap for the *inator family."""
+"""Common FastAPI application bootstrap for the Inator3000 family."""
 from __future__ import annotations
 
 from pathlib import Path

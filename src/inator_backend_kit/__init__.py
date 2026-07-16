@@ -1,4 +1,4 @@
-"""Shared FastAPI building blocks for the *inator3000 family."""
+"""Shared FastAPI building blocks for the Inator3000 family."""
 from .security import (
     SecurityConfig,
     security_config_from_env,
