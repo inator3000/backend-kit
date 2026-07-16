@@ -3,7 +3,9 @@
 These are mixins rather than concrete mapped classes: every application keeps
 control of its declarative ``Base``, table names and Alembic history.  Existing
 integer auth mixins remain source-compatible while UUIDv7 variants are
-available for new tables and gradual migrations.
+available for new tables and gradual migrations.  Domain ownership is
+workspace-first: workspaces always use UUIDv7 IDs, while users and actor audit
+columns can remain integer based during an application's gradual migration.
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ def integer_foreign_key(
     ondelete: str | None = None,
     index: bool = False,
     unique: bool = False,
+    primary_key: bool = False,
 ) -> MappedColumn[Any]:
     """Build an integer foreign-key column with consistent options."""
     return mapped_column(
@@ -32,6 +35,7 @@ def integer_foreign_key(
         nullable=nullable,
         index=index,
         unique=unique,
+        primary_key=primary_key,
     )
 
 
@@ -42,6 +46,7 @@ def uuid7_foreign_key(
     ondelete: str | None = None,
     index: bool = False,
     unique: bool = False,
+    primary_key: bool = False,
 ) -> MappedColumn[Any]:
     """Build a UUID foreign-key column intended for UUIDv7 primary keys."""
     return mapped_column(
@@ -50,6 +55,7 @@ def uuid7_foreign_key(
         nullable=nullable,
         index=index,
         unique=unique,
+        primary_key=primary_key,
     )
 
 
@@ -102,11 +108,197 @@ class SoftDeleteMixin:
         return self.deleted_at is not None
 
 
+class WorkspaceMixin(UUIDv7PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin):
+    """Fields shared by all workspaces.
+
+    Applications should normally inherit :class:`IntegerUserWorkspaceMixin`
+    or :class:`UUIDv7UserWorkspaceMixin`, which also provide the unique
+    ``personal_owner_user_id`` used to provision one personal workspace per
+    user.  Shared workspaces leave that column ``NULL``.
+    """
+
+    name: Mapped[str] = mapped_column(String(128))
+    kind: Mapped[str] = mapped_column(String(32), default="personal")
+
+
+class IntegerUserWorkspaceMixin(WorkspaceMixin):
+    """UUIDv7 workspace whose personal owner has an integer user ID."""
+
+    __user_table__: ClassVar[str] = "users"
+
+    @declared_attr
+    def personal_owner_user_id(cls) -> Mapped[Optional[int]]:
+        return integer_foreign_key(
+            f"{cls.__user_table__}.id",
+            ondelete="CASCADE",
+            nullable=True,
+            unique=True,
+        )
+
+
+class UUIDv7UserWorkspaceMixin(WorkspaceMixin):
+    """UUIDv7 workspace whose personal owner has a UUID user ID."""
+
+    __user_table__: ClassVar[str] = "users"
+
+    @declared_attr
+    def personal_owner_user_id(cls) -> Mapped[Optional[UUID]]:
+        return uuid7_foreign_key(
+            f"{cls.__user_table__}.id",
+            ondelete="CASCADE",
+            nullable=True,
+            unique=True,
+        )
+
+
+class _WorkspaceMembershipMixin:
+    """Fields common to integer- and UUID-user memberships."""
+
+    __workspace_table__: ClassVar[str] = "workspaces"
+
+    @declared_attr
+    def workspace_id(cls) -> Mapped[UUID]:
+        return uuid7_foreign_key(
+            f"{cls.__workspace_table__}.id",
+            ondelete="CASCADE",
+            primary_key=True,
+        )
+
+    role: Mapped[str] = mapped_column(String(16), default="viewer")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+
+class IntegerWorkspaceMembershipMixin(_WorkspaceMembershipMixin):
+    """Many-to-many workspace membership for integer-ID users."""
+
+    __user_table__: ClassVar[str] = "users"
+
+    @declared_attr
+    def user_id(cls) -> Mapped[int]:
+        return integer_foreign_key(
+            f"{cls.__user_table__}.id",
+            ondelete="CASCADE",
+            primary_key=True,
+        )
+
+
+class UUIDv7WorkspaceMembershipMixin(_WorkspaceMembershipMixin):
+    """Many-to-many workspace membership for UUID-ID users."""
+
+    __user_table__: ClassVar[str] = "users"
+
+    @declared_attr
+    def user_id(cls) -> Mapped[UUID]:
+        return uuid7_foreign_key(
+            f"{cls.__user_table__}.id",
+            ondelete="CASCADE",
+            primary_key=True,
+        )
+
+
+class WorkspaceOwnedMixin:
+    """UUIDv7 workspace ownership for domain records."""
+
+    __workspace_table__: ClassVar[str] = "workspaces"
+    __workspace_ondelete__: ClassVar[str] = "CASCADE"
+
+    @declared_attr
+    def workspace_id(cls) -> Mapped[UUID]:
+        return uuid7_foreign_key(
+            f"{cls.__workspace_table__}.id",
+            ondelete=cls.__workspace_ondelete__,
+            index=True,
+        )
+
+
+class IntegerActorAuditMixin:
+    """Creator and latest updater columns for integer-ID users.
+
+    Actor FKs deliberately allow ``NULL`` and use ``SET NULL`` so migrations,
+    system jobs, and future account deletion do not destroy domain history.
+    Request-handling code should still stamp both values on every new row.
+    """
+
+    __user_table__: ClassVar[str] = "users"
+
+    @declared_attr
+    def created_by_id(cls) -> Mapped[Optional[int]]:
+        return integer_foreign_key(
+            f"{cls.__user_table__}.id",
+            ondelete="SET NULL",
+            nullable=True,
+        )
+
+    @declared_attr
+    def updated_by_id(cls) -> Mapped[Optional[int]]:
+        return integer_foreign_key(
+            f"{cls.__user_table__}.id",
+            ondelete="SET NULL",
+            nullable=True,
+        )
+
+
+class UUIDv7ActorAuditMixin:
+    """Creator and latest updater columns for UUID-ID users."""
+
+    __user_table__: ClassVar[str] = "users"
+
+    @declared_attr
+    def created_by_id(cls) -> Mapped[Optional[UUID]]:
+        return uuid7_foreign_key(
+            f"{cls.__user_table__}.id",
+            ondelete="SET NULL",
+            nullable=True,
+        )
+
+    @declared_attr
+    def updated_by_id(cls) -> Mapped[Optional[UUID]]:
+        return uuid7_foreign_key(
+            f"{cls.__user_table__}.id",
+            ondelete="SET NULL",
+            nullable=True,
+        )
+
+
+class IntegerDeletedByMixin:
+    """Soft-delete actor column for integer-ID users."""
+
+    __user_table__: ClassVar[str] = "users"
+
+    @declared_attr
+    def deleted_by_id(cls) -> Mapped[Optional[int]]:
+        return integer_foreign_key(
+            f"{cls.__user_table__}.id",
+            ondelete="SET NULL",
+            nullable=True,
+        )
+
+
+class UUIDv7DeletedByMixin:
+    """Soft-delete actor column for UUID-ID users."""
+
+    __user_table__: ClassVar[str] = "users"
+
+    @declared_attr
+    def deleted_by_id(cls) -> Mapped[Optional[UUID]]:
+        return uuid7_foreign_key(
+            f"{cls.__user_table__}.id",
+            ondelete="SET NULL",
+            nullable=True,
+        )
+
+
 class UserOwnedMixin:
-    """Integer user ownership for existing applications.
+    """Deprecated integer user ownership for existing applications.
 
     Override ``__user_table__`` when the owning table is not named ``users``.
-    New UUID-based models should inherit :class:`UUIDv7UserOwnedMixin`.
+    New and migrated domain models should inherit
+    :class:`WorkspaceOwnedMixin`; this mixin remains only so pinned legacy
+    applications do not fail at import time.
     """
 
     __user_table__: ClassVar[str] = "users"
@@ -126,7 +318,7 @@ class IntegerUserOwnedMixin(UserOwnedMixin):
 
 
 class UUIDv7UserOwnedMixin:
-    """UUID user ownership for models whose users use UUID primary keys."""
+    """Deprecated UUID user ownership retained for compatibility."""
 
     __user_table__: ClassVar[str] = "users"
     __user_ondelete__: ClassVar[str] = "CASCADE"
@@ -198,16 +390,38 @@ class _ApiTokenFieldsMixin:
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-class ApiTokenMixin(IntegerPrimaryKeyMixin, CreatedAtMixin, _ApiTokenFieldsMixin):
-    """Existing API-token schema referencing integer user IDs."""
+class _WorkspaceScopedApiTokenMixin:
+    __workspace_table__: ClassVar[str] = "workspaces"
+
+    @declared_attr
+    def workspace_id(cls) -> Mapped[UUID]:
+        return uuid7_foreign_key(
+            f"{cls.__workspace_table__}.id",
+            ondelete="CASCADE",
+            index=True,
+        )
+
+
+class ApiTokenMixin(
+    IntegerPrimaryKeyMixin,
+    CreatedAtMixin,
+    _ApiTokenFieldsMixin,
+    _WorkspaceScopedApiTokenMixin,
+):
+    """Workspace-scoped API token referencing an integer-ID user."""
 
     @declared_attr
     def user_id(cls) -> Mapped[int]:
         return integer_foreign_key("users.id", ondelete="CASCADE", index=True)
 
 
-class UUIDv7ApiTokenMixin(UUIDv7PrimaryKeyMixin, CreatedAtMixin, _ApiTokenFieldsMixin):
-    """API-token schema referencing UUID user IDs."""
+class UUIDv7ApiTokenMixin(
+    UUIDv7PrimaryKeyMixin,
+    CreatedAtMixin,
+    _ApiTokenFieldsMixin,
+    _WorkspaceScopedApiTokenMixin,
+):
+    """Workspace-scoped API token referencing a UUID-ID user."""
 
     @declared_attr
     def user_id(cls) -> Mapped[UUID]:

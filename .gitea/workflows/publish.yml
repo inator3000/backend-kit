@@ -138,7 +138,13 @@ jobs:
           from uuid import uuid7 as stdlib_uuid7
 
           import inator_backend_kit
-          from inator_backend_kit import CursorCodec, UUIDv7PrimaryKeyMixin, uuid7
+          from inator_backend_kit import (
+              CursorCodec,
+              UUIDv7PrimaryKeyMixin,
+              WorkspaceOwnedMixin,
+              WorkspaceRole,
+              uuid7,
+          )
 
           assert inator_backend_kit.__name__ == "inator_backend_kit"
           assert CursorCodec(namespace="smoke", sort="id_desc", key_types=(int,)).decode(
@@ -147,6 +153,8 @@ jobs:
           assert uuid7().version == 7
           assert uuid7 is stdlib_uuid7
           assert UUIDv7PrimaryKeyMixin.__name__ == "UUIDv7PrimaryKeyMixin"
+          assert WorkspaceOwnedMixin.__name__ == "WorkspaceOwnedMixin"
+          assert WorkspaceRole.OWNER.value == "owner"
           installed_version = version("inator-backend-kit")
           assert installed_version == os.environ["PACKAGE_VERSION"], (
               installed_version,

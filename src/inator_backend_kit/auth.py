@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from collections.abc import Awaitable
 from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -50,6 +51,10 @@ class AuthConfig:
                        If set, must expose `code`, `used_at`, `used_by_user_id`.
     extra_register_fields: list of attr names on `RegisterIn` to forward
                        to `User(...)` constructor (e.g. ["email"]).
+    after_register_fn: optional async `(user, db)` hook run after the User has
+                       an ID but before the registration transaction commits.
+    me_extra_fn:       optional async `(user, db) -> dict` merged into GET and
+                       PATCH `/me` responses (for example workspace context).
     """
     user_model: type
     get_db: Callable[..., Any]
@@ -61,6 +66,12 @@ class AuthConfig:
     invite_model: Optional[type] = None
     extra_register_fields: list[str] = field(default_factory=lambda: ["email"])
     id_parser: EntityIdParser | None = None
+    after_register_fn: Optional[
+        Callable[[Any, AsyncSession], Awaitable[Any]]
+    ] = None
+    me_extra_fn: Optional[
+        Callable[[Any, AsyncSession], Awaitable[dict[str, Any]]]
+    ] = None
 
 
 class _LoginIn(BaseModel):
@@ -143,6 +154,9 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         db.add(user)
         await db.flush()
 
+        if cfg.after_register_fn is not None:
+            await cfg.after_register_fn(user, db)
+
         if invite is not None:
             invite.used_by_user_id = user.id
             invite.used_at = datetime.now(timezone.utc)
@@ -174,8 +188,14 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         return _tokens(user.id)
 
     @router.get("/me")
-    async def me(user: Any = Depends(cfg.get_current_user)) -> dict:
-        return cfg.user_out_fn(user)
+    async def me(
+        user: Any = Depends(cfg.get_current_user),
+        db: AsyncSession = Depends(cfg.get_db),
+    ) -> dict:
+        result = dict(cfg.user_out_fn(user))
+        if cfg.me_extra_fn is not None:
+            result.update(await cfg.me_extra_fn(user, db))
+        return result
 
     async def update_me(
         payload,
@@ -186,7 +206,10 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         db.add(user)
         await db.commit()
         await db.refresh(user)
-        return cfg.user_out_fn(user)
+        result = dict(cfg.user_out_fn(user))
+        if cfg.me_extra_fn is not None:
+            result.update(await cfg.me_extra_fn(user, db))
+        return result
 
     # Patch annotations so FastAPI sees the dynamic Pydantic schemas as a
     # request body. With `from __future__ import annotations`, a name like

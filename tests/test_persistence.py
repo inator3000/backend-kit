@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import Integer
+from sqlalchemy import Uuid
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -20,7 +21,11 @@ from inator_backend_kit.persistence import (
     is_unique_violation,
     owned_row_or_404,
     restore_row,
+    stamp_created,
+    stamp_updated,
+    workspace_owned_row_or_404,
 )
+from inator_backend_kit import uuid7
 
 
 class Base(DeclarativeBase):
@@ -31,6 +36,12 @@ class OwnedRecord(Base):
     __tablename__ = "owned_records"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(Integer)
+
+
+class WorkspaceRecord(Base):
+    __tablename__ = "workspace_records"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[object] = mapped_column(Uuid(as_uuid=True))
 
 
 class FakeScalarResult:
@@ -104,6 +115,25 @@ async def test_owned_row_invalid_id_is_an_indistinct_404() -> None:
     assert session.executed is None
 
 
+@pytest.mark.asyncio
+async def test_workspace_owned_row_filters_workspace_without_leaking() -> None:
+    workspace_id = uuid7()
+    row = WorkspaceRecord(id=9, workspace_id=workspace_id)
+    session = FakeSession(row=row)
+
+    result = await workspace_owned_row_or_404(
+        session,  # type: ignore[arg-type]
+        WorkspaceRecord,
+        "9",
+        workspace_id,
+    )
+
+    assert result is row
+    compiled = str(session.executed.compile(compile_kwargs={"literal_binds": True}))
+    assert "workspace_records.id = 9" in compiled
+    assert f"workspace_records.workspace_id = '{workspace_id.hex}'" in compiled
+
+
 def duplicate_error() -> IntegrityError:
     return IntegrityError(
         "INSERT",
@@ -146,19 +176,34 @@ async def test_flush_and_commit_translate_only_duplicates_to_409() -> None:
 
 
 def test_archive_restore_and_delete_guards() -> None:
-    row = SimpleNamespace(deleted_at=None)
+    row = SimpleNamespace(
+        deleted_at=None,
+        created_by_id=None,
+        updated_by_id=None,
+        deleted_by_id=None,
+    )
     at = datetime(2026, 7, 16, 21, 0, tzinfo=timezone.utc)
 
+    assert stamp_created(row, 11) is row
+    assert row.created_by_id == 11
+    assert row.updated_by_id == 11
+    assert stamp_updated(row, 12) is row
+    assert row.updated_by_id == 12
+
     assert ensure_active(row) is row
-    assert archive_row(row, at=at) is row
+    assert archive_row(row, at=at, actor_id=13) is row
     assert row.deleted_at == at
+    assert row.deleted_by_id == 13
+    assert row.updated_by_id == 13
     assert ensure_archived(row) is row
     with pytest.raises(HTTPException) as already_archived:
         archive_row(row)
     assert already_archived.value.status_code == 409
 
-    assert restore_row(row) is row
+    assert restore_row(row, actor_id=14) is row
     assert row.deleted_at is None
+    assert row.deleted_by_id is None
+    assert row.updated_by_id == 14
     with pytest.raises(HTTPException) as not_archived:
         restore_row(row)
     assert not_archived.value.status_code == 409
@@ -176,3 +221,7 @@ def test_archive_restore_and_delete_guards() -> None:
         archive_row(SimpleNamespace())
     with pytest.raises(ValueError, match="timezone"):
         archive_row(SimpleNamespace(deleted_at=None), at=datetime(2026, 7, 16))
+    with pytest.raises(AttributeError):
+        stamp_created(SimpleNamespace(updated_by_id=None), 1)
+    with pytest.raises(AttributeError):
+        stamp_updated(SimpleNamespace(), 1)

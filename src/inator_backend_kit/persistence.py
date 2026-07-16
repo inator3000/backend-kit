@@ -31,6 +31,10 @@ async def owned_row_or_404(
     Combining both predicates avoids leaking whether another user owns the ID.
     The identifier is parsed against the model unless an explicit parser is
     supplied for a custom ID type.
+
+    Deprecated for domain data.  New code should use
+    :func:`workspace_owned_row_or_404`; this generic helper remains for legacy
+    integer ``user_id`` tables and explicit custom owner columns.
     """
     parse_id = entity_id_parser_for_model(model, id_parser)
     try:
@@ -53,6 +57,58 @@ async def owned_row_or_404(
         raise HTTPException(
             status_code=404, detail=detail or f"{model.__name__} not found"
         )
+    return row
+
+
+async def workspace_owned_row_or_404(
+    db: AsyncSession,
+    model: type,
+    row_id: Any,
+    workspace_id: Any,
+    *,
+    id_column: ColumnElement[Any] | None = None,
+    workspace_column: ColumnElement[Any] | None = None,
+    id_parser: EntityIdParser | None = None,
+    detail: str | None = None,
+    options: tuple[Any, ...] = (),
+) -> Any:
+    """Load a row by ID and workspace in one indistinct-404 query."""
+
+    return await owned_row_or_404(
+        db,
+        model,
+        row_id,
+        workspace_id,
+        id_column=id_column,
+        owner_column=(
+            workspace_column
+            if workspace_column is not None
+            else model.workspace_id
+        ),
+        id_parser=id_parser,
+        detail=detail,
+        options=options,
+    )
+
+
+def stamp_created(row: Any, actor_id: Any) -> Any:
+    """Stamp the creator and initial latest updater on a new domain row."""
+
+    for field in ("created_by_id", "updated_by_id"):
+        if not hasattr(row, field):
+            raise AttributeError(f"{type(row).__name__} has no actor field {field!r}")
+        setattr(row, field, actor_id)
+    return row
+
+
+def stamp_updated(row: Any, actor_id: Any) -> Any:
+    """Stamp the actor responsible for the latest mutation."""
+
+    if not hasattr(row, "updated_by_id"):
+        raise AttributeError(
+            f"{type(row).__name__} has no actor field 'updated_by_id'"
+        )
+    row.updated_by_id = actor_id
     return row
 
 
@@ -134,6 +190,7 @@ def archive_row(
     *,
     field: str = "deleted_at",
     at: datetime | None = None,
+    actor_id: Any | None = None,
     detail: str = "Record is already archived",
 ) -> Any:
     """Set a model's archive/soft-delete timestamp after guarding its state."""
@@ -142,6 +199,10 @@ def archive_row(
     if archived_at.tzinfo is None or archived_at.utcoffset() is None:
         raise ValueError("Archive timestamps must include a timezone")
     setattr(row, field, archived_at)
+    if hasattr(row, "deleted_by_id"):
+        row.deleted_by_id = actor_id
+    if actor_id is not None and hasattr(row, "updated_by_id"):
+        row.updated_by_id = actor_id
     return row
 
 
@@ -149,6 +210,7 @@ def restore_row(
     row: Any,
     *,
     field: str = "deleted_at",
+    actor_id: Any | None = None,
     detail: str = "Record is not archived",
 ) -> Any:
     """Clear a model's archive/soft-delete timestamp after guarding its state."""
@@ -157,6 +219,10 @@ def restore_row(
     if getattr(row, field, None) is None:
         raise HTTPException(status_code=409, detail=detail)
     setattr(row, field, None)
+    if hasattr(row, "deleted_by_id"):
+        row.deleted_by_id = None
+    if actor_id is not None and hasattr(row, "updated_by_id"):
+        row.updated_by_id = actor_id
     return row
 
 

@@ -1,0 +1,346 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import Integer
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from starlette.requests import Request
+
+from inator_backend_kit import (
+    IntegerUserWorkspaceMixin,
+    IntegerWorkspaceMembershipMixin,
+    WorkspaceConfig,
+    WorkspaceContext,
+    WorkspaceRole,
+    make_get_current_workspace,
+    make_personal_workspace_provisioner,
+    make_require_workspace_roles,
+    set_request_auth_context,
+    uuid7,
+    workspace_me_payload,
+)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+
+class Workspace(IntegerUserWorkspaceMixin, Base):
+    __tablename__ = "workspaces"
+
+
+class Membership(IntegerWorkspaceMembershipMixin, Base):
+    __tablename__ = "workspace_memberships"
+
+
+class FakeResult:
+    def __init__(
+        self,
+        *,
+        rows: list[tuple[object, object]] | None = None,
+        row: tuple[object, object] | None = None,
+        scalar: object | None = None,
+    ) -> None:
+        self._rows = rows or []
+        self._row = row
+        self._scalar = scalar
+
+    def all(self):
+        return self._rows
+
+    def one_or_none(self):
+        return self._row
+
+    def scalar_one_or_none(self):
+        return self._scalar
+
+
+class FakeSession:
+    def __init__(self, *results: FakeResult) -> None:
+        self.results = list(results)
+        self.statements = []
+        self.added = []
+        self.flush_calls = 0
+
+    async def execute(self, statement):
+        self.statements.append(statement)
+        return self.results.pop(0)
+
+    def add(self, value) -> None:
+        self.added.append(value)
+
+    async def flush(self) -> None:
+        self.flush_calls += 1
+        for value in self.added:
+            if isinstance(value, Workspace) and value.id is None:
+                value.id = uuid7()
+
+
+async def unused_dependency():
+    raise AssertionError("FastAPI dependency should be passed explicitly in tests")
+
+
+def make_request(headers: dict[str, str] | None = None) -> Request:
+    raw_headers = [
+        (key.lower().encode("latin-1"), value.encode("latin-1"))
+        for key, value in (headers or {}).items()
+    ]
+    return Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "scheme": "https",
+            "path": "/",
+            "raw_path": b"/",
+            "query_string": b"",
+            "headers": raw_headers,
+            "client": ("test", 1),
+            "server": ("test", 443),
+        }
+    )
+
+
+def config() -> WorkspaceConfig:
+    return WorkspaceConfig(
+        workspace_model=Workspace,
+        membership_model=Membership,
+        get_db=unused_dependency,
+        get_current_user=unused_dependency,
+    )
+
+
+def entities(*, user_id: int = 1, role: str = "owner"):
+    user = User(id=user_id)
+    workspace = Workspace(
+        id=uuid7(),
+        name="Personal",
+        kind="personal",
+        personal_owner_user_id=user_id,
+    )
+    membership = Membership(
+        workspace_id=workspace.id,
+        user_id=user_id,
+        role=role,
+    )
+    return user, workspace, membership
+
+
+@pytest.mark.asyncio
+async def test_single_membership_is_the_headerless_fallback() -> None:
+    user, workspace, membership = entities()
+    db = FakeSession(FakeResult(rows=[(workspace, membership)]))
+    dependency = make_get_current_workspace(config())
+
+    context = await dependency(make_request(), user=user, db=db)
+
+    assert context.id == workspace.id
+    assert context.actor_id == user.id
+    assert context.role is WorkspaceRole.OWNER
+    assert context.can_write is True
+
+
+@pytest.mark.asyncio
+async def test_header_is_required_for_multiple_memberships() -> None:
+    user, first, first_membership = entities()
+    second = Workspace(
+        id=uuid7(),
+        name="Shared",
+        kind="shared",
+        personal_owner_user_id=None,
+    )
+    second_membership = Membership(
+        workspace_id=second.id,
+        user_id=user.id,
+        role="viewer",
+    )
+    dependency = make_get_current_workspace(config())
+
+    with pytest.raises(HTTPException) as required:
+        await dependency(
+            make_request(),
+            user=user,
+            db=FakeSession(
+                FakeResult(
+                    rows=[(first, first_membership), (second, second_membership)]
+                )
+            ),
+        )
+
+    assert required.value.status_code == 400
+    assert required.value.detail["code"] == "workspace_required"
+
+
+@pytest.mark.asyncio
+async def test_explicit_header_is_parsed_and_membership_scoped() -> None:
+    user, workspace, membership = entities(role="editor")
+    dependency = make_get_current_workspace(config())
+    db = FakeSession(FakeResult(row=(workspace, membership)))
+
+    context = await dependency(
+        make_request({"X-Workspace-ID": str(workspace.id)}),
+        user=user,
+        db=db,
+    )
+
+    assert context.id == workspace.id
+    assert context.role is WorkspaceRole.EDITOR
+    compiled = str(db.statements[0].compile(compile_kwargs={"literal_binds": True}))
+    assert workspace.id.hex in compiled
+    assert "workspace_memberships.user_id = 1" in compiled
+
+    with pytest.raises(HTTPException) as invalid:
+        await dependency(
+            make_request({"X-Workspace-ID": "not-a-uuid"}),
+            user=user,
+            db=FakeSession(),
+        )
+    assert invalid.value.status_code == 400
+    assert invalid.value.detail["code"] == "workspace_id_invalid"
+
+    with pytest.raises(HTTPException) as hidden:
+        await dependency(
+            make_request({"X-Workspace-ID": str(uuid7())}),
+            user=user,
+            db=FakeSession(FakeResult(row=None)),
+        )
+    assert hidden.value.status_code == 404
+    assert hidden.value.detail["code"] == "workspace_not_found"
+
+
+@pytest.mark.asyncio
+async def test_api_token_scope_selects_workspace_and_rejects_mismatch() -> None:
+    user, workspace, membership = entities()
+    dependency = make_get_current_workspace(config())
+    request = make_request()
+    token = SimpleNamespace(workspace_id=workspace.id)
+    set_request_auth_context(
+        request,
+        kind="api_token",
+        user=user,
+        api_token=token,
+    )
+
+    context = await dependency(
+        request,
+        user=user,
+        db=FakeSession(FakeResult(row=(workspace, membership))),
+    )
+    assert context.id == workspace.id
+    assert context.auth is not None and context.auth.api_token is token
+
+    mismatch_request = make_request({"X-Workspace-ID": str(uuid7())})
+    set_request_auth_context(
+        mismatch_request,
+        kind="api_token",
+        user=user,
+        api_token=token,
+    )
+    with pytest.raises(HTTPException) as mismatch:
+        await dependency(mismatch_request, user=user, db=FakeSession())
+    assert mismatch.value.status_code == 403
+    assert mismatch.value.detail["code"] == "workspace_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_workspace_role_dependency_allows_editor_but_denies_viewer() -> None:
+    user, workspace, editor_membership = entities(role="editor")
+    editor = WorkspaceContext(workspace, editor_membership, user)
+    require_write = make_require_workspace_roles(
+        unused_dependency,
+        WorkspaceRole.OWNER,
+        WorkspaceRole.EDITOR,
+    )
+    assert await require_write(context=editor) is editor
+
+    viewer_membership = Membership(
+        workspace_id=workspace.id,
+        user_id=user.id,
+        role="viewer",
+    )
+    viewer = WorkspaceContext(workspace, viewer_membership, user)
+    with pytest.raises(HTTPException) as read_only:
+        await require_write(context=viewer)
+    assert read_only.value.status_code == 403
+    assert read_only.value.detail["code"] == "workspace_read_only"
+
+
+@pytest.mark.asyncio
+async def test_me_payload_prefers_personal_workspace_as_default() -> None:
+    user, personal, personal_membership = entities()
+    shared = Workspace(
+        id=uuid7(),
+        name="Shared",
+        kind="shared",
+        personal_owner_user_id=None,
+    )
+    shared_membership = Membership(
+        workspace_id=shared.id,
+        user_id=user.id,
+        role="owner",
+    )
+    db = FakeSession(
+        FakeResult(rows=[(shared, shared_membership), (personal, personal_membership)])
+    )
+
+    payload = await workspace_me_payload(db, Workspace, Membership, user)
+
+    assert payload["default_workspace_id"] == str(personal.id)
+    assert [entry["id"] for entry in payload["workspaces"]] == [
+        str(shared.id),
+        str(personal.id),
+    ]
+    assert payload["workspaces"][0]["role"] == "owner"
+
+    user.default_workspace_id = shared.id
+    explicit_db = FakeSession(
+        FakeResult(rows=[(shared, shared_membership), (personal, personal_membership)])
+    )
+    explicit_payload = await workspace_me_payload(
+        explicit_db,
+        Workspace,
+        Membership,
+        user,
+    )
+    assert explicit_payload["default_workspace_id"] == str(shared.id)
+
+
+@pytest.mark.asyncio
+async def test_personal_workspace_provisioner_is_idempotent() -> None:
+    user = User(id=7)
+    user.default_workspace_id = None
+    provision = make_personal_workspace_provisioner(Workspace, Membership)
+    create_db = FakeSession(FakeResult(scalar=None), FakeResult(scalar=None))
+
+    workspace = await provision(user, create_db)
+
+    assert workspace.personal_owner_user_id == user.id
+    assert workspace.kind == "personal"
+    assert workspace.id.version == 7
+    assert user.default_workspace_id == workspace.id
+    assert create_db.flush_calls == 1
+    membership = next(value for value in create_db.added if isinstance(value, Membership))
+    assert membership.workspace_id == workspace.id
+    assert membership.user_id == user.id
+    assert membership.role == "owner"
+
+    existing_membership = Membership(
+        workspace_id=workspace.id,
+        user_id=user.id,
+        role="viewer",
+    )
+    existing_db = FakeSession(
+        FakeResult(scalar=workspace),
+        FakeResult(scalar=existing_membership),
+    )
+    user.default_workspace_id = uuid7()
+    assert await provision(user, existing_db) is workspace
+    assert existing_membership.role == "owner"
+    assert user.default_workspace_id == workspace.id
+    assert existing_db.added == []

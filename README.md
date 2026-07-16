@@ -105,26 +105,33 @@ schema; everything else lives here.
 | `parse_entity_id` / `entity_id_parser_for_model` | integer-or-UUID boundary parsing |
 | `uuid7` / `UUIDv7PrimaryKeyMixin` | RFC 9562 UUIDv7 IDs without a DB extension |
 | `CreatedAtMixin` / `UpdatedAtMixin` / `SoftDeleteMixin` | shared lifecycle columns |
-| `UserOwnedMixin` / `UUIDv7UserOwnedMixin` | integer and UUID ownership FKs |
+| `WorkspaceMixin` / membership mixins | UUIDv7 workspaces with integer or UUID users |
+| `WorkspaceOwnedMixin` | UUIDv7 workspace ownership for domain records |
+| actor audit / deleted-by mixins | integer- or UUID-user audit FKs |
+| `make_get_current_workspace` | header/token/fallback workspace resolver |
+| `make_personal_workspace_provisioner` | atomic one-personal-workspace registration hook |
 | `CursorCodec` / `CursorPage` | versioned, resource-bound keyset cursors |
 | `apply_keyset` / `build_cursor_page` | safe SQL ordering/filtering and page projection |
-| `owned_row_or_404` | one-query ownership lookup without ID disclosure |
+| `workspace_owned_row_or_404` | one-query workspace lookup without ID disclosure |
 | `flush_or_409` / `commit_or_409` | duplicate-only IntegrityError translation |
 | `archive_row` / `restore_row` / guards | small lifecycle helpers without generic CRUD |
 
 ## Entity IDs and UUIDv7
 
-Existing `AuthUserMixin`, `InviteCodeMixin`, `ApiTokenMixin` and
-`UserOwnedMixin` remain integer-based. New applications can use the matching
-UUID variants without changing the auth/token APIs:
+Existing `AuthUserMixin` and `InviteCodeMixin` remain integer-based. New
+applications can use their UUID variants without changing JWT subject parsing.
+Workspaces always use UUIDv7 IDs, independently of the user ID type:
 
 ```python
 from sqlalchemy.orm import DeclarativeBase
 from inator_backend_kit import (
     UUIDv7AuthUserMixin,
     UUIDv7ApiTokenMixin,
+    UUIDv7UserWorkspaceMixin,
+    UUIDv7WorkspaceMembershipMixin,
     UUIDv7PrimaryKeyMixin,
-    UUIDv7UserOwnedMixin,
+    WorkspaceOwnedMixin,
+    UUIDv7ActorAuditMixin,
 )
 
 
@@ -140,7 +147,20 @@ class ApiToken(UUIDv7ApiTokenMixin, Base):
     __tablename__ = "api_tokens"
 
 
-class Note(UUIDv7PrimaryKeyMixin, UUIDv7UserOwnedMixin, Base):
+class Workspace(UUIDv7UserWorkspaceMixin, Base):
+    __tablename__ = "workspaces"
+
+
+class WorkspaceMembership(UUIDv7WorkspaceMembershipMixin, Base):
+    __tablename__ = "workspace_memberships"
+
+
+class Note(
+    UUIDv7PrimaryKeyMixin,
+    WorkspaceOwnedMixin,
+    UUIDv7ActorAuditMixin,
+    Base,
+):
     __tablename__ = "notes"
 ```
 
@@ -158,6 +178,136 @@ a custom SQLAlchemy ID type, pass an explicit `id_parser` to
 The kit never changes an existing database column. Migrating an application
 from integer IDs to UUIDv7 still requires an app-owned Alembic migration that
 backfills new PK/FK columns and updates every referencing table.
+
+`UserOwnedMixin`, `IntegerUserOwnedMixin`, `UUIDv7UserOwnedMixin`, and
+`owned_row_or_404` remain importable only for pinned legacy applications.
+They are deprecated for domain data; new code and migrations should be
+workspace-owned.
+
+## Workspace ownership and request context
+
+The kit models a real many-to-many relationship from the beginning. A
+personal workspace uses the unique nullable `personal_owner_user_id` to make
+provisioning idempotent; shared workspaces leave it `NULL` and use memberships
+only. Applications may add `User.default_workspace_id`; the provisioner sets
+and repairs it when present, and `/auth/me` honors it only while the user still
+has membership. For an application that still has integer user IDs:
+
+```python
+from inator_backend_kit import (
+    ApiTokenMixin,
+    IntegerActorAuditMixin,
+    IntegerDeletedByMixin,
+    IntegerUserWorkspaceMixin,
+    IntegerWorkspaceMembershipMixin,
+    SoftDeleteMixin,
+    WorkspaceOwnedMixin,
+)
+
+class Workspace(IntegerUserWorkspaceMixin, Base):
+    __tablename__ = "workspaces"
+
+class WorkspaceMembership(IntegerWorkspaceMembershipMixin, Base):
+    __tablename__ = "workspace_memberships"
+
+class ApiToken(ApiTokenMixin, Base):
+    __tablename__ = "api_tokens"  # user_id + immutable workspace_id scope
+
+class HealthDocument(
+    WorkspaceOwnedMixin,
+    IntegerActorAuditMixin,
+    IntegerDeletedByMixin,
+    SoftDeleteMixin,
+    Base,
+):
+    __tablename__ = "health_documents"
+```
+
+The application owns the Alembic migration, relationships, role check
+constraint, and domain tables. Generic mixins intentionally expose scalar FKs
+only; defining three automatic relationships to `users` would make joins
+ambiguous. Actor columns are `created_by_id`, `updated_by_id`, and (only on
+soft-deletable models) `deleted_by_id`. They are nullable with `ON DELETE SET
+NULL` so account deletion or a system migration does not destroy domain data.
+Normal request writes should always stamp them.
+
+Wire personal provisioning, `/auth/me`, workspace listing, token management,
+and domain dependencies as follows:
+
+```python
+from inator_backend_kit import (
+    WorkspaceConfig,
+    WorkspaceRole,
+    create_auth_bundle,
+    create_workspaces_router,
+    make_get_current_workspace,
+    make_personal_workspace_provisioner,
+    make_require_workspace_roles,
+    make_workspace_me_extra,
+)
+
+jwt_workspace_config = WorkspaceConfig(
+    workspace_model=Workspace,
+    membership_model=WorkspaceMembership,
+    get_db=deps.get_db,
+    get_current_user=deps.get_jwt_user,
+)
+domain_workspace_config = WorkspaceConfig(
+    workspace_model=Workspace,
+    membership_model=WorkspaceMembership,
+    get_db=deps.get_db,
+    get_current_user=deps.get_current_user,  # JWT or API token
+)
+get_jwt_workspace = make_get_current_workspace(jwt_workspace_config)
+get_current_workspace = make_get_current_workspace(domain_workspace_config)
+get_writable_workspace = make_require_workspace_roles(
+    get_current_workspace,
+    WorkspaceRole.OWNER,
+    WorkspaceRole.EDITOR,
+)
+
+auth = create_auth_bundle(
+    user_model=User,
+    invite_model=InviteCode,
+    token_model=ApiToken,
+    dependencies=deps,
+    token_prefix="health_",
+    after_register_fn=make_personal_workspace_provisioner(
+        Workspace, WorkspaceMembership
+    ),
+    me_extra_fn=make_workspace_me_extra(Workspace, WorkspaceMembership),
+    get_current_workspace=get_jwt_workspace,  # token CRUD stays JWT-only
+)
+app.include_router(
+    create_workspaces_router(jwt_workspace_config), prefix="/api"
+)
+```
+
+`GET /auth/me` now includes `workspaces` and `default_workspace_id`. Domain
+requests select their workspace with `X-Workspace-ID`. The resolver verifies
+membership on every request. With exactly one membership the header may be
+omitted; with several it returns `workspace_required`. API tokens carry one
+immutable workspace scope: they may omit the header, while a supplied header
+must match. Workspace state is intentionally not stored in a JWT.
+
+Never accept `workspace_id` in an arbitrary domain request body. Use the
+dependency context instead:
+
+```python
+@router.post("/notes")
+async def create_note(
+    payload: NoteIn,
+    workspace: WorkspaceContext = Depends(get_writable_workspace),
+    db: AsyncSession = Depends(get_db),
+):
+    note = stamp_created(
+        Note(workspace_id=workspace.id, **payload.model_dump()),
+        workspace.actor_id,
+    )
+    db.add(note)
+    await db.commit()
+    return note
+```
 
 ## Cursor pagination
 
@@ -223,11 +373,11 @@ from inator_backend_kit import (
     commit_or_409,
     ensure_archived,
     ensure_unreferenced,
-    owned_row_or_404,
+    workspace_owned_row_or_404,
 )
 
-row = await owned_row_or_404(db, Marker, marker_id, user.id)
-archive_row(row)  # sets deleted_at, rejects an already archived row with 409
+row = await workspace_owned_row_or_404(db, Marker, marker_id, workspace.id)
+archive_row(row, actor_id=workspace.actor_id)
 await db.commit()
 
 # Permanent delete policy remains in the app/service.
@@ -241,7 +391,7 @@ db.add(new_marker)
 await commit_or_409(db, detail="Marker name already exists")
 ```
 
-`owned_row_or_404` places ID and owner in the same query, returning the same
+`workspace_owned_row_or_404` places ID and workspace in the same query, returning the same
 404 for a missing row, a wrong owner, or an invalid ID. Duplicate helpers only
 translate recognized unique violations (PostgreSQL `23505`, SQLite unique,
 MySQL `1062`) and re-raise other integrity errors after rolling back. The kit
@@ -258,6 +408,7 @@ the hot auth path; cf. GitHub PAT design.
 Required `ApiToken` model fields:
 - `id: int | UUID` (primary key)
 - `user_id: int | UUID` (FK → users.id, same type as `User.id`)
+- `workspace_id: UUID` (FK → workspaces.id; immutable token scope)
 - `name: str`
 - `prefix: str` (e.g. `mn_`)
 - `last4: str` (for display)
@@ -279,7 +430,8 @@ from db.models import ApiToken, User
 app.include_router(create_tokens_router(TokensConfig(
     token_model=ApiToken,
     get_db=get_db,
-    get_current_user=get_current_user,
+    get_current_user=get_jwt_user,
+    get_current_workspace=get_jwt_workspace,
     prefix="mn_",
 ), prefix="/api/tokens"))
 
@@ -295,6 +447,12 @@ app.include_router(
 
 `last_used_at` is updated at most once per 60s (configurable via
 `touch_threshold_seconds`) to keep the hot path cheap.
+
+Token create payloads never contain a workspace ID. The tokens router takes it
+from the verified JWT workspace context, and list/revoke queries filter both
+`user_id` and `workspace_id`. Domain API-token authentication stores the token
+row on request-local state so `make_get_current_workspace` can enforce its
+scope without changing the route's current-user type.
 
 ## Requirements on your User / InviteCode models
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections.abc import Awaitable
 from typing import Any, Callable, Iterable
 
 from pydantic import BaseModel, create_model
@@ -85,8 +86,16 @@ def create_auth_bundle(
     token_prefix: str,
     profile_fields: Iterable[str] = ("avatar_url", "locale", "email"),
     uppercase_fields: Iterable[str] = (),
+    after_register_fn: Callable[[Any, Any], Awaitable[Any]] | None = None,
+    me_extra_fn: Callable[[Any, Any], Awaitable[dict[str, Any]]] | None = None,
+    get_current_workspace: Callable[..., Any] | None = None,
 ) -> AuthBundle:
-    """Create auth, API-token and invite routers with standard profile CRUD."""
+    """Create auth, API-token and invite routers with standard profile CRUD.
+
+    Workspace-enabled applications pass an atomic ``after_register_fn`` that
+    provisions the personal workspace, a ``me_extra_fn`` projection, and a
+    JWT-only ``get_current_workspace`` dependency for token management.
+    """
     fields = tuple(profile_fields)
     uppercase = frozenset(uppercase_fields)
     annotations = {name: (str | None, None) for name in fields}
@@ -118,6 +127,8 @@ def create_auth_bundle(
                 apply_update_fn=apply_update,
                 invite_model=invite_model,
                 id_parser=deps.user_id_parser,
+                after_register_fn=after_register_fn,
+                me_extra_fn=me_extra_fn,
             ),
             prefix="/auth",
         ),
@@ -126,6 +137,7 @@ def create_auth_bundle(
                 token_model=token_model,
                 get_db=deps.get_db,
                 get_current_user=deps.get_jwt_user,
+                get_current_workspace=get_current_workspace,
                 prefix=token_prefix,
             ),
             prefix="/tokens",

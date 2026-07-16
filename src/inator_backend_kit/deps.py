@@ -10,13 +10,14 @@ from __future__ import annotations
 
 from typing import Any, Callable, TypeVar
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .security import SecurityConfig, decode_token
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
+from .request_auth import set_request_auth_context
 
 U = TypeVar("U")
 
@@ -33,6 +34,7 @@ def make_get_current_user(
     parse_user_id = entity_id_parser_for_model(user_model, id_parser)
 
     async def get_current_user(
+        request: Request,
         creds: HTTPAuthorizationCredentials | None = Depends(bearer),
         db: AsyncSession = Depends(get_db),
     ) -> U:
@@ -48,6 +50,7 @@ def make_get_current_user(
         user = (await db.execute(select(user_model).where(user_model.id == user_id))).scalar_one_or_none()
         if not user:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+        set_request_auth_context(request, kind="jwt", user=user)
         return user
 
     return get_current_user
