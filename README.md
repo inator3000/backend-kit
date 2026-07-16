@@ -8,9 +8,20 @@ Shared FastAPI building blocks for the Inator3000 family.
 # pyproject.toml of a sister project
 [project]
 dependencies = [
-  "inator-backend-kit @ git+https://gitea.misaka.ai/inator3000/backend-kit.git",
+  "inator-backend-kit",
 ]
+
+[tool.uv.sources]
+inator-backend-kit = { index = "inator" }
+
+[[tool.uv.index]]
+name = "inator"
+url = "https://gitea.misaka.ai/api/packages/inator3000/pypi/simple/"
+explicit = true
 ```
+
+Use the deploy environment's read-only registry credentials and commit
+`uv.lock`; the lockfile pins the exact immutable dev or release artifact.
 
 ## Quick wiring
 
