@@ -25,8 +25,52 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Prepare package version
+        id: package_version
+        shell: bash
+        env:
+          MAIN_PUSH: ${{ gitea.event_name == 'push' && gitea.ref == 'refs/heads/main' }}
+        run: |
+          set -euo pipefail
+
+          python - <<'PY'
+          import os
+          import re
+          import tomllib
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          path = Path("pyproject.toml")
+          source = path.read_text()
+          package_version = tomllib.loads(source)["project"]["version"]
+          publish_development = False
+
+          if os.environ["MAIN_PUSH"].lower() == "true":
+              match = re.fullmatch(r"(?P<release>\d+\.\d+\.\d+)\.dev0", package_version)
+              if match is not None:
+                  timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+                  package_version = f"{match.group('release')}.dev{timestamp}"
+                  source, replacements = re.subn(
+                      r'(?m)^version = "[^"]+"$',
+                      f'version = "{package_version}"',
+                      source,
+                      count=1,
+                  )
+                  if replacements != 1:
+                      raise SystemExit("Could not replace [project].version in pyproject.toml")
+                  path.write_text(source)
+                  publish_development = True
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write(f"PACKAGE_VERSION={package_version}\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output_file:
+              output_file.write(f"publish_development={str(publish_development).lower()}\n")
+
+          print(f"Building inator-backend-kit {package_version}")
+          PY
+
       - name: Verify tag matches package version
-        if: ${{ startsWith(gitea.ref, 'refs/tags/v') }}
+        if: ${{ gitea.event_name == 'push' && startsWith(gitea.ref, 'refs/tags/v') }}
         shell: bash
         env:
           RELEASE_REF: ${{ gitea.ref }}
@@ -86,16 +130,21 @@ jobs:
           python -m venv "${SMOKE_VENV}"
           "${SMOKE_VENV}/bin/python" -m pip install --quiet dist/*.whl
           "${SMOKE_VENV}/bin/python" - <<'PY'
+          import os
           from importlib.metadata import version
 
           import inator_backend_kit
 
           assert inator_backend_kit.__name__ == "inator_backend_kit"
-          assert version("inator-backend-kit")
+          installed_version = version("inator-backend-kit")
+          assert installed_version == os.environ["PACKAGE_VERSION"], (
+              installed_version,
+              os.environ["PACKAGE_VERSION"],
+          )
           PY
 
       - name: Publish to Gitea PyPI registry
-        if: ${{ startsWith(gitea.ref, 'refs/tags/v') }}
+        if: ${{ gitea.event_name == 'push' && (startsWith(gitea.ref, 'refs/tags/v') || (gitea.ref == 'refs/heads/main' && steps.package_version.outputs.publish_development == 'true')) }}
         env:
           TWINE_USERNAME: ${{ secrets.REGISTRY_USER }}
           TWINE_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
