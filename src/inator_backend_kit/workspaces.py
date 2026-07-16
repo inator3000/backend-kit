@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -101,6 +101,7 @@ def make_get_current_workspace(cfg: WorkspaceConfig):
         request: Request,
         user: Any = Depends(cfg.get_current_user),
         db: AsyncSession = Depends(cfg.get_db),
+        workspace_header: str | None = Header(default=None, alias=cfg.header),
     ) -> WorkspaceContext:
         auth = get_request_auth_context(request)
         token_workspace_id = None
@@ -113,7 +114,14 @@ def make_get_current_workspace(cfg: WorkspaceConfig):
                     "API token is not bound to a workspace",
                 )
 
-        raw_header = request.headers.get(cfg.header)
+        # Reading the value through Header exposes the contract in OpenAPI.
+        # The request fallback keeps direct dependency calls convenient in
+        # unit tests and custom integrations.
+        raw_header = (
+            workspace_header
+            if isinstance(workspace_header, str)
+            else request.headers.get(cfg.header)
+        )
         selected_workspace_id = None
         if raw_header:
             selected_workspace_id = _parse_workspace_id(parse_workspace_id, raw_header)

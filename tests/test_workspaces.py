@@ -3,7 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy import Integer
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from starlette.requests import Request
@@ -114,6 +114,20 @@ def config() -> WorkspaceConfig:
         get_db=unused_dependency,
         get_current_user=unused_dependency,
     )
+
+
+def test_workspace_header_is_part_of_openapi_contract() -> None:
+    dependency = make_get_current_workspace(config())
+    app = FastAPI()
+
+    @app.get("/domain", dependencies=[Depends(dependency)])
+    async def domain_route():
+        return {"ok": True}
+
+    parameters = app.openapi()["paths"]["/domain"]["get"]["parameters"]
+    header = next(parameter for parameter in parameters if parameter["name"] == "X-Workspace-ID")
+    assert header["in"] == "header"
+    assert header["required"] is False
 
 
 def entities(*, user_id: int = 1, role: str = "owner"):
