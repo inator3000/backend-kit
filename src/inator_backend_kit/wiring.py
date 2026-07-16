@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
 from pydantic import BaseModel, create_model
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from .auth import AuthConfig, create_auth_router
 from .deps import make_get_current_user

@@ -105,7 +105,10 @@ jobs:
           fi
 
       - name: Install build tools
-        run: python -m pip install --upgrade build twine
+        run: python -m pip install --upgrade build twine ".[test]"
+
+      - name: Run tests
+        run: python -m pytest
 
       - name: Validate source
         run: python -m compileall -q src
@@ -134,8 +137,14 @@ jobs:
           from importlib.metadata import version
 
           import inator_backend_kit
+          from inator_backend_kit import CursorCodec, UUIDv7PrimaryKeyMixin, uuid7
 
           assert inator_backend_kit.__name__ == "inator_backend_kit"
+          assert CursorCodec(namespace="smoke", sort="id_desc", key_types=(int,)).decode(
+              CursorCodec(namespace="smoke", sort="id_desc", key_types=(int,)).encode(1)
+          ) == (1,)
+          assert uuid7().version == 7
+          assert UUIDv7PrimaryKeyMixin.__name__ == "UUIDv7PrimaryKeyMixin"
           installed_version = version("inator-backend-kit")
           assert installed_version == os.environ["PACKAGE_VERSION"], (
               installed_version,

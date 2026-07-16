@@ -93,6 +93,11 @@ schema; everything else lives here.
 | `uuid7` / `UUIDv7PrimaryKeyMixin` | RFC 9562 UUIDv7 IDs without a DB extension |
 | `CreatedAtMixin` / `UpdatedAtMixin` / `SoftDeleteMixin` | shared lifecycle columns |
 | `UserOwnedMixin` / `UUIDv7UserOwnedMixin` | integer and UUID ownership FKs |
+| `CursorCodec` / `CursorPage` | versioned, resource-bound keyset cursors |
+| `apply_keyset` / `build_cursor_page` | safe SQL ordering/filtering and page projection |
+| `owned_row_or_404` | one-query ownership lookup without ID disclosure |
+| `flush_or_409` / `commit_or_409` | duplicate-only IntegrityError translation |
+| `archive_row` / `restore_row` / guards | small lifecycle helpers without generic CRUD |
 
 ## Entity IDs and UUIDv7
 
@@ -139,6 +144,95 @@ a custom SQLAlchemy ID type, pass an explicit `id_parser` to
 The kit never changes an existing database column. Migrating an application
 from integer IDs to UUIDv7 still requires an app-owned Alembic migration that
 backfills new PK/FK columns and updates every referencing table.
+
+## Cursor pagination
+
+Define a codec per endpoint and sort. Its namespace, sort, version and key
+types prevent a cursor from another listing from being accepted silently:
+
+```python
+from datetime import date
+from fastapi import Depends
+from sqlalchemy import select
+from inator_backend_kit import (
+    CursorCodec,
+    apply_keyset,
+    build_cursor_page,
+    make_page_size_dependency,
+)
+
+panel_cursor = CursorCodec(
+    namespace="labs.panels",
+    sort="panel_date_desc",
+    key_types=(date, int),  # switch int to UUID with the table migration
+    version=1,
+)
+get_page_size = make_page_size_dependency(default=50, maximum=100)
+
+
+@router.get("/panels")
+async def list_panels(
+    cursor: str | None = None,
+    limit: int = Depends(get_page_size),
+    db: AsyncSession = Depends(get_db),
+):
+    values = panel_cursor.decode_or_422(cursor) if cursor else None
+    statement = apply_keyset(
+        select(LabPanel),
+        columns=(LabPanel.panel_date, LabPanel.id),
+        values=values,
+        direction="desc",
+        page_size=limit,
+    )
+    rows = (await db.execute(statement)).scalars().all()
+    return build_cursor_page(
+        rows,
+        page_size=limit,
+        cursor_for=lambda row: panel_cursor.encode(row.panel_date, row.id),
+    )
+```
+
+Supported cursor keys are timezone-aware `datetime`, `date`, `int`, `str` and
+`UUID`. Values are tagged in compact URL-safe JSON. Pass `secret=` to
+`CursorCodec` when cursors must also be tamper-evident. Namespace, sort and
+version mismatches have distinct error codes through `decode_or_422()`.
+
+`keyset_predicate` uses SQLAlchemy bound expressions, not raw SQL. Null sort
+keys are deliberately rejected; use an endpoint-specific non-null `coalesce`
+expression so its ordering policy is explicit.
+
+## Ownership, duplicate and lifecycle helpers
+
+```python
+from inator_backend_kit import (
+    archive_row,
+    commit_or_409,
+    ensure_archived,
+    ensure_unreferenced,
+    owned_row_or_404,
+)
+
+row = await owned_row_or_404(db, Marker, marker_id, user.id)
+archive_row(row)  # sets deleted_at, rejects an already archived row with 409
+await db.commit()
+
+# Permanent delete policy remains in the app/service.
+ensure_archived(row)
+ensure_unreferenced(alias_count, detail="Marker still has aliases")
+await db.delete(row)
+await db.commit()
+
+# Use only around writes whose expected conflict is a unique constraint.
+db.add(new_marker)
+await commit_or_409(db, detail="Marker name already exists")
+```
+
+`owned_row_or_404` places ID and owner in the same query, returning the same
+404 for a missing row, a wrong owner, or an invalid ID. Duplicate helpers only
+translate recognized unique violations (PostgreSQL `23505`, SQLite unique,
+MySQL `1062`) and re-raise other integrity errors after rolling back. The kit
+does not provide a generic CRUD router: applications retain their own domain
+validation, archive policy and permanent-delete rules.
 
 ## API tokens
 
