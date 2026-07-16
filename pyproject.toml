@@ -3,7 +3,7 @@ name = "inator-backend-kit"
 version = "0.2.0.dev0"
 description = "Shared FastAPI building blocks for the Inator3000 family"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 authors = [{ name = "Inator3000" }]
 dependencies = [
     "fastapi>=0.115",

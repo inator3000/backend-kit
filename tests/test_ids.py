@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+import time
 from concurrent.futures import ThreadPoolExecutor
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid7 as stdlib_uuid7
 
 import pytest
 
-import inator_backend_kit.ids as ids_module
 from inator_backend_kit import (
     InvalidEntityId,
     entity_id_parser_for_model,
@@ -49,25 +49,27 @@ def test_explicit_entity_id_kind_does_not_cross_coerce() -> None:
 
 
 def test_uuid7_has_rfc_version_variant_and_timestamp() -> None:
+    before = time.time_ns() // 1_000_000
     value = uuid7()
+    after = time.time_ns() // 1_000_000
+    assert uuid7 is stdlib_uuid7
     assert isinstance(value, UUID)
     assert value.version == 7
     assert value.variant == "specified in RFC 4122"
-    assert abs(uuid7_milliseconds(value) - ids_module.time.time_ns() // 1_000_000) <= 1
+    assert uuid7_milliseconds(value) == value.time
+    assert before <= value.time <= after
 
 
-def test_uuid7_is_monotonic_within_one_millisecond(monkeypatch: pytest.MonkeyPatch) -> None:
-    fixed_milliseconds = 1_700_000_000_123
-    monkeypatch.setattr(ids_module.time, "time_ns", lambda: fixed_milliseconds * 1_000_000)
-    monkeypatch.setattr(ids_module, "_UUID7_LAST_MILLISECONDS", -1)
-    monkeypatch.setattr(ids_module, "_UUID7_LAST_RANDOM", -1)
-    monkeypatch.setattr(ids_module.secrets, "randbits", lambda _: 100)
-
-    values = [uuid7() for _ in range(100)]
+def test_uuid7_is_monotonic() -> None:
+    values = [uuid7() for _ in range(1_000)]
 
     assert values == sorted(values)
     assert len(set(values)) == len(values)
-    assert {uuid7_milliseconds(value) for value in values} == {fixed_milliseconds}
+
+
+def test_uuid7_milliseconds_rejects_other_uuid_versions() -> None:
+    with pytest.raises(ValueError, match="Expected a UUIDv7 value"):
+        uuid7_milliseconds(uuid4())
 
 
 def test_uuid7_remains_unique_across_threads() -> None:

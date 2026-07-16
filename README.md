@@ -2,6 +2,8 @@
 
 Shared FastAPI building blocks for the Inator3000 family.
 
+Requires Python 3.14 or newer.
+
 ## Install
 
 ```toml
@@ -142,10 +144,11 @@ class Note(UUIDv7PrimaryKeyMixin, UUIDv7UserOwnedMixin, Base):
     __tablename__ = "notes"
 ```
 
-`uuid7()` is RFC 9562-compatible, application-generated, monotonic within a
-process, and works on Python 3.11+ without a PostgreSQL extension. SQLAlchemy's
-portable `Uuid(as_uuid=True)` type stores UUID objects natively where the
-database supports them.
+`uuid7()` is Python 3.14's native RFC 9562 implementation. It embeds a 48-bit
+Unix-millisecond timestamp and uses the standard library's counter to preserve
+monotonic ordering within a millisecond, without requiring a PostgreSQL
+extension. SQLAlchemy's portable `Uuid(as_uuid=True)` type stores UUID objects
+natively where the database supports them.
 
 JWT subjects are strings by specification. The auth dependencies now infer
 whether `User.id` is an integer or UUID and parse the subject accordingly. For
