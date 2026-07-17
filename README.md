@@ -179,10 +179,9 @@ The kit never changes an existing database column. Migrating an application
 from integer IDs to UUIDv7 still requires an app-owned Alembic migration that
 backfills new PK/FK columns and updates every referencing table.
 
-`UserOwnedMixin`, `IntegerUserOwnedMixin`, `UUIDv7UserOwnedMixin`, and
-`owned_row_or_404` remain importable only for pinned legacy applications.
-They are deprecated for domain data; new code and migrations should be
-workspace-owned.
+Domain ownership is workspace-only. Use `WorkspaceOwnedMixin` together with
+`workspace_owned_row_or_404`; user IDs identify actors and workspace members,
+not owners of domain rows.
 
 ## Workspace ownership and request context
 

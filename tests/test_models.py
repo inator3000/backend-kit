@@ -25,10 +25,8 @@ from inator_backend_kit import (
     UUIDv7PrimaryKeyMixin,
     UUIDv7UserWorkspaceMixin,
     UUIDv7WorkspaceMembershipMixin,
-    UUIDv7UserOwnedMixin,
     UpdatedAtMixin,
     WorkspaceOwnedMixin,
-    UserOwnedMixin,
     entity_id_parser_for_model,
 )
 
@@ -55,11 +53,6 @@ class IntegerWorkspace(IntegerUserWorkspaceMixin, IntegerBase):
 
 class IntegerMembership(IntegerWorkspaceMembershipMixin, IntegerBase):
     __tablename__ = "workspace_memberships"
-
-
-class IntegerOwned(IntegerPrimaryKeyMixin, UserOwnedMixin, IntegerBase):
-    __tablename__ = "owned_records"
-    name: Mapped[str] = mapped_column()
 
 
 class IntegerWorkspaceOwned(
@@ -98,15 +91,14 @@ class UUIDMembership(UUIDv7WorkspaceMembershipMixin, UUIDBase):
     __tablename__ = "workspace_memberships"
 
 
-class UUIDOwned(
+class UUIDTimestamped(
     UUIDv7PrimaryKeyMixin,
-    UUIDv7UserOwnedMixin,
     CreatedAtMixin,
     UpdatedAtMixin,
     SoftDeleteMixin,
     UUIDBase,
 ):
-    __tablename__ = "owned_records"
+    __tablename__ = "timestamped_records"
     name: Mapped[str] = mapped_column()
 
 
@@ -137,7 +129,6 @@ def test_integer_auth_mixins_keep_integer_columns() -> None:
         "user_id",
     ]
     assert inspect(IntegerMembership).columns.user_id.type.python_type is int
-    assert inspect(IntegerOwned).columns.user_id.type.python_type is int
     assert inspect(IntegerWorkspaceOwned).columns.workspace_id.type.python_type is UUID
     assert inspect(IntegerWorkspaceOwned).columns.created_by_id.type.python_type is int
     assert inspect(IntegerWorkspaceOwned).columns.updated_by_id.type.python_type is int
@@ -160,7 +151,6 @@ def test_uuid_mixins_use_uuid_columns_and_python_defaults() -> None:
         "user_id",
     ]
     assert inspect(UUIDMembership).columns.user_id.type.python_type is UUID
-    assert inspect(UUIDOwned).columns.user_id.type.python_type is UUID
     assert inspect(UUIDWorkspaceOwned).columns.workspace_id.type.python_type is UUID
     assert inspect(UUIDWorkspaceOwned).columns.created_by_id.type.python_type is UUID
     assert inspect(UUIDWorkspaceOwned).columns.updated_by_id.type.python_type is UUID
@@ -182,7 +172,7 @@ def test_uuid_mixins_use_uuid_columns_and_python_defaults() -> None:
         session.add(
             UUIDMembership(workspace_id=workspace.id, user_id=user.id, role="owner")
         )
-        record = UUIDOwned(user_id=user.id, name="record")
+        record = UUIDTimestamped(name="record")
         session.add(record)
         workspace_record = UUIDWorkspaceOwned(
             workspace_id=workspace.id,
@@ -197,7 +187,6 @@ def test_uuid_mixins_use_uuid_columns_and_python_defaults() -> None:
         assert isinstance(record.id, UUID) and record.id.version == 7
         assert isinstance(workspace.id, UUID) and workspace.id.version == 7
         assert isinstance(workspace_record.id, UUID) and workspace_record.id.version == 7
-        assert record.user_id == user.id
         assert workspace_record.workspace_id == workspace.id
         assert workspace_record.created_by_id == user.id
         assert workspace_record.updated_by_id == user.id

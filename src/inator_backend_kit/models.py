@@ -299,46 +299,6 @@ class UUIDv7DeletedByMixin:
         )
 
 
-class UserOwnedMixin:
-    """Deprecated integer user ownership for existing applications.
-
-    Override ``__user_table__`` when the owning table is not named ``users``.
-    New and migrated domain models should inherit
-    :class:`WorkspaceOwnedMixin`; this mixin remains only so pinned legacy
-    applications do not fail at import time.
-    """
-
-    __user_table__: ClassVar[str] = "users"
-    __user_ondelete__: ClassVar[str] = "CASCADE"
-
-    @declared_attr
-    def user_id(cls) -> Mapped[int]:
-        return integer_foreign_key(
-            f"{cls.__user_table__}.id",
-            ondelete=cls.__user_ondelete__,
-            index=True,
-        )
-
-
-class IntegerUserOwnedMixin(UserOwnedMixin):
-    """Explicit name for the backward-compatible integer ownership mixin."""
-
-
-class UUIDv7UserOwnedMixin:
-    """Deprecated UUID user ownership retained for compatibility."""
-
-    __user_table__: ClassVar[str] = "users"
-    __user_ondelete__: ClassVar[str] = "CASCADE"
-
-    @declared_attr
-    def user_id(cls) -> Mapped[UUID]:
-        return uuid7_foreign_key(
-            f"{cls.__user_table__}.id",
-            ondelete=cls.__user_ondelete__,
-            index=True,
-        )
-
-
 class _AuthUserFieldsMixin:
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     email: Mapped[Optional[str]] = mapped_column(String(255), unique=True, nullable=True)
