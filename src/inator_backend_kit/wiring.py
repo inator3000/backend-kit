@@ -77,6 +77,37 @@ class AuthBundle:
     invites_router: Any
 
 
+def _apply_profile_update(
+    user: Any,
+    payload: BaseModel,
+    *,
+    fields: tuple[str, ...],
+    uppercase: frozenset[str],
+) -> None:
+    """Apply only fields present in a PATCH payload, including explicit nulls."""
+
+    for name in fields:
+        if name not in payload.model_fields_set:
+            continue
+        value = getattr(payload, name)
+        setattr(
+            user,
+            name,
+            value.upper() if value is not None and name in uppercase else value,
+        )
+
+
+def _create_update_me_schema(
+    fields: tuple[str, ...],
+    nullable: frozenset[str],
+) -> type[BaseModel]:
+    annotations = {
+        name: ((str | None, None) if name in nullable else (str, None))
+        for name in fields
+    }
+    return create_model("UpdateMeIn", **annotations)
+
+
 def create_auth_bundle(
     *,
     user_model: type,
@@ -85,6 +116,7 @@ def create_auth_bundle(
     dependencies: BackendDependencies,
     token_prefix: str,
     profile_fields: Iterable[str] = ("avatar_url", "locale", "email"),
+    nullable_profile_fields: Iterable[str] | None = None,
     uppercase_fields: Iterable[str] = (),
     after_register_fn: Callable[[Any, Any], Awaitable[Any]] | None = None,
     me_extra_fn: Callable[[Any, Any], Awaitable[dict[str, Any]]] | None = None,
@@ -97,9 +129,18 @@ def create_auth_bundle(
     JWT-only ``get_current_workspace`` dependency for token management.
     """
     fields = tuple(profile_fields)
+    nullable = frozenset(
+        {"avatar_url", "email"}.intersection(fields)
+        if nullable_profile_fields is None
+        else nullable_profile_fields
+    )
+    unknown_nullable = nullable.difference(fields)
+    if unknown_nullable:
+        raise ValueError(
+            f"Nullable profile fields are not exposed: {sorted(unknown_nullable)!r}"
+        )
     uppercase = frozenset(uppercase_fields)
-    annotations = {name: (str | None, None) for name in fields}
-    UpdateMe = create_model("UpdateMeIn", **annotations)
+    UpdateMe = _create_update_me_schema(fields, nullable)
 
     def user_out(user: Any) -> dict[str, Any]:
         result = {"id": user.id, "username": user.username}
@@ -109,10 +150,12 @@ def create_auth_bundle(
         return result
 
     def apply_update(user: Any, payload: BaseModel) -> None:
-        for name in fields:
-            value = getattr(payload, name)
-            if value is not None:
-                setattr(user, name, value.upper() if name in uppercase else value)
+        _apply_profile_update(
+            user,
+            payload,
+            fields=fields,
+            uppercase=uppercase,
+        )
 
     deps = dependencies
     return AuthBundle(

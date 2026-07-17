@@ -31,6 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
+from .datetimes import as_utc, is_expired
 from .request_auth import set_request_auth_context
 
 
@@ -86,7 +87,7 @@ class TokensConfig:
 
 def _token_out(t: Any, extra: Optional[Callable[[Any], dict]] = None) -> dict:
     status_val = "active"
-    if t.expires_at is not None and t.expires_at <= datetime.now(timezone.utc):
+    if is_expired(t.expires_at):
         status_val = "expired"
     body: dict[str, Any] = {
         "id": str(t.id),
@@ -222,11 +223,13 @@ def make_api_token_auth(
         )).scalar_one_or_none()
         if not row:
             raise HTTPException(401, "Invalid API token")
-        if row.expires_at is not None and row.expires_at <= datetime.now(timezone.utc):
+        if is_expired(row.expires_at):
             raise HTTPException(401, "Token expired")
 
         now = datetime.now(timezone.utc)
-        if row.last_used_at is None or (now - row.last_used_at).total_seconds() > touch_threshold_seconds:
+        if row.last_used_at is None or (
+            now - as_utc(row.last_used_at)
+        ).total_seconds() > touch_threshold_seconds:
             row.last_used_at = now
             await db.commit()
 
@@ -290,10 +293,12 @@ def make_jwt_or_token_auth(
         row = (await db.execute(select(T).where(T.token_hash == hash_token(raw)))).scalar_one_or_none()
         if not row:
             raise HTTPException(401, "Invalid API token")
-        if row.expires_at is not None and row.expires_at <= datetime.now(timezone.utc):
+        if is_expired(row.expires_at):
             raise HTTPException(401, "Token expired")
         now = datetime.now(timezone.utc)
-        if row.last_used_at is None or (now - row.last_used_at).total_seconds() > touch_threshold_seconds:
+        if row.last_used_at is None or (
+            now - as_utc(row.last_used_at)
+        ).total_seconds() > touch_threshold_seconds:
             row.last_used_at = now
             await db.commit()
         user = (await db.execute(select(U).where(U.id == row.user_id))).scalar_one_or_none()

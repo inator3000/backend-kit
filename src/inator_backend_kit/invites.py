@@ -22,8 +22,10 @@ from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from .datetimes import is_expired
 
 
 _EXPIRY_RE = re.compile(r"^(\d+)([dy])$")
@@ -91,7 +93,7 @@ def _status(inv: Any) -> str:
     if inv.used_at is not None:
         return "redeemed"
     exp = getattr(inv, "expires_at", None)
-    if exp is not None and exp <= datetime.now(timezone.utc):
+    if is_expired(exp):
         return "expired"
     return "unused"
 
@@ -162,19 +164,34 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
         user: Any = Depends(cfg.get_current_user),
         db: AsyncSession = Depends(cfg.get_db),
     ) -> dict:
-        row = (await db.execute(select(Invite).where(Invite.code == code))).scalar_one_or_none()
-        if not row:
-            raise HTTPException(404, "Invite not found")
-        # owners + admins can revoke
-        if row.created_by_user_id != user.id and not getattr(user, "is_admin", False):
-            raise HTTPException(403, "Forbidden")
-        if row.used_at is not None:
-            raise HTTPException(400, "Invite already redeemed")
-        # Prefer soft-revoke if the model supports it; else hard delete.
+        conditions = [Invite.code == code, Invite.used_at.is_(None)]
+        is_admin = cfg.admin_sees_all and bool(getattr(user, "is_admin", False))
+        if not is_admin:
+            conditions.append(Invite.created_by_user_id == user.id)
+
         if hasattr(Invite, "revoked_at"):
-            row.revoked_at = datetime.now(timezone.utc)
+            conditions.append(Invite.revoked_at.is_(None))
+            statement = (
+                update(Invite)
+                .where(*conditions)
+                .values(revoked_at=func.now())
+                .returning(Invite.id)
+            )
         else:
-            await db.delete(row)
+            statement = delete(Invite).where(*conditions).returning(Invite.id)
+
+        revoked_id = (await db.execute(statement)).scalar_one_or_none()
+        if revoked_id is None:
+            row = (
+                await db.execute(select(Invite).where(Invite.code == code))
+            ).scalar_one_or_none()
+            if row is None:
+                raise HTTPException(404, "Invite not found")
+            if row.created_by_user_id != user.id and not is_admin:
+                raise HTTPException(403, "Forbidden")
+            if row.used_at is not None:
+                raise HTTPException(400, "Invite already redeemed")
+            raise HTTPException(400, "Invite already revoked")
         await db.commit()
         return {"ok": True}
 

@@ -15,13 +15,13 @@ Invites can be disabled by passing `invite_model=None` (open signup).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from collections.abc import Awaitable
 from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .security import (
@@ -33,6 +33,7 @@ from .security import (
     decode_token,
 )
 from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for_model
+from .persistence import is_unique_violation
 
 
 @dataclass
@@ -88,6 +89,15 @@ class _TokenOut(BaseModel):
     refresh_token: str
 
 
+def _normalize_username(value: str) -> str:
+    """Return the canonical, case-insensitive username stored by new users."""
+
+    normalized = value.strip().lower()
+    if not 2 <= len(normalized) <= 64:
+        raise HTTPException(422, "Username must contain between 2 and 64 characters")
+    return normalized
+
+
 def _build_register_schema(extra_fields: list[str], invite_required: bool) -> type[BaseModel]:
     """Synthesize a RegisterIn pydantic model with the project's optional
     extra fields (e.g. email) tacked on, and `invite_code` only when invites
@@ -120,55 +130,89 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         )
 
     async def register(payload, db: AsyncSession = Depends(cfg.get_db)):
+        username = _normalize_username(payload.username)
+        # Hash before claiming an invite so its write lock is held for the
+        # shortest practical time. Claim before any SELECT so SQLite does not
+        # have to upgrade a concurrent read transaction into a writer.
+        password_hash = hash_password(payload.password)
+
         invite = None
         if Invite is not None:
-            invite = (await db.execute(
-                select(Invite).where(Invite.code == payload.invite_code)
-            )).scalar_one_or_none()
-            if not invite or invite.used_at is not None:
-                raise HTTPException(400, "Invalid or used invite code")
-            # Honor optional fields if the project's InviteCode model has them.
-            now = datetime.now(timezone.utc)
-            revoked_at = getattr(invite, "revoked_at", None)
-            if revoked_at is not None:
-                raise HTTPException(400, "Invite has been revoked")
-            expires_at = getattr(invite, "expires_at", None)
-            if expires_at is not None and expires_at <= now:
-                raise HTTPException(400, "Invite has expired")
+            conditions = [
+                Invite.code == payload.invite_code,
+                Invite.used_at.is_(None),
+            ]
+            if hasattr(Invite, "revoked_at"):
+                conditions.append(Invite.revoked_at.is_(None))
+            if hasattr(Invite, "expires_at"):
+                conditions.append(
+                    or_(Invite.expires_at.is_(None), Invite.expires_at > func.now())
+                )
+            invite = (
+                await db.execute(
+                    update(Invite)
+                    .where(*conditions)
+                    .values(used_at=func.now())
+                    .returning(Invite)
+                )
+            ).scalar_one_or_none()
+            if invite is None:
+                await db.rollback()
+                raise HTTPException(400, "Invalid or unavailable invite code")
 
-        existing = (await db.execute(
-            select(U).where(func.lower(U.username) == payload.username.lower())
-        )).scalar_one_or_none()
+        normalized_user = func.lower(func.trim(U.username))
+        existing = (
+            await db.execute(select(U).where(normalized_user == username).limit(1))
+        ).scalar_one_or_none()
         if existing:
+            await db.rollback()
             raise HTTPException(400, "Username already taken")
 
         user_kwargs: dict[str, Any] = {
-            "username": payload.username,
-            "password_hash": hash_password(payload.password),
+            "username": username,
+            "password_hash": password_hash,
         }
         for fname in cfg.extra_register_fields:
             v = getattr(payload, fname, None)
             if v is not None:
                 user_kwargs[fname] = v
         user = U(**user_kwargs)
-        db.add(user)
-        await db.flush()
+        try:
+            db.add(user)
+            await db.flush()
 
-        if cfg.after_register_fn is not None:
-            await cfg.after_register_fn(user, db)
+            if cfg.after_register_fn is not None:
+                await cfg.after_register_fn(user, db)
 
-        if invite is not None:
-            invite.used_by_user_id = user.id
-            invite.used_at = datetime.now(timezone.utc)
-        await db.commit()
+            if invite is not None:
+                invite.used_by_user_id = user.id
+            await db.commit()
+        except IntegrityError as exc:
+            await db.rollback()
+            if is_unique_violation(exc):
+                raise HTTPException(
+                    409,
+                    "Username or email already registered",
+                ) from exc
+            raise
         await db.refresh(user)
         return _tokens(user.id)
 
     @router.post("/login", response_model=_TokenOut)
     async def login(payload: _LoginIn, db: AsyncSession = Depends(cfg.get_db)):
-        user = (await db.execute(
-            select(U).where(func.lower(U.username) == payload.username.lower())
-        )).scalar_one_or_none()
+        username = _normalize_username(payload.username)
+        users = (
+            (
+                await db.execute(
+                    select(U)
+                    .where(func.lower(func.trim(U.username)) == username)
+                    .limit(2)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        user = users[0] if len(users) == 1 else None
         if not user or not verify_password(payload.password, user.password_hash):
             raise HTTPException(401, "Invalid credentials")
         return _tokens(user.id)

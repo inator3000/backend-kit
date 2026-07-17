@@ -25,6 +25,7 @@ async def owned_row_or_404(
     id_parser: EntityIdParser | None = None,
     detail: str | None = None,
     options: tuple[Any, ...] = (),
+    for_update: bool = False,
 ) -> Any:
     """Load a row by ID and owner in one query or return an indistinct 404.
 
@@ -52,6 +53,8 @@ async def owned_row_or_404(
     )
     if options:
         statement = statement.options(*options)
+    if for_update:
+        statement = statement.with_for_update()
     row = (await db.execute(statement)).scalar_one_or_none()
     if row is None:
         raise HTTPException(
@@ -71,6 +74,7 @@ async def workspace_owned_row_or_404(
     id_parser: EntityIdParser | None = None,
     detail: str | None = None,
     options: tuple[Any, ...] = (),
+    for_update: bool = False,
 ) -> Any:
     """Load a row by ID and workspace in one indistinct-404 query."""
 
@@ -88,6 +92,7 @@ async def workspace_owned_row_or_404(
         id_parser=id_parser,
         detail=detail,
         options=options,
+        for_update=for_update,
     )
 
 

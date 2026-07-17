@@ -134,6 +134,24 @@ async def test_workspace_owned_row_filters_workspace_without_leaking() -> None:
     assert f"workspace_records.workspace_id = '{workspace_id.hex}'" in compiled
 
 
+@pytest.mark.asyncio
+async def test_workspace_owned_row_can_lock_for_mutation() -> None:
+    workspace_id = uuid7()
+    row = WorkspaceRecord(id=9, workspace_id=workspace_id)
+    session = FakeSession(row=row)
+
+    result = await workspace_owned_row_or_404(
+        session,  # type: ignore[arg-type]
+        WorkspaceRecord,
+        9,
+        workspace_id,
+        for_update=True,
+    )
+
+    assert result is row
+    assert session.executed._for_update_arg is not None
+
+
 def duplicate_error() -> IntegrityError:
     return IntegrityError(
         "INSERT",

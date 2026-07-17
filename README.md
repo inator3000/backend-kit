@@ -282,6 +282,10 @@ app.include_router(
 )
 ```
 
+Profile PATCH fields are optional. By default only `avatar_url` and `email`
+accept an explicit `null`; pass `nullable_profile_fields=` to customize that
+set. Omitted fields are never overwritten.
+
 `GET /auth/me` now includes `workspaces` and `default_workspace_id`. Domain
 requests select their workspace with `X-Workspace-ID`. The resolver verifies
 membership on every request. With exactly one membership the header may be
