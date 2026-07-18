@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -84,6 +84,7 @@ def setup_inator_app(
     app.router.add_event_handler("startup", seed_first_invite)
 
     root = Path(static_dir).resolve()
+    api_route = api_prefix.strip("/")
     if root.is_dir():
         assets = _static_directory_within(root, "assets")
         if assets is not None:
@@ -95,6 +96,8 @@ def setup_inator_app(
 
         @app.get("/{full_path:path}")
         async def spa_fallback(full_path: str):
+            if full_path == api_route or full_path.startswith(f"{api_route}/"):
+                raise HTTPException(status_code=404, detail="Not Found")
             candidate = _static_file_within(root, full_path)
             if candidate is not None:
                 return FileResponse(str(candidate))

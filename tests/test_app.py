@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, HTTPException
 import pytest
 
 from inator_backend_kit.app import (
@@ -81,6 +81,40 @@ async def test_spa_route_never_serves_a_sibling_file(tmp_path: Path) -> None:
     response = await fallback("../secret.txt")
 
     assert Path(response.path) == index
+
+
+@pytest.mark.asyncio
+async def test_spa_fallback_never_masks_unknown_api_get(tmp_path: Path) -> None:
+    root = tmp_path / "static"
+    root.mkdir()
+    (root / "index.html").write_text("SPA", encoding="utf-8")
+    empty_router = APIRouter()
+    auth = AuthBundle(empty_router, empty_router, empty_router)
+
+    async def get_db():
+        if False:
+            yield None
+
+    app = FastAPI()
+    setup_inator_app(
+        app,
+        app_version="test",
+        auth=auth,
+        get_db=get_db,
+        invite_model=object,
+        log_prefix="[test]",
+        static_dir=root,
+    )
+    fallback = next(
+        route.endpoint
+        for route in app.routes
+        if getattr(route, "path", None) == "/{full_path:path}"
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await fallback("api/not-a-real-route")
+
+    assert exc_info.value.status_code == 404
 
 
 def test_spa_fallback_is_not_registered_for_symlinked_index(tmp_path: Path) -> None:

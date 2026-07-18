@@ -193,6 +193,43 @@ async def test_me_extra_projection_is_merged_for_get_and_patch() -> None:
 
 
 @pytest.mark.asyncio
+async def test_profile_update_translates_unique_conflict_to_409() -> None:
+    class DuplicateSession(FakeSession):
+        async def commit(self) -> None:
+            self.commit_calls += 1
+            raise IntegrityError(
+                "UPDATE users",
+                {},
+                Exception("UNIQUE constraint failed: users.email"),
+            )
+
+    user = User(id=8, username="misaka", password_hash="hash", email=None)
+    db = DuplicateSession()
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=unused_dependency,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda current: {"id": current.id, "email": current.email},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: setattr(current, "email", payload.email),
+        invite_model=None,
+    )
+    update_me = route_endpoint(create_auth_router(cfg), "/me", "PATCH")
+
+    with pytest.raises(HTTPException) as exc_info:
+        await update_me(
+            UpdateMe(email="duplicate@example.test"),
+            user=user,
+            db=db,
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "Username or email already registered"
+    assert db.rollback_calls == 1
+
+
+@pytest.mark.asyncio
 async def test_register_locks_invite_and_stores_canonical_username() -> None:
     invite = Invite(id=7, code="invite", used_at=None, used_by_user_id=None)
     db = FakeSession(results=[invite, None])

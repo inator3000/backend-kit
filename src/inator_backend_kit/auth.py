@@ -33,7 +33,7 @@ from .security import (
     decode_token,
 )
 from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for_model
-from .persistence import is_unique_violation
+from .persistence import commit_or_409, is_unique_violation
 
 
 @dataclass
@@ -248,7 +248,10 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     ) -> dict:
         cfg.apply_update_fn(user, payload)
         db.add(user)
-        await db.commit()
+        await commit_or_409(
+            db,
+            detail="Username or email already registered",
+        )
         await db.refresh(user)
         result = dict(cfg.user_out_fn(user))
         if cfg.me_extra_fn is not None:
