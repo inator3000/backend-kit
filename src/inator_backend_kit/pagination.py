@@ -236,7 +236,15 @@ class CursorCodec:
         for index, (value, expected) in enumerate(
             zip(values, self.key_types, strict=True)
         ):
-            valid = type(value) is expected
+            # PostgreSQL drivers such as asyncpg return a UUID subclass rather
+            # than the exact stdlib ``uuid.UUID`` class.  It is wire-compatible
+            # and already handled by ``_encode_value`` via ``isinstance``.
+            # Keep exact checks for the other types so bool is not accepted as
+            # int and datetime is not accepted where a date key is expected.
+            if expected is UUID:
+                valid = isinstance(value, UUID)
+            else:
+                valid = type(value) is expected
             if not valid:
                 raise error_type(
                     f"Cursor key {index} must be {expected.__name__}, "

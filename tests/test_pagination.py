@@ -4,7 +4,7 @@ import base64
 import inspect as python_inspect
 import json
 from datetime import date, datetime, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -40,6 +40,24 @@ def test_cursor_round_trip_for_every_supported_type() -> None:
 
     assert codec.decode(cursor) == (timestamp, day, 42, "raw marker", identifier)
     assert "+" not in cursor and "/" not in cursor and "=" not in cursor
+
+
+def test_cursor_accepts_uuid_subclasses_returned_by_database_drivers() -> None:
+    class DriverUUID(UUID):
+        pass
+
+    identifier = DriverUUID(str(uuid4()))
+    codec = CursorCodec(
+        namespace="transactions",
+        sort="occurred_at_desc",
+        key_types=(UUID,),
+    )
+
+    cursor = codec.encode(identifier)
+    decoded = codec.decode(cursor)
+
+    assert decoded == (identifier,)
+    assert type(decoded[0]) is UUID
 
 
 @pytest.mark.parametrize(
