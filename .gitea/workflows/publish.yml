@@ -110,6 +110,9 @@ jobs:
       - name: Run tests
         run: python -m pytest
 
+      - name: Run static checks
+        run: python -m ruff check src tests
+
       - name: Validate source
         run: python -m compileall -q src
 
@@ -140,11 +143,16 @@ jobs:
           import inator_backend_kit
           from inator_backend_kit import (
               CursorCodec,
+              DeliveryConfig,
               UUIDv7PrimaryKeyMixin,
+              WorkspaceAuditConfig,
               WorkspaceOwnedMixin,
               WorkspaceRole,
+              canonical_timezone_name,
+              local_day_utc_bounds,
               uuid7,
           )
+          from datetime import date, timezone
 
           assert inator_backend_kit.__name__ == "inator_backend_kit"
           assert CursorCodec(namespace="smoke", sort="id_desc", key_types=(int,)).decode(
@@ -155,6 +163,15 @@ jobs:
           assert UUIDv7PrimaryKeyMixin.__name__ == "UUIDv7PrimaryKeyMixin"
           assert WorkspaceOwnedMixin.__name__ == "WorkspaceOwnedMixin"
           assert WorkspaceRole.OWNER.value == "owner"
+          assert WorkspaceAuditConfig().workspace_field == "workspace_id"
+          assert DeliveryConfig().gzip_minimum_size == 500
+          assert canonical_timezone_name("Europe/Kiev") == "Europe/Kyiv"
+          day_start, day_end = local_day_utc_bounds(
+              date(2026, 3, 29),
+              "Europe/Kyiv",
+          )
+          assert day_start.tzinfo is timezone.utc
+          assert (day_end - day_start).total_seconds() == 23 * 60 * 60
           installed_version = version("inator-backend-kit")
           assert installed_version == os.environ["PACKAGE_VERSION"], (
               installed_version,

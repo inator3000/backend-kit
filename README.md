@@ -102,6 +102,9 @@ schema; everything else lives here.
 | `make_api_token_auth`   | dep that resolves `X-API-Token` header → User                |
 | `make_jwt_or_token_auth`| dep accepting EITHER Bearer JWT OR `X-API-Token`             |
 | `setup_inator_app`      | shared middleware, auth/system routes, DB readiness and SPA   |
+| `DeliveryConfig` / `production_spa_delivery` | opt-in gzip, cache and browser headers |
+| `canonical_timezone_name` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
+| workspace audit guard  | request actor stamping and immutable workspace ownership       |
 | `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |
 | `parse_entity_id` / `entity_id_parser_for_model` | integer-or-UUID boundary parsing |
 | `uuid7` / `UUIDv7PrimaryKeyMixin` | RFC 9562 UUIDv7 IDs without a DB extension |
@@ -122,6 +125,105 @@ database-aware readiness endpoint at `/api/ready`. Readiness executes
 `SELECT 1` through the supplied `get_db` dependency and returns HTTP 503 with
 `{"ok": false}` while SQLAlchemy reports the database unavailable. Both paths
 follow a custom `api_prefix`.
+
+### CORS and browser delivery
+
+`setup_inator_app()` is same-origin by default. It does not install CORS
+middleware unless `cors_origins` contains explicit origins:
+
+```python
+setup_inator_app(
+    app,
+    # ...
+    cors_origins=("https://separate-frontend.example",),
+)
+```
+
+Do not configure the application's own origin: browsers do not apply CORS to
+same-origin requests, and Vite development servers should proxy `/api`.
+Command-line, agent and server-to-server requests are also outside the CORS
+model. Wildcard origins are rejected because bearer headers such as
+`Authorization` and `X-API-Token` would otherwise expose authenticated data to
+arbitrary cross-origin JavaScript.
+
+**Migration from versions before this contract:** an omitted `cors_origins`
+used to install wildcard CORS. It now disables cross-origin browser access. If
+an application genuinely has a separate browser frontend, list each exact
+`http://` or `https://` origin (scheme, host and optional port, without a path).
+
+Compression and delivery headers are separately opt-in. This keeps HSTS and
+CSP decisions explicit at the public TLS/application boundary:
+
+```python
+from inator_backend_kit import production_spa_delivery
+
+setup_inator_app(
+    app,
+    # ...
+    delivery=production_spa_delivery(
+        content_security_policy=(
+            "default-src 'self'; "
+            "img-src 'self' data: blob:; "
+            "style-src 'self' 'unsafe-inline'; "
+            "script-src 'self'; connect-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'self'"
+        ),
+        permissions_policy=(
+            "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+        ),
+    ),
+)
+```
+
+The delivery middleware gzip-compresses eligible responses, gives hashed
+`/assets/` one-year immutable caching, keeps HTML revalidated, and adds
+`nosniff`, frame and referrer headers. A permissions policy is opt-in because
+applications may legitimately need browser capabilities.
+`production_spa_delivery` also enables one-year HSTS; only use it when HTTPS
+is guaranteed. CSP is app-specific and therefore required explicitly by that
+helper. Byte-range and HTTP 206 responses stay uncompressed so media/range
+semantics remain valid.
+
+The middleware covers normal and handled-error application responses. The
+public reverse proxy should still set the security headers with its equivalent
+of `always`, so unhandled FastAPI errors and proxy-generated failures receive
+the same policy. It must also forward `Accept-Encoding` and preserve upstream
+`Content-Encoding`, `Vary` and `Cache-Control`; production smoke tests should
+verify those headers through the public URL.
+
+## IANA timezones and local calendar ranges
+
+Timezone names are validated strictly and known legacy names are canonicalized
+(`Europe/Kiev` becomes `Europe/Kyiv`). Local boundary helpers construct local
+midnights before converting them to UTC, so a DST transition naturally yields
+a 23- or 25-hour day:
+
+```python
+from datetime import date
+from inator_backend_kit import (
+    canonical_timezone_name,
+    local_day_utc_bounds,
+    local_month_utc_bounds,
+    local_year_utc_bounds,
+)
+
+timezone_name = canonical_timezone_name("Europe/Kiev")
+day_since, day_until = local_day_utc_bounds(
+    date(2026, 3, 29),
+    timezone_name,
+)
+month_since, month_until = local_month_utc_bounds(
+    2026,
+    3,
+    timezone_name,
+)
+year_since, year_until = local_year_utc_bounds(2026, timezone_name)
+```
+
+All ranges are half-open `[since, until)` and return timezone-aware UTC
+datetimes. API layers remain responsible for translating
+`InvalidTimezoneError`/calendar `ValueError` into their chosen HTTP error
+shape.
 
 ## Entity IDs and UUIDv7
 
@@ -318,6 +420,40 @@ async def create_note(
     await db.commit()
     return note
 ```
+
+For applications that want a DB-level backstop around every ORM write, install
+the shared audit guard once in the application's DB/audit module:
+
+```python
+from inator_backend_kit import (
+    bind_audit_context,
+    install_workspace_audit_guard,
+)
+
+_workspace_audit_guard = install_workspace_audit_guard()
+
+# In the verified writable-workspace dependency:
+bind_audit_context(
+    db,
+    actor_id=workspace.actor_id,
+    workspace_id=workspace.id,
+)
+```
+
+New workspace rows with no owner are assigned to the request workspace;
+explicit cross-workspace writes and ownership changes are rejected.
+`created_by_id`/`updated_by_id` are stamped when those mapped attributes exist.
+Workspace immutability remains active for background sessions without a bound
+actor.
+
+`WorkspaceAuditConfig` supports alternate field/info names, deliberately
+global rows through `allow_unscoped`, and `prepare_row`/`validate_row` hooks.
+Hooks receive an `AuditRowContext` containing the session, actor, workspace
+and operation, so an application can retain parent-scope, soft-delete actor or
+reference invariants without forking the common guard. Importing the kit alone
+does not install a global SQLAlchemy listener. When adopting it, remove the
+application's old `before_flush` listener in the same change to avoid duplicate
+stamping and validation.
 
 ## Cursor pagination
 

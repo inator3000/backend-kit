@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Callable, Sequence
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,9 +14,59 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .delivery import DeliveryConfig, install_delivery_hardening
 from .invites import ensure_first_invite
 from .version import make_version_router
 from .wiring import AuthBundle
+
+
+def _normalize_cors_origins(origins: Sequence[str]) -> tuple[str, ...]:
+    """Validate exact browser origins used by the credentialed API.
+
+    The shared API accepts bearer credentials, so a wildcard is unsafe even
+    when cookies are not involved: cross-origin JavaScript could still send an
+    ``Authorization`` or ``X-API-Token`` header and read the response.
+    """
+
+    if isinstance(origins, str):
+        raise TypeError("cors_origins must be a sequence of exact origins")
+
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for origin in origins:
+        if not isinstance(origin, str):
+            raise TypeError("CORS origins must be strings")
+        if not origin or origin != origin.strip():
+            raise ValueError("CORS origins must be non-empty and have no whitespace")
+        if origin == "*":
+            raise ValueError(
+                "Wildcard CORS is unsafe for authenticated APIs; "
+                "configure exact origins instead"
+            )
+
+        try:
+            parsed = urlsplit(origin)
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError(f"Invalid CORS origin: {origin!r}") from exc
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                f"CORS origin must be an exact http(s) origin without a path: {origin!r}"
+            )
+        # Reading ``port`` above validates malformed/out-of-range ports.
+        del port
+        if origin not in seen:
+            seen.add(origin)
+            normalized.append(origin)
+    return tuple(normalized)
 
 
 def _static_file_within(root: Path, requested_path: str) -> Path | None:
@@ -60,16 +111,21 @@ def setup_inator_app(
     log_prefix: str,
     api_prefix: str = "/api",
     static_dir: str | Path = "/app/static",
-    cors_origins: Sequence[str] = ("*",),
+    cors_origins: Sequence[str] = (),
+    delivery: DeliveryConfig | None = None,
 ) -> None:
     """Install shared middleware, system/auth routes, invite seed and SPA."""
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=list(cors_origins),
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    allowed_origins = _normalize_cors_origins(cors_origins)
+    if allowed_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(allowed_origins),
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+    if delivery is not None:
+        install_delivery_hardening(app, delivery)
 
     @app.get(f"{api_prefix}/health")
     async def health():

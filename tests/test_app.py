@@ -9,14 +9,21 @@ import pytest
 from sqlalchemy.exc import OperationalError
 
 from inator_backend_kit.app import (
+    _normalize_cors_origins,
     _static_directory_within,
     _static_file_within,
     setup_inator_app,
 )
+from inator_backend_kit.delivery import DeliveryConfig
 from inator_backend_kit.wiring import AuthBundle
 
 
-def _app_with_db(get_db: Callable[..., Any]) -> FastAPI:
+def _app_with_db(
+    get_db: Callable[..., Any],
+    *,
+    cors_origins: tuple[str, ...] = (),
+    delivery: DeliveryConfig | None = None,
+) -> FastAPI:
     empty_router = APIRouter()
     app = FastAPI()
     setup_inator_app(
@@ -26,6 +33,8 @@ def _app_with_db(get_db: Callable[..., Any]) -> FastAPI:
         get_db=get_db,
         invite_model=object,
         log_prefix="[test]",
+        cors_origins=cors_origins,
+        delivery=delivery,
     )
     return app
 
@@ -77,6 +86,112 @@ async def test_readiness_returns_503_for_sqlalchemy_error() -> None:
 
     assert response.status_code == 503
     assert response.json() == {"ok": False}
+
+
+@pytest.mark.asyncio
+async def test_cors_is_disabled_by_default_for_same_origin_apps() -> None:
+    async def get_db():
+        if False:
+            yield None
+
+    transport = httpx.ASGITransport(app=_app_with_db(get_db))
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as client:
+        response = await client.get(
+            "/api/health",
+            headers={"Origin": "https://untrusted.example"},
+        )
+        preflight = await client.options(
+            "/api/health",
+            headers={
+                "Origin": "https://untrusted.example",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "Authorization",
+            },
+        )
+
+    assert response.status_code == 200
+    assert "access-control-allow-origin" not in response.headers
+    assert preflight.status_code == 405
+    assert "access-control-allow-origin" not in preflight.headers
+
+
+@pytest.mark.asyncio
+async def test_cors_allows_only_explicit_exact_origins() -> None:
+    async def get_db():
+        if False:
+            yield None
+
+    transport = httpx.ASGITransport(
+        app=_app_with_db(
+            get_db,
+            cors_origins=("https://money.example",),
+        )
+    )
+    preflight_headers = {
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "Authorization,X-API-Token",
+    }
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as client:
+        trusted = await client.options(
+            "/api/health",
+            headers={"Origin": "https://money.example", **preflight_headers},
+        )
+        untrusted = await client.options(
+            "/api/health",
+            headers={"Origin": "https://untrusted.example", **preflight_headers},
+        )
+
+    assert trusted.status_code == 200
+    assert trusted.headers["access-control-allow-origin"] == "https://money.example"
+    assert trusted.headers["access-control-allow-credentials"] == "true"
+    assert "access-control-allow-origin" not in untrusted.headers
+
+
+def test_cors_rejects_wildcards_and_non_origin_urls() -> None:
+    with pytest.raises(ValueError, match="Wildcard CORS"):
+        _normalize_cors_origins(("*",))
+
+    for invalid in (
+        "https://money.example/",
+        "https://money.example/path",
+        "https://user:secret@money.example",
+        "file://money.example",
+        " https://money.example",
+    ):
+        with pytest.raises(ValueError):
+            _normalize_cors_origins((invalid,))
+
+    with pytest.raises(TypeError, match="sequence"):
+        _normalize_cors_origins("https://money.example")  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_app_setup_can_enable_delivery_hardening() -> None:
+    async def get_db():
+        if False:
+            yield None
+
+    transport = httpx.ASGITransport(
+        app=_app_with_db(
+            get_db,
+            delivery=DeliveryConfig(gzip_minimum_size=1),
+        )
+    )
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"Accept-Encoding": "gzip"},
+    ) as client:
+        response = await client.get("/api/health")
+
+    assert response.headers["content-encoding"] == "gzip"
+    assert response.headers["x-content-type-options"] == "nosniff"
 
 
 def test_static_file_resolution_stays_inside_spa_root(tmp_path: Path) -> None:
