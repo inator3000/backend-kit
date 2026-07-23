@@ -101,6 +101,7 @@ schema; everything else lives here.
 | `create_tokens_router`  | `/tokens` GET/POST/DELETE for long-lived API tokens          |
 | `make_api_token_auth`   | dep that resolves `X-API-Token` header → User                |
 | `make_jwt_or_token_auth`| dep accepting EITHER Bearer JWT OR `X-API-Token`             |
+| `setup_inator_app`      | shared middleware, auth/system routes, DB readiness and SPA   |
 | `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |
 | `parse_entity_id` / `entity_id_parser_for_model` | integer-or-UUID boundary parsing |
 | `uuid7` / `UUIDv7PrimaryKeyMixin` | RFC 9562 UUIDv7 IDs without a DB extension |
@@ -115,6 +116,12 @@ schema; everything else lives here.
 | `workspace_owned_row_or_404` | one-query workspace lookup without ID disclosure |
 | `flush_or_409` / `commit_or_409` | duplicate-only IntegrityError translation |
 | `archive_row` / `restore_row` / guards | small lifecycle helpers without generic CRUD |
+
+`setup_inator_app()` installs a liveness endpoint at `/api/health` and a
+database-aware readiness endpoint at `/api/ready`. Readiness executes
+`SELECT 1` through the supplied `get_db` dependency and returns HTTP 503 with
+`{"ok": false}` while SQLAlchemy reports the database unavailable. Both paths
+follow a custom `api_prefix`.
 
 ## Entity IDs and UUIDv7
 

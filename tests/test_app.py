@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, Callable
 
 from fastapi import APIRouter, FastAPI, HTTPException
+import httpx
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from inator_backend_kit.app import (
     _static_directory_within,
@@ -11,6 +14,69 @@ from inator_backend_kit.app import (
     setup_inator_app,
 )
 from inator_backend_kit.wiring import AuthBundle
+
+
+def _app_with_db(get_db: Callable[..., Any]) -> FastAPI:
+    empty_router = APIRouter()
+    app = FastAPI()
+    setup_inator_app(
+        app,
+        app_version="test",
+        auth=AuthBundle(empty_router, empty_router, empty_router),
+        get_db=get_db,
+        invite_model=object,
+        log_prefix="[test]",
+    )
+    return app
+
+
+@pytest.mark.asyncio
+async def test_readiness_checks_database_connectivity() -> None:
+    class HealthySession:
+        statement: str | None = None
+
+        async def execute(self, statement) -> None:
+            self.statement = str(statement)
+
+    session = HealthySession()
+
+    async def get_db():
+        yield session
+
+    transport = httpx.ASGITransport(app=_app_with_db(get_db))
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as client:
+        response = await client.get("/api/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+    assert session.statement == "SELECT 1"
+
+
+@pytest.mark.asyncio
+async def test_readiness_returns_503_for_sqlalchemy_error() -> None:
+    class UnavailableSession:
+        async def execute(self, _statement) -> None:
+            raise OperationalError(
+                "SELECT 1",
+                {},
+                RuntimeError("database unavailable"),
+            )
+
+    async def get_db():
+        yield UnavailableSession()
+
+    transport = httpx.ASGITransport(app=_app_with_db(get_db))
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as client:
+        response = await client.get("/api/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {"ok": False}
 
 
 def test_static_file_resolution_stays_inside_spa_root(tmp_path: Path) -> None:
@@ -142,6 +208,5 @@ def test_spa_fallback_is_not_registered_for_symlinked_index(tmp_path: Path) -> N
     )
 
     assert all(
-        getattr(route, "path", None) != "/{full_path:path}"
-        for route in app.routes
+        getattr(route, "path", None) != "/{full_path:path}" for route in app.routes
     )

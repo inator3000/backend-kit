@@ -1,13 +1,17 @@
 """Common FastAPI application bootstrap for the Inator3000 family."""
+
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .invites import ensure_first_invite
 from .version import make_version_router
@@ -28,7 +32,7 @@ def _static_file_within(root: Path, requested_path: str) -> Path | None:
     try:
         candidate = (root / requested_path).resolve()
         candidate.relative_to(root)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     return candidate if candidate.is_file() else None
 
@@ -41,7 +45,7 @@ def _static_directory_within(root: Path, requested_path: str) -> Path | None:
     try:
         candidate = (root / requested_path).resolve()
         candidate.relative_to(root)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     return candidate if candidate.is_dir() else None
 
@@ -71,7 +75,17 @@ def setup_inator_app(
     async def health():
         return {"ok": True}
 
-    app.include_router(make_version_router(app_version=app_version, prefix=f"{api_prefix}/version"))
+    @app.get(f"{api_prefix}/ready", include_in_schema=False)
+    async def readiness(db: AsyncSession = Depends(get_db)):
+        try:
+            await db.execute(text("SELECT 1"))
+        except SQLAlchemyError:
+            return JSONResponse(status_code=503, content={"ok": False})
+        return {"ok": True}
+
+    app.include_router(
+        make_version_router(app_version=app_version, prefix=f"{api_prefix}/version")
+    )
     app.include_router(auth.auth_router, prefix=api_prefix)
     app.include_router(auth.tokens_router, prefix=api_prefix)
     app.include_router(auth.invites_router, prefix=api_prefix)
