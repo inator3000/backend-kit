@@ -8,6 +8,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import Integer
 from sqlalchemy import Uuid
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -104,6 +105,31 @@ async def test_owned_row_or_404_filters_id_and_owner_without_leaking() -> None:
         )
     assert missing.value.status_code == 404
     assert missing.value.detail == "Record not found"
+
+
+@pytest.mark.asyncio
+async def test_owned_row_lock_targets_model_in_postgresql() -> None:
+    row = OwnedRecord(id=7, user_id=11)
+    session = FakeSession(row=row)
+
+    result = await owned_row_or_404(  # type: ignore[arg-type]
+        session,
+        OwnedRecord,
+        7,
+        11,
+        for_update=True,
+    )
+
+    assert result is row
+    compiled = str(
+        session.executed.compile(
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
+        )
+    )
+    assert "owned_records.id = 7" in compiled
+    assert "owned_records.user_id = 11" in compiled
+    assert compiled.endswith("FOR UPDATE OF owned_records")
 
 
 @pytest.mark.asyncio

@@ -54,7 +54,9 @@ async def owned_row_or_404(
     if options:
         statement = statement.options(*options)
     if for_update:
-        statement = statement.with_for_update()
+        # Limit the lock to the requested entity. Eager-loaded nullable
+        # relationships may add outer joins that PostgreSQL cannot lock.
+        statement = statement.with_for_update(of=model)
     row = (await db.execute(statement)).scalar_one_or_none()
     if row is None:
         raise HTTPException(
