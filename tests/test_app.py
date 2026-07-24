@@ -28,7 +28,6 @@ def _app_with_db(
     app = FastAPI()
     setup_inator_app(
         app,
-        app_version="test",
         auth=AuthBundle(empty_router, empty_router, empty_router),
         get_db=get_db,
         invite_model=object,
@@ -246,7 +245,6 @@ async def test_spa_route_never_serves_a_sibling_file(tmp_path: Path) -> None:
     app = FastAPI()
     setup_inator_app(
         app,
-        app_version="test",
         auth=auth,
         get_db=get_db,
         invite_model=object,
@@ -279,7 +277,6 @@ async def test_spa_fallback_never_masks_unknown_api_get(tmp_path: Path) -> None:
     app = FastAPI()
     setup_inator_app(
         app,
-        app_version="test",
         auth=auth,
         get_db=get_db,
         invite_model=object,
@@ -314,7 +311,6 @@ def test_spa_fallback_is_not_registered_for_symlinked_index(tmp_path: Path) -> N
     app = FastAPI()
     setup_inator_app(
         app,
-        app_version="test",
         auth=auth,
         get_db=get_db,
         invite_model=object,

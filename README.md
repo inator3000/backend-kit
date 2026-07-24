@@ -67,7 +67,7 @@ def apply_update(u: User, payload: UpdateMeIn) -> None:
 
 
 app = FastAPI()
-app.include_router(make_version_router(app_version="0.1.0"))
+app.include_router(make_version_router())
 app.include_router(create_auth_router(AuthConfig(
     user_model=User, get_db=get_db, get_current_user=get_current_user,
     security=SEC, user_out_fn=user_out,
@@ -95,8 +95,8 @@ schema; everything else lives here.
 | `make_access_token` / `make_refresh_token` / `decode_token` | JWT helpers     |
 | `make_get_current_user` | builds the standard Bearer auth dependency for your project  |
 | `create_auth_router`    | factory for /register, /login, /refresh, /me, PATCH /me     |
-| `make_version_router`   | `/version` endpoint                                          |
-| `get_git_info`          | low-level VersionInfo dataclass                              |
+| `make_version_router`   | minimal `{"version": "…"}` endpoint                          |
+| `get_app_version`       | immutable runtime version resolver                           |
 | `ensure_first_invite`   | bootstrap helper — random invite printed to stdout on startup |
 | `create_tokens_router`  | `/tokens` GET/POST/DELETE for long-lived API tokens          |
 | `make_api_token_auth`   | dep that resolves `X-API-Token` header → User                |
@@ -120,7 +120,14 @@ schema; everything else lives here.
 | `flush_or_409` / `commit_or_409` | duplicate-only IntegrityError translation |
 | `archive_row` / `restore_row` / guards | small lifecycle helpers without generic CRUD |
 
-`setup_inator_app()` installs a liveness endpoint at `/api/health` and a
+`setup_inator_app()` resolves the application version, updates FastAPI's
+OpenAPI metadata, and exposes the same value at `/api/version` as
+`{"version": "1.2.3"}`. Production images provide the CI-resolved SemVer in
+`/app/VERSION`; a missing file falls back to `APP_VERSION` for explicit local
+configuration and finally to `0.0.0+local`. Runtime Git inspection and package
+metadata are deliberately not part of this contract.
+
+The setup also installs a liveness endpoint at `/api/health` and a
 database-aware readiness endpoint at `/api/ready`. Readiness executes
 `SELECT 1` through the supplied `get_db` dependency and returns HTTP 503 with
 `{"ok": false}` while SQLAlchemy reports the database unavailable. Both paths

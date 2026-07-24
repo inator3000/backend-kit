@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .delivery import DeliveryConfig, install_delivery_hardening
 from .invites import ensure_first_invite
-from .version import make_version_router
+from .version import DEFAULT_VERSION_FILE, get_app_version, make_version_router
 from .wiring import AuthBundle
 
 
@@ -104,17 +104,20 @@ def _static_directory_within(root: Path, requested_path: str) -> Path | None:
 def setup_inator_app(
     app: FastAPI,
     *,
-    app_version: str,
     auth: AuthBundle,
     get_db: Callable[..., Any],
     invite_model: type,
     log_prefix: str,
     api_prefix: str = "/api",
     static_dir: str | Path = "/app/static",
+    version_file: str | Path = DEFAULT_VERSION_FILE,
     cors_origins: Sequence[str] = (),
     delivery: DeliveryConfig | None = None,
 ) -> None:
     """Install shared middleware, system/auth routes, invite seed and SPA."""
+    app.version = get_app_version(version_file)
+    app.openapi_schema = None
+
     allowed_origins = _normalize_cors_origins(cors_origins)
     if allowed_origins:
         app.add_middleware(
@@ -140,7 +143,7 @@ def setup_inator_app(
         return {"ok": True}
 
     app.include_router(
-        make_version_router(app_version=app_version, prefix=f"{api_prefix}/version")
+        make_version_router(prefix=f"{api_prefix}/version", version_file=version_file)
     )
     app.include_router(auth.auth_router, prefix=api_prefix)
     app.include_router(auth.tokens_router, prefix=api_prefix)

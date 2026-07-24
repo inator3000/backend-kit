@@ -8,7 +8,7 @@ from .security import (
     make_refresh_token,
     decode_token,
 )
-from .version import VersionInfo, get_git_info, make_version_router
+from .version import get_app_version, make_version_router
 from .deps import make_get_current_user
 from .auth import create_auth_router, AuthConfig
 from .invites import (
@@ -150,8 +150,7 @@ __all__ = [
     "make_access_token",
     "make_refresh_token",
     "decode_token",
-    "VersionInfo",
-    "get_git_info",
+    "get_app_version",
     "make_version_router",
     "make_get_current_user",
     "create_auth_router",

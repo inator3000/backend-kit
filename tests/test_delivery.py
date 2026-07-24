@@ -241,7 +241,6 @@ async def test_setup_serves_compressed_static_files_and_preserves_ranges(
     app = FastAPI()
     setup_inator_app(
         app,
-        app_version="test",
         auth=AuthBundle(empty_router, empty_router, empty_router),
         get_db=get_db,
         invite_model=object,
