@@ -24,8 +24,9 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -113,10 +114,26 @@ class _CreateTokenIn(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+def _token_id_path_schema(token_model: type) -> dict[str, str]:
+    """Describe a model ID accurately without changing path validation."""
+    try:
+        column = token_model.id.property.columns[0]
+        python_type = column.type.python_type
+    except (AttributeError, IndexError, NotImplementedError, TypeError):
+        return {}
+
+    if python_type is UUID:
+        return {"type": "string", "format": "uuid"}
+    if python_type is int:
+        return {"type": "integer"}
+    return {}
+
+
 def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRouter:
     router = APIRouter(prefix=prefix, tags=["tokens"])
     T = cfg.token_model
     parse_token_id = entity_id_parser_for_model(T, cfg.token_id_parser)
+    token_id_path_schema = _token_id_path_schema(T)
     token_is_workspace_scoped = hasattr(T, "workspace_id")
     if token_is_workspace_scoped and cfg.get_current_workspace is None:
         raise ValueError(
@@ -170,7 +187,8 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
 
     @router.delete("/{token_id}")
     async def revoke_token(
-        token_id: str,
+        # Keep the runtime type as str so parse_token_id owns invalid-ID errors.
+        token_id: str = Path(json_schema_extra=token_id_path_schema),
         user: Any = Depends(cfg.get_current_user),
         workspace: Any = Depends(get_workspace),
         db: AsyncSession = Depends(cfg.get_db),

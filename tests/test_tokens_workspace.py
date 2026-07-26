@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import httpx
 import pytest
+from fastapi import FastAPI
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import Integer, String, Uuid
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -11,8 +13,10 @@ from starlette.requests import Request
 import inator_backend_kit.tokens as token_module
 from inator_backend_kit import (
     ApiTokenMixin,
+    InvalidEntityId,
     SecurityConfig,
     TokensConfig,
+    UUIDv7ApiTokenMixin,
     WorkspaceContext,
     create_tokens_router,
     get_request_auth_context,
@@ -41,6 +45,10 @@ class Workspace(Base):
 
 class ApiToken(ApiTokenMixin, Base):
     __tablename__ = "api_tokens"
+
+
+class UUIDApiToken(UUIDv7ApiTokenMixin, Base):
+    __tablename__ = "uuid_api_tokens"
 
 
 class FakeResult:
@@ -128,6 +136,70 @@ def token_row(user_id: int, workspace_id) -> ApiToken:
         last_used_at=datetime.now(timezone.utc),
         expires_at=None,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("token_model", "expected_schema"),
+    [
+        (ApiToken, {"type": "integer"}),
+        (UUIDApiToken, {"type": "string", "format": "uuid"}),
+    ],
+)
+async def test_revoke_token_openapi_matches_model_id_without_runtime_coercion(
+    token_model: type,
+    expected_schema: dict[str, str],
+) -> None:
+    parsed_values: list[object] = []
+    db = FakeSession()
+
+    def reject_token_id(value: object):
+        parsed_values.append(value)
+        raise InvalidEntityId("invalid test id")
+
+    async def get_user():
+        return User(id=11, username="misaka")
+
+    async def get_workspace():
+        return type("WorkspaceContext", (), {"id": uuid7()})()
+
+    async def get_db():
+        yield db
+
+    app = FastAPI()
+    app.include_router(
+        create_tokens_router(
+            TokensConfig(
+                token_model=token_model,
+                get_db=get_db,
+                get_current_user=get_user,
+                get_current_workspace=get_workspace,
+                token_id_parser=reject_token_id,
+            )
+        )
+    )
+
+    parameters = app.openapi()["paths"]["/tokens/{token_id}"]["delete"]["parameters"]
+    token_id_parameter = next(
+        parameter for parameter in parameters if parameter["name"] == "token_id"
+    )
+    assert {
+        key: token_id_parameter["schema"][key] for key in expected_schema
+    } == expected_schema
+    if "format" not in expected_schema:
+        assert "format" not in token_id_parameter["schema"]
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as client:
+        response = await client.delete("/tokens/not-a-valid-id")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Token not found"}
+    assert parsed_values == ["not-a-valid-id"]
+    assert db.statements == []
 
 
 @pytest.mark.asyncio
