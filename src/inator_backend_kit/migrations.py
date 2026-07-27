@@ -264,6 +264,23 @@ class AlembicMigrationRuntime:
             raise RuntimeError(f"Expected exactly one Alembic head, found {heads!r}")
         return str(heads[0])
 
+    def _create_engine(self) -> sa.Engine:
+        engine = sa.create_engine(self.sync_database_url, poolclass=sa.pool.NullPool)
+        if getattr(getattr(engine, "dialect", None), "name", None) == "sqlite":
+
+            @sa.event.listens_for(engine, "connect")
+            def _enable_sqlite_foreign_keys(
+                dbapi_connection: object,
+                _connection_record: object,
+            ) -> None:
+                cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
+                try:
+                    cursor.execute("PRAGMA foreign_keys=ON")
+                finally:
+                    cursor.close()
+
+        return engine
+
     def wait_for_database(
         self,
         *,
@@ -278,7 +295,7 @@ class AlembicMigrationRuntime:
 
         attempts = self.config.connect_attempts
         interval = self.config.connect_interval_seconds
-        engine = sa.create_engine(self.sync_database_url, poolclass=sa.pool.NullPool)
+        engine = self._create_engine()
         try:
             for attempt in range(1, attempts + 1):
                 try:
@@ -299,7 +316,7 @@ class AlembicMigrationRuntime:
 
         expected_head = self.head_revision()
         alembic_config = self.alembic_config()
-        engine = sa.create_engine(self.sync_database_url, poolclass=sa.pool.NullPool)
+        engine = self._create_engine()
         try:
             with engine.begin() as connection:
                 self._acquire_migration_lock(connection)
@@ -326,7 +343,7 @@ class AlembicMigrationRuntime:
             for revision in scripts.walk_revisions(base="base", head=head)
         }
 
-        engine = sa.create_engine(self.sync_database_url, poolclass=sa.pool.NullPool)
+        engine = self._create_engine()
         try:
             with engine.connect() as connection:
                 transaction = connection.begin()

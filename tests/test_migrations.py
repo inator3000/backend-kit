@@ -162,6 +162,18 @@ def test_sync_url_resolution_uses_explicit_synchronous_drivers() -> None:
         resolve_sync_database_url("mysql+aiomysql://database/app")
 
 
+def test_sqlite_runtime_enables_foreign_keys_on_every_connection(
+    tmp_path: Path,
+) -> None:
+    runtime, _database_path, _revision = _runtime(tmp_path)
+    engine = runtime._create_engine()
+    try:
+        with engine.connect() as connection:
+            assert connection.scalar(sa.text("PRAGMA foreign_keys")) == 1
+    finally:
+        engine.dispose()
+
+
 def test_advisory_lock_id_is_stable_and_compatible_with_existing_apps() -> None:
     assert migration_advisory_lock_id("moneyinator3000") == -8346466147888688655
     digest = hashlib.sha256(b"moneyinator3000:alembic").digest()
