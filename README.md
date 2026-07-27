@@ -106,6 +106,7 @@ schema; everything else lives here.
 | `inator_spa_delivery` | canonical Inator CSP, Permissions-Policy, HSTS and delivery |
 | `EngineConfig` / `create_async_session_bundle` | bounded async DB pool and session factory |
 | `SlidingWindowRateLimiter` | bounded in-process FastAPI request limiter |
+| `StrictRequestModel` / bounded validators | reject extra fields and cap strings, collections, URLs and JSON |
 | `canonical_timezone_name` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
 | workspace audit guard  | request actor stamping and immutable workspace ownership       |
 | `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |
@@ -245,6 +246,31 @@ proxy, configure trusted proxy handling in the ASGI server so this value is
 the real client address. The kit intentionally never trusts
 `X-Forwarded-For` on its own. Multi-replica deployments that need a global
 limit should use a shared external limiter; this primitive is process-local.
+
+### Strict request primitives
+
+Request models can reject misspelled fields and make collection/string limits
+explicit without each application maintaining its own base class:
+
+```python
+from typing import Annotated, Any
+from inator_backend_kit import (
+    Name128,
+    StrictRequestModel,
+    bounded_collection,
+    bounded_json,
+)
+
+class BulkUpdate(StrictRequestModel):
+    name: Name128
+    ids: Annotated[list[str], bounded_collection(min_length=1, max_length=500)]
+    metadata: Annotated[dict[str, Any], bounded_json(max_bytes=64 * 1024)]
+```
+
+`normalize_domain`, `validate_http_url` and `validate_optional_http_url`
+provide non-networking boundary validation. URL validation rejects embedded
+credentials and control characters; outbound clients remain responsible for
+DNS/IP policy, redirect handling and response-size limits.
 
 ## IANA timezones and local calendar ranges
 
