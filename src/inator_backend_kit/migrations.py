@@ -1,0 +1,479 @@
+"""Safe Alembic runtime primitives for application entrypoints.
+
+Applications keep ownership of migration scripts and domain-specific schema
+validators.  This module owns the repeated orchestration contract: strict
+startup configuration, connectivity-only retry, one-shot transactional
+upgrades, a stable PostgreSQL advisory lock, and read-only revision preflight.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import math
+import os
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection, URL, make_url
+from sqlalchemy.exc import OperationalError
+
+
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSE_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+HeadSchemaValidator = Callable[[Connection, str], None]
+PreflightValidator = Callable[[Connection, "MigrationPreflightContext"], None]
+ApplicationStarter = Callable[[str, int], None]
+RetryReporter = Callable[[int, int, float], None]
+LogWriter = Callable[[str], None]
+
+
+class MigrationOperation(StrEnum):
+    """Operation selected by :func:`run_migration_entrypoint`."""
+
+    START_APPLICATION = "start-application"
+    MIGRATE_ONLY = "migrate-only"
+    PREFLIGHT = "migration-preflight"
+
+
+@dataclass(frozen=True, slots=True)
+class MigrationRuntimeConfig:
+    """Configuration shared by startup, one-shot and preflight operations."""
+
+    app_namespace: str
+    database_url: str | URL
+    alembic_ini_path: str | Path
+    connect_attempts: int = 30
+    connect_interval_seconds: float = 2.0
+    advisory_lock_timeout_seconds: int = 300
+
+    def __post_init__(self) -> None:
+        _validated_app_namespace(self.app_namespace)
+        if (
+            isinstance(self.connect_attempts, bool)
+            or not isinstance(self.connect_attempts, int)
+            or self.connect_attempts < 1
+        ):
+            raise ValueError("connect_attempts must be at least 1")
+        if (
+            isinstance(self.connect_interval_seconds, bool)
+            or not isinstance(self.connect_interval_seconds, (int, float))
+            or not math.isfinite(self.connect_interval_seconds)
+            or self.connect_interval_seconds < 0
+        ):
+            raise ValueError("connect_interval_seconds must be non-negative")
+        if (
+            isinstance(self.advisory_lock_timeout_seconds, bool)
+            or not isinstance(self.advisory_lock_timeout_seconds, int)
+            or self.advisory_lock_timeout_seconds < 1
+        ):
+            raise ValueError("advisory_lock_timeout_seconds must be at least 1")
+
+    @classmethod
+    def from_env(
+        cls,
+        *,
+        app_namespace: str,
+        database_url: str | URL,
+        alembic_ini_path: str | Path,
+        environ: Mapping[str, str] | None = None,
+    ) -> MigrationRuntimeConfig:
+        """Build runtime tuning from the standard migration environment."""
+
+        source = os.environ if environ is None else environ
+        return cls(
+            app_namespace=app_namespace,
+            database_url=database_url,
+            alembic_ini_path=alembic_ini_path,
+            connect_attempts=_positive_int_setting(
+                source,
+                "MIGRATION_CONNECT_ATTEMPTS",
+                30,
+            ),
+            connect_interval_seconds=_nonnegative_float_setting(
+                source,
+                "MIGRATION_CONNECT_INTERVAL_SECONDS",
+                2.0,
+            ),
+            advisory_lock_timeout_seconds=_positive_int_setting(
+                source,
+                "MIGRATION_LOCK_TIMEOUT_SECONDS",
+                300,
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class MigrationPreflightContext:
+    """Read-only description of the database revision being deployed from."""
+
+    head_revision: str
+    current_revision: str | None
+    table_names: frozenset[str]
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.table_names
+
+    @property
+    def is_unstamped(self) -> bool:
+        return bool(self.table_names) and self.current_revision is None
+
+    @property
+    def is_at_head(self) -> bool:
+        return self.current_revision == self.head_revision
+
+    def summary(self) -> str:
+        """Return a stable human-readable status for entrypoint logs."""
+
+        if self.is_empty:
+            return "Migration preflight: empty database"
+        if self.is_unstamped:
+            return "Migration preflight: unstamped database accepted"
+        return f"Migration preflight: {self.current_revision} -> {self.head_revision}"
+
+
+def parse_auto_migrate(value: str | None) -> bool:
+    """Parse ``AUTO_MIGRATE`` strictly, defaulting an unset value to enabled."""
+
+    if value is None:
+        return True
+    normalized = value.strip().lower()
+    if normalized in _TRUE_VALUES:
+        return True
+    if normalized in _FALSE_VALUES:
+        return False
+    raise RuntimeError("AUTO_MIGRATE must be one of 1/0, true/false, yes/no, or on/off")
+
+
+def auto_migrate_enabled(
+    environ: Mapping[str, str] | None = None,
+) -> bool:
+    """Resolve startup migration behavior from an environment mapping."""
+
+    source = os.environ if environ is None else environ
+    return parse_auto_migrate(source.get("AUTO_MIGRATE"))
+
+
+def resolve_sync_database_url(database_url: str | URL) -> URL:
+    """Resolve the synchronous driver used by Alembic release operations.
+
+    The kit deliberately does not install a PostgreSQL DBAPI driver. Consumer
+    applications retain that dependency and currently standardize on
+    ``psycopg2``. SQLite uses Python's built-in ``pysqlite`` driver.
+    """
+
+    url = make_url(database_url)
+    backend = url.get_backend_name()
+    if backend == "postgresql":
+        return url.set(drivername="postgresql+psycopg2")
+    if backend == "sqlite":
+        return url.set(drivername="sqlite+pysqlite")
+    raise RuntimeError(f"Unsupported database backend: {backend}")
+
+
+def migration_advisory_lock_id(app_namespace: str) -> int:
+    """Return a stable signed 64-bit PostgreSQL advisory-lock identifier."""
+
+    namespace = _validated_app_namespace(app_namespace)
+    digest = hashlib.sha256(f"{namespace}:alembic".encode()).digest()
+    return int.from_bytes(digest[:8], byteorder="big", signed=True)
+
+
+def _validated_app_namespace(app_namespace: str) -> str:
+    if not isinstance(app_namespace, str) or not app_namespace:
+        raise ValueError("app_namespace must be a non-empty string")
+    if app_namespace != app_namespace.strip():
+        raise ValueError("app_namespace must not have surrounding whitespace")
+    if any(ord(character) < 32 or ord(character) == 127 for character in app_namespace):
+        raise ValueError("app_namespace must not contain control characters")
+    return app_namespace
+
+
+def _positive_int_setting(
+    environ: Mapping[str, str],
+    name: str,
+    default: int,
+) -> int:
+    raw = environ.get(name, str(default))
+    try:
+        value = int(raw)
+    except ValueError as error:
+        raise RuntimeError(f"{name} must be a positive integer") from error
+    if value < 1:
+        raise RuntimeError(f"{name} must be a positive integer")
+    return value
+
+
+def _nonnegative_float_setting(
+    environ: Mapping[str, str],
+    name: str,
+    default: float,
+) -> float:
+    raw = environ.get(name, str(default))
+    try:
+        value = float(raw)
+    except ValueError as error:
+        raise RuntimeError(f"{name} must be a non-negative finite number") from error
+    if not math.isfinite(value) or value < 0:
+        raise RuntimeError(f"{name} must be a non-negative finite number")
+    return value
+
+
+class AlembicMigrationRuntime:
+    """Execute an application's Alembic lifecycle with shared safety rules."""
+
+    def __init__(
+        self,
+        config: MigrationRuntimeConfig,
+        *,
+        head_schema_validator: HeadSchemaValidator | None = None,
+        preflight_validator: PreflightValidator | None = None,
+    ) -> None:
+        self.config = config
+        self.head_schema_validator = head_schema_validator
+        self.preflight_validator = preflight_validator
+
+    @property
+    def sync_database_url(self) -> URL:
+        return resolve_sync_database_url(self.config.database_url)
+
+    @property
+    def advisory_lock_id(self) -> int:
+        return migration_advisory_lock_id(self.config.app_namespace)
+
+    def alembic_config(self) -> Config:
+        """Create a fresh Alembic config for one operation."""
+
+        return Config(str(Path(self.config.alembic_ini_path)))
+
+    def head_revision(self) -> str:
+        """Return the sole Alembic head, rejecting accidental branches."""
+
+        heads = ScriptDirectory.from_config(self.alembic_config()).get_heads()
+        if len(heads) != 1:
+            raise RuntimeError(f"Expected exactly one Alembic head, found {heads!r}")
+        return str(heads[0])
+
+    def wait_for_database(
+        self,
+        *,
+        on_retry: RetryReporter | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        """Retry connectivity only.
+
+        Migration and validation errors are intentionally outside this retry
+        loop, so a broken migration fails the release exactly once.
+        """
+
+        attempts = self.config.connect_attempts
+        interval = self.config.connect_interval_seconds
+        engine = sa.create_engine(self.sync_database_url, poolclass=sa.pool.NullPool)
+        try:
+            for attempt in range(1, attempts + 1):
+                try:
+                    with engine.connect() as connection:
+                        connection.execute(sa.text("SELECT 1"))
+                    return
+                except OperationalError:
+                    if attempt == attempts:
+                        raise
+                    if on_retry is not None:
+                        on_retry(attempt, attempts, interval)
+                    sleep(interval)
+        finally:
+            engine.dispose()
+
+    def upgrade(self) -> str:
+        """Upgrade once to the sole head in one transaction."""
+
+        expected_head = self.head_revision()
+        alembic_config = self.alembic_config()
+        engine = sa.create_engine(self.sync_database_url, poolclass=sa.pool.NullPool)
+        try:
+            with engine.begin() as connection:
+                self._acquire_migration_lock(connection)
+                alembic_config.attributes["connection"] = connection
+                command.upgrade(alembic_config, "head")
+                self._assert_at_head(connection, expected_head)
+                if self.head_schema_validator is not None:
+                    self.head_schema_validator(connection, expected_head)
+        finally:
+            engine.dispose()
+        return expected_head
+
+    def preflight(self) -> MigrationPreflightContext:
+        """Validate the deployed revision without modifying the database."""
+
+        alembic_config = self.alembic_config()
+        scripts = ScriptDirectory.from_config(alembic_config)
+        heads = scripts.get_heads()
+        if len(heads) != 1:
+            raise RuntimeError(f"Expected exactly one Alembic head, found {heads!r}")
+        head = str(heads[0])
+        known_revisions = {
+            str(revision.revision)
+            for revision in scripts.walk_revisions(base="base", head=head)
+        }
+
+        engine = sa.create_engine(self.sync_database_url, poolclass=sa.pool.NullPool)
+        try:
+            with engine.connect() as connection:
+                transaction = connection.begin()
+                try:
+                    self._make_transaction_read_only(connection)
+                    table_names = frozenset(
+                        str(name)
+                        for name in sa.inspect(connection).get_table_names()
+                        if not str(name).startswith("sqlite_")
+                    )
+                    current_revision = self._preflight_revision(
+                        connection,
+                        table_names=table_names,
+                        known_revisions=known_revisions,
+                    )
+                    context = MigrationPreflightContext(
+                        head_revision=head,
+                        current_revision=current_revision,
+                        table_names=table_names,
+                    )
+                    if context.is_unstamped and self.preflight_validator is None:
+                        raise RuntimeError(
+                            "Non-empty database is missing the Alembic revision table"
+                        )
+                    if self.preflight_validator is not None:
+                        self.preflight_validator(connection, context)
+                    if context.is_at_head:
+                        self._assert_at_head(connection, head)
+                        if self.head_schema_validator is not None:
+                            self.head_schema_validator(connection, head)
+                    return context
+                finally:
+                    transaction.rollback()
+        finally:
+            engine.dispose()
+
+    def _preflight_revision(
+        self,
+        connection: Connection,
+        *,
+        table_names: frozenset[str],
+        known_revisions: set[str],
+    ) -> str | None:
+        if not table_names or "alembic_version" not in table_names:
+            return None
+        revisions = [
+            str(value)
+            for value in connection.scalars(
+                sa.text("SELECT version_num FROM alembic_version")
+            )
+        ]
+        if len(revisions) != 1:
+            raise RuntimeError(
+                f"Expected exactly one Alembic revision, found {revisions!r}"
+            )
+        current = revisions[0]
+        if current not in known_revisions:
+            raise RuntimeError(f"Unknown deployed Alembic revision: {current}")
+        return current
+
+    def _assert_at_head(self, connection: Connection, expected_head: str) -> None:
+        revisions = [
+            str(value)
+            for value in connection.scalars(
+                sa.text("SELECT version_num FROM alembic_version")
+            )
+        ]
+        if revisions != [expected_head]:
+            raise RuntimeError(
+                f"Expected Alembic head {expected_head}, found {revisions!r}"
+            )
+
+    def _acquire_migration_lock(self, connection: Connection) -> None:
+        if connection.dialect.name != "postgresql":
+            return
+        timeout = self.config.advisory_lock_timeout_seconds
+        connection.exec_driver_sql(f"SET LOCAL lock_timeout = '{timeout}s'")
+        connection.execute(
+            sa.text("SELECT pg_advisory_xact_lock(:lock_id)"),
+            {"lock_id": self.advisory_lock_id},
+        )
+
+    @staticmethod
+    def _make_transaction_read_only(connection: Connection) -> None:
+        if connection.dialect.name == "postgresql":
+            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+        elif connection.dialect.name == "sqlite":
+            connection.exec_driver_sql("PRAGMA query_only=ON")
+
+
+def run_migration_entrypoint(
+    runtime: AlembicMigrationRuntime,
+    *,
+    start_application: ApplicationStarter,
+    argv: Sequence[str] | None = None,
+    environ: Mapping[str, str] | None = None,
+    log: LogWriter = print,
+    description: str = "Run the API or one-shot database release operations.",
+) -> MigrationOperation:
+    """Run the standard self-hosted/managed-deploy entrypoint contract."""
+
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8000)
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument(
+        "--migrate-only",
+        action="store_true",
+        help="apply Alembic migrations and exit without starting the API",
+    )
+    operation.add_argument(
+        "--migration-preflight",
+        action="store_true",
+        help="validate the deployed revision without modifying it",
+    )
+    args = parser.parse_args(argv)
+
+    def report_retry(attempt: int, attempts: int, interval: float) -> None:
+        log(
+            f"Database is not ready (attempt {attempt}/{attempts}); "
+            f"retrying in {interval:g}s..."
+        )
+
+    if args.migrate_only:
+        log("Waiting for the database...")
+        runtime.wait_for_database(on_retry=report_retry)
+        log("Running database migrations...")
+        runtime.upgrade()
+        return MigrationOperation.MIGRATE_ONLY
+
+    if args.migration_preflight:
+        log("Waiting for the database...")
+        runtime.wait_for_database(on_retry=report_retry)
+        log("Running read-only migration preflight...")
+        result = runtime.preflight()
+        log(result.summary())
+        return MigrationOperation.PREFLIGHT
+
+    if auto_migrate_enabled(environ):
+        log("Waiting for the database...")
+        runtime.wait_for_database(on_retry=report_retry)
+        log("Running startup database migration...")
+        runtime.upgrade()
+    else:
+        log(
+            "Startup database migration disabled; expecting a managed one-shot migration"
+        )
+
+    start_application(str(args.host), int(args.port))
+    return MigrationOperation.START_APPLICATION

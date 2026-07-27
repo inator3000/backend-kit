@@ -105,6 +105,8 @@ schema; everything else lives here.
 | `DeliveryConfig` / `production_spa_delivery` | opt-in gzip, cache and browser headers |
 | `inator_spa_delivery` | canonical Inator CSP, Permissions-Policy, HSTS and delivery |
 | `EngineConfig` / `create_async_session_bundle` | bounded async DB pool and session factory |
+| `AlembicMigrationRuntime` | locked one-shot upgrade and read-only revision preflight |
+| `run_migration_entrypoint` | self-hosted auto-migrate plus managed deploy CLI |
 | `SlidingWindowRateLimiter` | bounded in-process FastAPI request limiter |
 | `StrictRequestModel` / bounded validators | reject extra fields and cap strings, collections, URLs and JSON |
 | `canonical_timezone_name` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
@@ -222,6 +224,88 @@ settings. SQLite keeps its dialect-selected pool and enables foreign keys on
 every connection. SQL parameter values are hidden from engine logs by default.
 Pass `session_class=...` when an application needs an `AsyncSession` subclass,
 and call `await database.dispose()` during application shutdown.
+
+### Alembic migration runtime
+
+Self-hosted releases keep the familiar `docker compose pull && docker compose
+up -d` behavior: with `AUTO_MIGRATE` unset, the application entrypoint waits
+for connectivity, upgrades once under an app-specific advisory lock, validates
+head and then starts the server. Managed deployments run the same image with a
+one-shot `--migrate-only` service and `AUTO_MIGRATE=0` on the long-running app:
+
+```python
+# backend/scripts/entrypoint.py
+from pathlib import Path
+
+import uvicorn
+
+from app.config import DATABASE_URL
+from inator_backend_kit import (
+    AlembicMigrationRuntime,
+    MigrationRuntimeConfig,
+    run_migration_entrypoint,
+)
+from scripts.schema_validation import (
+    validate_head_schema,
+    validate_preflight_revision,
+)
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+
+runtime = AlembicMigrationRuntime(
+    MigrationRuntimeConfig.from_env(
+        app_namespace="exampleinator3000",
+        database_url=DATABASE_URL,
+        alembic_ini_path=BACKEND_ROOT / "alembic.ini",
+    ),
+    head_schema_validator=validate_head_schema,
+    preflight_validator=validate_preflight_revision,
+)
+
+
+def main() -> None:
+    run_migration_entrypoint(
+        runtime,
+        start_application=lambda host, port: uvicorn.run(
+            "app.main:app",
+            host=host,
+            port=port,
+        ),
+    )
+```
+
+The optional head validator receives `(connection, expected_head)` after an
+upgrade and during an at-head preflight. The optional preflight validator
+receives `(connection, context)` inside a read-only transaction; it remains
+application-owned because legacy cutover and revision-specific domain
+assertions are not generic release fixtures. An empty database is accepted.
+A non-empty unstamped database is rejected unless that callback validates it.
+Unknown or multiple deployed revisions are always rejected centrally.
+
+Alembic's `env.py` must honor the connection supplied by the runtime so the
+advisory lock, migration and validator share one transaction:
+
+```python
+def run_migrations_online() -> None:
+    external_connection = config.attributes.get("connection")
+    if external_connection is not None:
+        run_migrations_with_connection(external_connection)
+        return
+
+    # Keep the app's normal standalone Alembic engine fallback here.
+```
+
+`--migration-preflight` performs only revision/schema reads. PostgreSQL uses
+`SET TRANSACTION READ ONLY`; SQLite uses `PRAGMA query_only=ON`. Connectivity
+retries are controlled by `MIGRATION_CONNECT_ATTEMPTS` and
+`MIGRATION_CONNECT_INTERVAL_SECONDS`; migration or validator failures are
+never retried. `MIGRATION_LOCK_TIMEOUT_SECONDS` bounds PostgreSQL advisory-lock
+waiting. All three settings are parsed strictly.
+
+Alembic is a kit runtime dependency. The synchronous DBAPI remains app-owned:
+PostgreSQL consumers install `psycopg2`/`psycopg2-binary`, while SQLite uses
+Python's built-in `pysqlite`. `resolve_sync_database_url()` converts the
+standard async URLs without string replacement or credential re-rendering.
 
 ### Public auth throttling
 

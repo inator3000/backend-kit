@@ -1,0 +1,575 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+import hashlib
+from pathlib import Path
+import textwrap
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import OperationalError
+
+import inator_backend_kit.migrations as migration_module
+from inator_backend_kit.migrations import (
+    AlembicMigrationRuntime,
+    MigrationOperation,
+    MigrationPreflightContext,
+    MigrationRuntimeConfig,
+    auto_migrate_enabled,
+    migration_advisory_lock_id,
+    parse_auto_migrate,
+    resolve_sync_database_url,
+    run_migration_entrypoint,
+)
+
+
+def _write_alembic_project(root: Path) -> tuple[Path, str]:
+    scripts = root / "migrations"
+    versions = scripts / "versions"
+    versions.mkdir(parents=True)
+    (scripts / "env.py").write_text(
+        textwrap.dedent(
+            """
+            from alembic import context
+            from sqlalchemy import engine_from_config, pool
+
+            config = context.config
+
+            def run_with_connection(connection):
+                context.configure(connection=connection)
+                with context.begin_transaction():
+                    context.run_migrations()
+
+            def run_online():
+                external = config.attributes.get("connection")
+                if external is not None:
+                    run_with_connection(external)
+                    return
+                engine = engine_from_config(
+                    config.get_section(config.config_ini_section, {}),
+                    prefix="sqlalchemy.",
+                    poolclass=pool.NullPool,
+                )
+                with engine.connect() as connection:
+                    run_with_connection(connection)
+
+            if context.is_offline_mode():
+                raise RuntimeError("offline migrations are not used by this test")
+            run_online()
+            """
+        ).strip()
+        + "\n"
+    )
+    (scripts / "script.py.mako").write_text("")
+    revision = "0001_create_widgets"
+    (versions / "0001_create_widgets.py").write_text(
+        textwrap.dedent(
+            f"""
+            from alembic import op
+            import sqlalchemy as sa
+
+            revision = {revision!r}
+            down_revision = None
+            branch_labels = None
+            depends_on = None
+
+            def upgrade():
+                op.create_table(
+                    "widgets",
+                    sa.Column("id", sa.Integer(), primary_key=True),
+                    sa.Column("name", sa.String(100), nullable=False),
+                )
+
+            def downgrade():
+                op.drop_table("widgets")
+            """
+        ).strip()
+        + "\n"
+    )
+    ini_path = root / "alembic.ini"
+    ini_path.write_text(
+        textwrap.dedent(
+            """
+            [alembic]
+            script_location = %(here)s/migrations
+            sqlalchemy.url = sqlite:///unused.db
+            """
+        ).strip()
+        + "\n"
+    )
+    return ini_path, revision
+
+
+def _runtime(
+    tmp_path: Path,
+    *,
+    head_schema_validator: Callable[[Connection, str], None] | None = None,
+    preflight_validator: (
+        Callable[[Connection, MigrationPreflightContext], None] | None
+    ) = None,
+) -> tuple[AlembicMigrationRuntime, Path, str]:
+    ini_path, revision = _write_alembic_project(tmp_path)
+    database_path = tmp_path / "database.sqlite3"
+    runtime = AlembicMigrationRuntime(
+        MigrationRuntimeConfig(
+            app_namespace="testinator3000",
+            database_url=f"sqlite+aiosqlite:///{database_path}",
+            alembic_ini_path=ini_path,
+            connect_attempts=3,
+            connect_interval_seconds=0,
+        ),
+        head_schema_validator=head_schema_validator,
+        preflight_validator=preflight_validator,
+    )
+    return runtime, database_path, revision
+
+
+@pytest.mark.parametrize("value", [None, "1", "TRUE", " yes ", "On"])
+def test_parse_auto_migrate_accepts_enabled_values(value: str | None) -> None:
+    assert parse_auto_migrate(value) is True
+
+
+@pytest.mark.parametrize("value", ["0", "FALSE", " no ", "Off"])
+def test_parse_auto_migrate_accepts_disabled_values(value: str) -> None:
+    assert parse_auto_migrate(value) is False
+
+
+@pytest.mark.parametrize("value", ["", "enabled", "2", "null"])
+def test_parse_auto_migrate_rejects_ambiguous_values(value: str) -> None:
+    with pytest.raises(RuntimeError, match="AUTO_MIGRATE"):
+        parse_auto_migrate(value)
+
+
+def test_auto_migrate_defaults_to_enabled_only_when_unset() -> None:
+    assert auto_migrate_enabled({}) is True
+    assert auto_migrate_enabled({"AUTO_MIGRATE": "0"}) is False
+
+
+def test_sync_url_resolution_uses_explicit_synchronous_drivers() -> None:
+    postgres = resolve_sync_database_url(
+        "postgresql+asyncpg://user:secret@database/app"
+    )
+    sqlite = resolve_sync_database_url("sqlite+aiosqlite:////tmp/app.sqlite3")
+
+    assert postgres.drivername == "postgresql+psycopg2"
+    assert postgres.password == "secret"
+    assert sqlite.drivername == "sqlite+pysqlite"
+
+    with pytest.raises(RuntimeError, match="Unsupported database backend"):
+        resolve_sync_database_url("mysql+aiomysql://database/app")
+
+
+def test_advisory_lock_id_is_stable_and_compatible_with_existing_apps() -> None:
+    assert migration_advisory_lock_id("moneyinator3000") == -8346466147888688655
+    digest = hashlib.sha256(b"moneyinator3000:alembic").digest()
+    assert migration_advisory_lock_id("moneyinator3000") == int.from_bytes(
+        digest[:8],
+        "big",
+        signed=True,
+    )
+    assert migration_advisory_lock_id("movieinator3000") != migration_advisory_lock_id(
+        "moneyinator3000"
+    )
+
+
+@pytest.mark.parametrize("namespace", ["", " app", "app ", "app\nname"])
+def test_runtime_rejects_unstable_app_namespaces(namespace: str) -> None:
+    with pytest.raises(ValueError, match="app_namespace"):
+        MigrationRuntimeConfig(
+            app_namespace=namespace,
+            database_url="sqlite://",
+            alembic_ini_path="alembic.ini",
+        )
+
+
+def test_runtime_config_rejects_invalid_retry_and_lock_values() -> None:
+    base: dict[str, Any] = {
+        "app_namespace": "app",
+        "database_url": "sqlite://",
+        "alembic_ini_path": "alembic.ini",
+    }
+    with pytest.raises(ValueError, match="connect_attempts"):
+        MigrationRuntimeConfig(**base, connect_attempts=0)
+    with pytest.raises(ValueError, match="connect_interval_seconds"):
+        MigrationRuntimeConfig(**base, connect_interval_seconds=-0.1)
+    with pytest.raises(ValueError, match="advisory_lock_timeout_seconds"):
+        MigrationRuntimeConfig(**base, advisory_lock_timeout_seconds=0)
+    with pytest.raises(ValueError, match="connect_attempts"):
+        MigrationRuntimeConfig(**base, connect_attempts=True)
+    with pytest.raises(ValueError, match="connect_interval_seconds"):
+        MigrationRuntimeConfig(**base, connect_interval_seconds=float("nan"))
+
+
+def test_runtime_config_reads_strict_environment_tuning() -> None:
+    config = MigrationRuntimeConfig.from_env(
+        app_namespace="app",
+        database_url="sqlite://",
+        alembic_ini_path="alembic.ini",
+        environ={
+            "MIGRATION_CONNECT_ATTEMPTS": "7",
+            "MIGRATION_CONNECT_INTERVAL_SECONDS": "0.5",
+            "MIGRATION_LOCK_TIMEOUT_SECONDS": "45",
+        },
+    )
+
+    assert config.connect_attempts == 7
+    assert config.connect_interval_seconds == 0.5
+    assert config.advisory_lock_timeout_seconds == 45
+
+    with pytest.raises(RuntimeError, match="MIGRATION_CONNECT_ATTEMPTS"):
+        MigrationRuntimeConfig.from_env(
+            app_namespace="app",
+            database_url="sqlite://",
+            alembic_ini_path="alembic.ini",
+            environ={"MIGRATION_CONNECT_ATTEMPTS": "0"},
+        )
+    with pytest.raises(RuntimeError, match="MIGRATION_CONNECT_INTERVAL_SECONDS"):
+        MigrationRuntimeConfig.from_env(
+            app_namespace="app",
+            database_url="sqlite://",
+            alembic_ini_path="alembic.ini",
+            environ={"MIGRATION_CONNECT_INTERVAL_SECONDS": "nan"},
+        )
+
+
+def test_upgrade_and_at_head_preflight_use_app_validators(tmp_path: Path) -> None:
+    head_calls: list[str] = []
+    preflight_calls: list[MigrationPreflightContext] = []
+
+    def assert_head_schema(connection: Connection, head: str) -> None:
+        assert sa.inspect(connection).has_table("widgets")
+        assert connection.scalar(sa.text("SELECT count(*) FROM widgets")) == 0
+        head_calls.append(head)
+
+    def validate_preflight(
+        connection: Connection,
+        context: MigrationPreflightContext,
+    ) -> None:
+        assert sa.inspect(connection).has_table("widgets")
+        preflight_calls.append(context)
+
+    runtime, _database_path, revision = _runtime(
+        tmp_path,
+        head_schema_validator=assert_head_schema,
+        preflight_validator=validate_preflight,
+    )
+
+    assert runtime.head_revision() == revision
+    assert runtime.upgrade() == revision
+    result = runtime.preflight()
+
+    assert result.current_revision == revision
+    assert result.is_at_head
+    assert result.summary() == f"Migration preflight: {revision} -> {revision}"
+    assert head_calls == [revision, revision]
+    assert preflight_calls == [result]
+
+
+def test_empty_database_preflight_is_allowed_and_read_only(tmp_path: Path) -> None:
+    runtime, _database_path, revision = _runtime(tmp_path)
+
+    result = runtime.preflight()
+
+    assert result == MigrationPreflightContext(
+        head_revision=revision,
+        current_revision=None,
+        table_names=frozenset(),
+    )
+    assert result.is_empty
+    assert result.summary() == "Migration preflight: empty database"
+
+
+def test_unstamped_nonempty_database_requires_app_validator(tmp_path: Path) -> None:
+    runtime, _database_path, revision = _runtime(tmp_path)
+    engine = sa.create_engine(runtime.sync_database_url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(sa.text("CREATE TABLE legacy (id INTEGER PRIMARY KEY)"))
+    finally:
+        engine.dispose()
+
+    with pytest.raises(RuntimeError, match="missing the Alembic revision table"):
+        runtime.preflight()
+
+    accepted: list[MigrationPreflightContext] = []
+
+    def validate_legacy(
+        connection: Connection,
+        context: MigrationPreflightContext,
+    ) -> None:
+        assert sa.inspect(connection).has_table("legacy")
+        assert context.is_unstamped
+        accepted.append(context)
+
+    validated_runtime = AlembicMigrationRuntime(
+        runtime.config,
+        preflight_validator=validate_legacy,
+    )
+    result = validated_runtime.preflight()
+
+    assert result.head_revision == revision
+    assert result.current_revision is None
+    assert result.table_names == frozenset({"legacy"})
+    assert result.summary() == "Migration preflight: unstamped database accepted"
+    assert accepted == [result]
+
+
+def test_preflight_rejects_unknown_revision(tmp_path: Path) -> None:
+    runtime, _database_path, _revision = _runtime(tmp_path)
+    runtime.upgrade()
+    engine = sa.create_engine(runtime.sync_database_url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text("UPDATE alembic_version SET version_num = 'unknown_revision'")
+            )
+    finally:
+        engine.dispose()
+
+    with pytest.raises(RuntimeError, match="Unknown deployed Alembic revision"):
+        runtime.preflight()
+
+
+def test_sqlite_preflight_blocks_app_callback_writes(tmp_path: Path) -> None:
+    runtime, _database_path, _revision = _runtime(tmp_path)
+    runtime.upgrade()
+
+    def attempt_write(
+        connection: Connection,
+        _context: MigrationPreflightContext,
+    ) -> None:
+        connection.execute(
+            sa.text("INSERT INTO widgets (id, name) VALUES (1, 'forbidden')")
+        )
+
+    read_only_runtime = AlembicMigrationRuntime(
+        runtime.config,
+        preflight_validator=attempt_write,
+    )
+    with pytest.raises(OperationalError, match="readonly"):
+        read_only_runtime.preflight()
+
+    engine = sa.create_engine(runtime.sync_database_url)
+    try:
+        with engine.connect() as connection:
+            assert connection.scalar(sa.text("SELECT count(*) FROM widgets")) == 0
+    finally:
+        engine.dispose()
+
+
+class _FakeConnection:
+    def execute(self, _statement: object) -> None:
+        return None
+
+
+class _FakeConnectionContext:
+    def __init__(self, engine: "_FakeEngine") -> None:
+        self.engine = engine
+
+    def __enter__(self) -> _FakeConnection:
+        self.engine.attempts += 1
+        if self.engine.attempts <= self.engine.failures:
+            raise OperationalError("SELECT 1", {}, RuntimeError("offline"))
+        return _FakeConnection()
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+
+class _FakeEngine:
+    def __init__(self, failures: int) -> None:
+        self.failures = failures
+        self.attempts = 0
+        self.disposed = False
+
+    def connect(self) -> _FakeConnectionContext:
+        return _FakeConnectionContext(self)
+
+    def dispose(self) -> None:
+        self.disposed = True
+
+
+def test_wait_for_database_retries_operational_connectivity_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = AlembicMigrationRuntime(
+        MigrationRuntimeConfig(
+            app_namespace="app",
+            database_url="sqlite://",
+            alembic_ini_path="alembic.ini",
+            connect_attempts=3,
+            connect_interval_seconds=0.25,
+        )
+    )
+    engine = _FakeEngine(failures=2)
+    monkeypatch.setattr(migration_module.sa, "create_engine", lambda *_a, **_k: engine)
+    retries: list[tuple[int, int, float]] = []
+    sleeps: list[float] = []
+
+    runtime.wait_for_database(
+        on_retry=lambda attempt, attempts, interval: retries.append(
+            (attempt, attempts, interval)
+        ),
+        sleep=sleeps.append,
+    )
+
+    assert engine.attempts == 3
+    assert engine.disposed
+    assert retries == [(1, 3, 0.25), (2, 3, 0.25)]
+    assert sleeps == [0.25, 0.25]
+
+
+class _RecordingPostgresConnection:
+    dialect = SimpleNamespace(name="postgresql")
+
+    def __init__(self) -> None:
+        self.driver_sql: list[str] = []
+        self.executions: list[tuple[str, object]] = []
+
+    def exec_driver_sql(self, statement: str) -> None:
+        self.driver_sql.append(statement)
+
+    def execute(self, statement: object, parameters: object = None) -> None:
+        self.executions.append((str(statement), parameters))
+
+
+def test_postgresql_lock_and_preflight_are_transaction_scoped() -> None:
+    runtime = AlembicMigrationRuntime(
+        MigrationRuntimeConfig(
+            app_namespace="moneyinator3000",
+            database_url="postgresql+asyncpg://database/app",
+            alembic_ini_path="alembic.ini",
+            advisory_lock_timeout_seconds=45,
+        )
+    )
+    connection = _RecordingPostgresConnection()
+
+    runtime._acquire_migration_lock(connection)  # type: ignore[arg-type]
+    runtime._make_transaction_read_only(connection)  # type: ignore[arg-type]
+
+    assert connection.driver_sql == [
+        "SET LOCAL lock_timeout = '45s'",
+        "SET TRANSACTION READ ONLY",
+    ]
+    assert connection.executions == [
+        (
+            "SELECT pg_advisory_xact_lock(:lock_id)",
+            {"lock_id": -8346466147888688655},
+        )
+    ]
+
+
+class _StubRuntime:
+    def __init__(
+        self,
+        *,
+        preflight: MigrationPreflightContext | None = None,
+        upgrade_error: Exception | None = None,
+    ) -> None:
+        self.preflight_result = preflight
+        self.upgrade_error = upgrade_error
+        self.wait_calls = 0
+        self.upgrade_calls = 0
+        self.preflight_calls = 0
+
+    def wait_for_database(self, **_kwargs: object) -> None:
+        self.wait_calls += 1
+
+    def upgrade(self) -> str:
+        self.upgrade_calls += 1
+        if self.upgrade_error is not None:
+            raise self.upgrade_error
+        return "head"
+
+    def preflight(self) -> MigrationPreflightContext:
+        self.preflight_calls += 1
+        assert self.preflight_result is not None
+        return self.preflight_result
+
+
+def test_entrypoint_preserves_pull_up_auto_migration_by_default() -> None:
+    runtime = _StubRuntime()
+    starts: list[tuple[str, int]] = []
+    logs: list[str] = []
+
+    operation = run_migration_entrypoint(
+        runtime,  # type: ignore[arg-type]
+        start_application=lambda host, port: starts.append((host, port)),
+        argv=["--host", "127.0.0.1", "--port", "9000"],
+        environ={},
+        log=logs.append,
+    )
+
+    assert operation is MigrationOperation.START_APPLICATION
+    assert runtime.wait_calls == 1
+    assert runtime.upgrade_calls == 1
+    assert starts == [("127.0.0.1", 9000)]
+    assert "Running startup database migration..." in logs
+
+
+def test_entrypoint_managed_mode_skips_startup_migration() -> None:
+    runtime = _StubRuntime()
+    starts: list[tuple[str, int]] = []
+
+    operation = run_migration_entrypoint(
+        runtime,  # type: ignore[arg-type]
+        start_application=lambda host, port: starts.append((host, port)),
+        argv=[],
+        environ={"AUTO_MIGRATE": "false"},
+        log=lambda _message: None,
+    )
+
+    assert operation is MigrationOperation.START_APPLICATION
+    assert runtime.wait_calls == 0
+    assert runtime.upgrade_calls == 0
+    assert starts == [("0.0.0.0", 8000)]
+
+
+def test_entrypoint_one_shot_and_preflight_do_not_start_application() -> None:
+    preflight = MigrationPreflightContext(
+        head_revision="head",
+        current_revision="previous",
+        table_names=frozenset({"alembic_version", "widgets"}),
+    )
+    runtime = _StubRuntime(preflight=preflight)
+    starts: list[tuple[str, int]] = []
+    logs: list[str] = []
+
+    migration_operation = run_migration_entrypoint(
+        runtime,  # type: ignore[arg-type]
+        start_application=lambda host, port: starts.append((host, port)),
+        argv=["--migrate-only"],
+        log=logs.append,
+    )
+    preflight_operation = run_migration_entrypoint(
+        runtime,  # type: ignore[arg-type]
+        start_application=lambda host, port: starts.append((host, port)),
+        argv=["--migration-preflight"],
+        log=logs.append,
+    )
+
+    assert migration_operation is MigrationOperation.MIGRATE_ONLY
+    assert preflight_operation is MigrationOperation.PREFLIGHT
+    assert runtime.wait_calls == 2
+    assert runtime.upgrade_calls == 1
+    assert runtime.preflight_calls == 1
+    assert starts == []
+    assert preflight.summary() in logs
+
+
+def test_entrypoint_never_retries_failed_migration() -> None:
+    runtime = _StubRuntime(upgrade_error=RuntimeError("broken migration"))
+    with pytest.raises(RuntimeError, match="broken migration"):
+        run_migration_entrypoint(
+            runtime,  # type: ignore[arg-type]
+            start_application=lambda _host, _port: pytest.fail("must not start"),
+            argv=[],
+            environ={},
+            log=lambda _message: None,
+        )
+
+    assert runtime.wait_calls == 1
+    assert runtime.upgrade_calls == 1

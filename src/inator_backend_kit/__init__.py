@@ -104,6 +104,17 @@ from .database import (
     EngineConfig,
     create_async_session_bundle,
 )
+from .migrations import (
+    AlembicMigrationRuntime,
+    MigrationOperation,
+    MigrationPreflightContext,
+    MigrationRuntimeConfig,
+    auto_migrate_enabled,
+    migration_advisory_lock_id,
+    parse_auto_migrate,
+    resolve_sync_database_url,
+    run_migration_entrypoint,
+)
 from .rate_limit import (
     ClientKeyResolver,
     SlidingWindowRateLimiter,
@@ -267,6 +278,15 @@ __all__ = [
     "AsyncSessionBundle",
     "EngineConfig",
     "create_async_session_bundle",
+    "AlembicMigrationRuntime",
+    "MigrationOperation",
+    "MigrationPreflightContext",
+    "MigrationRuntimeConfig",
+    "auto_migrate_enabled",
+    "migration_advisory_lock_id",
+    "parse_auto_migrate",
+    "resolve_sync_database_url",
+    "run_migration_entrypoint",
     "ClientKeyResolver",
     "SlidingWindowRateLimiter",
     "request_client_host",
