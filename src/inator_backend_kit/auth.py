@@ -12,14 +12,20 @@ payload, and gets back a fully-wired APIRouter with:
 
 Invites can be disabled by passing `invite_model=None` (open signup).
 """
+
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import re
+from collections import deque
 from collections.abc import Awaitable
-from typing import Any, Callable, Optional
+from dataclasses import dataclass, field
+from math import ceil
+from threading import Lock
+from time import monotonic
+from typing import Annotated, Any, Callable, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +40,19 @@ from .security import (
 )
 from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .persistence import commit_or_409, is_unique_violation
+
+
+USERNAME_MIN_LENGTH = 2
+USERNAME_MAX_LENGTH = 64
+USERNAME_PATTERN = r"^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])$"
+PASSWORD_MIN_LENGTH = 6
+BCRYPT_PASSWORD_MAX_BYTES = 72
+AUTH_PROFILE_FIELD_MAX_LENGTHS = {
+    "email": 255,
+    "avatar_url": 2048,
+    "locale": 16,
+}
+REGISTRATION_RATE_LIMIT_WINDOW_SECONDS = 60.0
 
 
 @dataclass
@@ -56,7 +75,13 @@ class AuthConfig:
                        an ID but before the registration transaction commits.
     me_extra_fn:       optional async `(user, db) -> dict` merged into GET and
                        PATCH `/me` responses (for example workspace context).
+    registration_rate_limit_per_minute:
+                       maximum registration attempts accepted from one client
+                       in a rolling minute. Set to `None` or `0` to disable.
+    registration_rate_limit_max_clients:
+                       maximum number of client buckets retained in memory.
     """
+
     user_model: type
     get_db: Callable[..., Any]
     get_current_user: Callable[..., Any]
@@ -67,12 +92,12 @@ class AuthConfig:
     invite_model: Optional[type] = None
     extra_register_fields: list[str] = field(default_factory=lambda: ["email"])
     id_parser: EntityIdParser | None = None
-    after_register_fn: Optional[
-        Callable[[Any, AsyncSession], Awaitable[Any]]
-    ] = None
-    me_extra_fn: Optional[
-        Callable[[Any, AsyncSession], Awaitable[dict[str, Any]]]
-    ] = None
+    after_register_fn: Optional[Callable[[Any, AsyncSession], Awaitable[Any]]] = None
+    me_extra_fn: Optional[Callable[[Any, AsyncSession], Awaitable[dict[str, Any]]]] = (
+        None
+    )
+    registration_rate_limit_per_minute: int | None = 10
+    registration_rate_limit_max_clients: int = 4096
 
 
 class _LoginIn(BaseModel):
@@ -89,36 +114,164 @@ class _TokenOut(BaseModel):
     refresh_token: str
 
 
-def _normalize_username(value: str) -> str:
+class _RegistrationRateLimiter:
+    """Small per-router rolling-window limiter for public registration."""
+
+    def __init__(self, *, limit: int, max_clients: int) -> None:
+        if limit < 1:
+            raise ValueError("registration rate limit must be positive")
+        if max_clients < 1:
+            raise ValueError("registration rate-limit client cap must be positive")
+        self._limit = limit
+        self._max_clients = max_clients
+        self._buckets: dict[str, deque[float]] = {}
+        self._lock = Lock()
+        self._checks = 0
+
+    @staticmethod
+    def _client_key(request: Request) -> str:
+        client = request.client
+        return client.host if client is not None else "<unknown>"
+
+    @staticmethod
+    def _prune_bucket(bucket: deque[float], cutoff: float) -> None:
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+
+    def _prune_clients(self, cutoff: float) -> None:
+        for key, bucket in tuple(self._buckets.items()):
+            self._prune_bucket(bucket, cutoff)
+            if not bucket:
+                del self._buckets[key]
+
+    def check(self, request: Request) -> None:
+        now = monotonic()
+        cutoff = now - REGISTRATION_RATE_LIMIT_WINDOW_SECONDS
+        key = self._client_key(request)
+
+        with self._lock:
+            self._checks += 1
+            if self._checks % 64 == 0 or key not in self._buckets:
+                self._prune_clients(cutoff)
+
+            bucket = self._buckets.get(key)
+            if bucket is None:
+                if len(self._buckets) >= self._max_clients:
+                    oldest_key = min(
+                        self._buckets,
+                        key=lambda candidate: self._buckets[candidate][-1],
+                    )
+                    del self._buckets[oldest_key]
+                bucket = deque()
+                self._buckets[key] = bucket
+            else:
+                self._prune_bucket(bucket, cutoff)
+
+            if len(bucket) >= self._limit:
+                retry_after = max(
+                    1,
+                    ceil(bucket[0] + REGISTRATION_RATE_LIMIT_WINDOW_SECONDS - now),
+                )
+                raise HTTPException(
+                    429,
+                    "Too many registration attempts",
+                    headers={"Retry-After": str(retry_after)},
+                )
+            bucket.append(now)
+
+
+def _canonicalize_username_input(value: Any) -> Any:
+    """Canonicalize a registration username before Pydantic constraints."""
+
+    return value.strip().lower() if isinstance(value, str) else value
+
+
+def _validate_password_bytes(value: str) -> str:
+    """Reject passwords that bcrypt 5 cannot hash without truncation."""
+
+    if len(value.encode("utf-8")) > BCRYPT_PASSWORD_MAX_BYTES:
+        raise ValueError(
+            f"Password must be at most {BCRYPT_PASSWORD_MAX_BYTES} UTF-8 bytes"
+        )
+    return value
+
+
+_RegisterUsername = Annotated[
+    str,
+    Field(
+        min_length=USERNAME_MIN_LENGTH,
+        max_length=USERNAME_MAX_LENGTH,
+        pattern=USERNAME_PATTERN,
+    ),
+    BeforeValidator(_canonicalize_username_input),
+]
+_RegisterPassword = Annotated[
+    str,
+    Field(min_length=PASSWORD_MIN_LENGTH, max_length=BCRYPT_PASSWORD_MAX_BYTES),
+    AfterValidator(_validate_password_bytes),
+]
+
+
+def _normalize_username(value: str, *, require_path_safe: bool = False) -> str:
     """Return the canonical, case-insensitive username stored by new users."""
 
     normalized = value.strip().lower()
-    if not 2 <= len(normalized) <= 64:
-        raise HTTPException(422, "Username must contain between 2 and 64 characters")
+    if not USERNAME_MIN_LENGTH <= len(normalized) <= USERNAME_MAX_LENGTH:
+        raise HTTPException(
+            422,
+            f"Username must contain between {USERNAME_MIN_LENGTH} and "
+            f"{USERNAME_MAX_LENGTH} characters",
+        )
+    if require_path_safe and re.fullmatch(USERNAME_PATTERN, normalized) is None:
+        raise HTTPException(
+            422,
+            "Username may contain only letters, numbers, dots, underscores, "
+            "and hyphens, and must start and end with a letter or number",
+        )
     return normalized
 
 
-def _build_register_schema(extra_fields: list[str], invite_required: bool) -> type[BaseModel]:
+def _build_register_schema(
+    extra_fields: list[str], invite_required: bool
+) -> type[BaseModel]:
     """Synthesize a RegisterIn pydantic model with the project's optional
     extra fields (e.g. email) tacked on, and `invite_code` only when invites
     are enabled."""
     field_map: dict[str, tuple[type, Any]] = {
-        "username": (str, Field(min_length=2, max_length=64)),
-        "password": (str, Field(min_length=6, max_length=255)),
+        "username": (_RegisterUsername, ...),
+        "password": (_RegisterPassword, ...),
     }
     if invite_required:
         field_map["invite_code"] = (str, Field(...))
     for name in extra_fields:
-        field_map[name] = (Optional[str], Field(default=None))
+        max_length = AUTH_PROFILE_FIELD_MAX_LENGTHS.get(name)
+        field_map[name] = (
+            Optional[str],
+            Field(default=None, max_length=max_length),
+        )
 
     # pydantic v2: build model dynamically
     from pydantic import create_model
+
     return create_model("RegisterIn", **{k: (t, d) for k, (t, d) in field_map.items()})
 
 
 def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     router = APIRouter(prefix=prefix, tags=["auth"])
-    RegisterIn = _build_register_schema(cfg.extra_register_fields, invite_required=cfg.invite_model is not None)
+    registration_limit = cfg.registration_rate_limit_per_minute
+    if registration_limit is not None and registration_limit < 0:
+        raise ValueError("registration_rate_limit_per_minute cannot be negative")
+    registration_limiter = (
+        _RegistrationRateLimiter(
+            limit=registration_limit,
+            max_clients=cfg.registration_rate_limit_max_clients,
+        )
+        if registration_limit
+        else None
+    )
+    RegisterIn = _build_register_schema(
+        cfg.extra_register_fields, invite_required=cfg.invite_model is not None
+    )
     U = cfg.user_model
     Invite = cfg.invite_model
     parse_user_id = entity_id_parser_for_model(U, cfg.id_parser)
@@ -129,29 +282,48 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             refresh_token=make_refresh_token(cfg.security, user_id),
         )
 
-    async def register(payload, db: AsyncSession = Depends(cfg.get_db)):
-        username = _normalize_username(payload.username)
-        # Hash before claiming an invite so its write lock is held for the
-        # shortest practical time. Claim before any SELECT so SQLite does not
-        # have to upgrade a concurrent read transaction into a writer.
-        password_hash = hash_password(payload.password)
-
+    async def register(
+        payload,
+        request: Request,
+        db: AsyncSession = Depends(cfg.get_db),
+    ):
+        if registration_limiter is not None:
+            registration_limiter.check(request)
+        username = _normalize_username(payload.username, require_path_safe=True)
         invite = None
+        invite_conditions = None
         if Invite is not None:
-            conditions = [
+            invite_conditions = [
                 Invite.code == payload.invite_code,
                 Invite.used_at.is_(None),
             ]
             if hasattr(Invite, "revoked_at"):
-                conditions.append(Invite.revoked_at.is_(None))
+                invite_conditions.append(Invite.revoked_at.is_(None))
             if hasattr(Invite, "expires_at"):
-                conditions.append(
+                invite_conditions.append(
                     or_(Invite.expires_at.is_(None), Invite.expires_at > func.now())
                 )
+
+            # Reject random or unavailable codes before doing an expensive
+            # bcrypt hash. Roll the read transaction back even for a valid
+            # code so the later claim remains write-first on SQLite.
+            invite_available = (
+                await db.execute(select(Invite.code).where(*invite_conditions).limit(1))
+            ).scalar_one_or_none()
+            await db.rollback()
+            if invite_available is None:
+                raise HTTPException(400, "Invalid or unavailable invite code")
+
+        # Hash outside the invite claim transaction. A racing registration can
+        # still win after the cheap precheck; the atomic UPDATE below remains
+        # the authority and admits exactly one claimant.
+        password_hash = hash_password(payload.password)
+
+        if Invite is not None:
             invite = (
                 await db.execute(
                     update(Invite)
-                    .where(*conditions)
+                    .where(*invite_conditions)
                     .values(used_at=func.now())
                     .returning(Invite)
                 )
@@ -224,7 +396,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             raise HTTPException(401, "Invalid refresh token")
         try:
             user_id = parse_user_id(decoded["sub"])
-        except (KeyError, InvalidEntityId, ValueError, TypeError):
+        except KeyError, InvalidEntityId, ValueError, TypeError:
             raise HTTPException(401, "Invalid refresh token")
         user = (await db.execute(select(U).where(U.id == user_id))).scalar_one_or_none()
         if not user:
@@ -265,7 +437,9 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     # the closure-local class doesn't exist — falling back to a query param.
     register.__annotations__["payload"] = RegisterIn
     update_me.__annotations__["payload"] = cfg.update_me_schema
-    router.add_api_route("/register", register, methods=["POST"], response_model=_TokenOut)
+    router.add_api_route(
+        "/register", register, methods=["POST"], response_model=_TokenOut
+    )
     router.add_api_route("/me", update_me, methods=["PATCH"])
 
     return router

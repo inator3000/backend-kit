@@ -1,13 +1,14 @@
 """High-level wiring for the common Inator3000 authentication stack."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
 from collections.abc import Awaitable
 from typing import Any, Callable, Iterable
 
-from pydantic import BaseModel, create_model
+from pydantic import BaseModel, Field, create_model
 
-from .auth import AuthConfig, create_auth_router
+from .auth import AUTH_PROFILE_FIELD_MAX_LENGTHS, AuthConfig, create_auth_router
 from .deps import make_get_current_user
 from .invites import InvitesConfig, create_invites_router
 from .ids import EntityIdParser, entity_id_parser_for_model, parse_entity_id
@@ -102,7 +103,13 @@ def _create_update_me_schema(
     nullable: frozenset[str],
 ) -> type[BaseModel]:
     annotations = {
-        name: ((str | None, None) if name in nullable else (str, None))
+        name: (
+            (str | None if name in nullable else str),
+            Field(
+                default=None,
+                max_length=AUTH_PROFILE_FIELD_MAX_LENGTHS.get(name),
+            ),
+        )
         for name in fields
     }
     return create_model("UpdateMeIn", **annotations)
@@ -121,6 +128,8 @@ def create_auth_bundle(
     after_register_fn: Callable[[Any, Any], Awaitable[Any]] | None = None,
     me_extra_fn: Callable[[Any, Any], Awaitable[dict[str, Any]]] | None = None,
     get_current_workspace: Callable[..., Any] | None = None,
+    registration_rate_limit_per_minute: int | None = 10,
+    registration_rate_limit_max_clients: int = 4096,
 ) -> AuthBundle:
     """Create auth, API-token and invite routers with standard profile CRUD.
 
@@ -172,6 +181,10 @@ def create_auth_bundle(
                 id_parser=deps.user_id_parser,
                 after_register_fn=after_register_fn,
                 me_extra_fn=me_extra_fn,
+                registration_rate_limit_per_minute=(registration_rate_limit_per_minute),
+                registration_rate_limit_max_clients=(
+                    registration_rate_limit_max_clients
+                ),
             ),
             prefix="/auth",
         ),

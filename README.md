@@ -400,7 +400,9 @@ app.include_router(
 
 Profile PATCH fields are optional. By default only `avatar_url` and `email`
 accept an explicit `null`; pass `nullable_profile_fields=` to customize that
-set. Omitted fields are never overwritten.
+set. Omitted fields are never overwritten. The shared schemas enforce the
+auth mixin's database limits for `email` (255), `avatar_url` (2048), and
+`locale` (16) before a write reaches the database.
 
 `GET /auth/me` now includes `workspaces` and `default_workspace_id`. Domain
 requests select their workspace with `X-Workspace-ID`. The resolver verifies
@@ -614,6 +616,23 @@ scope without changing the route's current-user type.
 - `username: str` (unique)
 - `password_hash: str`
 - optional: `email`, anything you list in `extra_register_fields`
+
+New usernames are stripped, lowercased, and limited to 2–64 ASCII letters,
+numbers, dots, underscores, and hyphens; they must start and end with a letter
+or number so they remain safe URL path segments. Login keeps accepting legacy
+stored usernames outside that registration pattern. Passwords must contain at
+least 6 characters and at most 72 UTF-8 bytes, matching bcrypt without silent
+truncation.
+
+`POST /auth/register` is limited to 10 attempts per rolling minute for each
+`Request.client` address by default. Configure
+`AuthConfig.registration_rate_limit_per_minute`, or set it to `None`/`0` to
+disable the in-process limiter. At most 4096 client buckets are retained;
+`registration_rate_limit_max_clients` can tune that bound. A trusted proxy
+middleware may replace `Request.client` with the validated originating client.
+Multi-process or public deployments should keep an edge rate limit as the
+shared first line of defense. `create_auth_bundle()` forwards both rate-limit
+options to `AuthConfig`.
 
 `InviteCode` must expose:
 - `code: str`

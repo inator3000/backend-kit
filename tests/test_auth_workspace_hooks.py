@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import inator_backend_kit.auth as auth_module
 import pytest
-from fastapi import HTTPException
-from pydantic import BaseModel
+from fastapi import FastAPI, HTTPException, Request
+from httpx import ASGITransport, AsyncClient
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import DateTime, Integer, String, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -37,10 +40,16 @@ class Invite(Base):
     __tablename__ = "invites"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     code: Mapped[str] = mapped_column(String, unique=True)
-    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     used_by_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class UpdateMe(BaseModel):
@@ -109,6 +118,58 @@ def route_endpoint(router, suffix: str, method: str):
     )
 
 
+def registration_request(host: str = "127.0.0.1") -> Request:
+    return Request(
+        {
+            "type": "http",
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/auth/register",
+            "raw_path": b"/auth/register",
+            "query_string": b"",
+            "headers": [],
+            "client": (host, 12345),
+            "server": ("test", 80),
+        }
+    )
+
+
+def registration_limiter_app(
+    db: FakeSession,
+    *,
+    limit: int | None,
+    max_clients: int = 4096,
+) -> FastAPI:
+    async def get_db():
+        yield db
+
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=get_db,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=Invite,
+        registration_rate_limit_per_minute=limit,
+        registration_rate_limit_max_clients=max_clients,
+    )
+    app = FastAPI()
+    app.include_router(create_auth_router(cfg))
+    return app
+
+
+def invalid_invite_payload(username: str = "asuka") -> dict[str, object]:
+    return {
+        "username": username,
+        "password": "correct horse",
+        "invite_code": "not-an-invite",
+        "email": None,
+    }
+
+
 @pytest.mark.asyncio
 async def test_register_hook_runs_after_user_flush_before_commit() -> None:
     db = FakeSession()
@@ -139,6 +200,7 @@ async def test_register_hook_runs_after_user_flush_before_commit() -> None:
 
     tokens = await register(
         RegisterIn(username="asuka", password="correct horse", email="a@example.test"),
+        request=registration_request(),
         db=db,
     )
 
@@ -171,7 +233,9 @@ async def test_me_extra_projection_is_merged_for_get_and_patch() -> None:
             "email": current.email,
         },
         update_me_schema=UpdateMe,
-        apply_update_fn=lambda current, payload: setattr(current, "email", payload.email),
+        apply_update_fn=lambda current, payload: setattr(
+            current, "email", payload.email
+        ),
         invite_model=None,
         me_extra_fn=me_extra,
     )
@@ -212,7 +276,9 @@ async def test_profile_update_translates_unique_conflict_to_409() -> None:
         security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
         user_out_fn=lambda current: {"id": current.id, "email": current.email},
         update_me_schema=UpdateMe,
-        apply_update_fn=lambda current, payload: setattr(current, "email", payload.email),
+        apply_update_fn=lambda current, payload: setattr(
+            current, "email", payload.email
+        ),
         invite_model=None,
     )
     update_me = route_endpoint(create_auth_router(cfg), "/me", "PATCH")
@@ -230,9 +296,19 @@ async def test_profile_update_translates_unique_conflict_to_409() -> None:
 
 
 @pytest.mark.asyncio
-async def test_register_locks_invite_and_stores_canonical_username() -> None:
+async def test_register_prechecks_then_atomically_claims_invite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     invite = Invite(id=7, code="invite", used_at=None, used_by_user_id=None)
-    db = FakeSession(results=[invite, None])
+    db = FakeSession(results=["invite", invite, None])
+    hash_calls = []
+
+    def fake_hash(password: str) -> str:
+        assert db.rollback_calls == 1
+        hash_calls.append(password)
+        return "password-hash"
+
+    monkeypatch.setattr(auth_module, "hash_password", fake_hash)
     cfg = AuthConfig(
         user_model=User,
         get_db=unused_dependency,
@@ -254,13 +330,19 @@ async def test_register_locks_invite_and_stores_canonical_username() -> None:
             invite_code="invite",
             email=None,
         ),
+        request=registration_request(),
         db=db,
     )
 
     created_user = next(value for value in db.added if isinstance(value, User))
     assert created_user.username == "asuka"
-    assert getattr(db.statements[0], "is_update", False)
-    compiled_claim = str(db.statements[0].compile(compile_kwargs={"literal_binds": True}))
+    assert created_user.password_hash == "password-hash"
+    assert hash_calls == ["correct horse"]
+    assert not getattr(db.statements[0], "is_update", False)
+    assert getattr(db.statements[1], "is_update", False)
+    compiled_claim = str(
+        db.statements[1].compile(compile_kwargs={"literal_binds": True})
+    )
     assert "invites.used_at IS NULL" in compiled_claim
     assert "invites.revoked_at IS NULL" in compiled_claim
     assert "invites.expires_at IS NULL" in compiled_claim
@@ -270,7 +352,7 @@ async def test_register_locks_invite_and_stores_canonical_username() -> None:
 
 @pytest.mark.asyncio
 async def test_register_rolls_back_when_invite_claim_loses_race() -> None:
-    db = FakeSession(results=[None])
+    db = FakeSession(results=["already-used", None])
     cfg = AuthConfig(
         user_model=User,
         get_db=unused_dependency,
@@ -293,12 +375,53 @@ async def test_register_rolls_back_when_invite_claim_loses_race() -> None:
                 invite_code="already-used",
                 email=None,
             ),
+            request=registration_request(),
+            db=db,
+        )
+
+    assert exc_info.value.status_code == 400
+    assert db.rollback_calls == 2
+    assert not db.added
+
+
+@pytest.mark.asyncio
+async def test_invalid_invite_is_rejected_before_bcrypt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected_hash(_password: str) -> str:
+        raise AssertionError("invalid invite must not consume a bcrypt hash")
+
+    monkeypatch.setattr(auth_module, "hash_password", unexpected_hash)
+    db = FakeSession(results=[None])
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=unused_dependency,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda user: {"id": user.id, "username": user.username},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda user, payload: setattr(user, "email", payload.email),
+        invite_model=Invite,
+    )
+    register = route_endpoint(create_auth_router(cfg), "/register", "POST")
+    RegisterIn = register.__annotations__["payload"]
+
+    with pytest.raises(HTTPException) as exc_info:
+        await register(
+            RegisterIn(
+                username="asuka",
+                password="correct horse",
+                invite_code="not-an-invite",
+                email=None,
+            ),
+            request=registration_request(),
             db=db,
         )
 
     assert exc_info.value.status_code == 400
     assert db.rollback_calls == 1
-    assert not db.added
+    assert len(db.statements) == 1
+    assert not getattr(db.statements[0], "is_update", False)
 
 
 @pytest.mark.asyncio
@@ -333,6 +456,7 @@ async def test_register_translates_concurrent_unique_conflict() -> None:
                 password="correct horse",
                 email=None,
             ),
+            request=registration_request(),
             db=db,
         )
 
@@ -344,7 +468,7 @@ async def test_register_translates_concurrent_unique_conflict() -> None:
 async def test_login_matches_legacy_whitespace_username() -> None:
     user = User(
         id=8,
-        username="  LegacyUser  ",
+        username="  Legacy/User  ",
         password_hash=hash_password("correct horse"),
         email=None,
     )
@@ -361,17 +485,16 @@ async def test_login_matches_legacy_whitespace_username() -> None:
     )
     login = route_endpoint(create_auth_router(cfg), "/login", "POST")
     tokens = await login(
-        SimpleNamespace(username="legacyuser", password="correct horse"),
+        SimpleNamespace(username="legacy/user", password="correct horse"),
         db=db,
     )
 
     assert tokens.access_token
     compiled = str(db.statements[0].compile(compile_kwargs={"literal_binds": True}))
-    assert "lower(trim(users.username)) = 'legacyuser'" in compiled
+    assert "lower(trim(users.username)) = 'legacy/user'" in compiled
 
 
-@pytest.mark.asyncio
-async def test_registration_revalidates_username_after_trimming() -> None:
+def test_registration_schema_canonicalizes_and_rejects_unsafe_usernames() -> None:
     cfg = AuthConfig(
         user_model=User,
         get_db=unused_dependency,
@@ -385,13 +508,283 @@ async def test_registration_revalidates_username_after_trimming() -> None:
     register = route_endpoint(create_auth_router(cfg), "/register", "POST")
     RegisterIn = register.__annotations__["payload"]
 
-    with pytest.raises(HTTPException) as exc_info:
-        await register(
-            RegisterIn(username=" a ", password="correct horse", email=None),
-            db=FakeSession(),
+    payload = RegisterIn(
+        username="  AsUkA.02  ",
+        password="correct horse",
+        email=None,
+    )
+    assert payload.username == "asuka.02"
+
+    for username in (
+        " a ",
+        "/asuka",
+        "asuka/",
+        "asuka?admin",
+        "asuka#fragment",
+        "asuka%2Fadmin",
+        ".asuka",
+        "asuka-",
+        "アスカ",
+    ):
+        with pytest.raises(ValidationError):
+            RegisterIn(username=username, password="correct horse", email=None)
+
+    username_schema = RegisterIn.model_json_schema()["properties"]["username"]
+    assert username_schema["pattern"] == auth_module.USERNAME_PATTERN
+    assert username_schema["maxLength"] == 64
+
+
+def test_registration_schema_enforces_bcrypt_utf8_byte_limit() -> None:
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=unused_dependency,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=None,
+    )
+    register = route_endpoint(create_auth_router(cfg), "/register", "POST")
+    RegisterIn = register.__annotations__["payload"]
+
+    assert (
+        RegisterIn(
+            username="asuka",
+            password="a" * 72,
+            email=None,
+        ).password
+        == "a" * 72
+    )
+    assert (
+        RegisterIn(
+            username="asuka",
+            password="🔥" * 18,
+            email=None,
+        ).password
+        == "🔥" * 18
+    )
+
+    for password in ("a" * 73, "🔥" * 19):
+        with pytest.raises(ValidationError) as exc_info:
+            RegisterIn(username="asuka", password=password, email=None)
+        assert "72 UTF-8 bytes" in str(
+            exc_info.value
+        ) or "at most 72 characters" in str(exc_info.value)
+
+
+def test_registration_schema_matches_email_database_length() -> None:
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=unused_dependency,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=None,
+    )
+    register = route_endpoint(create_auth_router(cfg), "/register", "POST")
+    RegisterIn = register.__annotations__["payload"]
+
+    assert (
+        len(
+            RegisterIn(
+                username="asuka",
+                password="correct horse",
+                email="a" * 255,
+            ).email
+        )
+        == 255
+    )
+    with pytest.raises(ValidationError):
+        RegisterIn(
+            username="asuka",
+            password="correct horse",
+            email="a" * 256,
+        )
+    email_schema = RegisterIn.model_json_schema()["properties"]["email"]
+    assert email_schema["anyOf"][0]["maxLength"] == 255
+
+
+@pytest.mark.asyncio
+async def test_registration_contract_returns_422_for_invalid_credentials() -> None:
+    async def get_db():
+        yield FakeSession()
+
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=get_db,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=None,
+    )
+    app = FastAPI()
+    app.include_router(create_auth_router(cfg))
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        password_response = await client.post(
+            "/auth/register",
+            json={
+                "username": "asuka",
+                "password": "🔥" * 19,
+                "email": None,
+            },
+        )
+        username_response = await client.post(
+            "/auth/register",
+            json={
+                "username": "asuka/admin",
+                "password": "correct horse",
+                "email": None,
+            },
         )
 
-    assert exc_info.value.status_code == 422
+    assert password_response.status_code == 422
+    assert password_response.json()["detail"][0]["loc"] == ["body", "password"]
+    assert username_response.status_code == 422
+    assert username_response.json()["detail"][0]["loc"] == ["body", "username"]
+
+
+@pytest.mark.asyncio
+async def test_registration_rate_limit_rejects_before_invite_lookup_and_bcrypt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = FakeSession(
+        results=[
+            "invite",
+            Invite(id=1, code="invite"),
+            None,
+            "invite",
+            Invite(id=2, code="invite"),
+            None,
+        ]
+    )
+    hash_calls = []
+    monkeypatch.setattr(
+        auth_module,
+        "hash_password",
+        lambda password: hash_calls.append(password) or "password-hash",
+    )
+    app = registration_limiter_app(db, limit=2)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app, client=("203.0.113.10", 12345)),
+        base_url="http://test",
+    ) as client:
+        responses = [
+            await client.post(
+                "/auth/register",
+                json={
+                    **invalid_invite_payload(f"user-{index}"),
+                    "invite_code": "invite",
+                },
+            )
+            for index in range(3)
+        ]
+
+    assert [response.status_code for response in responses] == [200, 200, 429]
+    assert responses[-1].headers["retry-after"] == "60"
+    assert responses[-1].json()["detail"] == "Too many registration attempts"
+    assert len(db.statements) == 6
+    assert hash_calls == ["correct horse", "correct horse"]
+
+
+@pytest.mark.asyncio
+async def test_registration_rate_limit_uses_rolling_minute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [1_000.0]
+    monkeypatch.setattr(auth_module, "monotonic", lambda: now[0])
+    db = FakeSession()
+    app = registration_limiter_app(db, limit=1)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app, client=("203.0.113.11", 12345)),
+        base_url="http://test",
+    ) as client:
+        first = await client.post(
+            "/auth/register",
+            json=invalid_invite_payload(),
+        )
+        now[0] += 59.9
+        limited = await client.post(
+            "/auth/register",
+            json=invalid_invite_payload(),
+        )
+        now[0] += 0.2
+        after_window = await client.post(
+            "/auth/register",
+            json=invalid_invite_payload(),
+        )
+
+    assert first.status_code == 400
+    assert limited.status_code == 429
+    assert limited.headers["retry-after"] == "1"
+    assert after_window.status_code == 400
+    assert len(db.statements) == 2
+
+
+@pytest.mark.asyncio
+async def test_registration_rate_limit_can_be_disabled() -> None:
+    db = FakeSession()
+    app = registration_limiter_app(db, limit=0)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app, client=("203.0.113.12", 12345)),
+        base_url="http://test",
+    ) as client:
+        responses = [
+            await client.post(
+                "/auth/register",
+                json=invalid_invite_payload(f"user-{index}"),
+            )
+            for index in range(12)
+        ]
+
+    assert {response.status_code for response in responses} == {400}
+    assert len(db.statements) == 12
+
+
+def test_registration_rate_limit_bounds_and_prunes_client_buckets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [1_000.0]
+    monkeypatch.setattr(auth_module, "monotonic", lambda: now[0])
+    limiter = auth_module._RegistrationRateLimiter(limit=1, max_clients=2)
+
+    limiter.check(registration_request("203.0.113.1"))
+    limiter.check(registration_request("203.0.113.2"))
+    limiter.check(registration_request("203.0.113.3"))
+    assert len(limiter._buckets) == 2
+
+    now[0] += 61
+    limiter.check(registration_request("203.0.113.4"))
+    assert list(limiter._buckets) == ["203.0.113.4"]
+
+
+def test_registration_rate_limit_is_thread_safe() -> None:
+    limiter = auth_module._RegistrationRateLimiter(limit=10, max_clients=16)
+
+    def attempt() -> bool:
+        try:
+            limiter.check(registration_request("203.0.113.20"))
+        except HTTPException as exc:
+            assert exc.status_code == 429
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=20) as executor:
+        outcomes = list(executor.map(lambda _: attempt(), range(20)))
+
+    assert outcomes.count(True) == 10
+    assert outcomes.count(False) == 10
 
 
 @pytest.mark.asyncio
@@ -432,6 +825,7 @@ async def test_atomic_invite_claim_allows_only_one_registration(
                             invite_code="one-use",
                             email=None,
                         ),
+                        request=registration_request(),
                         db=db,
                     )
                 except Exception as exc:
@@ -494,6 +888,7 @@ async def test_expired_sqlite_invite_is_not_claimed(tmp_path: Path) -> None:
                         invite_code="expired",
                         email=None,
                     ),
+                    request=registration_request(),
                     db=db,
                 )
 
