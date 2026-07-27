@@ -13,6 +13,7 @@ from .deps import make_get_current_user
 from .invites import InvitesConfig, create_invites_router
 from .ids import EntityIdParser, entity_id_parser_for_model, parse_entity_id
 from .security import SecurityConfig, security_config_from_env
+from .rate_limit import ClientKeyResolver, request_client_host
 from .tokens import (
     TokensConfig,
     create_tokens_router,
@@ -130,6 +131,9 @@ def create_auth_bundle(
     get_current_workspace: Callable[..., Any] | None = None,
     registration_rate_limit_per_minute: int | None = 10,
     registration_rate_limit_max_clients: int = 4096,
+    login_rate_limit_per_minute: int | None = 30,
+    refresh_rate_limit_per_minute: int | None = 120,
+    rate_limit_client_key: ClientKeyResolver = request_client_host,
 ) -> AuthBundle:
     """Create auth, API-token and invite routers with standard profile CRUD.
 
@@ -185,6 +189,9 @@ def create_auth_bundle(
                 registration_rate_limit_max_clients=(
                     registration_rate_limit_max_clients
                 ),
+                login_rate_limit_per_minute=login_rate_limit_per_minute,
+                refresh_rate_limit_per_minute=refresh_rate_limit_per_minute,
+                rate_limit_client_key=rate_limit_client_key,
             ),
             prefix="/auth",
         ),

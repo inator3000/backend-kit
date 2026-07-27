@@ -16,11 +16,8 @@ Invites can be disabled by passing `invite_model=None` (open signup).
 from __future__ import annotations
 
 import re
-from collections import deque
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
-from math import ceil
-from threading import Lock
 from time import monotonic
 from typing import Annotated, Any, Callable, Optional
 
@@ -40,6 +37,11 @@ from .security import (
 )
 from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .persistence import commit_or_409, is_unique_violation
+from .rate_limit import (
+    ClientKeyResolver,
+    SlidingWindowRateLimiter,
+    request_client_host,
+)
 
 
 USERNAME_MIN_LENGTH = 2
@@ -47,6 +49,8 @@ USERNAME_MAX_LENGTH = 64
 USERNAME_PATTERN = r"^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])$"
 PASSWORD_MIN_LENGTH = 6
 BCRYPT_PASSWORD_MAX_BYTES = 72
+REFRESH_TOKEN_MAX_LENGTH = 4096
+INVITE_CODE_MAX_LENGTH = 64
 AUTH_PROFILE_FIELD_MAX_LENGTHS = {
     "email": 255,
     "avatar_url": 2048,
@@ -80,6 +84,16 @@ class AuthConfig:
                        in a rolling minute. Set to `None` or `0` to disable.
     registration_rate_limit_max_clients:
                        maximum number of client buckets retained in memory.
+    login_rate_limit_per_minute:
+                       maximum login attempts accepted from one client in a
+                       rolling minute. Set to `None` or `0` to disable.
+    refresh_rate_limit_per_minute:
+                       maximum refresh attempts accepted from one client in a
+                       rolling minute. Set to `None` or `0` to disable.
+    rate_limit_client_key:
+                       resolves the limiter key from a request. The default
+                       uses ASGI `request.client`, which requires trusted proxy
+                       handling to be configured at the server boundary.
     """
 
     user_model: type
@@ -98,15 +112,13 @@ class AuthConfig:
     )
     registration_rate_limit_per_minute: int | None = 10
     registration_rate_limit_max_clients: int = 4096
-
-
-class _LoginIn(BaseModel):
-    username: str
-    password: str
+    login_rate_limit_per_minute: int | None = 30
+    refresh_rate_limit_per_minute: int | None = 120
+    rate_limit_client_key: ClientKeyResolver = request_client_host
 
 
 class _RefreshIn(BaseModel):
-    refresh_token: str
+    refresh_token: str = Field(min_length=1, max_length=REFRESH_TOKEN_MAX_LENGTH)
 
 
 class _TokenOut(BaseModel):
@@ -114,70 +126,24 @@ class _TokenOut(BaseModel):
     refresh_token: str
 
 
-class _RegistrationRateLimiter:
-    """Small per-router rolling-window limiter for public registration."""
+class _RegistrationRateLimiter(SlidingWindowRateLimiter):
+    """Compatibility wrapper around the public bounded limiter."""
 
-    def __init__(self, *, limit: int, max_clients: int) -> None:
-        if limit < 1:
-            raise ValueError("registration rate limit must be positive")
-        if max_clients < 1:
-            raise ValueError("registration rate-limit client cap must be positive")
-        self._limit = limit
-        self._max_clients = max_clients
-        self._buckets: dict[str, deque[float]] = {}
-        self._lock = Lock()
-        self._checks = 0
-
-    @staticmethod
-    def _client_key(request: Request) -> str:
-        client = request.client
-        return client.host if client is not None else "<unknown>"
-
-    @staticmethod
-    def _prune_bucket(bucket: deque[float], cutoff: float) -> None:
-        while bucket and bucket[0] <= cutoff:
-            bucket.popleft()
-
-    def _prune_clients(self, cutoff: float) -> None:
-        for key, bucket in tuple(self._buckets.items()):
-            self._prune_bucket(bucket, cutoff)
-            if not bucket:
-                del self._buckets[key]
-
-    def check(self, request: Request) -> None:
-        now = monotonic()
-        cutoff = now - REGISTRATION_RATE_LIMIT_WINDOW_SECONDS
-        key = self._client_key(request)
-
-        with self._lock:
-            self._checks += 1
-            if self._checks % 64 == 0 or key not in self._buckets:
-                self._prune_clients(cutoff)
-
-            bucket = self._buckets.get(key)
-            if bucket is None:
-                if len(self._buckets) >= self._max_clients:
-                    oldest_key = min(
-                        self._buckets,
-                        key=lambda candidate: self._buckets[candidate][-1],
-                    )
-                    del self._buckets[oldest_key]
-                bucket = deque()
-                self._buckets[key] = bucket
-            else:
-                self._prune_bucket(bucket, cutoff)
-
-            if len(bucket) >= self._limit:
-                retry_after = max(
-                    1,
-                    ceil(bucket[0] + REGISTRATION_RATE_LIMIT_WINDOW_SECONDS - now),
-                )
-                raise HTTPException(
-                    429,
-                    "Too many registration attempts",
-                    headers={"Retry-After": str(retry_after)},
-                )
-            bucket.append(now)
+    def __init__(
+        self,
+        *,
+        limit: int,
+        max_clients: int,
+        key_resolver: ClientKeyResolver = request_client_host,
+    ) -> None:
+        super().__init__(
+            limit=limit,
+            window_seconds=REGISTRATION_RATE_LIMIT_WINDOW_SECONDS,
+            max_keys=max_clients,
+            key_resolver=key_resolver,
+            detail="Too many registration attempts",
+            clock=lambda: monotonic(),
+        )
 
 
 def _canonicalize_username_input(value: Any) -> Any:
@@ -210,6 +176,21 @@ _RegisterPassword = Annotated[
     Field(min_length=PASSWORD_MIN_LENGTH, max_length=BCRYPT_PASSWORD_MAX_BYTES),
     AfterValidator(_validate_password_bytes),
 ]
+_LoginUsername = Annotated[
+    str,
+    Field(min_length=USERNAME_MIN_LENGTH, max_length=USERNAME_MAX_LENGTH),
+    BeforeValidator(_canonicalize_username_input),
+]
+_LoginPassword = Annotated[
+    str,
+    Field(min_length=1, max_length=BCRYPT_PASSWORD_MAX_BYTES),
+    AfterValidator(_validate_password_bytes),
+]
+
+
+class _LoginIn(BaseModel):
+    username: _LoginUsername
+    password: _LoginPassword
 
 
 def _normalize_username(value: str, *, require_path_safe: bool = False) -> str:
@@ -242,7 +223,10 @@ def _build_register_schema(
         "password": (_RegisterPassword, ...),
     }
     if invite_required:
-        field_map["invite_code"] = (str, Field(...))
+        field_map["invite_code"] = (
+            str,
+            Field(..., min_length=1, max_length=INVITE_CODE_MAX_LENGTH),
+        )
     for name in extra_fields:
         max_length = AUTH_PROFILE_FIELD_MAX_LENGTHS.get(name)
         field_map[name] = (
@@ -258,6 +242,27 @@ def _build_register_schema(
 
 def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     router = APIRouter(prefix=prefix, tags=["auth"])
+
+    def build_limiter(
+        limit: int | None,
+        *,
+        config_name: str,
+        detail: str,
+    ) -> SlidingWindowRateLimiter | None:
+        if limit is not None and limit < 0:
+            raise ValueError(f"{config_name} cannot be negative")
+        return (
+            SlidingWindowRateLimiter(
+                limit=limit,
+                window_seconds=60.0,
+                max_keys=cfg.registration_rate_limit_max_clients,
+                key_resolver=cfg.rate_limit_client_key,
+                detail=detail,
+            )
+            if limit
+            else None
+        )
+
     registration_limit = cfg.registration_rate_limit_per_minute
     if registration_limit is not None and registration_limit < 0:
         raise ValueError("registration_rate_limit_per_minute cannot be negative")
@@ -265,9 +270,20 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         _RegistrationRateLimiter(
             limit=registration_limit,
             max_clients=cfg.registration_rate_limit_max_clients,
+            key_resolver=cfg.rate_limit_client_key,
         )
         if registration_limit
         else None
+    )
+    login_limiter = build_limiter(
+        cfg.login_rate_limit_per_minute,
+        config_name="login_rate_limit_per_minute",
+        detail="Too many login attempts",
+    )
+    refresh_limiter = build_limiter(
+        cfg.refresh_rate_limit_per_minute,
+        config_name="refresh_rate_limit_per_minute",
+        detail="Too many refresh attempts",
     )
     RegisterIn = _build_register_schema(
         cfg.extra_register_fields, invite_required=cfg.invite_model is not None
@@ -371,7 +387,13 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         return _tokens(user.id)
 
     @router.post("/login", response_model=_TokenOut)
-    async def login(payload: _LoginIn, db: AsyncSession = Depends(cfg.get_db)):
+    async def login(
+        payload: _LoginIn,
+        request: Request,
+        db: AsyncSession = Depends(cfg.get_db),
+    ):
+        if login_limiter is not None:
+            login_limiter.check(request)
         username = _normalize_username(payload.username)
         users = (
             (
@@ -390,7 +412,13 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         return _tokens(user.id)
 
     @router.post("/refresh", response_model=_TokenOut)
-    async def refresh(payload: _RefreshIn, db: AsyncSession = Depends(cfg.get_db)):
+    async def refresh(
+        payload: _RefreshIn,
+        request: Request,
+        db: AsyncSession = Depends(cfg.get_db),
+    ):
+        if refresh_limiter is not None:
+            refresh_limiter.check(request)
         decoded = decode_token(cfg.security, payload.refresh_token)
         if not decoded or decoded.get("type") != "refresh":
             raise HTTPException(401, "Invalid refresh token")

@@ -486,6 +486,7 @@ async def test_login_matches_legacy_whitespace_username() -> None:
     login = route_endpoint(create_auth_router(cfg), "/login", "POST")
     tokens = await login(
         SimpleNamespace(username="legacy/user", password="correct horse"),
+        request=registration_request(),
         db=db,
     )
 
@@ -750,6 +751,138 @@ async def test_registration_rate_limit_can_be_disabled() -> None:
 
     assert {response.status_code for response in responses} == {400}
     assert len(db.statements) == 12
+
+
+@pytest.mark.asyncio
+async def test_login_rate_limit_rejects_before_repeated_database_work() -> None:
+    db = FakeSession(results=[[]])
+
+    async def get_db():
+        yield db
+
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=get_db,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=None,
+        login_rate_limit_per_minute=1,
+    )
+    app = FastAPI()
+    app.include_router(create_auth_router(cfg))
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app, client=("203.0.113.13", 12345)),
+        base_url="http://test",
+    ) as client:
+        first = await client.post(
+            "/auth/login",
+            json={"username": "asuka", "password": "wrong password"},
+        )
+        limited = await client.post(
+            "/auth/login",
+            json={"username": "asuka", "password": "wrong password"},
+        )
+
+    assert first.status_code == 401
+    assert limited.status_code == 429
+    assert limited.json()["detail"] == "Too many login attempts"
+    assert limited.headers["retry-after"] == "60"
+    assert len(db.statements) == 1
+
+
+@pytest.mark.asyncio
+async def test_refresh_rate_limit_rejects_before_repeated_token_decoding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    decode_calls: list[str] = []
+    monkeypatch.setattr(
+        auth_module,
+        "decode_token",
+        lambda _security, token: decode_calls.append(token) or None,
+    )
+
+    async def get_db():
+        yield FakeSession()
+
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=get_db,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=None,
+        refresh_rate_limit_per_minute=1,
+    )
+    app = FastAPI()
+    app.include_router(create_auth_router(cfg))
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app, client=("203.0.113.14", 12345)),
+        base_url="http://test",
+    ) as client:
+        first = await client.post(
+            "/auth/refresh",
+            json={"refresh_token": "not-a-token"},
+        )
+        limited = await client.post(
+            "/auth/refresh",
+            json={"refresh_token": "not-a-token"},
+        )
+
+    assert first.status_code == 401
+    assert limited.status_code == 429
+    assert limited.json()["detail"] == "Too many refresh attempts"
+    assert decode_calls == ["not-a-token"]
+
+
+@pytest.mark.asyncio
+async def test_login_and_refresh_request_bodies_are_bounded() -> None:
+    async def get_db():
+        yield FakeSession()
+
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=get_db,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=None,
+    )
+    app = FastAPI()
+    app.include_router(create_auth_router(cfg))
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        username = await client.post(
+            "/auth/login",
+            json={"username": "u" * 65, "password": "correct horse"},
+        )
+        password = await client.post(
+            "/auth/login",
+            json={"username": "asuka", "password": "🔥" * 19},
+        )
+        refresh = await client.post(
+            "/auth/refresh",
+            json={"refresh_token": "t" * 4097},
+        )
+
+    assert username.status_code == 422
+    assert password.status_code == 422
+    assert refresh.status_code == 422
+    schemas = app.openapi()["components"]["schemas"]
+    assert schemas["_LoginIn"]["properties"]["username"]["maxLength"] == 64
+    assert schemas["_LoginIn"]["properties"]["password"]["maxLength"] == 72
+    assert schemas["_RefreshIn"]["properties"]["refresh_token"]["maxLength"] == 4096
 
 
 def test_registration_rate_limit_bounds_and_prunes_client_buckets(

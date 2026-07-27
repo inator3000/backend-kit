@@ -105,6 +105,7 @@ schema; everything else lives here.
 | `DeliveryConfig` / `production_spa_delivery` | opt-in gzip, cache and browser headers |
 | `inator_spa_delivery` | canonical Inator CSP, Permissions-Policy, HSTS and delivery |
 | `EngineConfig` / `create_async_session_bundle` | bounded async DB pool and session factory |
+| `SlidingWindowRateLimiter` | bounded in-process FastAPI request limiter |
 | `canonical_timezone_name` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
 | workspace audit guard  | request actor stamping and immutable workspace ownership       |
 | `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |
@@ -220,6 +221,30 @@ settings. SQLite keeps its dialect-selected pool and enables foreign keys on
 every connection. SQL parameter values are hidden from engine logs by default.
 Pass `session_class=...` when an application needs an `AsyncSession` subclass,
 and call `await database.dispose()` during application shutdown.
+
+### Public auth throttling
+
+Registration, login and refresh are rate-limited per client by default. The
+shared router uses bounded in-memory sliding windows, so this protects each
+application process without introducing an external service. The public
+primitive is also available for app-owned endpoints:
+
+```python
+from fastapi import Depends
+from inator_backend_kit import SlidingWindowRateLimiter
+
+image_proxy_limit = SlidingWindowRateLimiter(limit=60)
+
+@app.get("/api/image", dependencies=[Depends(image_proxy_limit)])
+async def image_proxy():
+    ...
+```
+
+The default key is the ASGI-resolved `request.client.host`. Behind a reverse
+proxy, configure trusted proxy handling in the ASGI server so this value is
+the real client address. The kit intentionally never trusts
+`X-Forwarded-For` on its own. Multi-replica deployments that need a global
+limit should use a shared external limiter; this primitive is process-local.
 
 ## IANA timezones and local calendar ranges
 

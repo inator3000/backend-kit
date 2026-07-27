@@ -104,6 +104,11 @@ from .database import (
     EngineConfig,
     create_async_session_bundle,
 )
+from .rate_limit import (
+    ClientKeyResolver,
+    SlidingWindowRateLimiter,
+    request_client_host,
+)
 from .workspaces import (
     WorkspaceRole,
     WRITE_WORKSPACE_ROLES,
@@ -245,6 +250,9 @@ __all__ = [
     "AsyncSessionBundle",
     "EngineConfig",
     "create_async_session_bundle",
+    "ClientKeyResolver",
+    "SlidingWindowRateLimiter",
+    "request_client_host",
     "WorkspaceRole",
     "WRITE_WORKSPACE_ROLES",
     "WorkspaceContext",

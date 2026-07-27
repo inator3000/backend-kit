@@ -128,6 +128,8 @@ def test_auth_bundle_forwards_registration_rate_limit(
         profile_fields=(),
         registration_rate_limit_per_minute=3,
         registration_rate_limit_max_clients=27,
+        login_rate_limit_per_minute=4,
+        refresh_rate_limit_per_minute=5,
     )
 
     assert bundle.auth_router == "auth-router"
@@ -136,3 +138,5 @@ def test_auth_bundle_forwards_registration_rate_limit(
     assert captured["prefix"] == "/auth"
     assert captured["config"].registration_rate_limit_per_minute == 3
     assert captured["config"].registration_rate_limit_max_clients == 27
+    assert captured["config"].login_rate_limit_per_minute == 4
+    assert captured["config"].refresh_rate_limit_per_minute == 5
