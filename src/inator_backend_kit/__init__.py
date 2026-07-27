@@ -1,4 +1,5 @@
 """Shared FastAPI building blocks for the Inator3000 family."""
+
 from .security import (
     SecurityConfig,
     security_config_from_env,
@@ -91,9 +92,17 @@ from .datetimes import (
     local_year_utc_bounds,
 )
 from .delivery import (
+    DEFAULT_INATOR_SPA_CONTENT_SECURITY_POLICY,
+    DEFAULT_INATOR_SPA_PERMISSIONS_POLICY,
     DeliveryConfig,
+    inator_spa_delivery,
     install_delivery_hardening,
     production_spa_delivery,
+)
+from .database import (
+    AsyncSessionBundle,
+    EngineConfig,
+    create_async_session_bundle,
 )
 from .workspaces import (
     WorkspaceRole,
@@ -108,7 +117,12 @@ from .workspaces import (
     make_personal_workspace_provisioner,
     create_workspaces_router,
 )
-from .wiring import BackendDependencies, AuthBundle, create_backend_dependencies, create_auth_bundle
+from .wiring import (
+    BackendDependencies,
+    AuthBundle,
+    create_backend_dependencies,
+    create_auth_bundle,
+)
 from .app import setup_inator_app
 from .pagination import (
     CursorValue,
@@ -223,8 +237,14 @@ __all__ = [
     "local_month_utc_bounds",
     "local_year_utc_bounds",
     "DeliveryConfig",
+    "DEFAULT_INATOR_SPA_CONTENT_SECURITY_POLICY",
+    "DEFAULT_INATOR_SPA_PERMISSIONS_POLICY",
+    "inator_spa_delivery",
     "install_delivery_hardening",
     "production_spa_delivery",
+    "AsyncSessionBundle",
+    "EngineConfig",
+    "create_async_session_bundle",
     "WorkspaceRole",
     "WRITE_WORKSPACE_ROLES",
     "WorkspaceContext",

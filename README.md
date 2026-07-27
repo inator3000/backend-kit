@@ -103,6 +103,8 @@ schema; everything else lives here.
 | `make_jwt_or_token_auth`| dep accepting EITHER Bearer JWT OR `X-API-Token`             |
 | `setup_inator_app`      | shared middleware, auth/system routes, DB readiness and SPA   |
 | `DeliveryConfig` / `production_spa_delivery` | opt-in gzip, cache and browser headers |
+| `inator_spa_delivery` | canonical Inator CSP, Permissions-Policy, HSTS and delivery |
+| `EngineConfig` / `create_async_session_bundle` | bounded async DB pool and session factory |
 | `canonical_timezone_name` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
 | workspace audit guard  | request actor stamping and immutable workspace ownership       |
 | `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |
@@ -158,37 +160,30 @@ used to install wildcard CORS. It now disables cross-origin browser access. If
 an application genuinely has a separate browser frontend, list each exact
 `http://` or `https://` origin (scheme, host and optional port, without a path).
 
-Compression and delivery headers are separately opt-in. This keeps HSTS and
-CSP decisions explicit at the public TLS/application boundary:
+Compression and delivery headers are separately opt-in. Inator SPAs can use
+the shared browser policy without copying the same CSP and Permissions-Policy:
 
 ```python
-from inator_backend_kit import production_spa_delivery
+from inator_backend_kit import inator_spa_delivery
 
 setup_inator_app(
     app,
     # ...
-    delivery=production_spa_delivery(
-        content_security_policy=(
-            "default-src 'self'; "
-            "img-src 'self' data: blob:; "
-            "style-src 'self' 'unsafe-inline'; "
-            "script-src 'self'; connect-src 'self'; "
-            "frame-ancestors 'none'; base-uri 'self'"
-        ),
-        permissions_policy=(
-            "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
-        ),
-    ),
+    delivery=inator_spa_delivery(),
 )
 ```
+
+Use `production_spa_delivery(content_security_policy=...)` instead when an
+application needs a materially different policy. Both helpers enable one-year
+HSTS and therefore require HTTPS at the public boundary.
 
 The delivery middleware gzip-compresses eligible responses, gives hashed
 `/assets/` one-year immutable caching, keeps HTML revalidated, and adds
 `nosniff`, frame and referrer headers. A permissions policy is opt-in because
 applications may legitimately need browser capabilities.
 `production_spa_delivery` also enables one-year HSTS; only use it when HTTPS
-is guaranteed. CSP is app-specific and therefore required explicitly by that
-helper. Byte-range and HTTP 206 responses stay uncompressed so media/range
+is guaranteed. CSP is required explicitly by that lower-level helper.
+Byte-range and HTTP 206 responses stay uncompressed so media/range
 semantics remain valid.
 
 The middleware covers normal and handled-error application responses. The
@@ -197,6 +192,34 @@ of `always`, so unhandled FastAPI errors and proxy-generated failures receive
 the same policy. It must also forward `Accept-Encoding` and preserve upstream
 `Content-Encoding`, `Vary` and `Cache-Control`; production smoke tests should
 verify those headers through the public URL.
+
+### Async database sessions
+
+Applications can share the same bounded, pre-pinged SQLAlchemy engine defaults
+while retaining ownership of bundle lifetime and custom session hooks:
+
+```python
+from inator_backend_kit import EngineConfig, create_async_session_bundle
+
+database = create_async_session_bundle(
+    DATABASE_URL,
+    config=EngineConfig(
+        pool_size=20,
+        max_overflow=10,
+        pool_recycle_seconds=1800,
+    ),
+)
+
+async def get_db():
+    async with database.session_factory() as session:
+        yield session
+```
+
+Server databases receive bounded pool sizing, timeout, recycle and pre-ping
+settings. SQLite keeps its dialect-selected pool and enables foreign keys on
+every connection. SQL parameter values are hidden from engine logs by default.
+Pass `session_class=...` when an application needs an `AsyncSession` subclass,
+and call `await database.dispose()` during application shutdown.
 
 ## IANA timezones and local calendar ranges
 

@@ -12,6 +12,24 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 
+DEFAULT_INATOR_SPA_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "base-uri 'self'; "
+    "connect-src 'self'; "
+    "font-src 'self' data:; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'; "
+    "img-src 'self' https: data: blob:; "
+    "object-src 'none'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "worker-src 'self' blob:"
+)
+DEFAULT_INATOR_SPA_PERMISSIONS_POLICY = (
+    "camera=(), display-capture=(), geolocation=(), microphone=(), payment=(), usb=()"
+)
+
+
 def _accepts_gzip(value: str) -> bool:
     explicit: float | None = None
     wildcard: float | None = None
@@ -381,5 +399,24 @@ def production_spa_delivery(
     return DeliveryConfig(
         content_security_policy=content_security_policy,
         strict_transport_security=hsts,
+        **overrides,
+    )
+
+
+def inator_spa_delivery(
+    *,
+    content_security_policy: str = DEFAULT_INATOR_SPA_CONTENT_SECURITY_POLICY,
+    permissions_policy: str = DEFAULT_INATOR_SPA_PERMISSIONS_POLICY,
+    include_subdomains: bool = False,
+    preload_hsts: bool = False,
+    **overrides: Any,
+) -> DeliveryConfig:
+    """Build the canonical browser policy shared by Inator SPAs."""
+
+    return production_spa_delivery(
+        content_security_policy=content_security_policy,
+        permissions_policy=permissions_policy,
+        include_subdomains=include_subdomains,
+        preload_hsts=preload_hsts,
         **overrides,
     )

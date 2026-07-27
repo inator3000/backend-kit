@@ -11,7 +11,10 @@ from fastapi.responses import (
 )
 
 from inator_backend_kit.delivery import (
+    DEFAULT_INATOR_SPA_CONTENT_SECURITY_POLICY,
+    DEFAULT_INATOR_SPA_PERMISSIONS_POLICY,
     DeliveryConfig,
+    inator_spa_delivery,
     install_delivery_hardening,
     production_spa_delivery,
 )
@@ -206,6 +209,26 @@ def test_production_spa_delivery_builds_explicit_https_policy() -> None:
     assert config.strict_transport_security == (
         "max-age=31536000; includeSubDomains; preload"
     )
+
+
+def test_inator_spa_delivery_builds_canonical_browser_policy() -> None:
+    config = inator_spa_delivery()
+
+    assert config.content_security_policy == DEFAULT_INATOR_SPA_CONTENT_SECURITY_POLICY
+    assert config.permissions_policy == DEFAULT_INATOR_SPA_PERMISSIONS_POLICY
+    assert config.strict_transport_security == "max-age=31536000"
+
+
+def test_inator_spa_delivery_allows_explicit_policy_overrides() -> None:
+    config = inator_spa_delivery(
+        content_security_policy="default-src 'none'",
+        permissions_policy="camera=(self)",
+        gzip_minimum_size=1024,
+    )
+
+    assert config.content_security_policy == "default-src 'none'"
+    assert config.permissions_policy == "camera=(self)"
+    assert config.gzip_minimum_size == 1024
 
 
 def test_delivery_configuration_rejects_invalid_values() -> None:
