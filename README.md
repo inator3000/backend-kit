@@ -121,7 +121,8 @@ schema; everything else lives here.
 | `make_get_current_workspace` | header/token/fallback workspace resolver |
 | `make_personal_workspace_provisioner` | atomic one-personal-workspace registration hook |
 | `CursorCodec` / `CursorPage` | versioned, resource-bound keyset cursors |
-| `apply_keyset` / `build_cursor_page` | safe SQL ordering/filtering and page projection |
+| `CountedCursorPage` | opt-in cursor response with an endpoint-supplied filtered total |
+| `apply_keyset` / cursor page builders | safe SQL ordering/filtering and page projection |
 | `workspace_owned_row_or_404` | one-query workspace lookup without ID disclosure |
 | `flush_or_409` / `commit_or_409` | duplicate-only IntegrityError translation |
 | `archive_row` / `restore_row` / guards | small lifecycle helpers without generic CRUD |
@@ -634,6 +635,7 @@ from sqlalchemy import select
 from inator_backend_kit import (
     CursorCodec,
     apply_keyset,
+    build_counted_cursor_page,
     build_cursor_page,
     make_page_size_dependency,
 )
@@ -677,6 +679,27 @@ version mismatches have distinct error codes through `decode_or_422()`.
 `keyset_predicate` uses SQLAlchemy bound expressions, not raw SQL. Null sort
 keys are deliberately rejected; use an endpoint-specific non-null `coalesce`
 expression so its ordering policy is explicit.
+
+Listings that need an exact filtered count can opt into
+`CountedCursorPage` through `build_counted_cursor_page(..., total=...)`.
+The endpoint remains responsible for its own `COUNT` query because joins,
+distinct rows and grouping make count semantics and cost domain-specific:
+
+```python
+total = await count_filtered_panels(db) if cursor is None else None
+return build_counted_cursor_page(
+    rows,
+    page_size=limit,
+    cursor_for=lambda row: panel_cursor.encode(row.panel_date, row.id),
+    total=total,
+)
+```
+
+The builder never runs SQL or derives a total from the current page. A common
+policy is to return the exact total on the first page and `null` on
+continuations, while the client retains the first-page value. Use the base
+`CursorPage`/`build_cursor_page` pair when a total is not worth its query cost;
+its response shape remains `items`, `next_cursor` and `has_more`.
 
 ## Ownership, duplicate and lifecycle helpers
 

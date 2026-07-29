@@ -261,6 +261,12 @@ class CursorPage(BaseModel, Generic[T]):
     has_more: bool = False
 
 
+class CountedCursorPage(CursorPage[T], Generic[T]):
+    """Opt-in cursor page carrying an endpoint-supplied filtered total."""
+
+    total: int | None
+
+
 def build_cursor_page(
     rows: Sequence[T],
     *,
@@ -274,6 +280,27 @@ def build_cursor_page(
     items = list(rows[:page_size])
     next_cursor = cursor_for(items[-1]) if has_more and items else None
     return CursorPage(items=items, next_cursor=next_cursor, has_more=has_more)
+
+
+def build_counted_cursor_page(
+    rows: Sequence[T],
+    *,
+    page_size: int,
+    cursor_for: Callable[[T], str],
+    total: int | None,
+) -> CountedCursorPage[T]:
+    """Build a cursor page with a total computed and supplied by the endpoint.
+
+    The helper only projects an already-fetched ``page_size + 1`` row sequence.
+    It never executes or derives a count query.
+    """
+    page = build_cursor_page(rows, page_size=page_size, cursor_for=cursor_for)
+    return CountedCursorPage(
+        items=page.items,
+        next_cursor=page.next_cursor,
+        has_more=page.has_more,
+        total=total,
+    )
 
 
 def make_page_size_dependency(

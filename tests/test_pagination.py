@@ -12,6 +12,7 @@ from sqlalchemy import Integer, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from inator_backend_kit.pagination import (
+    CountedCursorPage,
     CursorCodec,
     CursorError,
     CursorNamespaceMismatch,
@@ -20,6 +21,7 @@ from inator_backend_kit.pagination import (
     CursorSortMismatch,
     CursorVersionMismatch,
     apply_keyset,
+    build_counted_cursor_page,
     build_cursor_page,
     keyset_predicate,
     make_page_size_dependency,
@@ -172,11 +174,51 @@ def test_cursor_page_uses_limit_plus_one_and_last_visible_row() -> None:
         [9, 8, 7, 6], page_size=3, cursor_for=lambda row: f"c{row}"
     )
     assert page == CursorPage[int](items=[9, 8, 7], next_cursor="c7", has_more=True)
+    assert page.model_dump() == {
+        "items": [9, 8, 7],
+        "next_cursor": "c7",
+        "has_more": True,
+    }
 
     final_page = build_cursor_page([2, 1], page_size=3, cursor_for=str)
     assert final_page.items == [2, 1]
     assert final_page.next_cursor is None
     assert final_page.has_more is False
+
+
+def test_counted_cursor_page_uses_explicit_endpoint_total() -> None:
+    page = build_counted_cursor_page(
+        [9, 8, 7, 6],
+        page_size=3,
+        cursor_for=lambda row: f"c{row}",
+        total=11_339,
+    )
+
+    assert page == CountedCursorPage[int](
+        items=[9, 8, 7],
+        next_cursor="c7",
+        has_more=True,
+        total=11_339,
+    )
+    assert page.model_dump() == {
+        "items": [9, 8, 7],
+        "next_cursor": "c7",
+        "has_more": True,
+        "total": 11_339,
+    }
+
+    continuation = build_counted_cursor_page(
+        [2, 1],
+        page_size=3,
+        cursor_for=str,
+        total=None,
+    )
+    assert continuation.model_dump() == {
+        "items": [2, 1],
+        "next_cursor": None,
+        "has_more": False,
+        "total": None,
+    }
 
 
 def test_page_size_dependency_exposes_fastapi_bounds() -> None:
