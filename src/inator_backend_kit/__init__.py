@@ -81,6 +81,7 @@ from .audit import (
 )
 from .datetimes import (
     IANA_TIMEZONE_ALIASES,
+    IanaTimezoneName,
     TimezoneLike,
     InvalidTimezoneError,
     as_utc,
@@ -262,6 +263,7 @@ __all__ = [
     "install_workspace_audit_guard",
     "remove_workspace_audit_guard",
     "IANA_TIMEZONE_ALIASES",
+    "IanaTimezoneName",
     "TimezoneLike",
     "InvalidTimezoneError",
     "as_utc",

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
+from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import AfterValidator, StringConstraints
 
 
 IANA_TIMEZONE_ALIASES = {
@@ -38,6 +41,14 @@ def canonical_timezone_name(value: str) -> str:
     except (ZoneInfoNotFoundError, ValueError) as exc:
         raise InvalidTimezoneError(f"unknown IANA timezone: {value!r}") from exc
     return canonical
+
+
+IanaTimezoneName = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=255),
+    AfterValidator(canonical_timezone_name),
+]
+"""Pydantic/FastAPI type for a canonical, resolvable IANA timezone name."""
 
 
 def iana_timezone(value: TimezoneLike) -> ZoneInfo:

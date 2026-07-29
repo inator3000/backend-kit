@@ -2,9 +2,15 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
+from typing import Annotated
+from zoneinfo import ZoneInfo, reset_tzpath
 
 import pytest
+from fastapi import FastAPI, Query
+from fastapi.testclient import TestClient
+from pydantic import BaseModel, ValidationError
 
+from inator_backend_kit import IanaTimezoneName
 from inator_backend_kit.datetimes import (
     InvalidTimezoneError,
     as_utc,
@@ -54,6 +60,44 @@ def test_timezone_names_are_strictly_validated_and_canonicalized() -> None:
 
     with pytest.raises(InvalidTimezoneError):
         canonical_timezone_name(None)  # type: ignore[arg-type]
+
+
+def test_packaged_tzdata_resolves_zones_without_a_system_database() -> None:
+    reset_tzpath(())
+    ZoneInfo.clear_cache()
+    try:
+        assert canonical_timezone_name("America/Ciudad_Juarez") == (
+            "America/Ciudad_Juarez"
+        )
+        assert iana_timezone("Europe/Kiev").key == "Europe/Kyiv"
+    finally:
+        reset_tzpath()
+        ZoneInfo.clear_cache()
+
+
+def test_iana_timezone_name_is_a_reusable_fastapi_contract() -> None:
+    class Payload(BaseModel):
+        timezone: IanaTimezoneName
+
+    assert Payload(timezone="Europe/Kiev").timezone == "Europe/Kyiv"
+    with pytest.raises(ValidationError, match="unknown IANA timezone"):
+        Payload(timezone="Mars/Olympus_Mons")
+
+    app = FastAPI()
+
+    @app.get("/calendar")
+    async def calendar(
+        timezone_name: Annotated[IanaTimezoneName, Query(alias="time_zone")] = "UTC",
+    ) -> dict[str, str]:
+        return {"timezone": timezone_name}
+
+    client = TestClient(app)
+    response = client.get("/calendar", params={"time_zone": "Europe/Kiev"})
+    assert response.status_code == 200
+    assert response.json() == {"timezone": "Europe/Kyiv"}
+
+    response = client.get("/calendar", params={"time_zone": "Mars/Olympus_Mons"})
+    assert response.status_code == 422
 
 
 def test_local_day_bounds_follow_spring_and_fall_dst() -> None:

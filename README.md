@@ -109,7 +109,7 @@ schema; everything else lives here.
 | `run_migration_entrypoint` | self-hosted auto-migrate plus managed deploy CLI |
 | `SlidingWindowRateLimiter` | bounded in-process FastAPI request limiter |
 | `StrictRequestModel` / bounded validators | reject extra fields and cap strings, collections, URLs and JSON |
-| `canonical_timezone_name` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
+| `IanaTimezoneName` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
 | workspace audit guard  | request actor stamping and immutable workspace ownership       |
 | `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |
 | `parse_entity_id` / `entity_id_parser_for_model` | integer-or-UUID boundary parsing |
@@ -366,7 +366,10 @@ a 23- or 25-hour day:
 
 ```python
 from datetime import date
+from typing import Annotated
+from fastapi import Query
 from inator_backend_kit import (
+    IanaTimezoneName,
     canonical_timezone_name,
     local_day_utc_bounds,
     local_month_utc_bounds,
@@ -374,6 +377,15 @@ from inator_backend_kit import (
 )
 
 timezone_name = canonical_timezone_name("Europe/Kiev")
+
+# FastAPI/Pydantic validation and canonicalization without an app-local wrapper.
+async def report(
+    timezone_name: Annotated[
+        IanaTimezoneName,
+        Query(alias="time_zone"),
+    ] = "UTC",
+): ...
+
 day_since, day_until = local_day_utc_bounds(
     date(2026, 3, 29),
     timezone_name,
@@ -387,9 +399,12 @@ year_since, year_until = local_year_utc_bounds(2026, timezone_name)
 ```
 
 All ranges are half-open `[since, until)` and return timezone-aware UTC
-datetimes. API layers remain responsible for translating
-`InvalidTimezoneError`/calendar `ValueError` into their chosen HTTP error
-shape.
+datetimes. The runtime dependency includes the IANA `tzdata` distribution, so
+valid browser timezone names remain resolvable in slim containers without a
+complete operating-system timezone database. Use `IanaTimezoneName` at
+Pydantic/FastAPI boundaries for the standard HTTP 422 contract; lower-level
+callers can translate `InvalidTimezoneError`/calendar `ValueError` into a
+custom error shape when needed.
 
 ## Entity IDs and UUIDv7
 
