@@ -40,6 +40,25 @@ def _app_with_db(
     return app
 
 
+def test_health_exposes_a_typed_success_response() -> None:
+    async def get_db():
+        if False:
+            yield None
+
+    schema = _app_with_db(get_db).openapi()
+    response = schema["paths"]["/api/health"]["get"]["responses"]["200"]
+
+    assert response["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/HealthResponse"
+    }
+    assert schema["components"]["schemas"]["HealthResponse"]["properties"]["ok"] == {
+        "const": True,
+        "default": True,
+        "title": "Ok",
+        "type": "boolean",
+    }
+
+
 @pytest.mark.asyncio
 async def test_readiness_checks_database_connectivity() -> None:
     class HealthySession:

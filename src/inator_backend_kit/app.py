@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Awaitable
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Literal, Sequence
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +22,12 @@ from .wiring import AuthBundle
 
 
 ReadinessCheck = Callable[[AsyncSession], Awaitable[bool | None]]
+
+
+class HealthResponse(BaseModel):
+    """Typed liveness payload shared by every Inator application."""
+
+    ok: Literal[True] = True
 
 
 def _normalize_cors_origins(origins: Sequence[str]) -> tuple[str, ...]:
@@ -134,9 +141,9 @@ def setup_inator_app(
     if delivery is not None:
         install_delivery_hardening(app, delivery)
 
-    @app.get(f"{api_prefix}/health")
-    async def health():
-        return {"ok": True}
+    @app.get(f"{api_prefix}/health", response_model=HealthResponse)
+    async def health() -> HealthResponse:
+        return HealthResponse()
 
     @app.get(f"{api_prefix}/ready", include_in_schema=False)
     async def readiness(db: AsyncSession = Depends(get_db)):
