@@ -31,8 +31,11 @@ Use the deploy environment's read-only registry credentials and commit
 # backend/app.py
 from fastapi import FastAPI
 from inator_backend_kit import (
-    security_config_from_env, create_auth_router, make_get_current_user,
-    make_version_router, ensure_first_invite,
+    security_config_from_env,
+    create_auth_router,
+    make_get_current_user,
+    make_version_router,
+    ensure_first_invite,
 )
 from pydantic import BaseModel
 from db.models import User, InviteCode
@@ -40,9 +43,11 @@ from db.session import async_session  # your project's sessionmaker
 
 SEC = security_config_from_env()
 
+
 async def get_db():
     async with async_session() as s:
         yield s
+
 
 get_current_user = make_get_current_user(User, get_db, SEC)
 
@@ -55,26 +60,40 @@ class UpdateMeIn(BaseModel):
 
 def user_out(u: User) -> dict:
     return {
-        "id": u.id, "username": u.username, "email": u.email,
-        "avatar_url": u.avatar_url, "locale": u.locale, "is_admin": u.is_admin,
+        "id": u.id,
+        "username": u.username,
+        "email": u.email,
+        "avatar_url": u.avatar_url,
+        "locale": u.locale,
+        "is_admin": u.is_admin,
     }
 
 
 def apply_update(u: User, payload: UpdateMeIn) -> None:
-    if payload.avatar_url is not None: u.avatar_url = payload.avatar_url
-    if payload.locale     is not None: u.locale = payload.locale
-    if payload.email      is not None: u.email = payload.email
+    if payload.avatar_url is not None:
+        u.avatar_url = payload.avatar_url
+    if payload.locale is not None:
+        u.locale = payload.locale
+    if payload.email is not None:
+        u.email = payload.email
 
 
 app = FastAPI()
 app.include_router(make_version_router())
-app.include_router(create_auth_router(AuthConfig(
-    user_model=User, get_db=get_db, get_current_user=get_current_user,
-    security=SEC, user_out_fn=user_out,
-    update_me_schema=UpdateMeIn, apply_update_fn=apply_update,
-    invite_model=InviteCode,
-    legacy_bearer_refresh=True,
-)))
+app.include_router(
+    create_auth_router(
+        AuthConfig(
+            user_model=User,
+            get_db=get_db,
+            get_current_user=get_current_user,
+            security=SEC,
+            user_out_fn=user_out,
+            update_me_schema=UpdateMeIn,
+            apply_update_fn=apply_update,
+            invite_model=InviteCode,
+        )
+    )
+)
 
 
 @app.on_event("startup")
@@ -218,6 +237,7 @@ database = create_async_session_bundle(
     ),
 )
 
+
 async def get_db():
     async with database.session_factory() as session:
         yield session
@@ -324,9 +344,9 @@ from inator_backend_kit import SlidingWindowRateLimiter
 
 image_proxy_limit = SlidingWindowRateLimiter(limit=60)
 
+
 @app.get("/api/image", dependencies=[Depends(image_proxy_limit)])
-async def image_proxy():
-    ...
+async def image_proxy(): ...
 ```
 
 The default key is the ASGI-resolved `request.client.host`. Behind a reverse
@@ -348,6 +368,7 @@ from inator_backend_kit import (
     bounded_collection,
     bounded_json,
 )
+
 
 class BulkUpdate(StrictRequestModel):
     name: Name128
@@ -381,6 +402,7 @@ from inator_backend_kit import (
 
 timezone_name = canonical_timezone_name("Europe/Kiev")
 
+
 # FastAPI/Pydantic validation and canonicalization without an app-local wrapper.
 async def report(
     timezone_name: Annotated[
@@ -388,6 +410,7 @@ async def report(
         Query(alias="time_zone"),
     ] = "UTC",
 ): ...
+
 
 day_since, day_until = local_day_utc_bounds(
     date(2026, 3, 29),
@@ -496,14 +519,18 @@ from inator_backend_kit import (
     WorkspaceOwnedMixin,
 )
 
+
 class Workspace(IntegerUserWorkspaceMixin, Base):
     __tablename__ = "workspaces"
+
 
 class WorkspaceMembership(IntegerWorkspaceMembershipMixin, Base):
     __tablename__ = "workspace_memberships"
 
+
 class ApiToken(ApiTokenMixin, Base):
     __tablename__ = "api_tokens"  # user_id + immutable workspace_id scope
+
 
 class HealthDocument(
     WorkspaceOwnedMixin,
@@ -564,16 +591,13 @@ auth = create_auth_bundle(
     token_model=ApiToken,
     dependencies=deps,
     token_prefix="health_",
-    legacy_bearer_refresh=True,
     after_register_fn=make_personal_workspace_provisioner(
         Workspace, WorkspaceMembership
     ),
     me_extra_fn=make_workspace_me_extra(Workspace, WorkspaceMembership),
     get_current_workspace=get_jwt_workspace,  # token CRUD stays JWT-only
 )
-app.include_router(
-    create_workspaces_router(jwt_workspace_config), prefix="/api"
-)
+app.include_router(create_workspaces_router(jwt_workspace_config), prefix="/api")
 ```
 
 Profile PATCH fields are optional. By default only `avatar_url` and `email`
@@ -788,25 +812,36 @@ Wire it up:
 
 ```python
 from inator_backend_kit import (
-    TokensConfig, create_tokens_router, make_jwt_or_token_auth,
+    TokensConfig,
+    create_tokens_router,
+    make_jwt_or_token_auth,
 )
 from db.models import ApiToken, User
 
 # /tokens management — JWT-protected (only logged-in users manage their tokens)
-app.include_router(create_tokens_router(TokensConfig(
-    token_model=ApiToken,
-    get_db=get_db,
-    get_current_user=get_jwt_user,
-    get_current_workspace=get_jwt_workspace,
-    prefix="mn_",
-), prefix="/api/tokens"))
+app.include_router(
+    create_tokens_router(
+        TokensConfig(
+            token_model=ApiToken,
+            get_db=get_db,
+            get_current_user=get_jwt_user,
+            get_current_workspace=get_jwt_workspace,
+            prefix="mn_",
+        ),
+        prefix="/api/tokens",
+    )
+)
 
 # Use this dep on data routes to accept either a JWT or X-API-Token header.
 get_user_or_token = make_jwt_or_token_auth(
-    user_model=User, token_model=ApiToken, get_db=get_db, security=SEC,
+    user_model=User,
+    token_model=ApiToken,
+    get_db=get_db,
+    security=SEC,
 )
 app.include_router(
-    items.router, prefix="/api/items",
+    items.router,
+    prefix="/api/items",
     dependencies=[Depends(get_user_or_token)],
 )
 ```
@@ -847,12 +882,11 @@ options to `AuthConfig`.
 
 ## Secure browser sessions
 
-Auth setup must explicitly select exactly one refresh mode. Existing CLI or
-non-browser consumers can keep the stateless JSON token-pair contract by
-passing `legacy_bearer_refresh=True` to `AuthConfig` or
-`create_auth_bundle()`. Browser applications should select a stateful HttpOnly
-refresh cookie instead. Omitting both modes, or enabling both, fails at app
-startup instead of silently falling back to browser `localStorage`.
+The default auth contract remains the legacy stateless JSON token pair, so
+existing CLI, service, and frontend callers continue working unchanged when
+`browser_session` is omitted. Browser applications opt into the stateful
+HttpOnly refresh-cookie contract by passing `BrowserSessionConfig`; the secure
+mode is additive and does not require a compatibility flag in existing apps.
 
 First add a concrete session model to the application's declarative registry:
 
@@ -866,6 +900,7 @@ from inator_backend_kit import (
 
 class BrowserSession(IntegerBrowserSessionMixin, Base):
     __tablename__ = "browser_sessions"
+
 
 auth = create_auth_bundle(
     # existing models/dependencies/options...
@@ -921,7 +956,9 @@ In this mode:
   explicit `public_origin` is preferred in production so an internal HTTP ASGI
   scheme cannot weaken or break the check behind TLS termination. Additional
   exact origins may be listed in `allowed_origins`; when `public_origin` is
-  omitted, the request's own origin is accepted for same-origin deployments;
+  omitted, the request's own origin is accepted for same-origin deployments.
+  Every trusted origin must use HTTPS with secure cookies; an HTTP origin
+  requires the explicit two-flag insecure development configuration below;
 - the cookie never uses `SameSite=None`; only `strict` and `lax` are accepted.
 
 Production cookies are secure by default. Local plain-HTTP development must be

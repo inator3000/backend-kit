@@ -143,5 +143,4 @@ def test_auth_bundle_forwards_registration_rate_limit(
     assert captured["config"].registration_rate_limit_max_clients == 27
     assert captured["config"].login_rate_limit_per_minute == 4
     assert captured["config"].refresh_rate_limit_per_minute == 5
-    assert captured["config"].legacy_bearer_refresh is False
     assert captured["config"].browser_session is browser_session

@@ -175,7 +175,6 @@ def create_auth_bundle(
     registration_rate_limit_max_clients: int = 4096,
     login_rate_limit_per_minute: int | None = 30,
     refresh_rate_limit_per_minute: int | None = 120,
-    legacy_bearer_refresh: bool = False,
     browser_session: BrowserSessionConfig | None = None,
     rate_limit_client_key: ClientKeyResolver = request_client_host,
 ) -> AuthBundle:
@@ -246,7 +245,6 @@ def create_auth_bundle(
                 ),
                 login_rate_limit_per_minute=login_rate_limit_per_minute,
                 refresh_rate_limit_per_minute=refresh_rate_limit_per_minute,
-                legacy_bearer_refresh=legacy_bearer_refresh,
                 browser_session=browser_session,
                 rate_limit_client_key=rate_limit_client_key,
             ),

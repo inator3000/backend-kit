@@ -149,10 +149,17 @@ class BrowserSessionConfig:
             raise ValueError("Insecure refresh cookies require allow_insecure_dev=True")
         if self.same_site not in {"strict", "lax"}:
             raise ValueError("same_site must be 'strict' or 'lax'")
+        normalized_allowed_origins = tuple(
+            dict.fromkeys(map(_normalize_browser_origin, self.allowed_origins))
+        )
+        if self.secure and any(
+            not origin.startswith("https://") for origin in normalized_allowed_origins
+        ):
+            raise ValueError("Secure browser session allowed_origins must use HTTPS")
         object.__setattr__(
             self,
             "allowed_origins",
-            tuple(dict.fromkeys(map(_normalize_browser_origin, self.allowed_origins))),
+            normalized_allowed_origins,
         )
         if self.public_origin is not None:
             normalized_public_origin = _normalize_browser_origin(self.public_origin)
@@ -200,11 +207,6 @@ class AuthConfig:
                        resolves the limiter key from a request. The default
                        uses ASGI `request.client`, which requires trusted proxy
                        handling to be configured at the server boundary.
-    legacy_bearer_refresh:
-                       explicitly enables the legacy stateless JSON
-                       refresh-token contract. It is mutually exclusive with
-                       `browser_session`; callers must select exactly one
-                       refresh mode.
     browser_session:   opt-in stateful HttpOnly refresh-cookie mode. When
                        enabled, register/login/refresh return only an access
                        JWT, refresh atomically rotates the persisted session
@@ -231,7 +233,6 @@ class AuthConfig:
     login_rate_limit_per_minute: int | None = 30
     refresh_rate_limit_per_minute: int | None = 120
     rate_limit_client_key: ClientKeyResolver = request_client_host
-    legacy_bearer_refresh: bool = False
     browser_session: BrowserSessionConfig | None = None
 
 
@@ -413,11 +414,6 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     Invite = cfg.invite_model
     parse_user_id = entity_id_parser_for_model(U, cfg.id_parser)
     browser_session = cfg.browser_session
-    if (browser_session is not None) == cfg.legacy_bearer_refresh:
-        raise ValueError(
-            "Select exactly one refresh mode: BrowserSessionConfig or "
-            "legacy_bearer_refresh=True"
-        )
     BrowserSession = (
         browser_session.session_model if browser_session is not None else None
     )
@@ -516,7 +512,11 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             httponly=True,
             samesite=browser_session.same_site,
         )
-        decoded = decode_token(cfg.security, token)
+        # Rotation can commit in the last fraction of the family lifetime.
+        # The just-issued token may cross its NumericDate boundary before the
+        # response cookie is assembled; signature/type claims remain safe to
+        # use for the revocation-only companion hint.
+        decoded = decode_token(cfg.security, token, verify_exp=False)
         if (
             not decoded
             or decoded.get("type") != "refresh"
@@ -1110,8 +1110,10 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         ) -> _LogoutOut:
             _validate_browser_request(request)
             family_hint = request.cookies.get(browser_session.family_cookie_name)
-            family_reference = refresh_cookie or family_hint
-            if family_reference:
+            family_references = dict.fromkeys(
+                reference for reference in (refresh_cookie, family_hint) if reference
+            )
+            for family_reference in family_references:
                 await _revoke_browser_session(family_reference, db)
             _set_private_response_headers(response)
             _clear_refresh_cookie(response, clear_family=True)

@@ -162,7 +162,6 @@ def registration_limiter_app(
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=Invite,
-        legacy_bearer_refresh=True,
         registration_rate_limit_per_minute=limit,
         registration_rate_limit_max_clients=max_clients,
     )
@@ -201,7 +200,6 @@ async def test_register_hook_runs_after_user_flush_before_commit() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda user, payload: setattr(user, "email", payload.email),
         invite_model=None,
-        legacy_bearer_refresh=True,
         after_register_fn=after_register,
         me_extra_fn=me_extra,
     )
@@ -248,7 +246,6 @@ async def test_me_extra_projection_is_merged_for_get_and_patch() -> None:
             current, "email", payload.email
         ),
         invite_model=None,
-        legacy_bearer_refresh=True,
         me_extra_fn=me_extra,
     )
     router = create_auth_router(cfg)
@@ -292,7 +289,6 @@ async def test_profile_update_translates_unique_conflict_to_409() -> None:
             current, "email", payload.email
         ),
         invite_model=None,
-        legacy_bearer_refresh=True,
     )
     update_me = route_endpoint(create_auth_router(cfg), "/me", "PATCH")
 
@@ -331,7 +327,6 @@ async def test_register_prechecks_then_atomically_claims_invite(
         update_me_schema=UpdateMe,
         apply_update_fn=lambda user, payload: setattr(user, "email", payload.email),
         invite_model=Invite,
-        legacy_bearer_refresh=True,
     )
     router = create_auth_router(cfg)
     register = route_endpoint(router, "/register", "POST")
@@ -376,7 +371,6 @@ async def test_register_rolls_back_when_invite_claim_loses_race() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda user, payload: setattr(user, "email", payload.email),
         invite_model=Invite,
-        legacy_bearer_refresh=True,
     )
     router = create_auth_router(cfg)
     register = route_endpoint(router, "/register", "POST")
@@ -417,7 +411,6 @@ async def test_invalid_invite_is_rejected_before_bcrypt(
         update_me_schema=UpdateMe,
         apply_update_fn=lambda user, payload: setattr(user, "email", payload.email),
         invite_model=Invite,
-        legacy_bearer_refresh=True,
     )
     register = route_endpoint(create_auth_router(cfg), "/register", "POST")
     RegisterIn = register.__annotations__["payload"]
@@ -460,7 +453,6 @@ async def test_register_translates_concurrent_unique_conflict() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda user, payload: setattr(user, "email", payload.email),
         invite_model=None,
-        legacy_bearer_refresh=True,
     )
     router = create_auth_router(cfg)
     register = route_endpoint(router, "/register", "POST")
@@ -499,7 +491,6 @@ async def test_login_matches_legacy_whitespace_username() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
-        legacy_bearer_refresh=True,
     )
     login = route_endpoint(create_auth_router(cfg), "/login", "POST")
     tokens = await login(
@@ -523,7 +514,6 @@ def test_registration_schema_canonicalizes_and_rejects_unsafe_usernames() -> Non
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
-        legacy_bearer_refresh=True,
     )
     register = route_endpoint(create_auth_router(cfg), "/register", "POST")
     RegisterIn = register.__annotations__["payload"]
@@ -564,7 +554,6 @@ def test_registration_schema_enforces_bcrypt_utf8_byte_limit() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
-        legacy_bearer_refresh=True,
     )
     register = route_endpoint(create_auth_router(cfg), "/register", "POST")
     RegisterIn = register.__annotations__["payload"]
@@ -604,7 +593,6 @@ def test_registration_schema_matches_email_database_length() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
-        legacy_bearer_refresh=True,
     )
     register = route_endpoint(create_auth_router(cfg), "/register", "POST")
     RegisterIn = register.__annotations__["payload"]
@@ -643,7 +631,6 @@ async def test_registration_contract_returns_422_for_invalid_credentials() -> No
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
-        legacy_bearer_refresh=True,
     )
     app = FastAPI()
     app.include_router(create_auth_router(cfg))
@@ -791,7 +778,6 @@ async def test_login_rate_limit_rejects_before_repeated_database_work() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
-        legacy_bearer_refresh=True,
         login_rate_limit_per_minute=1,
     )
     app = FastAPI()
@@ -840,7 +826,6 @@ async def test_refresh_rate_limit_rejects_before_repeated_token_decoding(
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
-        legacy_bearer_refresh=True,
         refresh_rate_limit_per_minute=1,
     )
     app = FastAPI()
@@ -879,7 +864,6 @@ async def test_login_and_refresh_request_bodies_are_bounded() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
-        legacy_bearer_refresh=True,
     )
     app = FastAPI()
     app.include_router(create_auth_router(cfg))
@@ -956,6 +940,13 @@ def test_browser_session_config_requires_explicit_insecure_dev_override() -> Non
         BrowserSessionConfig(allowed_origins=("https://app.test/path",))
     with pytest.raises(ValueError, match="must use HTTPS"):
         BrowserSessionConfig(public_origin="http://app.test")
+    with pytest.raises(ValueError, match="allowed_origins must use HTTPS"):
+        BrowserSessionConfig(allowed_origins=("http://app.test",))
+    with pytest.raises(ValueError, match="allowed_origins must use HTTPS"):
+        BrowserSessionConfig(
+            allow_insecure_dev=True,
+            allowed_origins=("http://app.test",),
+        )
     with pytest.raises(ValueError, match="family_cookie_name"):
         BrowserSessionConfig(family_cookie_name="inator_refresh_token")
     with pytest.raises(ValueError, match="family_cookie_grace"):
@@ -984,7 +975,6 @@ def test_legacy_auth_contract_remains_json_token_pair_without_logout() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
-        legacy_bearer_refresh=True,
     )
     app = FastAPI()
     app.include_router(create_auth_router(cfg))
@@ -1025,30 +1015,6 @@ def test_browser_session_router_requires_persisted_session_model_contract() -> N
             AuthConfig(
                 **base_config,
                 browser_session=BrowserSessionConfig(session_model=object),
-            )
-        )
-
-
-def test_auth_router_requires_exactly_one_explicit_refresh_mode() -> None:
-    base_config = dict(
-        user_model=User,
-        get_db=unused_dependency,
-        get_current_user=unused_dependency,
-        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
-        user_out_fn=lambda current: {"id": current.id},
-        update_me_schema=UpdateMe,
-        apply_update_fn=lambda current, payload: None,
-        invite_model=None,
-    )
-
-    with pytest.raises(ValueError, match="exactly one refresh mode"):
-        create_auth_router(AuthConfig(**base_config))
-    with pytest.raises(ValueError, match="exactly one refresh mode"):
-        create_auth_router(
-            AuthConfig(
-                **base_config,
-                legacy_bearer_refresh=True,
-                browser_session=BrowserSessionConfig(session_model=BrowserSession),
             )
         )
 
@@ -2032,7 +1998,6 @@ def test_auth_config_keeps_pre_browser_session_positional_field_order() -> None:
         "login_rate_limit_per_minute",
         "refresh_rate_limit_per_minute",
         "rate_limit_client_key",
-        "legacy_bearer_refresh",
         "browser_session",
     ]
 
@@ -2057,7 +2022,6 @@ async def test_atomic_invite_claim_allows_only_one_registration(
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=Invite,
-        legacy_bearer_refresh=True,
     )
     register = route_endpoint(create_auth_router(cfg), "/register", "POST")
     RegisterIn = register.__annotations__["payload"]
@@ -2117,7 +2081,6 @@ async def test_expired_sqlite_invite_is_not_claimed(tmp_path: Path) -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=Invite,
-        legacy_bearer_refresh=True,
     )
     register = route_endpoint(create_auth_router(cfg), "/register", "POST")
     RegisterIn = register.__annotations__["payload"]
