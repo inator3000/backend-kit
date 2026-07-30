@@ -104,6 +104,41 @@ def _ddl_applies_to_dialect(value: object, dialect_name: str) -> bool:
     return dialect_name in configured
 
 
+def _assert_check_constraint_contract(
+    *,
+    table_name: str,
+    dialect_name: str,
+    actual: dict[str, str | None],
+    expected: dict[str, str | None],
+) -> None:
+    """Validate named checks without mistaking server deparsing for drift.
+
+    PostgreSQL stores parsed expressions rather than their source text.  Its
+    reflection output therefore rewrites equivalent SQL such as ``BETWEEN``
+    into comparison pairs and ``IN`` into ``ANY (ARRAY[...])``.  Comparing
+    that output with SQLAlchemy's source-level compilation would reject a
+    valid schema.  Constraint presence and validation state remain runtime
+    concerns; applications should keep exact expression drift in their
+    immutable migration-to-model contract tests.
+
+    SQLite preserves the declared SQL closely enough to retain the stronger
+    expression comparison used by local schema tests.
+    """
+
+    actual_names = set(actual)
+    expected_names = set(expected)
+    if actual_names != expected_names:
+        raise RuntimeError(
+            f"{table_name} check constraints differ from the runtime contract: "
+            f"expected {sorted(expected_names)!r}, found {sorted(actual_names)!r}"
+        )
+    if dialect_name == "sqlite" and actual != expected:
+        raise RuntimeError(
+            f"{table_name} check constraints differ from the runtime contract: "
+            "expressions do not match"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class MetadataSchemaContract:
     """Validate an Alembic head against an application's SQLAlchemy metadata."""
@@ -333,10 +368,12 @@ class MetadataSchemaContract:
             and constraint.name is not None
             and _ddl_applies_to_dialect(constraint, connection.dialect.name)
         }
-        if actual_check_constraints != expected_check_constraints:
-            raise RuntimeError(
-                f"{table_name} check constraints differ from the runtime contract"
-            )
+        _assert_check_constraint_contract(
+            table_name=table_name,
+            dialect_name=connection.dialect.name,
+            actual=actual_check_constraints,
+            expected=expected_check_constraints,
+        )
 
         actual_foreign_key_rows = inspector.get_foreign_keys(table_name)
         actual_foreign_keys = {
@@ -388,7 +425,10 @@ class MetadataSchemaContract:
                     JOIN pg_class c ON c.oid = con.conrelid
                     JOIN pg_namespace n ON n.oid = c.relnamespace
                     WHERE n.nspname = current_schema()
-                      AND NOT con.convalidated
+                      AND (
+                            NOT con.convalidated
+                            OR (con.contype = 'c' AND con.connoinherit)
+                      )
                     ORDER BY c.relname, con.conname
                     """
                 )
@@ -396,7 +436,8 @@ class MetadataSchemaContract:
         )
         if invalid_constraints:
             raise RuntimeError(
-                f"Head schema contains unvalidated constraints: {invalid_constraints!r}"
+                "Head schema contains unvalidated or non-inheritable constraints: "
+                f"{invalid_constraints!r}"
             )
 
         if not self.required_postgresql_triggers:

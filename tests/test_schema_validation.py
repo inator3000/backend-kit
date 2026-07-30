@@ -3,7 +3,10 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from inator_backend_kit.schema_validation import MetadataSchemaContract
+from inator_backend_kit.schema_validation import (
+    MetadataSchemaContract,
+    _assert_check_constraint_contract,
+)
 
 
 def _contract_fixture() -> tuple[sa.Engine, sa.MetaData, MetadataSchemaContract]:
@@ -101,6 +104,39 @@ def test_metadata_schema_contract_rejects_changed_check_expression() -> None:
                 contract(connection, "head1")
     finally:
         engine.dispose()
+
+
+def test_postgresql_check_contract_accepts_server_deparsed_expression() -> None:
+    _assert_check_constraint_contract(
+        table_name="users",
+        dialect_name="postgresql",
+        actual={
+            "ck_users_username_path_safe": (
+                "char_length(username) >= 2 AND char_length(username) <= 64 "
+                "AND username ~ '^[a-z0-9]+$'"
+            ),
+            "ck_users_status": "status = ANY (ARRAY['active', 'disabled'])",
+        },
+        expected={
+            "ck_users_username_path_safe": (
+                "char_length(username) BETWEEN 2 AND 64 AND username ~ '^[a-z0-9]+$'"
+            ),
+            "ck_users_status": "status IN ('active', 'disabled')",
+        },
+    )
+
+
+def test_postgresql_check_contract_rejects_named_constraint_drift() -> None:
+    with pytest.raises(
+        RuntimeError,
+        match=r"expected \['ck_users_username_path_safe'\], found \['wrong'\]",
+    ):
+        _assert_check_constraint_contract(
+            table_name="users",
+            dialect_name="postgresql",
+            actual={"wrong": "true"},
+            expected={"ck_users_username_path_safe": "true"},
+        )
 
 
 def test_metadata_schema_contract_copies_extension_inputs() -> None:
