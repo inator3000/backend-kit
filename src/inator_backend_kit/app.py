@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable
+from collections.abc import AsyncIterator, Awaitable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable, Literal, Sequence
 from urllib.parse import urlsplit
@@ -168,7 +169,21 @@ def setup_inator_app(
             await ensure_first_invite(db, invite_model, log_prefix=log_prefix)
             break
 
-    app.router.add_event_handler("startup", seed_first_invite)
+    # Starlette does not run ``on_startup`` handlers when an application
+    # supplies a custom lifespan. Compose the seed with the router's existing
+    # lifespan instead so database/client resources start first and every app
+    # keeps the same first-invite contract.
+    existing_lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan_with_invite_seed(
+        application: FastAPI,
+    ) -> AsyncIterator[dict[str, Any] | None]:
+        async with existing_lifespan(application) as state:
+            await seed_first_invite()
+            yield state
+
+    app.router.lifespan_context = lifespan_with_invite_seed
 
     root = Path(static_dir).resolve()
     api_route = api_prefix.strip("/")

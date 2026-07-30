@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable
 
@@ -14,6 +15,7 @@ from inator_backend_kit.app import (
     _static_file_within,
     setup_inator_app,
 )
+from inator_backend_kit import app as app_module
 from inator_backend_kit.delivery import DeliveryConfig
 from inator_backend_kit.wiring import AuthBundle
 
@@ -57,6 +59,50 @@ def test_health_exposes_a_typed_success_response() -> None:
         "title": "Ok",
         "type": "boolean",
     }
+
+
+@pytest.mark.asyncio
+async def test_invite_seed_is_composed_with_a_custom_lifespan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    session = object()
+
+    @asynccontextmanager
+    async def custom_lifespan(_app: FastAPI):
+        events.append("resources-started")
+        yield {"resource": "ready"}
+        events.append("resources-stopped")
+
+    async def get_db():
+        yield session
+
+    async def seed(db, _model, *, log_prefix: str):
+        assert db is session
+        assert log_prefix == "[test]"
+        events.append("invite-seeded")
+
+    monkeypatch.setattr(app_module, "ensure_first_invite", seed)
+    app = FastAPI(lifespan=custom_lifespan)
+    empty_router = APIRouter()
+    setup_inator_app(
+        app,
+        auth=AuthBundle(empty_router, empty_router, empty_router),
+        get_db=get_db,
+        invite_model=object,
+        log_prefix="[test]",
+    )
+
+    async with app.router.lifespan_context(app) as state:
+        assert state == {"resource": "ready"}
+        events.append("serving")
+
+    assert events == [
+        "resources-started",
+        "invite-seeded",
+        "serving",
+        "resources-stopped",
+    ]
 
 
 @pytest.mark.asyncio
