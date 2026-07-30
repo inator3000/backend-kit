@@ -11,6 +11,7 @@ from inator_backend_kit import (
     AuthUserMixin,
     CreatedAtMixin,
     IntegerActorAuditMixin,
+    IntegerBrowserSessionMixin,
     IntegerDeletedByMixin,
     IntegerPrimaryKeyMixin,
     IntegerUserWorkspaceMixin,
@@ -20,6 +21,7 @@ from inator_backend_kit import (
     UUIDv7ApiTokenMixin,
     UUIDv7ActorAuditMixin,
     UUIDv7AuthUserMixin,
+    UUIDv7BrowserSessionMixin,
     UUIDv7DeletedByMixin,
     UUIDv7InviteCodeMixin,
     UUIDv7PrimaryKeyMixin,
@@ -45,6 +47,10 @@ class IntegerInvite(InviteCodeMixin, IntegerBase):
 
 class IntegerToken(ApiTokenMixin, IntegerBase):
     __tablename__ = "api_tokens"
+
+
+class IntegerBrowserSession(IntegerBrowserSessionMixin, IntegerBase):
+    __tablename__ = "browser_sessions"
 
 
 class IntegerWorkspace(IntegerUserWorkspaceMixin, IntegerBase):
@@ -83,6 +89,10 @@ class UUIDToken(UUIDv7ApiTokenMixin, UUIDBase):
     __tablename__ = "api_tokens"
 
 
+class UUIDBrowserSession(UUIDv7BrowserSessionMixin, UUIDBase):
+    __tablename__ = "browser_sessions"
+
+
 class UUIDWorkspace(UUIDv7UserWorkspaceMixin, UUIDBase):
     __tablename__ = "workspaces"
 
@@ -119,9 +129,14 @@ def test_integer_auth_mixins_keep_integer_columns() -> None:
     assert inspect(IntegerInvite).columns.created_by_user_id.type.python_type is int
     assert inspect(IntegerInvite).columns.used_by_user_id.type.python_type is int
     assert inspect(IntegerToken).columns.user_id.type.python_type is int
+    assert inspect(IntegerBrowserSession).columns.id.type.python_type is UUID
+    assert inspect(IntegerBrowserSession).columns.user_id.type.python_type is int
+    assert inspect(IntegerBrowserSession).columns.current_jti_hash.unique is True
     assert inspect(IntegerToken).columns.workspace_id.type.python_type is UUID
     assert inspect(IntegerWorkspace).columns.id.type.python_type is UUID
-    assert inspect(IntegerWorkspace).columns.personal_owner_user_id.type.python_type is int
+    assert (
+        inspect(IntegerWorkspace).columns.personal_owner_user_id.type.python_type is int
+    )
     assert inspect(IntegerMembership).columns.workspace_id.primary_key is True
     assert inspect(IntegerMembership).columns.user_id.primary_key is True
     assert [column.name for column in inspect(IntegerMembership).primary_key] == [
@@ -141,9 +156,14 @@ def test_uuid_mixins_use_uuid_columns_and_python_defaults() -> None:
     assert inspect(UUIDInvite).columns.created_by_user_id.type.python_type is UUID
     assert inspect(UUIDInvite).columns.used_by_user_id.type.python_type is UUID
     assert inspect(UUIDToken).columns.user_id.type.python_type is UUID
+    assert inspect(UUIDBrowserSession).columns.id.type.python_type is UUID
+    assert inspect(UUIDBrowserSession).columns.user_id.type.python_type is UUID
+    assert inspect(UUIDBrowserSession).columns.current_jti_hash.unique is True
     assert inspect(UUIDToken).columns.workspace_id.type.python_type is UUID
     assert inspect(UUIDWorkspace).columns.id.type.python_type is UUID
-    assert inspect(UUIDWorkspace).columns.personal_owner_user_id.type.python_type is UUID
+    assert (
+        inspect(UUIDWorkspace).columns.personal_owner_user_id.type.python_type is UUID
+    )
     assert inspect(UUIDMembership).columns.workspace_id.primary_key is True
     assert inspect(UUIDMembership).columns.user_id.primary_key is True
     assert [column.name for column in inspect(UUIDMembership).primary_key] == [
@@ -186,7 +206,9 @@ def test_uuid_mixins_use_uuid_columns_and_python_defaults() -> None:
         assert isinstance(user.id, UUID) and user.id.version == 7
         assert isinstance(record.id, UUID) and record.id.version == 7
         assert isinstance(workspace.id, UUID) and workspace.id.version == 7
-        assert isinstance(workspace_record.id, UUID) and workspace_record.id.version == 7
+        assert (
+            isinstance(workspace_record.id, UUID) and workspace_record.id.version == 7
+        )
         assert workspace_record.workspace_id == workspace.id
         assert workspace_record.created_by_id == user.id
         assert workspace_record.updated_by_id == user.id

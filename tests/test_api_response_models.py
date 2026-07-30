@@ -115,6 +115,7 @@ def test_shared_routes_publish_concrete_openapi_response_contracts() -> None:
         profile_fields=("avatar_url", "locale", "email"),
         me_extra_fn=me_extra,
         get_current_workspace=current_workspace,
+        legacy_bearer_refresh=True,
     )
     app = FastAPI()
     app.include_router(bundle.auth_router)
@@ -220,6 +221,7 @@ async def test_dynamic_me_response_preserves_untyped_project_extras() -> None:
         profile_fields=("locale", "email"),
         me_extra_fn=me_extra,
         get_current_workspace=current_workspace,
+        legacy_bearer_refresh=True,
     )
     app = FastAPI()
     app.include_router(bundle.auth_router)
@@ -272,6 +274,7 @@ def test_bundle_forwards_application_response_model_overrides() -> None:
         invite_response_model=CustomInvite,
         token_response_model=CustomToken,
         token_create_response_model=CustomCreatedToken,
+        legacy_bearer_refresh=True,
     )
 
     assert route_response_model(bundle.auth_router, "/me", "GET") is CustomMe

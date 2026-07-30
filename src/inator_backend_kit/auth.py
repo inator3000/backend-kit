@@ -11,17 +11,26 @@ payload, and gets back a fully-wired APIRouter with:
   PATCH /auth/me         — update mutable fields
 
 Invites can be disabled by passing `invite_model=None` (open signup).
+Callers must explicitly choose either the legacy JSON bearer-refresh contract
+or a `BrowserSessionConfig` with an HttpOnly refresh cookie plus memory-only
+access-token contract.
 """
 
 from __future__ import annotations
 
 import re
+import secrets
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from math import ceil
 from time import monotonic
-from typing import Annotated, Any, Callable, Optional
+from typing import Annotated, Any, Callable, Literal, Optional
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security
+from fastapi.security import APIKeyCookie
 from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -33,9 +42,10 @@ from .security import (
     verify_password,
     make_access_token,
     make_refresh_token,
+    make_session_family_hint,
     decode_token,
 )
-from .api_models import AuthTokensOut
+from .api_models import AuthAccessTokenOut, AuthTokensOut
 from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .persistence import commit_or_409, is_unique_violation
 from .rate_limit import (
@@ -58,6 +68,99 @@ AUTH_PROFILE_FIELD_MAX_LENGTHS = {
     "locale": 16,
 }
 REGISTRATION_RATE_LIMIT_WINDOW_SECONDS = 60.0
+_COOKIE_NAME_PATTERN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+
+
+def _normalize_browser_origin(origin: str) -> str:
+    if not isinstance(origin, str):
+        raise TypeError("Browser session origins must be strings")
+    if not origin or origin != origin.strip():
+        raise ValueError(
+            "Browser session origins must be non-empty and have no whitespace"
+        )
+    try:
+        parsed = urlsplit(origin)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid browser session origin: {origin!r}") from exc
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(
+            "Browser session origins must be exact http(s) origins without "
+            f"a path: {origin!r}"
+        )
+    scheme = parsed.scheme.lower()
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    default_port = 80 if scheme == "http" else 443
+    authority = host if port in {None, default_port} else f"{host}:{port}"
+    return f"{scheme}://{authority}"
+
+
+@dataclass(frozen=True)
+class BrowserSessionConfig:
+    """Opt-in HttpOnly refresh-cookie contract for browser applications.
+
+    The access JWT remains a response-body bearer token and should be kept in
+    browser memory. The refresh JWT is only delivered through an HttpOnly
+    cookie scoped to the auth endpoint prefix.
+
+    Production defaults are intentionally strict. Local HTTP development must
+    explicitly set both ``secure=False`` and ``allow_insecure_dev=True`` so a
+    production deployment cannot silently weaken the cookie through one flag.
+    """
+
+    cookie_name: str = "inator_refresh_token"
+    cookie_path: str = "/api/auth"
+    secure: bool = True
+    allow_insecure_dev: bool = False
+    same_site: Literal["strict", "lax"] = "strict"
+    allowed_origins: tuple[str, ...] = ()
+    public_origin: str | None = None
+    session_model: type | None = None
+    allow_legacy_body_refresh: bool = False
+    family_cookie_name: str | None = None
+    family_cookie_grace: timedelta = timedelta(minutes=5)
+
+    def __post_init__(self) -> None:
+        if not _COOKIE_NAME_PATTERN.fullmatch(self.cookie_name):
+            raise ValueError("cookie_name must be a valid HTTP cookie name")
+        family_cookie_name = self.family_cookie_name or f"{self.cookie_name}_family"
+        if not _COOKIE_NAME_PATTERN.fullmatch(family_cookie_name):
+            raise ValueError("family_cookie_name must be a valid HTTP cookie name")
+        if family_cookie_name == self.cookie_name:
+            raise ValueError("family_cookie_name must differ from cookie_name")
+        object.__setattr__(self, "family_cookie_name", family_cookie_name)
+        if self.family_cookie_grace <= timedelta(0):
+            raise ValueError("family_cookie_grace must be positive")
+        if not self.cookie_path.startswith("/") or self.cookie_path.endswith("/"):
+            raise ValueError(
+                "cookie_path must be an absolute path without a trailing slash"
+            )
+        if not self.secure and not self.allow_insecure_dev:
+            raise ValueError("Insecure refresh cookies require allow_insecure_dev=True")
+        if self.same_site not in {"strict", "lax"}:
+            raise ValueError("same_site must be 'strict' or 'lax'")
+        object.__setattr__(
+            self,
+            "allowed_origins",
+            tuple(dict.fromkeys(map(_normalize_browser_origin, self.allowed_origins))),
+        )
+        if self.public_origin is not None:
+            normalized_public_origin = _normalize_browser_origin(self.public_origin)
+            if self.secure and not normalized_public_origin.startswith("https://"):
+                raise ValueError(
+                    "A secure browser session public_origin must use HTTPS"
+                )
+            object.__setattr__(self, "public_origin", normalized_public_origin)
 
 
 @dataclass
@@ -97,6 +200,15 @@ class AuthConfig:
                        resolves the limiter key from a request. The default
                        uses ASGI `request.client`, which requires trusted proxy
                        handling to be configured at the server boundary.
+    legacy_bearer_refresh:
+                       explicitly enables the legacy stateless JSON
+                       refresh-token contract. It is mutually exclusive with
+                       `browser_session`; callers must select exactly one
+                       refresh mode.
+    browser_session:   opt-in stateful HttpOnly refresh-cookie mode. When
+                       enabled, register/login/refresh return only an access
+                       JWT, refresh atomically rotates the persisted session
+                       family, and logout endpoints revoke persisted sessions.
     """
 
     user_model: type
@@ -119,13 +231,20 @@ class AuthConfig:
     login_rate_limit_per_minute: int | None = 30
     refresh_rate_limit_per_minute: int | None = 120
     rate_limit_client_key: ClientKeyResolver = request_client_host
+    legacy_bearer_refresh: bool = False
+    browser_session: BrowserSessionConfig | None = None
 
 
 class _RefreshIn(BaseModel):
     refresh_token: str = Field(min_length=1, max_length=REFRESH_TOKEN_MAX_LENGTH)
 
 
+_AccessTokenOut = AuthAccessTokenOut
 _TokenOut = AuthTokensOut
+
+
+class _LogoutOut(BaseModel):
+    ok: Literal[True]
 
 
 class _RegistrationRateLimiter(SlidingWindowRateLimiter):
@@ -293,6 +412,47 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     U = cfg.user_model
     Invite = cfg.invite_model
     parse_user_id = entity_id_parser_for_model(U, cfg.id_parser)
+    browser_session = cfg.browser_session
+    if (browser_session is not None) == cfg.legacy_bearer_refresh:
+        raise ValueError(
+            "Select exactly one refresh mode: BrowserSessionConfig or "
+            "legacy_bearer_refresh=True"
+        )
+    BrowserSession = (
+        browser_session.session_model if browser_session is not None else None
+    )
+    if browser_session is not None:
+        if BrowserSession is None:
+            raise ValueError(
+                "BrowserSessionConfig.session_model is required for "
+                "stateful refresh rotation"
+            )
+        missing_session_fields = [
+            name
+            for name in (
+                "id",
+                "user_id",
+                "current_jti_hash",
+                "expires_at",
+                "revoked_at",
+                "updated_at",
+            )
+            if not hasattr(BrowserSession, name)
+        ]
+        if missing_session_fields:
+            raise ValueError(
+                "Browser session model is missing required fields: "
+                + ", ".join(missing_session_fields)
+            )
+        parse_session_id = entity_id_parser_for_model(BrowserSession)
+        refresh_cookie_scheme = APIKeyCookie(
+            name=browser_session.cookie_name,
+            scheme_name="BrowserRefreshCookie",
+            auto_error=False,
+        )
+    else:
+        parse_session_id = None
+        refresh_cookie_scheme = None
 
     def _tokens(user_id: EntityId) -> _TokenOut:
         return _TokenOut(
@@ -300,11 +460,397 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             refresh_token=make_refresh_token(cfg.security, user_id),
         )
 
+    def _request_origin(request: Request) -> str:
+        return f"{request.url.scheme}://{request.url.netloc}"
+
+    def _validate_browser_request(request: Request) -> None:
+        if browser_session is None:
+            return
+        origin = request.headers.get("origin")
+        if not origin:
+            raise HTTPException(403, "Origin header required")
+        try:
+            normalized = _normalize_browser_origin(origin)
+        except TypeError, ValueError:
+            raise HTTPException(403, "Origin not allowed")
+        allowed = set(browser_session.allowed_origins)
+        if browser_session.public_origin is not None:
+            allowed.add(browser_session.public_origin)
+        else:
+            allowed.add(_normalize_browser_origin(_request_origin(request)))
+        if normalized not in allowed:
+            raise HTTPException(403, "Origin not allowed")
+
+    def _as_utc(value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            # SQLite drops timezone information even for timezone-aware
+            # DateTime columns. Values written by the kit are always UTC.
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    def _new_family_expiry() -> datetime:
+        expiry = datetime.now(timezone.utc) + cfg.security.refresh_ttl
+        # JWT NumericDate has second precision. Persist that same instant so
+        # the database family, signed token and browser cookie cannot drift.
+        return datetime.fromtimestamp(int(expiry.timestamp()), timezone.utc)
+
+    def _set_refresh_cookie(
+        response: Response,
+        token: str,
+        expires_at: datetime,
+    ) -> None:
+        if browser_session is None:
+            return
+        absolute_expiry = _as_utc(expires_at)
+        remaining_seconds = max(
+            0,
+            ceil((absolute_expiry - datetime.now(timezone.utc)).total_seconds()),
+        )
+        response.set_cookie(
+            key=browser_session.cookie_name,
+            value=token,
+            max_age=remaining_seconds,
+            expires=absolute_expiry,
+            path=browser_session.cookie_path,
+            secure=browser_session.secure,
+            httponly=True,
+            samesite=browser_session.same_site,
+        )
+        decoded = decode_token(cfg.security, token)
+        if (
+            not decoded
+            or decoded.get("type") != "refresh"
+            or not isinstance(decoded.get("sub"), str)
+            or not isinstance(decoded.get("sid"), str)
+        ):
+            raise RuntimeError(
+                "Cannot issue a family hint for an invalid refresh token"
+            )
+        family_expires_at = absolute_expiry + browser_session.family_cookie_grace
+        family_hint = make_session_family_hint(
+            cfg.security,
+            decoded["sub"],
+            decoded["sid"],
+            expires_at=family_expires_at,
+        )
+        response.set_cookie(
+            key=browser_session.family_cookie_name,
+            value=family_hint,
+            max_age=max(
+                0,
+                ceil((family_expires_at - datetime.now(timezone.utc)).total_seconds()),
+            ),
+            expires=family_expires_at,
+            path=browser_session.cookie_path,
+            secure=browser_session.secure,
+            httponly=True,
+            samesite=browser_session.same_site,
+        )
+
+    def _clear_refresh_cookie(
+        response: Response,
+        *,
+        clear_family: bool = False,
+    ) -> None:
+        if browser_session is None:
+            return
+        response.delete_cookie(
+            key=browser_session.cookie_name,
+            path=browser_session.cookie_path,
+            secure=browser_session.secure,
+            httponly=True,
+            samesite=browser_session.same_site,
+        )
+        if clear_family:
+            response.delete_cookie(
+                key=browser_session.family_cookie_name,
+                path=browser_session.cookie_path,
+                secure=browser_session.secure,
+                httponly=True,
+                samesite=browser_session.same_site,
+            )
+
+    def _set_private_response_headers(response: Response) -> None:
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+
+    def _browser_refresh_rejection(detail: Any) -> HTTPException:
+        response = Response()
+        _set_private_response_headers(response)
+        _clear_refresh_cookie(response)
+        headers = {
+            "Cache-Control": response.headers["cache-control"],
+            "Pragma": response.headers["pragma"],
+        }
+        cookie_header = response.headers.get("set-cookie")
+        if cookie_header is not None:
+            headers["Set-Cookie"] = cookie_header
+        return HTTPException(401, detail, headers=headers)
+
+    def _issue_legacy_auth_response(
+        user_id: EntityId,
+    ) -> _TokenOut:
+        return _tokens(user_id)
+
+    def _issue_browser_auth_response(
+        user_id: EntityId,
+        refresh_token: str,
+        refresh_expires_at: datetime,
+        response: Response | None,
+    ) -> _AccessTokenOut | _TokenOut:
+        if response is None:
+            raise RuntimeError("FastAPI did not provide a response object")
+        _set_private_response_headers(response)
+        _set_refresh_cookie(response, refresh_token, refresh_expires_at)
+        access_token = make_access_token(cfg.security, user_id)
+        if browser_session is not None and browser_session.allow_legacy_body_refresh:
+            return _TokenOut(
+                access_token=access_token,
+                refresh_token=make_refresh_token(
+                    cfg.security,
+                    user_id,
+                    expires_at=refresh_expires_at,
+                ),
+            )
+        return _AccessTokenOut(access_token=access_token)
+
+    def _jti_hash(token_id: str) -> str:
+        return sha256(token_id.encode("utf-8")).hexdigest()
+
+    async def _new_browser_session(
+        user_id: EntityId,
+        db: AsyncSession,
+        *,
+        expires_at: datetime | None = None,
+    ) -> tuple[str, datetime]:
+        if BrowserSession is None:
+            raise RuntimeError("Browser session persistence is not configured")
+        family_expires_at = _as_utc(expires_at or _new_family_expiry())
+        if family_expires_at <= datetime.now(timezone.utc):
+            raise HTTPException(401, "Invalid refresh token")
+        token_id = secrets.token_urlsafe(32)
+        session = BrowserSession(
+            user_id=user_id,
+            current_jti_hash=_jti_hash(token_id),
+            expires_at=family_expires_at,
+            revoked_at=None,
+        )
+        db.add(session)
+        await db.flush()
+        return (
+            make_refresh_token(
+                cfg.security,
+                user_id,
+                token_id=token_id,
+                session_id=session.id,
+                expires_at=family_expires_at,
+            ),
+            family_expires_at,
+        )
+
+    def _decode_refresh_claims(refresh_token: str) -> dict[str, Any]:
+        if len(refresh_token) > REFRESH_TOKEN_MAX_LENGTH:
+            raise HTTPException(401, "Invalid refresh token")
+        decoded = decode_token(cfg.security, refresh_token)
+        if not decoded or decoded.get("type") != "refresh":
+            raise HTTPException(401, "Invalid refresh token")
+        return decoded
+
+    def _decode_browser_family_claims(token: str) -> dict[str, Any]:
+        """Verify a signed family reference without requiring a live JWT exp.
+
+        Logout is a revocation operation, not authentication. Accepting an
+        expired, correctly signed stale generation closes the boundary where a
+        refresh commits just before expiry and its Set-Cookie arrives after
+        logout. The subsequent database update remains bounded by signed
+        ``sid`` and ``sub``.
+        """
+
+        if len(token) > REFRESH_TOKEN_MAX_LENGTH:
+            raise HTTPException(401, "Invalid refresh token")
+        decoded = decode_token(cfg.security, token, verify_exp=False)
+        if not decoded or decoded.get("type") not in {
+            "refresh",
+            "browser_session_family",
+        }:
+            raise HTTPException(401, "Invalid refresh token")
+        return decoded
+
+    def _refresh_claim_expiry(decoded: dict[str, Any]) -> datetime:
+        raw_expiry = decoded.get("exp")
+        if isinstance(raw_expiry, bool) or not isinstance(raw_expiry, int | float):
+            raise HTTPException(401, "Invalid refresh token")
+        try:
+            return datetime.fromtimestamp(raw_expiry, timezone.utc)
+        except OverflowError, OSError, ValueError:
+            raise HTTPException(401, "Invalid refresh token")
+
+    async def _user_from_refresh_claims(
+        decoded: dict[str, Any],
+        db: AsyncSession,
+    ) -> Any:
+        try:
+            user_id = parse_user_id(decoded["sub"])
+        except KeyError, InvalidEntityId, ValueError, TypeError:
+            raise HTTPException(401, "Invalid refresh token")
+        user = (await db.execute(select(U).where(U.id == user_id))).scalar_one_or_none()
+        if not user:
+            raise HTTPException(401, "User not found")
+        return user
+
+    async def _rotate_browser_session(
+        refresh_token: str,
+        db: AsyncSession,
+    ) -> tuple[Any, str, datetime]:
+        if BrowserSession is None or parse_session_id is None:
+            raise RuntimeError("Browser session persistence is not configured")
+        decoded = _decode_refresh_claims(refresh_token)
+        token_id = decoded.get("jti")
+        raw_session_id = decoded.get("sid")
+        if not isinstance(token_id, str) or not token_id:
+            raise HTTPException(401, "Invalid refresh token")
+        try:
+            user_id = parse_user_id(decoded["sub"])
+            session_id = parse_session_id(raw_session_id)
+        except KeyError, InvalidEntityId, ValueError, TypeError:
+            raise HTTPException(401, "Invalid refresh token")
+
+        next_token_id = secrets.token_urlsafe(32)
+        now = datetime.now(timezone.utc)
+        rotation_row = (
+            await db.execute(
+                update(BrowserSession)
+                .where(
+                    BrowserSession.id == session_id,
+                    BrowserSession.user_id == user_id,
+                    BrowserSession.current_jti_hash == _jti_hash(token_id),
+                    BrowserSession.revoked_at.is_(None),
+                    BrowserSession.expires_at > now,
+                )
+                .values(
+                    current_jti_hash=_jti_hash(next_token_id),
+                    updated_at=now,
+                )
+                .returning(
+                    BrowserSession.user_id,
+                    BrowserSession.expires_at,
+                )
+            )
+        ).one_or_none()
+        if rotation_row is None:
+            # A validly signed stale generation is refresh-token reuse. The
+            # failed CAS transaction must be ended before the revocation write,
+            # otherwise rollback would discard the family kill-switch.
+            await db.rollback()
+            await db.execute(
+                update(BrowserSession)
+                .where(
+                    BrowserSession.id == session_id,
+                    BrowserSession.user_id == user_id,
+                )
+                .values(
+                    revoked_at=func.coalesce(BrowserSession.revoked_at, now),
+                    updated_at=now,
+                )
+            )
+            await db.commit()
+            raise HTTPException(401, "Invalid refresh token")
+        rotated_user_id, raw_family_expiry = rotation_row
+        family_expires_at = _as_utc(raw_family_expiry)
+
+        user = (
+            await db.execute(select(U).where(U.id == rotated_user_id))
+        ).scalar_one_or_none()
+        if user is None:
+            await db.rollback()
+            raise HTTPException(401, "User not found")
+        await db.commit()
+        next_refresh_token = make_refresh_token(
+            cfg.security,
+            user.id,
+            token_id=next_token_id,
+            session_id=session_id,
+            expires_at=family_expires_at,
+        )
+        return user, next_refresh_token, family_expires_at
+
+    async def _migrate_legacy_refresh(
+        refresh_token: str,
+        db: AsyncSession,
+    ) -> tuple[Any, str, datetime]:
+        decoded = _decode_refresh_claims(refresh_token)
+        if decoded.get("jti") is not None or decoded.get("sid") is not None:
+            raise HTTPException(401, "Invalid refresh token")
+        user = await _user_from_refresh_claims(decoded, db)
+        next_refresh_token, family_expires_at = await _new_browser_session(
+            user.id,
+            db,
+            expires_at=_refresh_claim_expiry(decoded),
+        )
+        await db.commit()
+        return user, next_refresh_token, family_expires_at
+
+    async def _revoke_browser_session(
+        refresh_token: str,
+        db: AsyncSession,
+    ) -> None:
+        """Revoke the signed family even when the presented JWT is stale.
+
+        Matching only the current JTI would let a refresh that committed just
+        before logout but delivered its Set-Cookie later resurrect the family.
+        The family ID and user ID are signed, so revoking by both is safe and
+        makes logout final for every in-flight generation of that family.
+        """
+
+        if BrowserSession is None or parse_session_id is None:
+            return
+        try:
+            decoded = _decode_browser_family_claims(refresh_token)
+            user_id = parse_user_id(decoded["sub"])
+            session_id = parse_session_id(decoded["sid"])
+        except (
+            HTTPException,
+            KeyError,
+            InvalidEntityId,
+            ValueError,
+            TypeError,
+        ):
+            return
+        await db.execute(
+            update(BrowserSession)
+            .where(
+                BrowserSession.id == session_id,
+                BrowserSession.user_id == user_id,
+                BrowserSession.revoked_at.is_(None),
+            )
+            .values(revoked_at=func.now(), updated_at=func.now())
+        )
+        await db.commit()
+
+    async def _revoke_all_browser_sessions(
+        user_id: EntityId,
+        db: AsyncSession,
+    ) -> None:
+        if BrowserSession is None:
+            return
+        now = datetime.now(timezone.utc)
+        await db.execute(
+            update(BrowserSession)
+            .where(
+                BrowserSession.user_id == user_id,
+                BrowserSession.revoked_at.is_(None),
+            )
+            .values(revoked_at=now, updated_at=now)
+        )
+        await db.commit()
+
     async def register(
         payload,
         request: Request,
+        response: Response = None,
         db: AsyncSession = Depends(cfg.get_db),
     ):
+        _validate_browser_request(request)
         if registration_limiter is not None:
             registration_limiter.check(request)
         username = _normalize_username(payload.username, require_path_safe=True)
@@ -367,6 +913,8 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             if v is not None:
                 user_kwargs[fname] = v
         user = U(**user_kwargs)
+        browser_refresh_token: str | None = None
+        browser_refresh_expires_at: datetime | None = None
         try:
             db.add(user)
             await db.flush()
@@ -376,6 +924,11 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
 
             if invite is not None:
                 invite.used_by_user_id = user.id
+            if browser_session is not None:
+                (
+                    browser_refresh_token,
+                    browser_refresh_expires_at,
+                ) = await _new_browser_session(user.id, db)
             await db.commit()
         except IntegrityError as exc:
             await db.rollback()
@@ -386,14 +939,32 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
                 ) from exc
             raise
         await db.refresh(user)
-        return _tokens(user.id)
+        if browser_session is None:
+            return _issue_legacy_auth_response(user.id)
+        if browser_refresh_token is None or browser_refresh_expires_at is None:
+            raise RuntimeError("Browser refresh token was not prepared")
+        return _issue_browser_auth_response(
+            user.id,
+            browser_refresh_token,
+            browser_refresh_expires_at,
+            response,
+        )
 
-    @router.post("/login", response_model=_TokenOut)
+    @router.post(
+        "/login",
+        response_model=(
+            _TokenOut
+            if browser_session is None or browser_session.allow_legacy_body_refresh
+            else _AccessTokenOut
+        ),
+    )
     async def login(
         payload: _LoginIn,
         request: Request,
+        response: Response = None,
         db: AsyncSession = Depends(cfg.get_db),
     ):
+        _validate_browser_request(request)
         if login_limiter is not None:
             login_limiter.check(request)
         username = _normalize_username(payload.username)
@@ -411,27 +982,153 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         user = users[0] if len(users) == 1 else None
         if not user or not verify_password(payload.password, user.password_hash):
             raise HTTPException(401, "Invalid credentials")
-        return _tokens(user.id)
-
-    @router.post("/refresh", response_model=_TokenOut)
-    async def refresh(
-        payload: _RefreshIn,
-        request: Request,
-        db: AsyncSession = Depends(cfg.get_db),
-    ):
-        if refresh_limiter is not None:
-            refresh_limiter.check(request)
-        decoded = decode_token(cfg.security, payload.refresh_token)
-        if not decoded or decoded.get("type") != "refresh":
-            raise HTTPException(401, "Invalid refresh token")
+        if browser_session is None:
+            return _issue_legacy_auth_response(user.id)
+        user_id = user.id
+        (
+            browser_refresh_token,
+            browser_refresh_expires_at,
+        ) = await _new_browser_session(user_id, db)
         try:
-            user_id = parse_user_id(decoded["sub"])
-        except KeyError, InvalidEntityId, ValueError, TypeError:
-            raise HTTPException(401, "Invalid refresh token")
-        user = (await db.execute(select(U).where(U.id == user_id))).scalar_one_or_none()
-        if not user:
-            raise HTTPException(401, "User not found")
-        return _tokens(user.id)
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            raise
+        return _issue_browser_auth_response(
+            user_id,
+            browser_refresh_token,
+            browser_refresh_expires_at,
+            response,
+        )
+
+    async def _refresh_user(refresh_token: str, db: AsyncSession) -> Any:
+        return await _user_from_refresh_claims(
+            _decode_refresh_claims(refresh_token),
+            db,
+        )
+
+    if browser_session is None:
+
+        @router.post("/refresh", response_model=_TokenOut)
+        async def refresh(
+            payload: _RefreshIn,
+            request: Request,
+            db: AsyncSession = Depends(cfg.get_db),
+        ):
+            if refresh_limiter is not None:
+                refresh_limiter.check(request)
+            user = await _refresh_user(payload.refresh_token, db)
+            return _tokens(user.id)
+
+    else:
+        if refresh_cookie_scheme is None:
+            raise RuntimeError("Browser refresh cookie scheme was not configured")
+
+        async def _refresh_browser_session(
+            request: Request,
+            response: Response,
+            refresh_cookie: str | None,
+            payload: _RefreshIn | None,
+            db: AsyncSession,
+        ) -> _AccessTokenOut | _TokenOut:
+            _validate_browser_request(request)
+            if refresh_limiter is not None:
+                refresh_limiter.check(request)
+            try:
+                if refresh_cookie:
+                    (
+                        user,
+                        next_refresh_token,
+                        family_expires_at,
+                    ) = await _rotate_browser_session(
+                        refresh_cookie,
+                        db,
+                    )
+                elif payload is not None and browser_session.allow_legacy_body_refresh:
+                    (
+                        user,
+                        next_refresh_token,
+                        family_expires_at,
+                    ) = await _migrate_legacy_refresh(
+                        payload.refresh_token,
+                        db,
+                    )
+                else:
+                    raise HTTPException(401, "Missing refresh token")
+            except HTTPException as exc:
+                if exc.status_code == 401:
+                    raise _browser_refresh_rejection(exc.detail) from exc
+                raise
+            return _issue_browser_auth_response(
+                user.id,
+                next_refresh_token,
+                family_expires_at,
+                response,
+            )
+
+        if browser_session.allow_legacy_body_refresh:
+
+            @router.post("/refresh", response_model=_TokenOut)
+            async def refresh_browser_session_transition(
+                request: Request,
+                response: Response,
+                payload: _RefreshIn | None = None,
+                refresh_cookie: str | None = Security(refresh_cookie_scheme),
+                db: AsyncSession = Depends(cfg.get_db),
+            ) -> _TokenOut:
+                return await _refresh_browser_session(
+                    request,
+                    response,
+                    refresh_cookie,
+                    payload,
+                    db,
+                )
+
+        else:
+
+            @router.post("/refresh", response_model=_AccessTokenOut)
+            async def refresh_browser_session(
+                request: Request,
+                response: Response,
+                refresh_cookie: str | None = Security(refresh_cookie_scheme),
+                db: AsyncSession = Depends(cfg.get_db),
+            ) -> _AccessTokenOut:
+                return await _refresh_browser_session(
+                    request,
+                    response,
+                    refresh_cookie,
+                    None,
+                    db,
+                )
+
+        @router.post("/logout", response_model=_LogoutOut)
+        async def logout_browser_session(
+            request: Request,
+            response: Response,
+            refresh_cookie: str | None = Security(refresh_cookie_scheme),
+            db: AsyncSession = Depends(cfg.get_db),
+        ) -> _LogoutOut:
+            _validate_browser_request(request)
+            family_hint = request.cookies.get(browser_session.family_cookie_name)
+            family_reference = refresh_cookie or family_hint
+            if family_reference:
+                await _revoke_browser_session(family_reference, db)
+            _set_private_response_headers(response)
+            _clear_refresh_cookie(response, clear_family=True)
+            return _LogoutOut(ok=True)
+
+        @router.post("/revoke-all", response_model=_LogoutOut)
+        async def revoke_all_browser_sessions(
+            request: Request,
+            response: Response,
+            user: Any = Depends(cfg.get_current_user),
+            db: AsyncSession = Depends(cfg.get_db),
+        ) -> _LogoutOut:
+            _validate_browser_request(request)
+            await _revoke_all_browser_sessions(user.id, db)
+            _set_private_response_headers(response)
+            _clear_refresh_cookie(response, clear_family=True)
+            return _LogoutOut(ok=True)
 
     @router.get("/me", response_model=cfg.me_response_model)
     async def me(
@@ -468,7 +1165,14 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     register.__annotations__["payload"] = RegisterIn
     update_me.__annotations__["payload"] = cfg.update_me_schema
     router.add_api_route(
-        "/register", register, methods=["POST"], response_model=_TokenOut
+        "/register",
+        register,
+        methods=["POST"],
+        response_model=(
+            _TokenOut
+            if browser_session is None or browser_session.allow_legacy_body_refresh
+            else _AccessTokenOut
+        ),
     )
     router.add_api_route(
         "/me",

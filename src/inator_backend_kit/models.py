@@ -7,6 +7,7 @@ available for new tables and gradual migrations.  Domain ownership is
 workspace-first: workspaces always use UUIDv7 IDs, while users and actor audit
 columns can remain integer based during an application's gradual migration.
 """
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -301,7 +302,9 @@ class UUIDv7DeletedByMixin:
 
 class _AuthUserFieldsMixin:
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    email: Mapped[Optional[str]] = mapped_column(String(255), unique=True, nullable=True)
+    email: Mapped[Optional[str]] = mapped_column(
+        String(255), unique=True, nullable=True
+    )
     password_hash: Mapped[str] = mapped_column(String(255))
     avatar_url: Mapped[Optional[str]] = mapped_column(String(2048), nullable=True)
     locale: Mapped[str] = mapped_column(String(16), default="en-US")
@@ -316,12 +319,76 @@ class UUIDv7AuthUserMixin(UUIDv7PrimaryKeyMixin, CreatedAtMixin, _AuthUserFields
     """Auth user schema for new UUIDv7 applications."""
 
 
+class _BrowserSessionFieldsMixin(
+    UUIDv7PrimaryKeyMixin,
+    CreatedAtMixin,
+    UpdatedAtMixin,
+):
+    """Server-side state for one browser refresh-token family.
+
+    Applications own the concrete mapped class and Alembic migration.  The
+    current refresh JWT identifier is stored as a SHA-256 digest so a database
+    read cannot recover a usable refresh credential.
+    """
+
+    current_jti_hash: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True,
+    )
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
+    )
+
+
+class IntegerBrowserSessionMixin(_BrowserSessionFieldsMixin):
+    """UUIDv7 browser-session family for an integer-ID user."""
+
+    __user_table__: ClassVar[str] = "users"
+
+    @declared_attr
+    def user_id(cls) -> Mapped[int]:
+        return integer_foreign_key(
+            f"{cls.__user_table__}.id",
+            ondelete="CASCADE",
+            index=True,
+        )
+
+
+class UUIDv7BrowserSessionMixin(_BrowserSessionFieldsMixin):
+    """UUIDv7 browser-session family for a UUIDv7-ID user."""
+
+    __user_table__: ClassVar[str] = "users"
+
+    @declared_attr
+    def user_id(cls) -> Mapped[UUID]:
+        return uuid7_foreign_key(
+            f"{cls.__user_table__}.id",
+            ondelete="CASCADE",
+            index=True,
+        )
+
+
 class _InviteCodeFieldsMixin:
     code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     note: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
-    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    used_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class InviteCodeMixin(IntegerPrimaryKeyMixin, CreatedAtMixin, _InviteCodeFieldsMixin):
@@ -336,7 +403,9 @@ class InviteCodeMixin(IntegerPrimaryKeyMixin, CreatedAtMixin, _InviteCodeFieldsM
         return integer_foreign_key("users.id", ondelete="SET NULL", nullable=True)
 
 
-class UUIDv7InviteCodeMixin(UUIDv7PrimaryKeyMixin, CreatedAtMixin, _InviteCodeFieldsMixin):
+class UUIDv7InviteCodeMixin(
+    UUIDv7PrimaryKeyMixin, CreatedAtMixin, _InviteCodeFieldsMixin
+):
     """Invite schema referencing UUID user IDs."""
 
     @declared_attr
@@ -353,8 +422,12 @@ class _ApiTokenFieldsMixin:
     prefix: Mapped[str] = mapped_column(String(8))
     last4: Mapped[str] = mapped_column(String(8))
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class _WorkspaceScopedApiTokenMixin:

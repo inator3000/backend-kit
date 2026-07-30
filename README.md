@@ -73,6 +73,7 @@ app.include_router(create_auth_router(AuthConfig(
     security=SEC, user_out_fn=user_out,
     update_me_schema=UpdateMeIn, apply_update_fn=apply_update,
     invite_model=InviteCode,
+    legacy_bearer_refresh=True,
 )))
 
 
@@ -95,6 +96,7 @@ schema; everything else lives here.
 | `make_access_token` / `make_refresh_token` / `decode_token` | JWT helpers     |
 | `make_get_current_user` | builds the standard Bearer auth dependency for your project  |
 | `create_auth_router`    | factory for /register, /login, /refresh, /me, PATCH /me     |
+| `BrowserSessionConfig`  | opt-in stateful HttpOnly refresh-cookie mode for browsers     |
 | `make_version_router`   | minimal `{"version": "…"}` endpoint                          |
 | `get_app_version`       | immutable runtime version resolver                           |
 | `ensure_first_invite`   | bootstrap helper — random invite printed to stdout on startup |
@@ -562,6 +564,7 @@ auth = create_auth_bundle(
     token_model=ApiToken,
     dependencies=deps,
     token_prefix="health_",
+    legacy_bearer_refresh=True,
     after_register_fn=make_personal_workspace_provisioner(
         Workspace, WorkspaceMembership
     ),
@@ -841,6 +844,114 @@ middleware may replace `Request.client` with the validated originating client.
 Multi-process or public deployments should keep an edge rate limit as the
 shared first line of defense. `create_auth_bundle()` forwards both rate-limit
 options to `AuthConfig`.
+
+## Secure browser sessions
+
+Auth setup must explicitly select exactly one refresh mode. Existing CLI or
+non-browser consumers can keep the stateless JSON token-pair contract by
+passing `legacy_bearer_refresh=True` to `AuthConfig` or
+`create_auth_bundle()`. Browser applications should select a stateful HttpOnly
+refresh cookie instead. Omitting both modes, or enabling both, fails at app
+startup instead of silently falling back to browser `localStorage`.
+
+First add a concrete session model to the application's declarative registry:
+
+```python
+from inator_backend_kit import (
+    BrowserSessionConfig,
+    IntegerBrowserSessionMixin,
+    create_auth_bundle,
+)
+
+
+class BrowserSession(IntegerBrowserSessionMixin, Base):
+    __tablename__ = "browser_sessions"
+
+auth = create_auth_bundle(
+    # existing models/dependencies/options...
+    browser_session=BrowserSessionConfig(
+        session_model=BrowserSession,
+        # Explicit production origin remains correct behind TLS termination.
+        public_origin="https://healthinator3000.misaka.ai",
+        # Default matches an auth router mounted below /api.
+        cookie_path="/api/auth",
+    ),
+)
+```
+
+Use `UUIDv7BrowserSessionMixin` when the application's users have UUIDv7 IDs.
+Both variants use UUIDv7 session-family IDs and require an application-owned
+Alembic migration for `browser_sessions` with these columns:
+
+- `id UUID PRIMARY KEY`;
+- `user_id` as the application's user-ID type, indexed, with
+  `FOREIGN KEY ... REFERENCES users(id) ON DELETE CASCADE`;
+- `current_jti_hash VARCHAR(64) NOT NULL UNIQUE`;
+- timezone-aware `expires_at NOT NULL`, nullable `revoked_at`, and the standard
+  timezone-aware `created_at`/`updated_at` columns;
+- indexes on `user_id`, `current_jti_hash`, `expires_at`, and `revoked_at`.
+
+Deploy that migration before enabling `BrowserSessionConfig`; the router fails
+fast when `session_model` is missing or does not expose the required fields.
+The database stores only the SHA-256 digest of the current JWT ID. Refresh uses
+one atomic compare-and-swap `UPDATE`, so a refresh generation can be consumed
+only once. A validly signed replay of an already consumed generation revokes
+the complete family, so a stolen stale token cannot race forward indefinitely.
+The family has one absolute, non-sliding expiry: rotation never extends the
+database row, JWT, or cookie beyond the expiry chosen at login/registration.
+
+In this mode:
+
+- `POST /auth/register` and `POST /auth/login` return only
+  `{"access_token": "..."}` and set the refresh JWT as a
+  `Secure; HttpOnly; SameSite=Strict` cookie;
+- `POST /auth/refresh` reads and atomically rotates that cookie and returns
+  only a new access token. OpenAPI documents it as an `APIKeyCookie`;
+- the server also sets a signed, credential-free HttpOnly family-hint cookie.
+  Its default name is `<cookie_name>_family`; it outlives the refresh cookie by
+  `family_cookie_grace` (five minutes by default) so logout can still identify
+  and revoke a family if the browser omits an expired refresh cookie or a
+  delayed rotation response has not landed yet. Override
+  `family_cookie_name` only when namespacing requires it;
+- `POST /auth/logout` revokes the presented refresh family (falling back to
+  the family hint) and expires both cookies with matching path attributes;
+- authenticated `POST /auth/revoke-all` revokes every browser-session family
+  for the bearer user and expires both cookies on the current browser;
+- every cookie-session auth POST requires an exact trusted `Origin`. The
+  explicit `public_origin` is preferred in production so an internal HTTP ASGI
+  scheme cannot weaken or break the check behind TLS termination. Additional
+  exact origins may be listed in `allowed_origins`; when `public_origin` is
+  omitted, the request's own origin is accepted for same-origin deployments;
+- the cookie never uses `SameSite=None`; only `strict` and `lax` are accepted.
+
+Production cookies are secure by default. Local plain-HTTP development must be
+an explicit two-flag exception:
+
+```python
+BrowserSessionConfig(
+    session_model=BrowserSession,
+    cookie_path="/api/auth",
+    secure=False,
+    allow_insecure_dev=True,
+    public_origin="http://localhost:5173",
+)
+```
+
+When an application changes `api_prefix`, it must set `cookie_path` to the
+matching auth prefix.
+
+`allow_legacy_body_refresh=True` explicitly enables the temporary rollout
+window. During it, register, login, and refresh retain the legacy JSON
+token-pair response for cached clients while also setting/rotating the
+stateful cookie. If no cookie is present, `/auth/refresh` accepts an old body
+refresh token, validates that it is a legacy token without browser-session
+claims, and upgrades the browser to the cookie contract. New clients should
+ignore the transitional body refresh token and delete their previously
+persisted refresh token only after that exchange succeeds. After the old
+refresh-token TTL and cached-client window have elapsed, restore the secure
+default `allow_legacy_body_refresh=False`; responses become access-only, the
+request body disappears from OpenAPI, and only the stateful cookie contract
+remains.
 
 `InviteCode` must expose:
 - `code: str`

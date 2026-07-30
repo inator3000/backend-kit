@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4, uuid7 as stdlib_uuid7
 
 import pytest
@@ -87,6 +88,63 @@ def test_uuid_jwt_subject_round_trip() -> None:
 
     assert access is not None and access["sub"] == str(user_id)
     assert refresh is not None and refresh["sub"] == str(user_id)
+    assert "jti" not in refresh
+
+
+def test_rotated_refresh_tokens_are_unique_within_one_timestamp_second() -> None:
+    config = SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long")
+    first = make_refresh_token(config, "7", rotate=True)
+    second = make_refresh_token(config, "7", rotate=True)
+
+    assert first != second
+    first_payload = decode_token(config, first)
+    second_payload = decode_token(config, second)
+    assert first_payload is not None and first_payload["jti"]
+    assert second_payload is not None and second_payload["jti"]
+    assert first_payload["jti"] != second_payload["jti"]
+
+
+def test_stateful_refresh_token_carries_explicit_family_and_token_ids() -> None:
+    config = SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long")
+    token = make_refresh_token(
+        config,
+        "7",
+        token_id="current-token-id",
+        session_id="019f8620-12f2-7039-8c21-ca2d0a4535c1",
+    )
+
+    decoded = decode_token(config, token)
+    assert decoded is not None
+    assert decoded["jti"] == "current-token-id"
+    assert decoded["sid"] == "019f8620-12f2-7039-8c21-ca2d0a4535c1"
+
+    with pytest.raises(ValueError, match="requires a token ID"):
+        make_refresh_token(config, "7", session_id="session-id")
+
+
+def test_stateful_refresh_token_accepts_absolute_family_expiry() -> None:
+    config = SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long")
+    expires_at = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=2)
+    token = make_refresh_token(
+        config,
+        "7",
+        token_id="current-token-id",
+        session_id="019f8620-12f2-7039-8c21-ca2d0a4535c1",
+        expires_at=expires_at,
+    )
+
+    decoded = decode_token(config, token)
+    assert decoded is not None
+    assert decoded["exp"] == int(expires_at.timestamp())
+
+    with pytest.raises(ValueError, match="timezone"):
+        make_refresh_token(
+            config,
+            "7",
+            token_id="current-token-id",
+            session_id="019f8620-12f2-7039-8c21-ca2d0a4535c1",
+            expires_at=expires_at.replace(tzinfo=None),
+        )
 
 
 def test_entity_id_parser_allows_explicit_custom_parser() -> None:

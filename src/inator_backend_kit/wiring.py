@@ -8,7 +8,12 @@ from typing import Any, Callable, Iterable
 
 from pydantic import BaseModel, Field, create_model
 
-from .auth import AUTH_PROFILE_FIELD_MAX_LENGTHS, AuthConfig, create_auth_router
+from .auth import (
+    AUTH_PROFILE_FIELD_MAX_LENGTHS,
+    AuthConfig,
+    BrowserSessionConfig,
+    create_auth_router,
+)
 from .deps import make_get_current_user
 from .invites import InvitesConfig, create_invites_router
 from .ids import EntityIdParser, entity_id_parser_for_model, parse_entity_id
@@ -123,7 +128,7 @@ def _model_id_type(model: type) -> type | Any:
 
     try:
         return model.id.property.columns[0].type.python_type
-    except (AttributeError, IndexError, NotImplementedError, TypeError):
+    except AttributeError, IndexError, NotImplementedError, TypeError:
         return EntityId
 
 
@@ -170,6 +175,8 @@ def create_auth_bundle(
     registration_rate_limit_max_clients: int = 4096,
     login_rate_limit_per_minute: int | None = 30,
     refresh_rate_limit_per_minute: int | None = 120,
+    legacy_bearer_refresh: bool = False,
+    browser_session: BrowserSessionConfig | None = None,
     rate_limit_client_key: ClientKeyResolver = request_client_host,
 ) -> AuthBundle:
     """Create auth, API-token and invite routers with standard profile CRUD.
@@ -239,6 +246,8 @@ def create_auth_bundle(
                 ),
                 login_rate_limit_per_minute=login_rate_limit_per_minute,
                 refresh_rate_limit_per_minute=refresh_rate_limit_per_minute,
+                legacy_bearer_refresh=legacy_bearer_refresh,
+                browser_session=browser_session,
                 rate_limit_client_key=rate_limit_client_key,
             ),
             prefix="/auth",

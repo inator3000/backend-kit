@@ -29,8 +29,11 @@ class AuthMeCoreOut(ExtensibleResponseModel):
     is_admin: bool
 
 
-class AuthTokensOut(BaseModel):
+class AuthAccessTokenOut(BaseModel):
     access_token: str
+
+
+class AuthTokensOut(AuthAccessTokenOut):
     refresh_token: str
 
 

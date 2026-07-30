@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,9 +19,13 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from inator_backend_kit import (
     AuthConfig,
+    BrowserSessionConfig,
+    IntegerBrowserSessionMixin,
     SecurityConfig,
     create_auth_router,
+    decode_token,
     hash_password,
+    make_get_current_user,
 )
 
 
@@ -50,6 +55,10 @@ class Invite(Base):
     expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+
+class BrowserSession(IntegerBrowserSessionMixin, Base):
+    __tablename__ = "browser_sessions"
 
 
 class UpdateMe(BaseModel):
@@ -153,6 +162,7 @@ def registration_limiter_app(
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=Invite,
+        legacy_bearer_refresh=True,
         registration_rate_limit_per_minute=limit,
         registration_rate_limit_max_clients=max_clients,
     )
@@ -191,6 +201,7 @@ async def test_register_hook_runs_after_user_flush_before_commit() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda user, payload: setattr(user, "email", payload.email),
         invite_model=None,
+        legacy_bearer_refresh=True,
         after_register_fn=after_register,
         me_extra_fn=me_extra,
     )
@@ -237,6 +248,7 @@ async def test_me_extra_projection_is_merged_for_get_and_patch() -> None:
             current, "email", payload.email
         ),
         invite_model=None,
+        legacy_bearer_refresh=True,
         me_extra_fn=me_extra,
     )
     router = create_auth_router(cfg)
@@ -280,6 +292,7 @@ async def test_profile_update_translates_unique_conflict_to_409() -> None:
             current, "email", payload.email
         ),
         invite_model=None,
+        legacy_bearer_refresh=True,
     )
     update_me = route_endpoint(create_auth_router(cfg), "/me", "PATCH")
 
@@ -318,6 +331,7 @@ async def test_register_prechecks_then_atomically_claims_invite(
         update_me_schema=UpdateMe,
         apply_update_fn=lambda user, payload: setattr(user, "email", payload.email),
         invite_model=Invite,
+        legacy_bearer_refresh=True,
     )
     router = create_auth_router(cfg)
     register = route_endpoint(router, "/register", "POST")
@@ -362,6 +376,7 @@ async def test_register_rolls_back_when_invite_claim_loses_race() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda user, payload: setattr(user, "email", payload.email),
         invite_model=Invite,
+        legacy_bearer_refresh=True,
     )
     router = create_auth_router(cfg)
     register = route_endpoint(router, "/register", "POST")
@@ -402,6 +417,7 @@ async def test_invalid_invite_is_rejected_before_bcrypt(
         update_me_schema=UpdateMe,
         apply_update_fn=lambda user, payload: setattr(user, "email", payload.email),
         invite_model=Invite,
+        legacy_bearer_refresh=True,
     )
     register = route_endpoint(create_auth_router(cfg), "/register", "POST")
     RegisterIn = register.__annotations__["payload"]
@@ -444,6 +460,7 @@ async def test_register_translates_concurrent_unique_conflict() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda user, payload: setattr(user, "email", payload.email),
         invite_model=None,
+        legacy_bearer_refresh=True,
     )
     router = create_auth_router(cfg)
     register = route_endpoint(router, "/register", "POST")
@@ -482,6 +499,7 @@ async def test_login_matches_legacy_whitespace_username() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
+        legacy_bearer_refresh=True,
     )
     login = route_endpoint(create_auth_router(cfg), "/login", "POST")
     tokens = await login(
@@ -505,6 +523,7 @@ def test_registration_schema_canonicalizes_and_rejects_unsafe_usernames() -> Non
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
+        legacy_bearer_refresh=True,
     )
     register = route_endpoint(create_auth_router(cfg), "/register", "POST")
     RegisterIn = register.__annotations__["payload"]
@@ -545,6 +564,7 @@ def test_registration_schema_enforces_bcrypt_utf8_byte_limit() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
+        legacy_bearer_refresh=True,
     )
     register = route_endpoint(create_auth_router(cfg), "/register", "POST")
     RegisterIn = register.__annotations__["payload"]
@@ -584,6 +604,7 @@ def test_registration_schema_matches_email_database_length() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
+        legacy_bearer_refresh=True,
     )
     register = route_endpoint(create_auth_router(cfg), "/register", "POST")
     RegisterIn = register.__annotations__["payload"]
@@ -622,6 +643,7 @@ async def test_registration_contract_returns_422_for_invalid_credentials() -> No
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
+        legacy_bearer_refresh=True,
     )
     app = FastAPI()
     app.include_router(create_auth_router(cfg))
@@ -769,6 +791,7 @@ async def test_login_rate_limit_rejects_before_repeated_database_work() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
+        legacy_bearer_refresh=True,
         login_rate_limit_per_minute=1,
     )
     app = FastAPI()
@@ -817,6 +840,7 @@ async def test_refresh_rate_limit_rejects_before_repeated_token_decoding(
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
+        legacy_bearer_refresh=True,
         refresh_rate_limit_per_minute=1,
     )
     app = FastAPI()
@@ -855,6 +879,7 @@ async def test_login_and_refresh_request_bodies_are_bounded() -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
+        legacy_bearer_refresh=True,
     )
     app = FastAPI()
     app.include_router(create_auth_router(cfg))
@@ -920,6 +945,1098 @@ def test_registration_rate_limit_is_thread_safe() -> None:
     assert outcomes.count(False) == 10
 
 
+def test_browser_session_config_requires_explicit_insecure_dev_override() -> None:
+    with pytest.raises(ValueError, match="allow_insecure_dev"):
+        BrowserSessionConfig(secure=False)
+    with pytest.raises(ValueError, match="same_site"):
+        BrowserSessionConfig(same_site="none")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="cookie_path"):
+        BrowserSessionConfig(cookie_path="api/auth")
+    with pytest.raises(ValueError, match="exact http"):
+        BrowserSessionConfig(allowed_origins=("https://app.test/path",))
+    with pytest.raises(ValueError, match="must use HTTPS"):
+        BrowserSessionConfig(public_origin="http://app.test")
+    with pytest.raises(ValueError, match="family_cookie_name"):
+        BrowserSessionConfig(family_cookie_name="inator_refresh_token")
+    with pytest.raises(ValueError, match="family_cookie_grace"):
+        BrowserSessionConfig(family_cookie_grace=timedelta(0))
+
+    config = BrowserSessionConfig(
+        cookie_path="/auth",
+        secure=False,
+        allow_insecure_dev=True,
+        allowed_origins=("HTTP://LOCALHOST:5173",),
+    )
+    assert config.secure is False
+    assert config.allowed_origins == ("http://localhost:5173",)
+    assert config.family_cookie_name == "inator_refresh_token_family"
+    assert config.family_cookie_grace == timedelta(minutes=5)
+    assert BrowserSessionConfig().allow_legacy_body_refresh is False
+
+
+def test_legacy_auth_contract_remains_json_token_pair_without_logout() -> None:
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=unused_dependency,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=None,
+        legacy_bearer_refresh=True,
+    )
+    app = FastAPI()
+    app.include_router(create_auth_router(cfg))
+    openapi = app.openapi()
+
+    assert "/auth/logout" not in openapi["paths"]
+    login_schema = openapi["paths"]["/auth/login"]["post"]["responses"]["200"][
+        "content"
+    ]["application/json"]["schema"]
+    refresh_schema = openapi["paths"]["/auth/refresh"]["post"]["responses"]["200"][
+        "content"
+    ]["application/json"]["schema"]
+    assert login_schema["$ref"].endswith("/AuthTokensOut")
+    assert refresh_schema["$ref"].endswith("/AuthTokensOut")
+    assert "requestBody" in openapi["paths"]["/auth/refresh"]["post"]
+
+
+def test_browser_session_router_requires_persisted_session_model_contract() -> None:
+    base_config = dict(
+        user_model=User,
+        get_db=unused_dependency,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=None,
+    )
+    with pytest.raises(ValueError, match="session_model is required"):
+        create_auth_router(
+            AuthConfig(
+                **base_config,
+                browser_session=BrowserSessionConfig(),
+            )
+        )
+    with pytest.raises(ValueError, match="missing required fields"):
+        create_auth_router(
+            AuthConfig(
+                **base_config,
+                browser_session=BrowserSessionConfig(session_model=object),
+            )
+        )
+
+
+def test_auth_router_requires_exactly_one_explicit_refresh_mode() -> None:
+    base_config = dict(
+        user_model=User,
+        get_db=unused_dependency,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=None,
+    )
+
+    with pytest.raises(ValueError, match="exactly one refresh mode"):
+        create_auth_router(AuthConfig(**base_config))
+    with pytest.raises(ValueError, match="exactly one refresh mode"):
+        create_auth_router(
+            AuthConfig(
+                **base_config,
+                legacy_bearer_refresh=True,
+                browser_session=BrowserSessionConfig(session_model=BrowserSession),
+            )
+        )
+
+
+async def _browser_test_app(
+    tmp_path: Path,
+    database_name: str,
+) -> tuple[object, async_sessionmaker, SecurityConfig, FastAPI]:
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / database_name}",
+        connect_args={"timeout": 20},
+    )
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def get_db():
+        async with sessions() as db:
+            yield db
+
+    security = SecurityConfig(
+        secret="test-secret-that-is-at-least-32-bytes-long",
+    )
+    get_current_user = make_get_current_user(User, get_db, security)
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=get_db,
+        get_current_user=get_current_user,
+        security=security,
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=None,
+        browser_session=BrowserSessionConfig(
+            cookie_path="/auth",
+            public_origin="https://spa.test",
+            session_model=BrowserSession,
+        ),
+    )
+    app = FastAPI()
+    app.include_router(create_auth_router(cfg))
+    return engine, sessions, security, app
+
+
+@pytest.mark.asyncio
+async def test_browser_session_register_refresh_rotation_and_logout(
+    tmp_path: Path,
+) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'browser.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def get_db():
+        async with sessions() as db:
+            yield db
+
+    security = SecurityConfig(
+        secret="test-secret-that-is-at-least-32-bytes-long",
+    )
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=get_db,
+        get_current_user=unused_dependency,
+        security=security,
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=None,
+        browser_session=BrowserSessionConfig(
+            cookie_path="/auth",
+            allowed_origins=("https://spa.test",),
+            session_model=BrowserSession,
+            allow_legacy_body_refresh=False,
+        ),
+    )
+    app = FastAPI()
+    app.include_router(create_auth_router(cfg))
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="https://api.test",
+            headers={"Origin": "https://spa.test"},
+        ) as client:
+            registered = await client.post(
+                "/auth/register",
+                json={
+                    "username": "asuka",
+                    "password": "correct horse",
+                    "email": None,
+                },
+            )
+            assert registered.status_code == 200
+            assert set(registered.json()) == {"access_token"}
+            assert registered.headers["cache-control"] == "no-store"
+            first_refresh = client.cookies.get("inator_refresh_token")
+            assert first_refresh
+            decoded = decode_token(security, first_refresh)
+            assert decoded is not None
+            assert decoded["type"] == "refresh"
+            assert decoded["jti"]
+            assert decoded["sid"]
+            initial_expiry = decoded["exp"]
+            async with sessions() as db:
+                stored_session = (await db.execute(select(BrowserSession))).scalar_one()
+            assert str(stored_session.id) == decoded["sid"]
+            assert (
+                stored_session.current_jti_hash
+                == sha256(decoded["jti"].encode("utf-8")).hexdigest()
+            )
+            assert stored_session.current_jti_hash != decoded["jti"]
+            assert int(stored_session.expires_at.timestamp()) == initial_expiry
+            cookie_header = registered.headers["set-cookie"].lower()
+            assert "httponly" in cookie_header
+            assert "secure" in cookie_header
+            assert "samesite=strict" in cookie_header
+            assert "path=/auth" in cookie_header
+
+            refreshed = await client.post("/auth/refresh")
+            assert refreshed.status_code == 200
+            assert set(refreshed.json()) == {"access_token"}
+            second_refresh = client.cookies.get("inator_refresh_token")
+            assert second_refresh and second_refresh != first_refresh
+            second_claims = decode_token(security, second_refresh)
+            assert second_claims is not None
+            assert second_claims["sid"] == decoded["sid"]
+            assert second_claims["jti"] != decoded["jti"]
+            assert second_claims["exp"] == initial_expiry
+
+            async with AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://api.test",
+                headers={
+                    "Origin": "https://spa.test",
+                    "Cookie": f"inator_refresh_token={first_refresh}",
+                },
+            ) as replay_client:
+                replayed = await replay_client.post("/auth/refresh")
+            assert replayed.status_code == 401
+            assert replayed.headers["cache-control"] == "no-store"
+            assert "max-age=0" in replayed.headers["set-cookie"].lower()
+
+            # A stale pre-rotation cookie must still revoke the complete
+            # family. This closes the "refresh committed, logout arrived
+            # before Set-Cookie" resurrection race.
+            async with AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://api.test",
+                headers={
+                    "Origin": "https://spa.test",
+                    "Cookie": f"inator_refresh_token={first_refresh}",
+                },
+            ) as stale_logout_client:
+                stale_logout = await stale_logout_client.post("/auth/logout")
+            assert stale_logout.status_code == 200
+            revoked_current = await client.post("/auth/refresh")
+            assert revoked_current.status_code == 401
+
+            relogged = await client.post(
+                "/auth/login",
+                json={"username": "asuka", "password": "correct horse"},
+            )
+            assert relogged.status_code == 200
+            second_family_refresh = client.cookies.get("inator_refresh_token")
+            assert second_family_refresh
+            refreshed_again = await client.post("/auth/refresh")
+            assert refreshed_again.status_code == 200
+            current_refresh = client.cookies.get("inator_refresh_token")
+            assert current_refresh and current_refresh != second_family_refresh
+
+            logged_out = await client.post("/auth/logout")
+            assert logged_out.json() == {"ok": True}
+            logout_cookie = logged_out.headers["set-cookie"].lower()
+            assert "max-age=0" in logout_cookie
+            assert "path=/auth" in logout_cookie
+            assert client.cookies.get("inator_refresh_token") is None
+            async with AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://api.test",
+                headers={
+                    "Origin": "https://spa.test",
+                    "Cookie": f"inator_refresh_token={current_refresh}",
+                },
+            ) as replay_client:
+                replayed_after_logout = await replay_client.post("/auth/refresh")
+            assert replayed_after_logout.status_code == 401
+
+            logged_in = await client.post(
+                "/auth/login",
+                json={"username": "asuka", "password": "correct horse"},
+            )
+            assert logged_in.status_code == 200
+            assert set(logged_in.json()) == {"access_token"}
+            assert client.cookies.get("inator_refresh_token")
+            await client.post("/auth/logout")
+
+            rejected = await client.post("/auth/refresh")
+            assert rejected.status_code == 401
+            assert rejected.json()["detail"] == "Missing refresh token"
+            final_mode_body = await client.post(
+                "/auth/refresh",
+                json={
+                    "refresh_token": auth_module.make_refresh_token(
+                        security,
+                        decoded["sub"],
+                    )
+                },
+            )
+            assert final_mode_body.status_code == 401
+            assert final_mode_body.json()["detail"] == "Missing refresh token"
+
+        openapi = app.openapi()
+        login_schema = openapi["paths"]["/auth/login"]["post"]["responses"]["200"][
+            "content"
+        ]["application/json"]["schema"]
+        refresh_operation = openapi["paths"]["/auth/refresh"]["post"]
+        assert login_schema["$ref"].endswith("/AuthAccessTokenOut")
+        assert refresh_operation["responses"]["200"]["content"]["application/json"][
+            "schema"
+        ]["$ref"].endswith("/AuthAccessTokenOut")
+        assert "requestBody" not in refresh_operation
+        cookie_scheme = openapi["components"]["securitySchemes"]["BrowserRefreshCookie"]
+        assert cookie_scheme == {
+            "type": "apiKey",
+            "in": "cookie",
+            "name": "inator_refresh_token",
+        }
+        assert {"BrowserRefreshCookie": []} in refresh_operation["security"]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_browser_logout_family_hint_revokes_a_deferred_refresh_successor(
+    tmp_path: Path,
+) -> None:
+    engine, _sessions, _security, app = await _browser_test_app(
+        tmp_path,
+        "browser-family-hint.db",
+    )
+    origin_headers = {"Origin": "https://spa.test"}
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="https://api.test",
+            headers=origin_headers,
+        ) as setup_client:
+            registered = await setup_client.post(
+                "/auth/register",
+                json={
+                    "username": "family-hint",
+                    "password": "correct horse",
+                    "email": None,
+                },
+            )
+            assert registered.status_code == 200
+            initial_refresh = setup_client.cookies.get("inator_refresh_token")
+            family_hint = setup_client.cookies.get("inator_refresh_token_family")
+            assert initial_refresh
+            assert family_hint
+
+        # The refresh transaction commits, but its successor Set-Cookie has not
+        # reached the tab that initiates logout.
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="https://api.test",
+            headers={
+                **origin_headers,
+                "Cookie": f"inator_refresh_token={initial_refresh}",
+            },
+        ) as refresh_client:
+            refreshed = await refresh_client.post("/auth/refresh")
+            assert refreshed.status_code == 200
+            successor = refresh_client.cookies.get("inator_refresh_token")
+            assert successor and successor != initial_refresh
+
+        # At the expiry boundary the browser can omit the refresh cookie. The
+        # longer-lived, non-refreshable HttpOnly family hint still makes logout
+        # a bounded sid+sub revocation.
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="https://api.test",
+            headers={
+                **origin_headers,
+                "Cookie": f"inator_refresh_token_family={family_hint}",
+            },
+        ) as logout_client:
+            logged_out = await logout_client.post("/auth/logout")
+            assert logged_out.status_code == 200
+            cleared = "\n".join(logged_out.headers.get_list("set-cookie")).lower()
+            assert "inator_refresh_token=" in cleared
+            assert "inator_refresh_token_family=" in cleared
+            assert cleared.count("max-age=0") == 2
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="https://api.test",
+            headers={
+                **origin_headers,
+                "Cookie": f"inator_refresh_token={successor}",
+            },
+        ) as replay_client:
+            replayed = await replay_client.post("/auth/refresh")
+            assert replayed.status_code == 401
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_browser_logout_accepts_an_expired_signed_stale_generation(
+    tmp_path: Path,
+) -> None:
+    engine, _sessions, security, app = await _browser_test_app(
+        tmp_path,
+        "browser-expired-logout.db",
+    )
+    origin_headers = {"Origin": "https://spa.test"}
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="https://api.test",
+            headers=origin_headers,
+        ) as setup_client:
+            registered = await setup_client.post(
+                "/auth/register",
+                json={
+                    "username": "expired-family",
+                    "password": "correct horse",
+                    "email": None,
+                },
+            )
+            assert registered.status_code == 200
+            initial_refresh = setup_client.cookies.get("inator_refresh_token")
+            assert initial_refresh
+            initial_claims = decode_token(security, initial_refresh)
+            assert initial_claims is not None
+            refreshed = await setup_client.post("/auth/refresh")
+            assert refreshed.status_code == 200
+            successor = setup_client.cookies.get("inator_refresh_token")
+            assert successor and successor != initial_refresh
+
+        expired_stale = auth_module.make_refresh_token(
+            security,
+            initial_claims["sub"],
+            token_id=initial_claims["jti"],
+            session_id=initial_claims["sid"],
+            expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+        )
+        assert decode_token(security, expired_stale) is None
+        assert decode_token(security, expired_stale, verify_exp=False) is not None
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="https://api.test",
+            headers={
+                **origin_headers,
+                "Cookie": f"inator_refresh_token={expired_stale}",
+            },
+        ) as logout_client:
+            logged_out = await logout_client.post("/auth/logout")
+            assert logged_out.status_code == 200
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="https://api.test",
+            headers={
+                **origin_headers,
+                "Cookie": f"inator_refresh_token={successor}",
+            },
+        ) as replay_client:
+            replayed = await replay_client.post("/auth/refresh")
+            assert replayed.status_code == 401
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_browser_session_rejects_missing_and_untrusted_origins() -> None:
+    async def get_db():
+        yield FakeSession()
+
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=get_db,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=None,
+        browser_session=BrowserSessionConfig(
+            cookie_path="/auth",
+            session_model=BrowserSession,
+        ),
+    )
+    app = FastAPI()
+    app.include_router(create_auth_router(cfg))
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="https://api.test",
+    ) as client:
+        missing = await client.post(
+            "/auth/login",
+            json={"username": "asuka", "password": "correct horse"},
+        )
+        foreign = await client.post(
+            "/auth/logout",
+            headers={"Origin": "https://attacker.test"},
+        )
+        foreign_refresh = await client.post(
+            "/auth/refresh",
+            headers={
+                "Origin": "https://attacker.test",
+                "Cookie": "inator_refresh_token=invalid",
+            },
+        )
+        same_origin = await client.post(
+            "/auth/logout",
+            headers={"Origin": "https://api.test"},
+        )
+
+    assert missing.status_code == 403
+    assert foreign.status_code == 403
+    assert foreign_refresh.status_code == 403
+    assert "set-cookie" not in foreign_refresh.headers
+    assert same_origin.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_browser_session_public_https_origin_survives_internal_http_scheme() -> (
+    None
+):
+    async def get_db():
+        yield FakeSession()
+
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=get_db,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=None,
+        browser_session=BrowserSessionConfig(
+            cookie_path="/auth",
+            public_origin="https://health.test",
+            session_model=BrowserSession,
+        ),
+    )
+    app = FastAPI()
+    app.include_router(create_auth_router(cfg))
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://backend-internal",
+    ) as client:
+        accepted = await client.post(
+            "/auth/logout",
+            headers={"Origin": "https://health.test"},
+        )
+        internal_origin = await client.post(
+            "/auth/logout",
+            headers={"Origin": "http://backend-internal"},
+        )
+
+    assert accepted.status_code == 200
+    assert internal_origin.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_browser_session_transitionally_migrates_legacy_body_but_rejects_it_as_cookie(
+    tmp_path: Path,
+) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'migration.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def get_db():
+        async with sessions() as db:
+            yield db
+
+    security = SecurityConfig(
+        secret="test-secret-that-is-at-least-32-bytes-long",
+    )
+    async with sessions() as db:
+        user = User(
+            username="legacy-user",
+            password_hash=hash_password("correct horse"),
+            email=None,
+        )
+        db.add(user)
+        await db.commit()
+        await db.refresh(user)
+        legacy_refresh = auth_module.make_refresh_token(security, user.id)
+
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=get_db,
+        get_current_user=unused_dependency,
+        security=security,
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=None,
+        browser_session=BrowserSessionConfig(
+            cookie_path="/auth",
+            public_origin="https://spa.test",
+            session_model=BrowserSession,
+            allow_legacy_body_refresh=True,
+        ),
+    )
+    app = FastAPI()
+    app.include_router(create_auth_router(cfg))
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="https://api.test",
+            headers={"Origin": "https://spa.test"},
+        ) as client:
+            old_client_login = await client.post(
+                "/auth/login",
+                json={"username": "legacy-user", "password": "correct horse"},
+            )
+            assert old_client_login.status_code == 200
+            assert set(old_client_login.json()) == {
+                "access_token",
+                "refresh_token",
+            }
+            client.cookies.clear()
+            old_client_register = await client.post(
+                "/auth/register",
+                json={
+                    "username": "legacy-register",
+                    "password": "correct horse",
+                    "email": None,
+                },
+            )
+            assert old_client_register.status_code == 200
+            assert set(old_client_register.json()) == {
+                "access_token",
+                "refresh_token",
+            }
+            client.cookies.clear()
+            client.cookies.set(
+                "inator_refresh_token",
+                legacy_refresh,
+                domain="api.test",
+                path="/auth",
+            )
+            cookie_attempt = await client.post("/auth/refresh")
+            assert cookie_attempt.status_code == 401
+
+            client.cookies.clear()
+            migrated = await client.post(
+                "/auth/refresh",
+                json={"refresh_token": legacy_refresh},
+            )
+            assert migrated.status_code == 200
+            assert set(migrated.json()) == {"access_token", "refresh_token"}
+            next_legacy_refresh = migrated.json()["refresh_token"]
+            migrated_cookie = client.cookies.get("inator_refresh_token")
+            assert migrated_cookie
+            migrated_claims = decode_token(security, migrated_cookie)
+            assert migrated_claims is not None
+            assert migrated_claims["sid"]
+            assert migrated_claims["jti"]
+
+            cookie_refresh = await client.post("/auth/refresh")
+            assert cookie_refresh.status_code == 200
+            assert set(cookie_refresh.json()) == {
+                "access_token",
+                "refresh_token",
+            }
+
+            # A cached old client that does not send cookies can continue its
+            # body-token contract throughout the transitional window.
+            client.cookies.clear()
+            old_client_refresh = await client.post(
+                "/auth/refresh",
+                json={"refresh_token": next_legacy_refresh},
+            )
+            assert old_client_refresh.status_code == 200
+            assert set(old_client_refresh.json()) == {
+                "access_token",
+                "refresh_token",
+            }
+
+        operation = app.openapi()["paths"]["/auth/refresh"]["post"]
+        assert "requestBody" in operation
+        assert {"BrowserRefreshCookie": []} in operation["security"]
+        transition_schema = operation["responses"]["200"]["content"][
+            "application/json"
+        ]["schema"]
+        assert transition_schema["$ref"].endswith("/AuthTokensOut")
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_refresh_reuse_revokes_the_winning_family(
+    tmp_path: Path,
+) -> None:
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'concurrent-browser.db'}",
+        connect_args={"timeout": 20},
+    )
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def get_db():
+        async with sessions() as db:
+            yield db
+
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=get_db,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda current: {"id": current.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda current, payload: None,
+        invite_model=None,
+        browser_session=BrowserSessionConfig(
+            cookie_path="/auth",
+            public_origin="https://spa.test",
+            session_model=BrowserSession,
+            allow_legacy_body_refresh=False,
+        ),
+    )
+    app = FastAPI()
+    app.include_router(create_auth_router(cfg))
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="https://api.test",
+            headers={"Origin": "https://spa.test"},
+        ) as setup_client:
+            registered = await setup_client.post(
+                "/auth/register",
+                json={
+                    "username": "concurrent",
+                    "password": "correct horse",
+                    "email": None,
+                },
+            )
+            assert registered.status_code == 200
+            initial_refresh = setup_client.cookies.get("inator_refresh_token")
+            assert initial_refresh
+
+        async with (
+            AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://api.test",
+                headers={"Origin": "https://spa.test"},
+            ) as first_client,
+            AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://api.test",
+                headers={"Origin": "https://spa.test"},
+            ) as second_client,
+        ):
+            for refresh_client in (first_client, second_client):
+                refresh_client.cookies.set(
+                    "inator_refresh_token",
+                    initial_refresh,
+                    domain="api.test",
+                    path="/auth",
+                )
+            responses = await asyncio.gather(
+                first_client.post("/auth/refresh"),
+                second_client.post("/auth/refresh"),
+            )
+            assert sorted(response.status_code for response in responses) == [200, 401]
+            winner = first_client if responses[0].status_code == 200 else second_client
+            winner_refresh = await winner.post("/auth/refresh")
+            assert winner_refresh.status_code == 401
+            assert winner_refresh.headers["cache-control"] == "no-store"
+            assert "max-age=0" in winner_refresh.headers["set-cookie"].lower()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_delayed_replay_after_several_rotations_revokes_family(
+    tmp_path: Path,
+) -> None:
+    engine, _sessions, _security, app = await _browser_test_app(
+        tmp_path,
+        "delayed-replay.db",
+    )
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="https://api.test",
+            headers={"Origin": "https://spa.test"},
+        ) as client:
+            registered = await client.post(
+                "/auth/register",
+                json={
+                    "username": "delayed-replay",
+                    "password": "correct horse",
+                    "email": None,
+                },
+            )
+            assert registered.status_code == 200
+            first_refresh = client.cookies.get("inator_refresh_token")
+            assert first_refresh
+            for _ in range(3):
+                assert (await client.post("/auth/refresh")).status_code == 200
+            current_refresh = client.cookies.get("inator_refresh_token")
+            assert current_refresh and current_refresh != first_refresh
+
+            async with AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://api.test",
+                headers={
+                    "Origin": "https://spa.test",
+                    "Cookie": f"inator_refresh_token={first_refresh}",
+                },
+            ) as replay_client:
+                replayed = await replay_client.post("/auth/refresh")
+            assert replayed.status_code == 401
+            assert (await client.post("/auth/refresh")).status_code == 401
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_refresh_rejects_database_and_jwt_expiry_and_clears_cookie(
+    tmp_path: Path,
+) -> None:
+    engine, sessions, security, app = await _browser_test_app(
+        tmp_path,
+        "browser-expiry.db",
+    )
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="https://api.test",
+            headers={"Origin": "https://spa.test"},
+        ) as client:
+            registered = await client.post(
+                "/auth/register",
+                json={
+                    "username": "expiry",
+                    "password": "correct horse",
+                    "email": None,
+                },
+            )
+            assert registered.status_code == 200
+            refresh_token = client.cookies.get("inator_refresh_token")
+            assert refresh_token
+            claims = decode_token(security, refresh_token)
+            assert claims is not None
+
+            async with sessions() as db:
+                session = (await db.execute(select(BrowserSession))).scalar_one()
+                session.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+                await db.commit()
+
+            database_expired = await client.post("/auth/refresh")
+            assert database_expired.status_code == 401
+            assert database_expired.headers["cache-control"] == "no-store"
+            assert "max-age=0" in database_expired.headers["set-cookie"].lower()
+
+            expired_jwt = auth_module.make_refresh_token(
+                security,
+                claims["sub"],
+                token_id=claims["jti"],
+                session_id=claims["sid"],
+                expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+            )
+            client.cookies.set(
+                "inator_refresh_token",
+                expired_jwt,
+                domain="api.test",
+                path="/auth",
+            )
+            jwt_expired = await client.post("/auth/refresh")
+            assert jwt_expired.status_code == 401
+            assert jwt_expired.headers["cache-control"] == "no-store"
+            assert "max-age=0" in jwt_expired.headers["set-cookie"].lower()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_logout_revokes_only_the_presented_session_family(
+    tmp_path: Path,
+) -> None:
+    engine, _sessions, _security, app = await _browser_test_app(
+        tmp_path,
+        "logout-isolation.db",
+    )
+    try:
+        async with (
+            AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://api.test",
+                headers={"Origin": "https://spa.test"},
+            ) as first_client,
+            AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://api.test",
+                headers={"Origin": "https://spa.test"},
+            ) as second_client,
+        ):
+            registered = await first_client.post(
+                "/auth/register",
+                json={
+                    "username": "two-sessions",
+                    "password": "correct horse",
+                    "email": None,
+                },
+            )
+            assert registered.status_code == 200
+            logged_in = await second_client.post(
+                "/auth/login",
+                json={"username": "two-sessions", "password": "correct horse"},
+            )
+            assert logged_in.status_code == 200
+
+            assert (await first_client.post("/auth/logout")).status_code == 200
+            assert (await second_client.post("/auth/refresh")).status_code == 200
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_revoke_all_is_bearer_protected_and_user_isolated(
+    tmp_path: Path,
+) -> None:
+    engine, _sessions, _security, app = await _browser_test_app(
+        tmp_path,
+        "revoke-all.db",
+    )
+    try:
+        async with (
+            AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://api.test",
+                headers={"Origin": "https://spa.test"},
+            ) as first_user,
+            AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://api.test",
+                headers={"Origin": "https://spa.test"},
+            ) as first_user_second_session,
+            AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://api.test",
+                headers={"Origin": "https://spa.test"},
+            ) as other_user,
+        ):
+            first_registered = await first_user.post(
+                "/auth/register",
+                json={
+                    "username": "revoke-owner",
+                    "password": "correct horse",
+                    "email": None,
+                },
+            )
+            assert first_registered.status_code == 200
+            owner_access = first_registered.json()["access_token"]
+            assert (
+                await first_user_second_session.post(
+                    "/auth/login",
+                    json={
+                        "username": "revoke-owner",
+                        "password": "correct horse",
+                    },
+                )
+            ).status_code == 200
+            assert (
+                await other_user.post(
+                    "/auth/register",
+                    json={
+                        "username": "other-user",
+                        "password": "correct horse",
+                        "email": None,
+                    },
+                )
+            ).status_code == 200
+
+            missing_bearer = await first_user.post("/auth/revoke-all")
+            assert missing_bearer.status_code == 401
+            revoked = await first_user.post(
+                "/auth/revoke-all",
+                headers={"Authorization": f"Bearer {owner_access}"},
+            )
+            assert revoked.status_code == 200
+            assert revoked.json() == {"ok": True}
+            assert revoked.headers["cache-control"] == "no-store"
+            assert "max-age=0" in revoked.headers["set-cookie"].lower()
+
+            assert (await first_user.post("/auth/refresh")).status_code == 401
+            assert (
+                await first_user_second_session.post("/auth/refresh")
+            ).status_code == 401
+            assert (await other_user.post("/auth/refresh")).status_code == 200
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_refresh_cannot_resurrect_family_racing_revoke_all(
+    tmp_path: Path,
+) -> None:
+    engine, sessions, _security, app = await _browser_test_app(
+        tmp_path,
+        "refresh-revoke-race.db",
+    )
+    try:
+        async with (
+            AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://api.test",
+                headers={"Origin": "https://spa.test"},
+            ) as refresh_client,
+            AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://api.test",
+                headers={"Origin": "https://spa.test"},
+            ) as revoke_client,
+        ):
+            registered = await refresh_client.post(
+                "/auth/register",
+                json={
+                    "username": "revoke-race",
+                    "password": "correct horse",
+                    "email": None,
+                },
+            )
+            assert registered.status_code == 200
+            access_token = registered.json()["access_token"]
+
+            refresh_response, revoke_response = await asyncio.gather(
+                refresh_client.post("/auth/refresh"),
+                revoke_client.post(
+                    "/auth/revoke-all",
+                    headers={"Authorization": f"Bearer {access_token}"},
+                ),
+            )
+            assert refresh_response.status_code in {200, 401}
+            assert revoke_response.status_code == 200
+            assert (await refresh_client.post("/auth/refresh")).status_code == 401
+
+            async with sessions() as db:
+                stored = (await db.execute(select(BrowserSession))).scalar_one()
+            assert stored.revoked_at is not None
+    finally:
+        await engine.dispose()
+
+
+def test_auth_config_keeps_pre_browser_session_positional_field_order() -> None:
+    assert list(AuthConfig.__dataclass_fields__) == [
+        "user_model",
+        "get_db",
+        "get_current_user",
+        "security",
+        "user_out_fn",
+        "update_me_schema",
+        "apply_update_fn",
+        "invite_model",
+        "extra_register_fields",
+        "id_parser",
+        "after_register_fn",
+        "me_extra_fn",
+        "me_response_model",
+        "registration_rate_limit_per_minute",
+        "registration_rate_limit_max_clients",
+        "login_rate_limit_per_minute",
+        "refresh_rate_limit_per_minute",
+        "rate_limit_client_key",
+        "legacy_bearer_refresh",
+        "browser_session",
+    ]
+
+
 @pytest.mark.asyncio
 async def test_atomic_invite_claim_allows_only_one_registration(
     tmp_path: Path,
@@ -940,6 +2057,7 @@ async def test_atomic_invite_claim_allows_only_one_registration(
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=Invite,
+        legacy_bearer_refresh=True,
     )
     register = route_endpoint(create_auth_router(cfg), "/register", "POST")
     RegisterIn = register.__annotations__["payload"]
@@ -999,6 +2117,7 @@ async def test_expired_sqlite_invite_is_not_claimed(tmp_path: Path) -> None:
         update_me_schema=UpdateMe,
         apply_update_fn=lambda current, payload: None,
         invite_model=Invite,
+        legacy_bearer_refresh=True,
     )
     register = route_endpoint(create_auth_router(cfg), "/register", "POST")
     RegisterIn = register.__annotations__["payload"]

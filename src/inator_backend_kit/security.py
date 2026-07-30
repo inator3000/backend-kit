@@ -4,11 +4,13 @@ Caller passes a `SecurityConfig` (built once at app startup) into the
 token-issuing functions. Apps using the standard environment contract can
 build it with `security_config_from_env()`.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import os
+import secrets
 from typing import Any
 
 import bcrypt
@@ -60,14 +62,33 @@ def verify_password(password: str, hashed: str) -> bool:
         return False
 
 
-def _make_token(cfg: SecurityConfig, sub: str, token_type: str, ttl: timedelta) -> str:
+def _make_token(
+    cfg: SecurityConfig,
+    sub: str,
+    token_type: str,
+    ttl: timedelta,
+    *,
+    token_id: str | None = None,
+    session_id: EntityId | str | None = None,
+    expires_at: datetime | None = None,
+) -> str:
     now = datetime.now(timezone.utc)
+    if expires_at is not None:
+        if expires_at.tzinfo is None or expires_at.utcoffset() is None:
+            raise ValueError("Token expires_at must include a timezone")
+        resolved_expiry = expires_at.astimezone(timezone.utc)
+    else:
+        resolved_expiry = now + ttl
     payload = {
         "sub": sub,
         "type": token_type,
         "iat": int(now.timestamp()),
-        "exp": int((now + ttl).timestamp()),
+        "exp": int(resolved_expiry.timestamp()),
     }
+    if token_id is not None:
+        payload["jti"] = token_id
+    if session_id is not None:
+        payload["sid"] = str(session_id)
     return jwt.encode(payload, cfg.secret, algorithm=cfg.algorithm)
 
 
@@ -75,12 +96,71 @@ def make_access_token(cfg: SecurityConfig, user_id: EntityId | str) -> str:
     return _make_token(cfg, str(user_id), "access", cfg.access_ttl)
 
 
-def make_refresh_token(cfg: SecurityConfig, user_id: EntityId | str) -> str:
-    return _make_token(cfg, str(user_id), "refresh", cfg.refresh_ttl)
+def make_refresh_token(
+    cfg: SecurityConfig,
+    user_id: EntityId | str,
+    *,
+    rotate: bool = False,
+    token_id: str | None = None,
+    session_id: EntityId | str | None = None,
+    expires_at: datetime | None = None,
+) -> str:
+    """Issue a refresh JWT.
+
+    The default preserves the original deterministic-per-second token shape.
+    Cookie-session callers opt into ``rotate=True`` so even rapid rotations
+    receive a distinct JWT ID and encoded value.
+    """
+    resolved_token_id = token_id or (secrets.token_urlsafe(18) if rotate else None)
+    if session_id is not None and resolved_token_id is None:
+        raise ValueError("A browser session refresh token requires a token ID")
+    return _make_token(
+        cfg,
+        str(user_id),
+        "refresh",
+        cfg.refresh_ttl,
+        token_id=resolved_token_id,
+        session_id=session_id,
+        expires_at=expires_at,
+    )
 
 
-def decode_token(cfg: SecurityConfig, token: str) -> dict[str, Any] | None:
+def make_session_family_hint(
+    cfg: SecurityConfig,
+    user_id: EntityId | str,
+    session_id: EntityId | str,
+    *,
+    expires_at: datetime,
+) -> str:
+    """Issue a signed, non-refreshable browser-session family hint.
+
+    The companion HttpOnly cookie lets logout identify and revoke a refresh
+    family after the rotating refresh cookie itself has expired. It cannot be
+    used at the refresh endpoint because its token type is distinct.
+    """
+
+    return _make_token(
+        cfg,
+        str(user_id),
+        "browser_session_family",
+        timedelta(0),
+        session_id=session_id,
+        expires_at=expires_at,
+    )
+
+
+def decode_token(
+    cfg: SecurityConfig,
+    token: str,
+    *,
+    verify_exp: bool = True,
+) -> dict[str, Any] | None:
     try:
-        return jwt.decode(token, cfg.secret, algorithms=[cfg.algorithm])
+        return jwt.decode(
+            token,
+            cfg.secret,
+            algorithms=[cfg.algorithm],
+            options={"verify_exp": verify_exp},
+        )
     except jwt.PyJWTError:
         return None

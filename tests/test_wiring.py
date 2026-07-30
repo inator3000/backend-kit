@@ -6,6 +6,7 @@ import inator_backend_kit.wiring as wiring_module
 import pytest
 from pydantic import BaseModel, ValidationError
 
+from inator_backend_kit.auth import BrowserSessionConfig
 from inator_backend_kit.wiring import (
     _apply_profile_update,
     _create_update_me_schema,
@@ -118,6 +119,7 @@ def test_auth_bundle_forwards_registration_rate_limit(
         security=SimpleNamespace(),
         user_id_parser=lambda value: value,
     )
+    browser_session = BrowserSessionConfig()
 
     bundle = create_auth_bundle(
         user_model=object,
@@ -130,6 +132,7 @@ def test_auth_bundle_forwards_registration_rate_limit(
         registration_rate_limit_max_clients=27,
         login_rate_limit_per_minute=4,
         refresh_rate_limit_per_minute=5,
+        browser_session=browser_session,
     )
 
     assert bundle.auth_router == "auth-router"
@@ -140,3 +143,5 @@ def test_auth_bundle_forwards_registration_rate_limit(
     assert captured["config"].registration_rate_limit_max_clients == 27
     assert captured["config"].login_rate_limit_per_minute == 4
     assert captured["config"].refresh_rate_limit_per_minute == 5
+    assert captured["config"].legacy_bearer_refresh is False
+    assert captured["config"].browser_session is browser_session
