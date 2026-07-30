@@ -7,6 +7,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from inator_backend_kit.auth import BrowserSessionConfig
+from inator_backend_kit.security import PasswordWorkLimiter
 from inator_backend_kit.wiring import (
     _apply_profile_update,
     _create_update_me_schema,
@@ -120,6 +121,7 @@ def test_auth_bundle_forwards_registration_rate_limit(
         user_id_parser=lambda value: value,
     )
     browser_session = BrowserSessionConfig()
+    password_work_limiter = PasswordWorkLimiter(max_concurrency=2)
 
     bundle = create_auth_bundle(
         user_model=object,
@@ -133,6 +135,7 @@ def test_auth_bundle_forwards_registration_rate_limit(
         login_rate_limit_per_minute=4,
         refresh_rate_limit_per_minute=5,
         browser_session=browser_session,
+        password_work_limiter=password_work_limiter,
     )
 
     assert bundle.auth_router == "auth-router"
@@ -144,3 +147,5 @@ def test_auth_bundle_forwards_registration_rate_limit(
     assert captured["config"].login_rate_limit_per_minute == 4
     assert captured["config"].refresh_rate_limit_per_minute == 5
     assert captured["config"].browser_session is browser_session
+    assert captured["config"].password_work_limiter is password_work_limiter
+    assert bundle.password_work_limiter is password_work_limiter

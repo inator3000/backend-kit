@@ -18,9 +18,12 @@ access-token contract.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
 import secrets
-from collections.abc import Awaitable
+from collections.abc import AsyncIterator, Awaitable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -32,11 +35,12 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security
 from fastapi.security import APIKeyCookie
 from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .security import (
+    PasswordWorkLimiter,
     SecurityConfig,
     hash_password,
     verify_password,
@@ -69,6 +73,7 @@ AUTH_PROFILE_FIELD_MAX_LENGTHS = {
 }
 REGISTRATION_RATE_LIMIT_WINDOW_SECONDS = 60.0
 _COOKIE_NAME_PATTERN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+logger = logging.getLogger(__name__)
 
 
 def _normalize_browser_origin(origin: str) -> str:
@@ -129,6 +134,9 @@ class BrowserSessionConfig:
     allow_legacy_body_refresh: bool = False
     family_cookie_name: str | None = None
     family_cookie_grace: timedelta = timedelta(minutes=5)
+    cleanup_interval: timedelta | None = timedelta(minutes=15)
+    cleanup_retention: timedelta = timedelta(days=7)
+    cleanup_batch_size: int = 500
 
     def __post_init__(self) -> None:
         if not _COOKIE_NAME_PATTERN.fullmatch(self.cookie_name):
@@ -141,6 +149,15 @@ class BrowserSessionConfig:
         object.__setattr__(self, "family_cookie_name", family_cookie_name)
         if self.family_cookie_grace <= timedelta(0):
             raise ValueError("family_cookie_grace must be positive")
+        if self.cleanup_interval is not None and self.cleanup_interval <= timedelta(0):
+            raise ValueError("cleanup_interval must be positive or None")
+        if self.cleanup_retention <= timedelta(0):
+            raise ValueError("cleanup_retention must be positive")
+        if (
+            isinstance(self.cleanup_batch_size, bool)
+            or not 1 <= self.cleanup_batch_size <= 10_000
+        ):
+            raise ValueError("cleanup_batch_size must be between 1 and 10000")
         if not self.cookie_path.startswith("/") or self.cookie_path.endswith("/"):
             raise ValueError(
                 "cookie_path must be an absolute path without a trailing slash"
@@ -211,6 +228,9 @@ class AuthConfig:
                        enabled, register/login/refresh return only an access
                        JWT, refresh atomically rotates the persisted session
                        family, and logout endpoints revoke persisted sessions.
+    password_work_limiter:
+                       shared bounded executor gate for bcrypt. Reuse this
+                       object from application-owned password-reset routes.
     """
 
     user_model: type
@@ -234,6 +254,70 @@ class AuthConfig:
     refresh_rate_limit_per_minute: int | None = 120
     rate_limit_client_key: ClientKeyResolver = request_client_host
     browser_session: BrowserSessionConfig | None = None
+    password_work_limiter: PasswordWorkLimiter = field(
+        default_factory=PasswordWorkLimiter
+    )
+
+
+async def cleanup_browser_sessions(
+    session_model: type,
+    db: AsyncSession,
+    *,
+    retention: timedelta,
+    batch_size: int,
+    now: datetime | None = None,
+) -> int:
+    """Delete one bounded batch of expired or long-revoked session families.
+
+    Applications should index ``expires_at`` and ``revoked_at`` as provided by
+    the browser-session model mixins. Candidate IDs are selected through those
+    two indexes independently, then deleted in one bounded statement.
+    """
+
+    if retention <= timedelta(0):
+        raise ValueError("retention must be positive")
+    if isinstance(batch_size, bool) or not 1 <= batch_size <= 10_000:
+        raise ValueError("batch_size must be between 1 and 10000")
+    resolved_now = now or datetime.now(timezone.utc)
+    if resolved_now.tzinfo is None or resolved_now.utcoffset() is None:
+        raise ValueError("now must include a timezone")
+    cutoff = resolved_now.astimezone(timezone.utc) - retention
+
+    expired_ids = list(
+        (
+            await db.execute(
+                select(session_model.id)
+                .where(session_model.expires_at <= cutoff)
+                .order_by(session_model.expires_at, session_model.id)
+                .limit(batch_size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    candidate_ids = expired_ids
+    remaining = batch_size - len(candidate_ids)
+    if remaining:
+        revoked_query = (
+            select(session_model.id)
+            .where(
+                session_model.revoked_at.is_not(None),
+                session_model.revoked_at <= cutoff,
+            )
+            .order_by(session_model.revoked_at, session_model.id)
+            .limit(remaining)
+        )
+        if candidate_ids:
+            revoked_query = revoked_query.where(session_model.id.not_in(candidate_ids))
+        candidate_ids.extend(list((await db.execute(revoked_query)).scalars().all()))
+
+    if candidate_ids:
+        await db.execute(
+            delete(session_model)
+            .where(session_model.id.in_(candidate_ids))
+            .execution_options(synchronize_session=False)
+        )
+    return len(candidate_ids)
 
 
 class _RefreshIn(BaseModel):
@@ -363,8 +447,6 @@ def _build_register_schema(
 
 
 def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
-    router = APIRouter(prefix=prefix, tags=["auth"])
-
     def build_limiter(
         limit: int | None,
         *,
@@ -449,6 +531,67 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     else:
         parse_session_id = None
         refresh_cookie_scheme = None
+
+    password_work_limiter = cfg.password_work_limiter
+    if not isinstance(password_work_limiter, PasswordWorkLimiter):
+        raise TypeError("password_work_limiter must be a PasswordWorkLimiter")
+
+    async def _cleanup_browser_session_batch() -> None:
+        if browser_session is None or BrowserSession is None:
+            return
+        dependency = cfg.get_db()
+        close_dependency = getattr(dependency, "aclose", None)
+        try:
+            async for cleanup_db in dependency:
+                try:
+                    await cleanup_browser_sessions(
+                        BrowserSession,
+                        cleanup_db,
+                        retention=browser_session.cleanup_retention,
+                        batch_size=browser_session.cleanup_batch_size,
+                    )
+                    await cleanup_db.commit()
+                except BaseException:
+                    await cleanup_db.rollback()
+                    raise
+                break
+        finally:
+            if close_dependency is not None:
+                await close_dependency()
+
+    async def _browser_session_cleanup_loop() -> None:
+        if browser_session is None or browser_session.cleanup_interval is None:
+            return
+        interval = browser_session.cleanup_interval.total_seconds()
+        while True:
+            try:
+                await _cleanup_browser_session_batch()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Browser-session cleanup failed")
+            await asyncio.sleep(interval)
+
+    @asynccontextmanager
+    async def _auth_lifespan(_app: Any) -> AsyncIterator[None]:
+        cleanup_task = (
+            asyncio.create_task(
+                _browser_session_cleanup_loop(),
+                name="inator-browser-session-cleanup",
+            )
+            if browser_session is not None
+            and browser_session.cleanup_interval is not None
+            else None
+        )
+        try:
+            yield
+        finally:
+            if cleanup_task is not None:
+                cleanup_task.cancel()
+                await asyncio.gather(cleanup_task, return_exceptions=True)
+            await password_work_limiter.wait_idle()
+
+    router = APIRouter(prefix=prefix, tags=["auth"], lifespan=_auth_lifespan)
 
     def _tokens(user_id: EntityId) -> _TokenOut:
         return _TokenOut(
@@ -881,7 +1024,10 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         # Hash outside the invite claim transaction. A racing registration can
         # still win after the cheap precheck; the atomic UPDATE below remains
         # the authority and admits exactly one claimant.
-        password_hash = hash_password(payload.password)
+        password_hash = await password_work_limiter.run(
+            hash_password,
+            payload.password,
+        )
 
         if Invite is not None:
             invite = (
@@ -979,12 +1125,21 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             .scalars()
             .all()
         )
-        user = users[0] if len(users) == 1 else None
-        if not user or not verify_password(payload.password, user.password_hash):
+        credentials = (users[0].id, users[0].password_hash) if len(users) == 1 else None
+        # SQLAlchemy autobegins a read transaction for the lookup. Copy the
+        # immutable credentials and release the connection before bcrypt so a
+        # login burst cannot occupy the application pool with CPU-bound work.
+        await db.rollback()
+        password_valid = credentials is not None and await password_work_limiter.run(
+            verify_password,
+            payload.password,
+            credentials[1],
+        )
+        if not password_valid or credentials is None:
             raise HTTPException(401, "Invalid credentials")
+        user_id = credentials[0]
         if browser_session is None:
-            return _issue_legacy_auth_response(user.id)
-        user_id = user.id
+            return _issue_legacy_auth_response(user_id)
         (
             browser_refresh_token,
             browser_refresh_expires_at,

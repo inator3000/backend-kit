@@ -17,7 +17,7 @@ from .auth import (
 from .deps import make_get_current_user
 from .invites import InvitesConfig, create_invites_router
 from .ids import EntityIdParser, entity_id_parser_for_model, parse_entity_id
-from .security import SecurityConfig, security_config_from_env
+from .security import PasswordWorkLimiter, SecurityConfig, security_config_from_env
 from .rate_limit import ClientKeyResolver, request_client_host
 from .tokens import (
     TokensConfig,
@@ -84,6 +84,7 @@ class AuthBundle:
     auth_router: Any
     tokens_router: Any
     invites_router: Any
+    password_work_limiter: PasswordWorkLimiter | None = None
 
 
 def _apply_profile_update(
@@ -177,6 +178,7 @@ def create_auth_bundle(
     refresh_rate_limit_per_minute: int | None = 120,
     browser_session: BrowserSessionConfig | None = None,
     rate_limit_client_key: ClientKeyResolver = request_client_host,
+    password_work_limiter: PasswordWorkLimiter | None = None,
 ) -> AuthBundle:
     """Create auth, API-token and invite routers with standard profile CRUD.
 
@@ -224,6 +226,7 @@ def create_auth_bundle(
         )
 
     deps = dependencies
+    resolved_password_work_limiter = password_work_limiter or PasswordWorkLimiter()
     return AuthBundle(
         auth_router=create_auth_router(
             AuthConfig(
@@ -247,6 +250,7 @@ def create_auth_bundle(
                 refresh_rate_limit_per_minute=refresh_rate_limit_per_minute,
                 browser_session=browser_session,
                 rate_limit_client_key=rate_limit_client_key,
+                password_work_limiter=resolved_password_work_limiter,
             ),
             prefix="/auth",
         ),
@@ -271,4 +275,5 @@ def create_auth_bundle(
                 response_model=invite_response_model,
             )
         ),
+        password_work_limiter=resolved_password_work_limiter,
     )

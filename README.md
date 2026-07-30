@@ -112,6 +112,7 @@ schema; everything else lives here.
 |-------------------------|--------------------------------------------------------------|
 | `SecurityConfig`        | dataclass for JWT secret + TTLs                              |
 | `hash_password` / `verify_password` | bcrypt wrappers                                    |
+| `PasswordWorkLimiter`   | bounded off-loop bcrypt work for async auth/reset routes     |
 | `make_access_token` / `make_refresh_token` / `decode_token` | JWT helpers     |
 | `make_get_current_user` | builds the standard Bearer auth dependency for your project  |
 | `create_auth_router`    | factory for /register, /login, /refresh, /me, PATCH /me     |
@@ -870,6 +871,28 @@ stored usernames outside that registration pattern. Passwords must contain at
 least 6 characters and at most 72 UTF-8 bytes, matching bcrypt without silent
 truncation.
 
+`create_auth_router()` runs registration hashes and login verification through
+one `PasswordWorkLimiter` (four concurrent bcrypt calls by default). Login
+copies the user ID and password hash, ends SQLAlchemy's read transaction, and
+only then waits for bcrypt, so slow verification does not pin a DB connection.
+Cancellation does not release limiter capacity until the underlying worker
+has really stopped. Applications with a password-reset route must share the
+same limiter instead of calling the synchronous wrappers on the event loop:
+
+```python
+password_work = PasswordWorkLimiter(max_concurrency=4)
+auth = create_auth_bundle(
+    # ...
+    password_work_limiter=password_work,
+)
+
+# In an async reset mutation, before opening its write transaction:
+new_hash = await password_work.hash_password(new_password)
+```
+
+The synchronous `hash_password()` / `verify_password()` functions remain for
+scripts and already-offloaded code.
+
 `POST /auth/register` is limited to 10 attempts per rolling minute for each
 `Request.client` address by default. Configure
 `AuthConfig.registration_rate_limit_per_minute`, or set it to `None`/`0` to
@@ -934,6 +957,13 @@ only once. A validly signed replay of an already consumed generation revokes
 the complete family, so a stolen stale token cannot race forward indefinitely.
 The family has one absolute, non-sliding expiry: rotation never extends the
 database row, JWT, or cookie beyond the expiry chosen at login/registration.
+The auth-router lifespan also removes one bounded batch of old expired or
+revoked families every 15 minutes. Rows are retained for seven days by default
+and each pass is capped at 500 deletes. Configure `cleanup_interval`,
+`cleanup_retention`, and `cleanup_batch_size` on `BrowserSessionConfig`;
+`cleanup_interval=None` disables the background job. Cleanup uses the required
+`expires_at` and `revoked_at` indexes independently, retries after transient DB
+errors, and is cancelled before application database resources shut down.
 
 In this mode:
 

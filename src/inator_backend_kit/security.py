@@ -7,16 +7,22 @@ build it with `security_config_from_env()`.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import os
 import secrets
-from typing import Any
+from typing import Any, TypeVar
 
 import bcrypt
 import jwt
 
 from .ids import EntityId
+
+
+_PasswordResult = TypeVar("_PasswordResult")
 
 
 @dataclass(frozen=True)
@@ -60,6 +66,66 @@ def verify_password(password: str, hashed: str) -> bool:
         return bcrypt.checkpw(password.encode(), hashed.encode())
     except ValueError:
         return False
+
+
+class PasswordWorkLimiter:
+    """Run blocking password KDF work off-loop with a hard concurrency bound.
+
+    The semaphore is retained until the worker actually finishes, even when
+    the requesting coroutine is cancelled. This prevents disconnected clients
+    from releasing capacity early while their bcrypt calls continue in the
+    executor. One instance should be shared by every auth and password-reset
+    endpoint in an application.
+    """
+
+    def __init__(self, max_concurrency: int = 4) -> None:
+        if isinstance(max_concurrency, bool) or not 1 <= max_concurrency <= 64:
+            raise ValueError("max_concurrency must be between 1 and 64")
+        self.max_concurrency = max_concurrency
+        self._semaphore = asyncio.Semaphore(max_concurrency)
+        self._workers: set[asyncio.Future[Any]] = set()
+
+    async def run(
+        self,
+        operation: Callable[..., _PasswordResult],
+        /,
+        *args: Any,
+    ) -> _PasswordResult:
+        await self._semaphore.acquire()
+        loop = asyncio.get_running_loop()
+        try:
+            worker = loop.run_in_executor(None, partial(operation, *args))
+        except BaseException:
+            self._semaphore.release()
+            raise
+        self._workers.add(worker)
+
+        def release_capacity(completed: asyncio.Future[Any]) -> None:
+            self._workers.discard(worker)
+            self._semaphore.release()
+            # A cancelled request no longer awaits the executor future. Read
+            # its exception here so a broken custom implementation cannot
+            # emit an unhandled-future warning during shutdown.
+            if not completed.cancelled():
+                completed.exception()
+
+        worker.add_done_callback(release_capacity)
+        return await asyncio.shield(worker)
+
+    async def hash_password(self, password: str) -> str:
+        return await self.run(hash_password, password)
+
+    async def verify_password(self, password: str, hashed: str) -> bool:
+        return await self.run(verify_password, password, hashed)
+
+    async def wait_idle(self) -> None:
+        """Wait for cancelled-request workers before the event loop closes."""
+
+        while self._workers:
+            await asyncio.gather(
+                *(asyncio.shield(worker) for worker in tuple(self._workers)),
+                return_exceptions=True,
+            )
 
 
 def _make_token(

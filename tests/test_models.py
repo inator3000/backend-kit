@@ -132,6 +132,8 @@ def test_integer_auth_mixins_keep_integer_columns() -> None:
     assert inspect(IntegerBrowserSession).columns.id.type.python_type is UUID
     assert inspect(IntegerBrowserSession).columns.user_id.type.python_type is int
     assert inspect(IntegerBrowserSession).columns.current_jti_hash.unique is True
+    assert inspect(IntegerBrowserSession).columns.expires_at.index is True
+    assert inspect(IntegerBrowserSession).columns.revoked_at.index is True
     assert inspect(IntegerToken).columns.workspace_id.type.python_type is UUID
     assert inspect(IntegerWorkspace).columns.id.type.python_type is UUID
     assert (
@@ -159,6 +161,8 @@ def test_uuid_mixins_use_uuid_columns_and_python_defaults() -> None:
     assert inspect(UUIDBrowserSession).columns.id.type.python_type is UUID
     assert inspect(UUIDBrowserSession).columns.user_id.type.python_type is UUID
     assert inspect(UUIDBrowserSession).columns.current_jti_hash.unique is True
+    assert inspect(UUIDBrowserSession).columns.expires_at.index is True
+    assert inspect(UUIDBrowserSession).columns.revoked_at.index is True
     assert inspect(UUIDToken).columns.workspace_id.type.python_type is UUID
     assert inspect(UUIDWorkspace).columns.id.type.python_type is UUID
     assert (

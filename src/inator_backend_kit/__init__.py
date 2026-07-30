@@ -1,6 +1,7 @@
 """Shared FastAPI building blocks for the Inator3000 family."""
 
 from .security import (
+    PasswordWorkLimiter,
     SecurityConfig,
     security_config_from_env,
     hash_password,
@@ -23,7 +24,12 @@ from .api_models import (
 )
 from .version import get_app_version, make_version_router
 from .deps import make_get_current_user
-from .auth import create_auth_router, AuthConfig, BrowserSessionConfig
+from .auth import (
+    create_auth_router,
+    AuthConfig,
+    BrowserSessionConfig,
+    cleanup_browser_sessions,
+)
 from .invites import (
     ensure_first_invite,
     create_invites_router,
@@ -218,6 +224,7 @@ __all__ = [
     "WorkspaceOut",
     "WorkspaceListOut",
     "SecurityConfig",
+    "PasswordWorkLimiter",
     "security_config_from_env",
     "hash_password",
     "verify_password",
@@ -230,6 +237,7 @@ __all__ = [
     "create_auth_router",
     "AuthConfig",
     "BrowserSessionConfig",
+    "cleanup_browser_sessions",
     "ensure_first_invite",
     "create_invites_router",
     "InvitesConfig",

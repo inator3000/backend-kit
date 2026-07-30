@@ -1999,6 +1999,7 @@ def test_auth_config_keeps_pre_browser_session_positional_field_order() -> None:
         "refresh_rate_limit_per_minute",
         "rate_limit_client_key",
         "browser_session",
+        "password_work_limiter",
     ]
 
 
