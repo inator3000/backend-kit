@@ -18,12 +18,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from alembic import command
-from alembic.config import Config
-from alembic.script import ScriptDirectory
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, URL, make_url
 from sqlalchemy.exc import OperationalError
+from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})

@@ -12,7 +12,6 @@ from datetime import date, datetime
 from typing import Any, Generic, Literal, TypeAlias, TypeVar
 from uuid import UUID
 
-from fastapi import HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import and_, or_
 from sqlalchemy.sql import ColumnElement, Select
@@ -206,6 +205,8 @@ class CursorCodec:
         try:
             return self.decode(cursor)
         except CursorError as exc:
+            from fastapi import HTTPException
+
             raise HTTPException(
                 status_code=422,
                 detail={"code": exc.code, "message": str(exc)},
@@ -312,6 +313,8 @@ def make_page_size_dependency(
     """Create a validated FastAPI ``limit`` query dependency."""
     if minimum < 1 or maximum < minimum or not minimum <= default <= maximum:
         raise ValueError("Require 1 <= minimum <= default <= maximum")
+
+    from fastapi import Query
 
     def page_size(
         limit: int = Query(default=default, ge=minimum, le=maximum),

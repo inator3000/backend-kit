@@ -1,216 +1,229 @@
-"""Shared FastAPI building blocks for the Inator3000 family."""
+"""Shared backend building blocks for the Inator3000 family.
 
-from .security import (
-    PasswordWorkLimiter,
-    SecurityConfig,
-    security_config_from_env,
-    hash_password,
-    verify_password,
-    make_access_token,
-    make_refresh_token,
-    decode_token,
-)
-from .api_models import (
-    ExtensibleResponseModel,
-    AuthAccessTokenOut,
-    AuthMeCoreOut,
-    AuthTokensOut,
-    InviteOut,
-    ApiTokenOut,
-    ApiTokenCreatedOut,
-    OperationOkOut,
-    WorkspaceOut,
-    WorkspaceListOut,
-)
-from .version import get_app_version, make_version_router
-from .deps import make_get_current_user
-from .auth import (
-    create_auth_router,
-    AuthConfig,
-    BrowserSessionConfig,
-    cleanup_browser_sessions,
-)
-from .invites import (
-    ensure_first_invite,
-    create_invites_router,
-    InvitesConfig,
-    parse_expires_in as parse_invite_expires_in,
-)
-from .tokens import (
-    TokensConfig,
-    create_tokens_router,
-    make_api_token_auth,
-    make_jwt_or_token_auth,
-    hash_token,
-    generate_token,
-    parse_expires_in,
-)
-from .models import AuthUserMixin, InviteCodeMixin, ApiTokenMixin
-from .ids import (
-    EntityId,
-    EntityIdKind,
-    EntityIdParser,
-    InvalidEntityId,
-    parse_entity_id,
-    entity_id_parser_for_model,
-    uuid7,
-    uuid7_milliseconds,
-)
-from .models import (
-    UUIDv7AuthUserMixin,
-    UUIDv7InviteCodeMixin,
-    UUIDv7ApiTokenMixin,
-    IntegerBrowserSessionMixin,
-    UUIDv7BrowserSessionMixin,
-    IntegerPrimaryKeyMixin,
-    UUIDv7PrimaryKeyMixin,
-    CreatedAtMixin,
-    UpdatedAtMixin,
-    SoftDeleteMixin,
-    WorkspaceMixin,
-    IntegerUserWorkspaceMixin,
-    UUIDv7UserWorkspaceMixin,
-    IntegerWorkspaceMembershipMixin,
-    UUIDv7WorkspaceMembershipMixin,
-    WorkspaceOwnedMixin,
-    IntegerActorAuditMixin,
-    UUIDv7ActorAuditMixin,
-    IntegerDeletedByMixin,
-    UUIDv7DeletedByMixin,
-    integer_foreign_key,
-    uuid7_foreign_key,
-)
-from .request_auth import (
-    AuthKind,
-    RequestAuthContext,
-    get_request_auth_context,
-    set_request_auth_context,
-)
-from .audit import (
-    ACTOR_ID_INFO_KEY,
-    WORKSPACE_ID_INFO_KEY,
-    AuditOperation,
-    AuditRowContext,
-    WorkspaceAuditConfig,
-    DEFAULT_WORKSPACE_AUDIT_CONFIG,
-    bind_audit_context,
-    clear_audit_context,
-    make_workspace_audit_guard,
-    install_workspace_audit_guard,
-    remove_workspace_audit_guard,
-)
-from .datetimes import (
-    IANA_TIMEZONE_ALIASES,
-    IanaTimezoneName,
-    TimezoneLike,
-    InvalidTimezoneError,
-    as_utc,
-    is_expired,
-    canonical_timezone_name,
-    iana_timezone,
-    local_day_utc_bounds,
-    local_month_utc_bounds,
-    local_year_utc_bounds,
-)
-from .delivery import (
-    DEFAULT_INATOR_SPA_CONTENT_SECURITY_POLICY,
-    DEFAULT_INATOR_SPA_PERMISSIONS_POLICY,
-    DeliveryConfig,
-    inator_spa_delivery,
-    install_delivery_hardening,
-    production_spa_delivery,
-)
-from .database import (
-    AsyncSessionBundle,
-    EngineConfig,
-    create_async_session_bundle,
-)
-from .migrations import (
-    AlembicMigrationRuntime,
-    MigrationOperation,
-    MigrationPreflightContext,
-    MigrationRuntimeConfig,
-    auto_migrate_enabled,
-    migration_advisory_lock_id,
-    parse_auto_migrate,
-    resolve_sync_database_url,
-    run_migration_entrypoint,
-)
-from .rate_limit import (
-    ClientKeyResolver,
-    SlidingWindowRateLimiter,
-    request_client_host,
-)
-from .validation import (
-    DEFAULT_HTTP_URL_MAX_LENGTH,
-    DEFAULT_JSON_MAX_BYTES,
-    Host256,
-    Name128,
-    Notes20000,
-    StrictRequestModel,
-    Tag64,
-    bounded_collection,
-    bounded_json,
-    bounded_string,
-    normalize_domain,
-    normalize_optional_string,
-    validate_http_url,
-    validate_json_size,
-    validate_optional_http_url,
-)
-from .workspaces import (
-    WorkspaceRole,
-    WRITE_WORKSPACE_ROLES,
-    WorkspaceContext,
-    WorkspaceConfig,
-    make_get_current_workspace,
-    make_require_workspace_roles,
-    workspace_out,
-    workspace_me_payload,
-    make_workspace_me_extra,
-    make_personal_workspace_provisioner,
-    create_workspaces_router,
-)
-from .wiring import (
-    BackendDependencies,
-    AuthBundle,
-    create_backend_dependencies,
-    create_auth_bundle,
-)
-from .app import setup_inator_app
-from .pagination import (
-    CursorValue,
-    CursorValueType,
-    SortDirection,
-    CursorError,
-    CursorNamespaceMismatch,
-    CursorSortMismatch,
-    CursorVersionMismatch,
-    CursorShapeMismatch,
-    CursorCodec,
-    CursorPage,
-    CountedCursorPage,
-    build_cursor_page,
-    build_counted_cursor_page,
-    make_page_size_dependency,
-    keyset_predicate,
-    keyset_order_by,
-    apply_keyset,
-)
-from .persistence import (
-    owned_row_or_404,
-    workspace_owned_row_or_404,
-    stamp_created,
-    stamp_updated,
-    is_unique_violation,
-    flush_or_409,
-    commit_or_409,
-    ensure_active,
-    ensure_archived,
-    archive_row,
-    restore_row,
-    ensure_unreferenced,
-)
+The package facade is deliberately lazy.  Importing a SQLAlchemy mixin, entity
+ID helper, audit primitive, database factory, or datetime helper must not also
+initialize the optional FastAPI/Starlette transport graph.  Public objects are
+loaded from their defining modules on first attribute access and then cached
+on this module, preserving the historical package-level identities.
+"""
+
+from importlib import import_module
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .api_models import (
+        ApiTokenCreatedOut,
+        ApiTokenOut,
+        AuthAccessTokenOut,
+        AuthMeCoreOut,
+        AuthTokensOut,
+        ExtensibleResponseModel,
+        InviteOut,
+        OperationOkOut,
+        WorkspaceListOut,
+        WorkspaceOut,
+    )
+    from .app import setup_inator_app
+    from .audit import (
+        ACTOR_ID_INFO_KEY,
+        DEFAULT_WORKSPACE_AUDIT_CONFIG,
+        WORKSPACE_ID_INFO_KEY,
+        AuditOperation,
+        AuditRowContext,
+        WorkspaceAuditConfig,
+        bind_audit_context,
+        clear_audit_context,
+        install_workspace_audit_guard,
+        make_workspace_audit_guard,
+        remove_workspace_audit_guard,
+    )
+    from .auth import (
+        AuthConfig,
+        BrowserSessionConfig,
+        cleanup_browser_sessions,
+        create_auth_router,
+    )
+    from .database import (
+        AsyncSessionBundle,
+        EngineConfig,
+        create_async_session_bundle,
+    )
+    from .datetimes import (
+        IANA_TIMEZONE_ALIASES,
+        IanaTimezoneName,
+        InvalidTimezoneError,
+        TimezoneLike,
+        as_utc,
+        canonical_timezone_name,
+        iana_timezone,
+        is_expired,
+        local_day_utc_bounds,
+        local_month_utc_bounds,
+        local_year_utc_bounds,
+    )
+    from .delivery import (
+        DEFAULT_INATOR_SPA_CONTENT_SECURITY_POLICY,
+        DEFAULT_INATOR_SPA_PERMISSIONS_POLICY,
+        DeliveryConfig,
+        inator_spa_delivery,
+        install_delivery_hardening,
+        production_spa_delivery,
+    )
+    from .deps import make_get_current_user
+    from .ids import (
+        EntityId,
+        EntityIdKind,
+        EntityIdParser,
+        InvalidEntityId,
+        entity_id_parser_for_model,
+        parse_entity_id,
+        uuid7,
+        uuid7_milliseconds,
+    )
+    from .invites import (
+        InvitesConfig,
+        create_invites_router,
+        ensure_first_invite,
+        parse_expires_in as parse_invite_expires_in,
+    )
+    from .migrations import (
+        AlembicMigrationRuntime,
+        MigrationOperation,
+        MigrationPreflightContext,
+        MigrationRuntimeConfig,
+        auto_migrate_enabled,
+        migration_advisory_lock_id,
+        parse_auto_migrate,
+        resolve_sync_database_url,
+        run_migration_entrypoint,
+    )
+    from .models import (
+        ApiTokenMixin,
+        AuthUserMixin,
+        CreatedAtMixin,
+        IntegerActorAuditMixin,
+        IntegerBrowserSessionMixin,
+        IntegerDeletedByMixin,
+        IntegerPrimaryKeyMixin,
+        IntegerUserWorkspaceMixin,
+        IntegerWorkspaceMembershipMixin,
+        InviteCodeMixin,
+        SoftDeleteMixin,
+        UUIDv7ActorAuditMixin,
+        UUIDv7ApiTokenMixin,
+        UUIDv7AuthUserMixin,
+        UUIDv7BrowserSessionMixin,
+        UUIDv7DeletedByMixin,
+        UUIDv7InviteCodeMixin,
+        UUIDv7PrimaryKeyMixin,
+        UUIDv7UserWorkspaceMixin,
+        UUIDv7WorkspaceMembershipMixin,
+        UpdatedAtMixin,
+        WorkspaceMixin,
+        WorkspaceOwnedMixin,
+        integer_foreign_key,
+        uuid7_foreign_key,
+    )
+    from .pagination import (
+        CountedCursorPage,
+        CursorCodec,
+        CursorError,
+        CursorNamespaceMismatch,
+        CursorPage,
+        CursorShapeMismatch,
+        CursorSortMismatch,
+        CursorValue,
+        CursorValueType,
+        CursorVersionMismatch,
+        SortDirection,
+        apply_keyset,
+        build_counted_cursor_page,
+        build_cursor_page,
+        keyset_order_by,
+        keyset_predicate,
+        make_page_size_dependency,
+    )
+    from .persistence import (
+        archive_row,
+        commit_or_409,
+        ensure_active,
+        ensure_archived,
+        ensure_unreferenced,
+        flush_or_409,
+        is_unique_violation,
+        owned_row_or_404,
+        restore_row,
+        stamp_created,
+        stamp_updated,
+        workspace_owned_row_or_404,
+    )
+    from .rate_limit import (
+        ClientKeyResolver,
+        SlidingWindowRateLimiter,
+        request_client_host,
+    )
+    from .request_auth import (
+        AuthKind,
+        RequestAuthContext,
+        get_request_auth_context,
+        set_request_auth_context,
+    )
+    from .security import (
+        PasswordWorkLimiter,
+        SecurityConfig,
+        decode_token,
+        hash_password,
+        make_access_token,
+        make_refresh_token,
+        security_config_from_env,
+        verify_password,
+    )
+    from .tokens import (
+        TokensConfig,
+        create_tokens_router,
+        generate_token,
+        hash_token,
+        make_api_token_auth,
+        make_jwt_or_token_auth,
+        parse_expires_in,
+    )
+    from .validation import (
+        DEFAULT_HTTP_URL_MAX_LENGTH,
+        DEFAULT_JSON_MAX_BYTES,
+        Host256,
+        Name128,
+        Notes20000,
+        StrictRequestModel,
+        Tag64,
+        bounded_collection,
+        bounded_json,
+        bounded_string,
+        normalize_domain,
+        normalize_optional_string,
+        validate_http_url,
+        validate_json_size,
+        validate_optional_http_url,
+    )
+    from .version import get_app_version, make_version_router
+    from .wiring import (
+        AuthBundle,
+        BackendDependencies,
+        create_auth_bundle,
+        create_backend_dependencies,
+    )
+    from .workspaces import (
+        WRITE_WORKSPACE_ROLES,
+        WorkspaceConfig,
+        WorkspaceContext,
+        WorkspaceRole,
+        create_workspaces_router,
+        make_get_current_workspace,
+        make_personal_workspace_provisioner,
+        make_require_workspace_roles,
+        make_workspace_me_extra,
+        workspace_me_payload,
+        workspace_out,
+    )
 
 __all__ = [
     "ExtensibleResponseModel",
@@ -390,3 +403,251 @@ __all__ = [
     "restore_row",
     "ensure_unreferenced",
 ]
+
+_MODULE_EXPORTS = {
+    "security": (
+        "PasswordWorkLimiter",
+        "SecurityConfig",
+        "security_config_from_env",
+        "hash_password",
+        "verify_password",
+        "make_access_token",
+        "make_refresh_token",
+        "decode_token",
+    ),
+    "api_models": (
+        "ExtensibleResponseModel",
+        "AuthAccessTokenOut",
+        "AuthMeCoreOut",
+        "AuthTokensOut",
+        "InviteOut",
+        "ApiTokenOut",
+        "ApiTokenCreatedOut",
+        "OperationOkOut",
+        "WorkspaceOut",
+        "WorkspaceListOut",
+    ),
+    "version": (
+        "get_app_version",
+        "make_version_router",
+    ),
+    "deps": ("make_get_current_user",),
+    "auth": (
+        "create_auth_router",
+        "AuthConfig",
+        "BrowserSessionConfig",
+        "cleanup_browser_sessions",
+    ),
+    "invites": (
+        "ensure_first_invite",
+        "create_invites_router",
+        "InvitesConfig",
+    ),
+    "tokens": (
+        "TokensConfig",
+        "create_tokens_router",
+        "make_api_token_auth",
+        "make_jwt_or_token_auth",
+        "hash_token",
+        "generate_token",
+        "parse_expires_in",
+    ),
+    "models": (
+        "AuthUserMixin",
+        "InviteCodeMixin",
+        "ApiTokenMixin",
+        "UUIDv7AuthUserMixin",
+        "UUIDv7InviteCodeMixin",
+        "UUIDv7ApiTokenMixin",
+        "IntegerBrowserSessionMixin",
+        "UUIDv7BrowserSessionMixin",
+        "IntegerPrimaryKeyMixin",
+        "UUIDv7PrimaryKeyMixin",
+        "CreatedAtMixin",
+        "UpdatedAtMixin",
+        "SoftDeleteMixin",
+        "WorkspaceMixin",
+        "IntegerUserWorkspaceMixin",
+        "UUIDv7UserWorkspaceMixin",
+        "IntegerWorkspaceMembershipMixin",
+        "UUIDv7WorkspaceMembershipMixin",
+        "WorkspaceOwnedMixin",
+        "IntegerActorAuditMixin",
+        "UUIDv7ActorAuditMixin",
+        "IntegerDeletedByMixin",
+        "UUIDv7DeletedByMixin",
+        "integer_foreign_key",
+        "uuid7_foreign_key",
+    ),
+    "ids": (
+        "EntityId",
+        "EntityIdKind",
+        "EntityIdParser",
+        "InvalidEntityId",
+        "parse_entity_id",
+        "entity_id_parser_for_model",
+        "uuid7",
+        "uuid7_milliseconds",
+    ),
+    "request_auth": (
+        "AuthKind",
+        "RequestAuthContext",
+        "get_request_auth_context",
+        "set_request_auth_context",
+    ),
+    "audit": (
+        "ACTOR_ID_INFO_KEY",
+        "WORKSPACE_ID_INFO_KEY",
+        "AuditOperation",
+        "AuditRowContext",
+        "WorkspaceAuditConfig",
+        "DEFAULT_WORKSPACE_AUDIT_CONFIG",
+        "bind_audit_context",
+        "clear_audit_context",
+        "make_workspace_audit_guard",
+        "install_workspace_audit_guard",
+        "remove_workspace_audit_guard",
+    ),
+    "datetimes": (
+        "IANA_TIMEZONE_ALIASES",
+        "IanaTimezoneName",
+        "TimezoneLike",
+        "InvalidTimezoneError",
+        "as_utc",
+        "is_expired",
+        "canonical_timezone_name",
+        "iana_timezone",
+        "local_day_utc_bounds",
+        "local_month_utc_bounds",
+        "local_year_utc_bounds",
+    ),
+    "delivery": (
+        "DEFAULT_INATOR_SPA_CONTENT_SECURITY_POLICY",
+        "DEFAULT_INATOR_SPA_PERMISSIONS_POLICY",
+        "DeliveryConfig",
+        "inator_spa_delivery",
+        "install_delivery_hardening",
+        "production_spa_delivery",
+    ),
+    "database": (
+        "AsyncSessionBundle",
+        "EngineConfig",
+        "create_async_session_bundle",
+    ),
+    "migrations": (
+        "AlembicMigrationRuntime",
+        "MigrationOperation",
+        "MigrationPreflightContext",
+        "MigrationRuntimeConfig",
+        "auto_migrate_enabled",
+        "migration_advisory_lock_id",
+        "parse_auto_migrate",
+        "resolve_sync_database_url",
+        "run_migration_entrypoint",
+    ),
+    "rate_limit": (
+        "ClientKeyResolver",
+        "SlidingWindowRateLimiter",
+        "request_client_host",
+    ),
+    "validation": (
+        "DEFAULT_HTTP_URL_MAX_LENGTH",
+        "DEFAULT_JSON_MAX_BYTES",
+        "Host256",
+        "Name128",
+        "Notes20000",
+        "StrictRequestModel",
+        "Tag64",
+        "bounded_collection",
+        "bounded_json",
+        "bounded_string",
+        "normalize_domain",
+        "normalize_optional_string",
+        "validate_http_url",
+        "validate_json_size",
+        "validate_optional_http_url",
+    ),
+    "workspaces": (
+        "WorkspaceRole",
+        "WRITE_WORKSPACE_ROLES",
+        "WorkspaceContext",
+        "WorkspaceConfig",
+        "make_get_current_workspace",
+        "make_require_workspace_roles",
+        "workspace_out",
+        "workspace_me_payload",
+        "make_workspace_me_extra",
+        "make_personal_workspace_provisioner",
+        "create_workspaces_router",
+    ),
+    "wiring": (
+        "BackendDependencies",
+        "AuthBundle",
+        "create_backend_dependencies",
+        "create_auth_bundle",
+    ),
+    "app": ("setup_inator_app",),
+    "pagination": (
+        "CursorValue",
+        "CursorValueType",
+        "SortDirection",
+        "CursorError",
+        "CursorNamespaceMismatch",
+        "CursorSortMismatch",
+        "CursorVersionMismatch",
+        "CursorShapeMismatch",
+        "CursorCodec",
+        "CursorPage",
+        "CountedCursorPage",
+        "build_cursor_page",
+        "build_counted_cursor_page",
+        "make_page_size_dependency",
+        "keyset_predicate",
+        "keyset_order_by",
+        "apply_keyset",
+    ),
+    "persistence": (
+        "owned_row_or_404",
+        "workspace_owned_row_or_404",
+        "stamp_created",
+        "stamp_updated",
+        "is_unique_violation",
+        "flush_or_409",
+        "commit_or_409",
+        "ensure_active",
+        "ensure_archived",
+        "archive_row",
+        "restore_row",
+        "ensure_unreferenced",
+    ),
+}
+
+_EXPORTS = {
+    export_name: (module_name, export_name)
+    for module_name, export_names in _MODULE_EXPORTS.items()
+    for export_name in export_names
+}
+_EXPORTS["parse_invite_expires_in"] = ("invites", "parse_expires_in")
+
+
+def __getattr__(name: str) -> object:
+    """Resolve one historical package export without eagerly loading routers."""
+
+    target = _EXPORTS.get(name)
+    if target is None:
+        if name not in _MODULE_EXPORTS:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        value = import_module(f".{name}", __name__)
+        globals()[name] = value
+        return value
+
+    module_name, attribute_name = target
+    value = getattr(import_module(f".{module_name}", __name__), attribute_name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    """Expose the complete public facade to interactive and static tooling."""
+
+    return sorted(set(globals()) | set(__all__) | set(_MODULE_EXPORTS))
