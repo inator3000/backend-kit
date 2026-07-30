@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import pytest
+import sqlalchemy as sa
+
+from inator_backend_kit.schema_validation import MetadataSchemaContract
+
+
+def _contract_fixture() -> tuple[sa.Engine, sa.MetaData, MetadataSchemaContract]:
+    metadata = sa.MetaData()
+    parents = sa.Table(
+        "parents",
+        metadata,
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column(
+            "name",
+            sa.String(64),
+            nullable=False,
+            server_default=sa.text("'unknown'"),
+        ),
+        sa.UniqueConstraint("name", name="uq_parents_name"),
+    )
+    sa.Table(
+        "children",
+        metadata,
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column(
+            "parent_id",
+            sa.Integer(),
+            sa.ForeignKey(
+                parents.c.id,
+                name="fk_children_parent",
+                ondelete="CASCADE",
+            ),
+            nullable=False,
+        ),
+        sa.Column("score", sa.Integer(), nullable=False),
+        sa.CheckConstraint("score >= 0", name="ck_children_score"),
+        sa.Index("ix_children_parent_score", "parent_id", "score"),
+    )
+    engine = sa.create_engine("sqlite:///:memory:")
+    metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TABLE alembic_version "
+            "(version_num VARCHAR(32) NOT NULL PRIMARY KEY)"
+        )
+        connection.execute(
+            sa.text("INSERT INTO alembic_version(version_num) VALUES ('head1')")
+        )
+    return engine, metadata, MetadataSchemaContract.build(metadata)
+
+
+def test_metadata_schema_contract_accepts_matching_head() -> None:
+    engine, _metadata, contract = _contract_fixture()
+    try:
+        with engine.connect() as connection:
+            contract(connection, "head1")
+    finally:
+        engine.dispose()
+
+
+def test_metadata_schema_contract_rejects_revision_mismatch() -> None:
+    engine, _metadata, contract = _contract_fixture()
+    try:
+        with engine.connect() as connection:
+            with pytest.raises(RuntimeError, match="Expected Alembic head head2"):
+                contract(connection, "head2")
+    finally:
+        engine.dispose()
+
+
+def test_metadata_schema_contract_rejects_unexpected_table() -> None:
+    engine, _metadata, contract = _contract_fixture()
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("CREATE TABLE drift (id INTEGER PRIMARY KEY)")
+        with engine.connect() as connection:
+            with pytest.raises(RuntimeError, match="unexpected tables.*drift"):
+                contract(connection, "head1")
+    finally:
+        engine.dispose()
+
+
+def test_metadata_schema_contract_rejects_changed_check_expression() -> None:
+    engine, metadata, _contract = _contract_fixture()
+    children_check = next(
+        constraint
+        for constraint in metadata.tables["children"].constraints
+        if isinstance(constraint, sa.CheckConstraint)
+    )
+    children_check.sqltext = sa.text("score > 0")
+    contract = MetadataSchemaContract.build(metadata)
+
+    try:
+        with engine.connect() as connection:
+            with pytest.raises(
+                RuntimeError,
+                match="check constraints differ",
+            ):
+                contract(connection, "head1")
+    finally:
+        engine.dispose()
+
+
+def test_metadata_schema_contract_copies_extension_inputs() -> None:
+    metadata = sa.MetaData()
+    allowed = ["alembic_version", "external_data"]
+    triggers = [("events", "tr_events_guard")]
+
+    contract = MetadataSchemaContract.build(
+        metadata,
+        allowed_extra_tables=allowed,
+        required_postgresql_triggers=triggers,
+    )
+    allowed.append("late")
+    triggers.append(("events", "late"))
+
+    assert contract.allowed_extra_tables == frozenset(
+        {"alembic_version", "external_data"}
+    )
+    assert contract.required_postgresql_triggers == frozenset(
+        {("events", "tr_events_guard")}
+    )

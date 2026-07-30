@@ -1,0 +1,424 @@
+"""Reusable runtime-to-database schema contract validation.
+
+Applications still own their SQLAlchemy metadata and domain-specific database
+objects.  This module owns the mechanical reflection comparison that was
+previously duplicated in individual release entrypoints.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+import re
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection
+
+
+_SQL_WHITESPACE = re.compile(r"\s+")
+_POSTGRES_CAST = re.compile(
+    r"::(?:character varying|timestamp(?: with(?:out)? time zone)?|"
+    r"double precision|boolean|bigint|integer|numeric|text|uuid)(?:\([^)]*\))?",
+    re.IGNORECASE,
+)
+
+
+def _normalize_sql(value: object | None) -> str | None:
+    if value is None:
+        return None
+    normalized = _SQL_WHITESPACE.sub(" ", str(value).strip()).lower()
+    normalized = _POSTGRES_CAST.sub("", normalized)
+    while normalized.startswith("(") and normalized.endswith(")"):
+        depth = 0
+        wraps_entire_expression = True
+        for index, character in enumerate(normalized):
+            if character == "(":
+                depth += 1
+            elif character == ")":
+                depth -= 1
+                if depth == 0 and index != len(normalized) - 1:
+                    wraps_entire_expression = False
+                    break
+        if not wraps_entire_expression or depth != 0:
+            break
+        normalized = normalized[1:-1].strip()
+    return normalized
+
+
+def _type_signature(
+    type_: sa.types.TypeEngine[Any],
+    dialect: sa.Dialect,
+) -> str:
+    compiled = str(type_.compile(dialect=dialect)).lower()
+    compiled = compiled.replace("character varying", "varchar")
+    compiled = compiled.replace("timestamp without time zone", "timestamp")
+    compiled = compiled.replace("timestamp with time zone", "timestamptz")
+    return _SQL_WHITESPACE.sub(" ", compiled).strip()
+
+
+def _expected_server_default(
+    column: sa.Column[Any],
+    dialect: sa.Dialect,
+) -> str | None:
+    if column.server_default is None:
+        return None
+    argument = column.server_default.arg
+    if isinstance(argument, sa.sql.ClauseElement):
+        argument = argument.compile(
+            dialect=dialect,
+            compile_kwargs={"literal_binds": True},
+        )
+    return _normalize_sql(argument)
+
+
+def _constraint_columns(constraint: dict[str, Any]) -> tuple[str, ...]:
+    return tuple(
+        str(column)
+        for column in (
+            constraint.get("column_names")
+            or constraint.get("constrained_columns")
+            or ()
+        )
+    )
+
+
+def _foreign_key_signature(constraint: dict[str, Any]) -> tuple[Any, ...]:
+    options = constraint.get("options") or {}
+    ondelete = options.get("ondelete")
+    return (
+        _constraint_columns(constraint),
+        str(constraint.get("referred_table")),
+        tuple(str(column) for column in constraint.get("referred_columns") or ()),
+        str(ondelete).upper() if ondelete else None,
+    )
+
+
+def _ddl_applies_to_dialect(value: object, dialect_name: str) -> bool:
+    condition = getattr(value, "_ddl_if", None)
+    configured = getattr(condition, "dialect", None)
+    if configured is None:
+        return True
+    if isinstance(configured, str):
+        return configured == dialect_name
+    return dialect_name in configured
+
+
+@dataclass(frozen=True, slots=True)
+class MetadataSchemaContract:
+    """Validate an Alembic head against an application's SQLAlchemy metadata."""
+
+    metadata: sa.MetaData
+    allowed_extra_tables: frozenset[str] = field(
+        default_factory=lambda: frozenset({"alembic_version"})
+    )
+    required_postgresql_triggers: frozenset[tuple[str, str]] = field(
+        default_factory=frozenset
+    )
+
+    @classmethod
+    def build(
+        cls,
+        metadata: sa.MetaData,
+        *,
+        allowed_extra_tables: Iterable[str] = ("alembic_version",),
+        required_postgresql_triggers: Iterable[tuple[str, str]] = (),
+    ) -> MetadataSchemaContract:
+        """Build an immutable, reusable validation contract."""
+
+        return cls(
+            metadata=metadata,
+            allowed_extra_tables=frozenset(allowed_extra_tables),
+            required_postgresql_triggers=frozenset(required_postgresql_triggers),
+        )
+
+    def __call__(self, connection: Connection, expected_head: str) -> None:
+        revisions = [
+            str(value)
+            for value in connection.scalars(
+                sa.text("SELECT version_num FROM alembic_version")
+            )
+        ]
+        if revisions != [expected_head]:
+            raise RuntimeError(
+                f"Expected Alembic head {expected_head}, found {revisions!r}"
+            )
+
+        inspector = sa.inspect(connection)
+        actual_tables = set(inspector.get_table_names())
+        metadata_tables = {table.name: table for table in self.metadata.tables.values()}
+        required_tables = set(metadata_tables)
+        missing_tables = required_tables - actual_tables
+        if missing_tables:
+            raise RuntimeError(
+                f"Head schema is missing runtime tables: {sorted(missing_tables)!r}"
+            )
+        unexpected_tables = actual_tables - required_tables - self.allowed_extra_tables
+        if unexpected_tables:
+            raise RuntimeError(
+                f"Head schema contains unexpected tables: {sorted(unexpected_tables)!r}"
+            )
+
+        for table_name, table in metadata_tables.items():
+            self._validate_table(connection, inspector, table_name, table)
+
+        if connection.dialect.name == "postgresql":
+            self._validate_postgresql_extensions(connection)
+
+    @staticmethod
+    def _validate_table(
+        connection: Connection,
+        inspector: sa.Inspector,
+        table_name: str,
+        table: sa.Table,
+    ) -> None:
+        expected_columns = set(table.columns.keys())
+        actual_column_rows = {
+            str(column["name"]): column for column in inspector.get_columns(table_name)
+        }
+        if set(actual_column_rows) != expected_columns:
+            raise RuntimeError(
+                f"{table_name} columns differ from the runtime contract: "
+                f"{sorted(actual_column_rows)!r}"
+            )
+
+        for column in table.columns:
+            actual_column = actual_column_rows[column.name]
+            expected_type = _type_signature(column.type, connection.dialect)
+            actual_type = _type_signature(
+                actual_column["type"],
+                connection.dialect,
+            )
+            if actual_type != expected_type:
+                raise RuntimeError(
+                    f"{table_name}.{column.name} type differs from the runtime "
+                    f"contract: expected {expected_type}, found {actual_type}"
+                )
+            if bool(actual_column.get("nullable")) != bool(column.nullable):
+                raise RuntimeError(
+                    f"{table_name}.{column.name} nullability differs from the "
+                    "runtime contract"
+                )
+            expected_default = _expected_server_default(
+                column,
+                connection.dialect,
+            )
+            actual_default = _normalize_sql(actual_column.get("default"))
+            if actual_default != expected_default:
+                raise RuntimeError(
+                    f"{table_name}.{column.name} default differs from the "
+                    f"runtime contract: expected {expected_default!r}, "
+                    f"found {actual_default!r}"
+                )
+
+        expected_primary_key = tuple(
+            column.name for column in table.primary_key.columns
+        )
+        actual_primary_key = _constraint_columns(
+            inspector.get_pk_constraint(table_name)
+        )
+        if actual_primary_key != expected_primary_key:
+            raise RuntimeError(
+                f"{table_name} primary key differs from the runtime contract"
+            )
+
+        actual_indexes = {
+            str(index.get("name")): (
+                (
+                    tuple(str(column) for column in index.get("column_names") or ())
+                    if all(
+                        column is not None for column in index.get("column_names") or ()
+                    )
+                    else None
+                ),
+                bool(index.get("unique")),
+            )
+            for index in inspector.get_indexes(table_name)
+            if index.get("name") is not None and not index.get("duplicates_constraint")
+        }
+        # SQLite's inspector intentionally skips expression indexes. Their
+        # names and uniqueness are still available from sqlite_master, while
+        # domain-specific tests retain responsibility for the exact expression.
+        if connection.dialect.name == "sqlite":
+            for name, sql in connection.execute(
+                sa.text(
+                    """
+                    SELECT name, sql
+                    FROM sqlite_master
+                    WHERE type = 'index'
+                      AND tbl_name = :table_name
+                      AND sql IS NOT NULL
+                    """
+                ),
+                {"table_name": table_name},
+            ):
+                index_name = str(name)
+                if index_name not in actual_indexes:
+                    actual_indexes[index_name] = (
+                        None,
+                        str(sql).lstrip().upper().startswith("CREATE UNIQUE INDEX"),
+                    )
+
+        expected_indexes: dict[str, tuple[tuple[str, ...] | None, bool]] = {}
+        for index in table.indexes:
+            if index.name is None or not _ddl_applies_to_dialect(
+                index,
+                connection.dialect.name,
+            ):
+                continue
+            plain_columns = (
+                tuple(expression.name for expression in index.expressions)
+                if all(
+                    isinstance(expression, sa.Column)
+                    for expression in index.expressions
+                )
+                else None
+            )
+            expected_indexes[str(index.name)] = (plain_columns, bool(index.unique))
+
+        if set(actual_indexes) != set(expected_indexes):
+            raise RuntimeError(
+                f"{table_name} indexes differ from the runtime contract: "
+                f"expected {expected_indexes!r}, found {actual_indexes!r}"
+            )
+        for name, (expected_columns, expected_unique) in expected_indexes.items():
+            actual_columns, actual_unique = actual_indexes[name]
+            if actual_unique != expected_unique or (
+                expected_columns is not None and actual_columns != expected_columns
+            ):
+                raise RuntimeError(
+                    f"{table_name} index {name} differs from the runtime contract: "
+                    f"expected {(expected_columns, expected_unique)!r}, "
+                    f"found {(actual_columns, actual_unique)!r}"
+                )
+
+        actual_unique_rows = inspector.get_unique_constraints(table_name)
+        actual_unique_constraints = {
+            _constraint_columns(constraint): constraint.get("name")
+            for constraint in actual_unique_rows
+        }
+        expected_unique_constraints = {
+            tuple(column.name for column in constraint.columns): constraint.name
+            for constraint in table.constraints
+            if isinstance(constraint, sa.UniqueConstraint)
+            and _ddl_applies_to_dialect(constraint, connection.dialect.name)
+        }
+        if set(actual_unique_constraints) != set(expected_unique_constraints):
+            raise RuntimeError(
+                f"{table_name} unique constraints differ from the runtime contract"
+            )
+        for columns, expected_name in expected_unique_constraints.items():
+            if (
+                expected_name is not None
+                and actual_unique_constraints.get(columns) != expected_name
+            ):
+                raise RuntimeError(
+                    f"{table_name} unique constraint {expected_name} is invalid"
+                )
+
+        actual_check_constraints = {
+            str(constraint.get("name")): _normalize_sql(constraint.get("sqltext"))
+            for constraint in inspector.get_check_constraints(table_name)
+            if constraint.get("name") is not None
+        }
+        expected_check_constraints = {
+            str(constraint.name): _normalize_sql(
+                constraint.sqltext.compile(
+                    dialect=connection.dialect,
+                    compile_kwargs={"literal_binds": True},
+                )
+            )
+            for constraint in table.constraints
+            if isinstance(constraint, sa.CheckConstraint)
+            and constraint.name is not None
+            and _ddl_applies_to_dialect(constraint, connection.dialect.name)
+        }
+        if actual_check_constraints != expected_check_constraints:
+            raise RuntimeError(
+                f"{table_name} check constraints differ from the runtime contract"
+            )
+
+        actual_foreign_key_rows = inspector.get_foreign_keys(table_name)
+        actual_foreign_keys = {
+            _foreign_key_signature(constraint): constraint.get("name")
+            for constraint in actual_foreign_key_rows
+        }
+        expected_foreign_keys: dict[tuple[Any, ...], str | None] = {}
+        for constraint in table.foreign_key_constraints:
+            if not _ddl_applies_to_dialect(
+                constraint,
+                connection.dialect.name,
+            ):
+                continue
+            referred_tables = {
+                element.column.table.name for element in constraint.elements
+            }
+            if len(referred_tables) != 1:
+                raise RuntimeError(
+                    f"{table_name} foreign key {constraint.name} targets "
+                    "multiple tables"
+                )
+            signature = (
+                tuple(element.parent.name for element in constraint.elements),
+                next(iter(referred_tables)),
+                tuple(element.column.name for element in constraint.elements),
+                constraint.ondelete.upper() if constraint.ondelete else None,
+            )
+            expected_foreign_keys[signature] = constraint.name
+        if set(actual_foreign_keys) != set(expected_foreign_keys):
+            raise RuntimeError(
+                f"{table_name} foreign keys differ from the runtime contract"
+            )
+        for signature, expected_name in expected_foreign_keys.items():
+            if (
+                expected_name is not None
+                and actual_foreign_keys.get(signature) != expected_name
+            ):
+                raise RuntimeError(
+                    f"{table_name} foreign key {expected_name} is invalid"
+                )
+
+    def _validate_postgresql_extensions(self, connection: Connection) -> None:
+        invalid_constraints = list(
+            connection.execute(
+                sa.text(
+                    """
+                    SELECT c.relname, con.conname
+                    FROM pg_constraint con
+                    JOIN pg_class c ON c.oid = con.conrelid
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = current_schema()
+                      AND NOT con.convalidated
+                    ORDER BY c.relname, con.conname
+                    """
+                )
+            )
+        )
+        if invalid_constraints:
+            raise RuntimeError(
+                f"Head schema contains unvalidated constraints: {invalid_constraints!r}"
+            )
+
+        if not self.required_postgresql_triggers:
+            return
+        actual_triggers = {
+            (str(table_name), str(trigger_name))
+            for table_name, trigger_name in connection.execute(
+                sa.text(
+                    """
+                    SELECT c.relname, t.tgname
+                    FROM pg_trigger t
+                    JOIN pg_class c ON c.oid = t.tgrelid
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = current_schema()
+                      AND NOT t.tgisinternal
+                    """
+                )
+            )
+        }
+        missing_triggers = self.required_postgresql_triggers - actual_triggers
+        if missing_triggers:
+            raise RuntimeError(
+                "Head schema is missing required PostgreSQL triggers: "
+                f"{sorted(missing_triggers)!r}"
+            )

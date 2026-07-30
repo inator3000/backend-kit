@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from pathlib import Path
 from typing import Any, Callable, Sequence
 from urllib.parse import urlsplit
@@ -11,13 +12,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .delivery import DeliveryConfig, install_delivery_hardening
 from .invites import ensure_first_invite
 from .version import DEFAULT_VERSION_FILE, get_app_version, make_version_router
 from .wiring import AuthBundle
+
+
+ReadinessCheck = Callable[[AsyncSession], Awaitable[bool | None]]
 
 
 def _normalize_cors_origins(origins: Sequence[str]) -> tuple[str, ...]:
@@ -113,6 +116,7 @@ def setup_inator_app(
     version_file: str | Path = DEFAULT_VERSION_FILE,
     cors_origins: Sequence[str] = (),
     delivery: DeliveryConfig | None = None,
+    readiness_checks: Sequence[ReadinessCheck] = (),
 ) -> None:
     """Install shared middleware, system/auth routes, invite seed and SPA."""
     app.version = get_app_version(version_file)
@@ -138,7 +142,10 @@ def setup_inator_app(
     async def readiness(db: AsyncSession = Depends(get_db)):
         try:
             await db.execute(text("SELECT 1"))
-        except SQLAlchemyError:
+            for check in readiness_checks:
+                if await check(db) is False:
+                    return JSONResponse(status_code=503, content={"ok": False})
+        except Exception:
             return JSONResponse(status_code=503, content={"ok": False})
         return {"ok": True}
 

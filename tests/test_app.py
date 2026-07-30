@@ -23,6 +23,7 @@ def _app_with_db(
     *,
     cors_origins: tuple[str, ...] = (),
     delivery: DeliveryConfig | None = None,
+    readiness_checks: tuple[Callable[..., Any], ...] = (),
 ) -> FastAPI:
     empty_router = APIRouter()
     app = FastAPI()
@@ -34,6 +35,7 @@ def _app_with_db(
         log_prefix="[test]",
         cors_origins=cors_origins,
         delivery=delivery,
+        readiness_checks=readiness_checks,
     )
     return app
 
@@ -77,6 +79,86 @@ async def test_readiness_returns_503_for_sqlalchemy_error() -> None:
         yield UnavailableSession()
 
     transport = httpx.ASGITransport(app=_app_with_db(get_db))
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as client:
+        response = await client.get("/api/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {"ok": False}
+
+
+@pytest.mark.asyncio
+async def test_readiness_runs_application_contributors() -> None:
+    calls: list[object] = []
+
+    class HealthySession:
+        async def execute(self, _statement) -> None:
+            return None
+
+    session = HealthySession()
+
+    async def get_db():
+        yield session
+
+    async def schema_is_current(db) -> bool:
+        calls.append(db)
+        return True
+
+    transport = httpx.ASGITransport(
+        app=_app_with_db(get_db, readiness_checks=(schema_is_current,))
+    )
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as client:
+        response = await client.get("/api/ready")
+
+    assert response.status_code == 200
+    assert calls == [session]
+
+
+@pytest.mark.asyncio
+async def test_readiness_fails_closed_when_contributor_is_false() -> None:
+    class HealthySession:
+        async def execute(self, _statement) -> None:
+            return None
+
+    async def get_db():
+        yield HealthySession()
+
+    async def schema_is_current(_db) -> bool:
+        return False
+
+    transport = httpx.ASGITransport(
+        app=_app_with_db(get_db, readiness_checks=(schema_is_current,))
+    )
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as client:
+        response = await client.get("/api/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {"ok": False}
+
+
+@pytest.mark.asyncio
+async def test_readiness_fails_closed_when_contributor_raises() -> None:
+    class HealthySession:
+        async def execute(self, _statement) -> None:
+            return None
+
+    async def get_db():
+        yield HealthySession()
+
+    async def broken_contract(_db) -> bool:
+        raise RuntimeError("invalid application readiness contract")
+
+    transport = httpx.ASGITransport(
+        app=_app_with_db(get_db, readiness_checks=(broken_contract,))
+    )
     async with httpx.AsyncClient(
         transport=transport,
         base_url="http://test",
