@@ -27,13 +27,14 @@ from typing import Any, Callable, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, create_model
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .datetimes import as_utc, is_expired
 from .request_auth import set_request_auth_context
+from .api_models import ApiTokenCreatedOut, ApiTokenOut, OperationOkOut
 
 
 _HASH_LEN = 64  # sha256 hex
@@ -76,6 +77,9 @@ class TokensConfig:
     get_current_workspace: JWT-only workspace dependency. Required when the
                        token model exposes workspace_id; create/list/revoke are
                        all scoped to that verified context.
+    response_model:    optional replacement for list item responses.
+    create_response_model:
+                       optional replacement for the create response.
     """
     token_model: type
     get_db: Callable[..., Any]
@@ -84,6 +88,8 @@ class TokensConfig:
     out_extra_fn: Optional[Callable[[Any], dict]] = None
     token_id_parser: EntityIdParser | None = None
     get_current_workspace: Optional[Callable[..., Any]] = None
+    response_model: type[BaseModel] | None = None
+    create_response_model: type[BaseModel] | None = None
 
 
 def _token_out(t: Any, extra: Optional[Callable[[Any], dict]] = None) -> dict:
@@ -140,13 +146,32 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
             "TokensConfig.get_current_workspace is required for a token model "
             "with workspace_id"
         )
+    default_response_model = (
+        create_model(
+            "WorkspaceApiTokenOut",
+            __base__=ApiTokenOut,
+            workspace_id=(UUID, ...),
+        )
+        if token_is_workspace_scoped
+        else ApiTokenOut
+    )
+    response_model = cfg.response_model or default_response_model
+    create_response_model = cfg.create_response_model or (
+        create_model(
+            "WorkspaceApiTokenCreatedOut",
+            __base__=response_model,
+            plaintext=(str, ...),
+        )
+        if token_is_workspace_scoped or cfg.response_model is not None
+        else ApiTokenCreatedOut
+    )
 
     async def no_workspace_context() -> None:
         return None
 
     get_workspace = cfg.get_current_workspace or no_workspace_context
 
-    @router.get("")
+    @router.get("", response_model=list[response_model])
     async def list_tokens(
         user: Any = Depends(cfg.get_current_user),
         workspace: Any = Depends(get_workspace),
@@ -160,7 +185,7 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         ).scalars().all()
         return [_token_out(t, cfg.out_extra_fn) for t in rows]
 
-    @router.post("")
+    @router.post("", response_model=create_response_model)
     async def create_token(
         payload: _CreateTokenIn,
         user: Any = Depends(cfg.get_current_user),
@@ -185,7 +210,7 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         await db.refresh(token)
         return {"plaintext": plaintext, **_token_out(token, cfg.out_extra_fn)}
 
-    @router.delete("/{token_id}")
+    @router.delete("/{token_id}", response_model=OperationOkOut)
     async def revoke_token(
         # Keep the runtime type as str so parse_token_id owns invalid-ID errors.
         token_id: str = Path(json_schema_extra=token_id_path_schema),

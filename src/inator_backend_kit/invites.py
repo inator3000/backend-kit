@@ -26,6 +26,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .datetimes import is_expired
+from .api_models import InviteOut, OperationOkOut
 
 
 _EXPIRY_RE = re.compile(r"^(\d+)([dy])$")
@@ -71,12 +72,14 @@ class InvitesConfig:
                       GET/DELETE).
     admin_sees_all:   if True, admins (User.is_admin == True) see every invite,
                       not just their own. Defaults to True.
+    response_model:   optional replacement for the invite response contract.
     """
     invite_model: type
     user_model: type
     get_db: Callable[..., Any]
     get_current_user: Callable[..., Any]
     admin_sees_all: bool = True
+    response_model: type[BaseModel] | None = None
 
 
 def _generate_code() -> str:
@@ -109,6 +112,7 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
     router = APIRouter(prefix=prefix, tags=["invites"])
     Invite = cfg.invite_model
     User = cfg.user_model
+    response_model = cfg.response_model or InviteOut
 
     async def _to_dict(db: AsyncSession, inv: Any) -> dict:
         redeemed_as: Optional[str] = None
@@ -126,7 +130,7 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
             "redeemed_as":  redeemed_as,
         }
 
-    @router.get("")
+    @router.get("", response_model=list[response_model])
     async def list_invites(
         user: Any = Depends(cfg.get_current_user),
         db: AsyncSession = Depends(cfg.get_db),
@@ -137,7 +141,7 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
         rows = (await db.execute(q)).scalars().all()
         return [await _to_dict(db, r) for r in rows]
 
-    @router.post("")
+    @router.post("", response_model=response_model)
     async def create_invite(
         payload: _GenerateInviteIn,
         user: Any = Depends(cfg.get_current_user),
@@ -158,7 +162,7 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
         await db.refresh(inv)
         return await _to_dict(db, inv)
 
-    @router.delete("/{code}")
+    @router.delete("/{code}", response_model=OperationOkOut)
     async def revoke_invite(
         code: str,
         user: Any = Depends(cfg.get_current_user),

@@ -35,6 +35,7 @@ from .security import (
     make_refresh_token,
     decode_token,
 )
+from .api_models import AuthTokensOut
 from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .persistence import commit_or_409, is_unique_violation
 from .rate_limit import (
@@ -79,6 +80,8 @@ class AuthConfig:
                        an ID but before the registration transaction commits.
     me_extra_fn:       optional async `(user, db) -> dict` merged into GET and
                        PATCH `/me` responses (for example workspace context).
+    me_response_model: optional Pydantic response model for GET/PATCH `/me`.
+                       The high-level wiring creates this dynamically.
     registration_rate_limit_per_minute:
                        maximum registration attempts accepted from one client
                        in a rolling minute. Set to `None` or `0` to disable.
@@ -110,6 +113,7 @@ class AuthConfig:
     me_extra_fn: Optional[Callable[[Any, AsyncSession], Awaitable[dict[str, Any]]]] = (
         None
     )
+    me_response_model: type[BaseModel] | None = None
     registration_rate_limit_per_minute: int | None = 10
     registration_rate_limit_max_clients: int = 4096
     login_rate_limit_per_minute: int | None = 30
@@ -121,9 +125,7 @@ class _RefreshIn(BaseModel):
     refresh_token: str = Field(min_length=1, max_length=REFRESH_TOKEN_MAX_LENGTH)
 
 
-class _TokenOut(BaseModel):
-    access_token: str
-    refresh_token: str
+_TokenOut = AuthTokensOut
 
 
 class _RegistrationRateLimiter(SlidingWindowRateLimiter):
@@ -431,7 +433,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             raise HTTPException(401, "User not found")
         return _tokens(user.id)
 
-    @router.get("/me")
+    @router.get("/me", response_model=cfg.me_response_model)
     async def me(
         user: Any = Depends(cfg.get_current_user),
         db: AsyncSession = Depends(cfg.get_db),
@@ -468,6 +470,11 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     router.add_api_route(
         "/register", register, methods=["POST"], response_model=_TokenOut
     )
-    router.add_api_route("/me", update_me, methods=["PATCH"])
+    router.add_api_route(
+        "/me",
+        update_me,
+        methods=["PATCH"],
+        response_model=cfg.me_response_model,
+    )
 
     return router

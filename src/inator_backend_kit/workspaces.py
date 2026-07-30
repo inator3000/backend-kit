@@ -8,11 +8,13 @@ from enum import StrEnum
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .request_auth import RequestAuthContext, get_request_auth_context
+from .api_models import WorkspaceListOut
 
 
 class WorkspaceRole(StrEnum):
@@ -65,6 +67,7 @@ class WorkspaceConfig:
     get_current_user: Callable[..., Any]
     header: str = "X-Workspace-ID"
     workspace_id_parser: EntityIdParser | None = None
+    response_model: type[BaseModel] | None = None
 
 
 def _workspace_error(status_code: int, code: str, message: str) -> HTTPException:
@@ -290,6 +293,7 @@ def make_workspace_me_extra(workspace_model: type, membership_model: type):
             user,
         )
 
+    me_extra.__inator_response_model__ = WorkspaceListOut
     return me_extra
 
 
@@ -355,7 +359,7 @@ def create_workspaces_router(
 
     router = APIRouter(prefix=prefix, tags=["workspaces"])
 
-    @router.get("")
+    @router.get("", response_model=cfg.response_model or WorkspaceListOut)
     async def list_workspaces(
         user: Any = Depends(cfg.get_current_user),
         db: AsyncSession = Depends(cfg.get_db),

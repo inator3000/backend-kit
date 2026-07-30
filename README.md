@@ -120,6 +120,7 @@ schema; everything else lives here.
 | actor audit / deleted-by mixins | integer- or UUID-user audit FKs |
 | `make_get_current_workspace` | header/token/fallback workspace resolver |
 | `make_personal_workspace_provisioner` | atomic one-personal-workspace registration hook |
+| shared response models | concrete OpenAPI contracts for auth, invites, tokens and workspaces |
 | `CursorCodec` / `CursorPage` | versioned, resource-bound keyset cursors |
 | `CountedCursorPage` | opt-in cursor response with an endpoint-supplied filtered total |
 | `apply_keyset` / cursor page builders | safe SQL ordering/filtering and page projection |
@@ -584,6 +585,17 @@ membership on every request. With exactly one membership the header may be
 omitted; with several it returns `workspace_required`. API tokens carry one
 immutable workspace scope: they may omit the header, while a supplied header
 must match. Workspace state is intentionally not stored in a JWT.
+
+The shared routers publish concrete response schemas for `/auth/me`, invites,
+API tokens, and workspace listings. `create_auth_bundle()` derives the `/me`
+model from `User.id`, `profile_fields`, and the response metadata attached by
+`make_workspace_me_extra()`. Unknown fields from a custom `me_extra_fn` or
+token `out_extra_fn` are still passed through, so adopting these schemas does
+not filter an existing application response. Applications with a richer
+documented projection can pass `me_response_model=`,
+`invite_response_model=`, `token_response_model=`, or
+`token_create_response_model=`. The corresponding low-level config objects
+also expose response-model overrides.
 
 Never accept `workspace_id` in an arbitrary domain request body. Use the
 dependency context instead:

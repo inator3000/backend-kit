@@ -9,6 +9,17 @@ from .security import (
     make_refresh_token,
     decode_token,
 )
+from .api_models import (
+    ExtensibleResponseModel,
+    AuthMeCoreOut,
+    AuthTokensOut,
+    InviteOut,
+    ApiTokenOut,
+    ApiTokenCreatedOut,
+    OperationOkOut,
+    WorkspaceOut,
+    WorkspaceListOut,
+)
 from .version import get_app_version, make_version_router
 from .deps import make_get_current_user
 from .auth import create_auth_router, AuthConfig
@@ -193,6 +204,15 @@ from .persistence import (
 )
 
 __all__ = [
+    "ExtensibleResponseModel",
+    "AuthMeCoreOut",
+    "AuthTokensOut",
+    "InviteOut",
+    "ApiTokenOut",
+    "ApiTokenCreatedOut",
+    "OperationOkOut",
+    "WorkspaceOut",
+    "WorkspaceListOut",
     "SecurityConfig",
     "security_config_from_env",
     "hash_password",

@@ -20,6 +20,8 @@ from .tokens import (
     make_api_token_auth,
     make_jwt_or_token_auth,
 )
+from .api_models import AuthMeCoreOut
+from .ids import EntityId
 
 
 @dataclass(frozen=True)
@@ -116,6 +118,37 @@ def _create_update_me_schema(
     return create_model("UpdateMeIn", **annotations)
 
 
+def _model_id_type(model: type) -> type | Any:
+    """Return a model's concrete ID type for an accurate response schema."""
+
+    try:
+        return model.id.property.columns[0].type.python_type
+    except (AttributeError, IndexError, NotImplementedError, TypeError):
+        return EntityId
+
+
+def _create_me_response_model(
+    user_model: type,
+    fields: tuple[str, ...],
+    *,
+    extra_model: type[BaseModel] | None = None,
+) -> type[BaseModel]:
+    """Build the bundle's concrete user projection without filtering extras."""
+
+    base = extra_model or AuthMeCoreOut
+    if extra_model is not None and not issubclass(extra_model, AuthMeCoreOut):
+        base = create_model(
+            "AuthMeBaseOut",
+            __base__=(AuthMeCoreOut, extra_model),
+        )
+    return create_model(
+        "AuthMeOut",
+        __base__=base,
+        id=(_model_id_type(user_model), ...),
+        **{name: (str | None, ...) for name in fields},
+    )
+
+
 def create_auth_bundle(
     *,
     user_model: type,
@@ -128,6 +161,10 @@ def create_auth_bundle(
     uppercase_fields: Iterable[str] = (),
     after_register_fn: Callable[[Any, Any], Awaitable[Any]] | None = None,
     me_extra_fn: Callable[[Any, Any], Awaitable[dict[str, Any]]] | None = None,
+    me_response_model: type[BaseModel] | None = None,
+    invite_response_model: type[BaseModel] | None = None,
+    token_response_model: type[BaseModel] | None = None,
+    token_create_response_model: type[BaseModel] | None = None,
     get_current_workspace: Callable[..., Any] | None = None,
     registration_rate_limit_per_minute: int | None = 10,
     registration_rate_limit_max_clients: int = 4096,
@@ -154,6 +191,16 @@ def create_auth_bundle(
         )
     uppercase = frozenset(uppercase_fields)
     UpdateMe = _create_update_me_schema(fields, nullable)
+    inferred_extra_model = (
+        getattr(me_extra_fn, "__inator_response_model__", None)
+        if me_extra_fn is not None
+        else None
+    )
+    MeOut = me_response_model or _create_me_response_model(
+        user_model,
+        fields,
+        extra_model=inferred_extra_model,
+    )
 
     def user_out(user: Any) -> dict[str, Any]:
         result = {"id": user.id, "username": user.username}
@@ -185,6 +232,7 @@ def create_auth_bundle(
                 id_parser=deps.user_id_parser,
                 after_register_fn=after_register_fn,
                 me_extra_fn=me_extra_fn,
+                me_response_model=MeOut,
                 registration_rate_limit_per_minute=(registration_rate_limit_per_minute),
                 registration_rate_limit_max_clients=(
                     registration_rate_limit_max_clients
@@ -202,6 +250,8 @@ def create_auth_bundle(
                 get_current_user=deps.get_jwt_user,
                 get_current_workspace=get_current_workspace,
                 prefix=token_prefix,
+                response_model=token_response_model,
+                create_response_model=token_create_response_model,
             ),
             prefix="/tokens",
         ),
@@ -211,6 +261,7 @@ def create_auth_bundle(
                 user_model=user_model,
                 get_db=deps.get_db,
                 get_current_user=deps.get_jwt_user,
+                response_model=invite_response_model,
             )
         ),
     )
