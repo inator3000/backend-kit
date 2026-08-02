@@ -999,7 +999,7 @@ cookie wiring:
 from inator_backend_kit import browser_session_config_from_env
 
 browser_session_config_from_env(
-    default_public_origin="https://healthinator3000.misaka.ai",
+    default_public_origin="https://app.example",
     session_model=BrowserSession,
     cookie_path="/api/auth",
 )
