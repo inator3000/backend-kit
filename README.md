@@ -991,18 +991,36 @@ In this mode:
   requires the explicit two-flag insecure development configuration below;
 - the cookie never uses `SameSite=None`; only `strict` and `lax` are accepted.
 
-Production cookies are secure by default. Local plain-HTTP development must be
-an explicit two-flag exception:
+Production cookies are secure by default. Applications can use the shared
+environment loader so local and self-hosted deployments do not need custom
+cookie wiring:
 
 ```python
-BrowserSessionConfig(
+from inator_backend_kit import browser_session_config_from_env
+
+browser_session_config_from_env(
+    default_public_origin="https://healthinator3000.misaka.ai",
     session_model=BrowserSession,
     cookie_path="/api/auth",
-    secure=False,
-    allow_insecure_dev=True,
-    public_origin="http://localhost:5173",
 )
 ```
+
+HTTPS remains the fail-closed default. Plain HTTP requires both an exact
+local/LAN origin and an explicit acknowledgement; neither value is inferred
+from an insecure application default:
+
+```dotenv
+BROWSER_SESSION_PUBLIC_ORIGIN=http://192.168.1.20:8000
+BROWSER_SESSION_ALLOW_INSECURE=1
+```
+
+Accepted insecure hosts are loopback/private/link-local IP addresses,
+single-label local hostnames, and `.localhost`, `.local`, or `.home.arpa`
+names. Public HTTP origins, ambiguous boolean values, and HTTP without the
+opt-in stop application startup. `HttpOnly`, `SameSite`, rotation, reuse
+detection, and revocation remain enabled; only the cookie's `Secure` attribute
+is relaxed. Applications that construct `BrowserSessionConfig` directly can
+still use the lower-level `secure=False, allow_insecure_dev=True` pair.
 
 When an application changes `api_prefix`, it must set `cookie_path` to the
 matching auth prefix.

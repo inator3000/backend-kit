@@ -12,10 +12,10 @@ import pytest
 
 PACKAGE_ROOT = Path(__file__).parents[1]
 PUBLIC_EXPORTS_SHA256 = (
-    "2123a8a78f1d58521bce0559d584970e4067c53eda3f55f17018ee34bb8e2085"
+    "e2d1d5577d8aa850c8d03905c3478cd99706ed265651a42926b8fbe9b81d4c8b"
 )
 PUBLIC_EXPORT_MAP_SHA256 = (
-    "3a7a488a0ed289927788b07c54407a9fb4ebb53941ea0394b73a206e64f04e5b"
+    "00e2de7b93b7b75089411f85257a38629af1ca484838a5d370b0e58dec3ef2d1"
 )
 PURE_MODULE_EXPORTS = {
     "models": (
@@ -361,8 +361,8 @@ def test_public_export_surface_and_defining_modules_are_frozen() -> None:
         sort_keys=True,
     ).encode()
 
-    assert len(inator_backend_kit.__all__) == 176
-    assert len(set(inator_backend_kit.__all__)) == 176
+    assert len(inator_backend_kit.__all__) == 177
+    assert len(set(inator_backend_kit.__all__)) == 177
     assert set(inator_backend_kit.__all__) == set(inator_backend_kit._EXPORTS)
     assert set(inator_backend_kit._EXPORTS).isdisjoint(
         inator_backend_kit._MODULE_EXPORTS

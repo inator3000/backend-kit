@@ -19,10 +19,12 @@ access-token contract.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
+import os
 import re
 import secrets
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -110,6 +112,38 @@ def _normalize_browser_origin(origin: str) -> str:
     return f"{scheme}://{authority}"
 
 
+def _is_local_browser_host(host: str) -> bool:
+    normalized = host.rstrip(".").lower()
+    try:
+        address = ipaddress.ip_address(normalized)
+    except ValueError:
+        address = None
+    if address is not None:
+        return address.is_loopback or address.is_private or address.is_link_local
+    if normalized.isdigit() or (
+        normalized.startswith("0x")
+        and len(normalized) > 2
+        and all(character in "0123456789abcdef" for character in normalized[2:])
+    ):
+        return False
+    return (
+        normalized == "localhost"
+        or normalized.endswith(".localhost")
+        or normalized.endswith(".local")
+        or normalized == "home.arpa"
+        or normalized.endswith(".home.arpa")
+        or "." not in normalized
+    )
+
+
+def _require_local_http_origin(origin: str) -> None:
+    parsed = urlsplit(origin)
+    if parsed.scheme == "http" and not _is_local_browser_host(parsed.hostname or ""):
+        raise ValueError(
+            "Insecure browser session HTTP origins must use a local/LAN host"
+        )
+
+
 @dataclass(frozen=True)
 class BrowserSessionConfig:
     """Opt-in HttpOnly refresh-cookie contract for browser applications.
@@ -173,6 +207,9 @@ class BrowserSessionConfig:
             not origin.startswith("https://") for origin in normalized_allowed_origins
         ):
             raise ValueError("Secure browser session allowed_origins must use HTTPS")
+        if not self.secure:
+            for origin in normalized_allowed_origins:
+                _require_local_http_origin(origin)
         object.__setattr__(
             self,
             "allowed_origins",
@@ -184,7 +221,79 @@ class BrowserSessionConfig:
                 raise ValueError(
                     "A secure browser session public_origin must use HTTPS"
                 )
+            if not self.secure:
+                _require_local_http_origin(normalized_public_origin)
             object.__setattr__(self, "public_origin", normalized_public_origin)
+
+
+def _browser_session_bool_env(
+    source: Mapping[str, str],
+    name: str,
+) -> bool:
+    raw = source.get(name)
+    if raw is None:
+        return False
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be an explicit boolean")
+
+
+def browser_session_config_from_env(
+    *,
+    default_public_origin: str,
+    environ: Mapping[str, str] | None = None,
+    **config: Any,
+) -> BrowserSessionConfig:
+    """Build the browser-session contract from the shared environment.
+
+    Secure HTTPS cookies remain the default. Plain HTTP is accepted only when
+    ``BROWSER_SESSION_ALLOW_INSECURE=1`` accompanies an exact local/LAN
+    ``BROWSER_SESSION_PUBLIC_ORIGIN``. Cookie security fields are owned by this
+    loader so callers cannot accidentally override the environment contract.
+    """
+
+    reserved = {"public_origin", "secure", "allow_insecure_dev"} & config.keys()
+    if reserved:
+        names = ", ".join(sorted(reserved))
+        raise TypeError(f"browser session environment owns: {names}")
+
+    source = os.environ if environ is None else environ
+    public_origin = source.get(
+        "BROWSER_SESSION_PUBLIC_ORIGIN",
+        default_public_origin,
+    )
+    normalized_origin = _normalize_browser_origin(public_origin)
+    allow_insecure = _browser_session_bool_env(
+        source,
+        "BROWSER_SESSION_ALLOW_INSECURE",
+    )
+    parsed = urlsplit(normalized_origin)
+
+    if allow_insecure:
+        if "BROWSER_SESSION_PUBLIC_ORIGIN" not in source:
+            raise ValueError(
+                "BROWSER_SESSION_ALLOW_INSECURE requires an explicit "
+                "BROWSER_SESSION_PUBLIC_ORIGIN"
+            )
+        if parsed.scheme != "http":
+            raise ValueError(
+                "BROWSER_SESSION_ALLOW_INSECURE requires an exact local/LAN "
+                "http BROWSER_SESSION_PUBLIC_ORIGIN"
+            )
+    elif parsed.scheme != "https":
+        raise ValueError(
+            "HTTP browser sessions require BROWSER_SESSION_ALLOW_INSECURE=1"
+        )
+
+    return BrowserSessionConfig(
+        public_origin=normalized_origin,
+        secure=not allow_insecure,
+        allow_insecure_dev=allow_insecure,
+        **config,
+    )
 
 
 @dataclass

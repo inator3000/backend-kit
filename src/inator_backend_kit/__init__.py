@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from .auth import (
         AuthConfig,
         BrowserSessionConfig,
+        browser_session_config_from_env,
         cleanup_browser_sessions,
         create_auth_router,
     )
@@ -250,6 +251,7 @@ __all__ = [
     "create_auth_router",
     "AuthConfig",
     "BrowserSessionConfig",
+    "browser_session_config_from_env",
     "cleanup_browser_sessions",
     "ensure_first_invite",
     "create_invites_router",
@@ -436,6 +438,7 @@ _MODULE_EXPORTS = {
         "create_auth_router",
         "AuthConfig",
         "BrowserSessionConfig",
+        "browser_session_config_from_env",
         "cleanup_browser_sessions",
     ),
     "invites": (
