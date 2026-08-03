@@ -11,10 +11,12 @@ from inator_backend_kit.architecture_testing import (
     ImportBoundaryPolicy,
     ImportCyclePolicy,
     RouteAdapterPolicy,
+    TransactionBoundary,
     assert_no_architecture_violations,
     find_import_boundary_violations,
     find_import_cycle_violations,
     find_route_adapter_violations,
+    find_transaction_boundaries,
     find_transaction_boundary_violations,
 )
 
@@ -79,6 +81,24 @@ def test_canonical_app_satisfies_shared_architecture_ratchets() -> None:
                 delegate_prefixes=("examples.canonical_app.app.application",),
             ),
         )
+    )
+    assert find_transaction_boundaries(EXAMPLE_APP) == (
+        TransactionBoundary(
+            "application/notes.py",
+            32,
+            14,
+            "create_note",
+            "uow",
+            "commit",
+        ),
+        TransactionBoundary(
+            "infrastructure/notes.py",
+            51,
+            18,
+            "InMemoryNoteUnitOfWork.__aexit__",
+            "self",
+            "rollback",
+        ),
     )
     assert_no_architecture_violations(
         find_transaction_boundary_violations(

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePath
 
@@ -29,6 +29,39 @@ class ArchitectureViolation:
 
     def __str__(self) -> str:
         return f"{self.path}:{self.line}: {self.rule}: {self.message}"
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class TransactionBoundary:
+    """One exact, resolved transaction-method call in source code.
+
+    ``column`` is the zero-based UTF-8 byte offset reported by :mod:`ast`.
+    ``receiver`` is the resolved terminal receiver name when one is statically
+    available.  Calls whose receiver is structurally unknown use ``None``.
+    """
+
+    path: str
+    line: int
+    column: int
+    caller: str
+    receiver: str | None = field(compare=False)
+    method: str = field(compare=False)
+    _sort_tail: tuple[bool, str, str] = field(
+        init=False,
+        repr=False,
+        compare=True,
+    )
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "_sort_tail",
+            (
+                self.receiver is not None,
+                self.receiver or "",
+                self.method,
+            ),
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -901,198 +934,1447 @@ def find_route_adapter_violations(
     return tuple(sorted(set(violations)))
 
 
-_LEXICAL_SCOPE_NODES = (
-    ast.Module,
-    ast.FunctionDef,
-    ast.AsyncFunctionDef,
-    ast.Lambda,
-    ast.ClassDef,
-)
+@dataclass(frozen=True, slots=True)
+class _UnknownTransactionValue:
+    pass
 
 
-def _nodes_by_lexical_scope(tree: ast.Module) -> dict[ast.AST, tuple[ast.AST, ...]]:
-    parents = {
-        child: parent
-        for parent in ast.walk(tree)
-        for child in ast.iter_child_nodes(parent)
-    }
-    scopes: dict[ast.AST, list[ast.AST]] = {
-        node: [] for node in ast.walk(tree) if isinstance(node, _LEXICAL_SCOPE_NODES)
-    }
-    for node in ast.walk(tree):
-        current = node
-        while current not in scopes:
-            current = parents[current]
-        scopes[current].append(node)
-    return {scope: tuple(nodes) for scope, nodes in scopes.items()}
+@dataclass(frozen=True, slots=True)
+class _ConstantTransactionValue:
+    value: str | int
 
 
-def _lexical_scope_parents(
-    tree: ast.Module,
-    scopes: Iterable[ast.AST],
-) -> dict[ast.AST, ast.AST | None]:
-    parents = {
-        child: parent
-        for parent in ast.walk(tree)
-        for child in ast.iter_child_nodes(parent)
-    }
-    scope_set = frozenset(scopes)
-    result: dict[ast.AST, ast.AST | None] = {}
-    for scope in scope_set:
-        current = parents.get(scope)
-        while current is not None and current not in scope_set:
-            current = parents.get(current)
-        result[scope] = current
-    return result
+@dataclass(frozen=True, slots=True)
+class _ReceiverTransactionValue:
+    name: str
 
 
-def _scope_local_names(scope: ast.AST, nodes: Sequence[ast.AST]) -> set[str]:
-    names = {
-        node.id
-        for node in nodes
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
-    }
-    if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-        names.update(
-            argument.arg
-            for argument in (
-                *scope.args.posonlyargs,
-                *scope.args.args,
-                *scope.args.kwonlyargs,
-            )
-        )
-        if scope.args.vararg is not None:
-            names.add(scope.args.vararg.arg)
-        if scope.args.kwarg is not None:
-            names.add(scope.args.kwarg.arg)
-    for node in nodes:
-        if isinstance(node, (ast.Global, ast.Nonlocal)):
-            names.difference_update(node.names)
-    return names
+@dataclass(frozen=True, slots=True)
+class _ResolvedTransactionValue:
+    receiver: str | None
+    method: str
 
 
-def _assignment_targets(node: ast.Assign | ast.AnnAssign) -> tuple[ast.expr, ...]:
-    return tuple(node.targets) if isinstance(node, ast.Assign) else (node.target,)
+@dataclass(frozen=True, slots=True)
+class _BuiltinTransactionValue:
+    name: str
 
 
-def _assignment_value_pairs(
-    target: ast.expr,
-    value: ast.expr,
-) -> tuple[tuple[ast.Name, ast.expr], ...]:
-    if isinstance(target, ast.Name):
-        return ((target, value),)
-    if (
-        isinstance(target, (ast.List, ast.Tuple))
-        and isinstance(value, (ast.List, ast.Tuple))
-        and len(target.elts) == len(value.elts)
-    ):
-        return tuple(
-            pair
-            for child_target, child_value in zip(target.elts, value.elts, strict=True)
-            for pair in _assignment_value_pairs(child_target, child_value)
-        )
-    return ()
+@dataclass(frozen=True, slots=True)
+class _TypeTransactionValue:
+    receiver: str | None
 
 
-def _assignment_pairs(
-    node: ast.Assign | ast.AnnAssign,
-) -> tuple[tuple[ast.Name, ast.expr], ...]:
-    if node.value is None:
-        return ()
-    return tuple(
-        pair
-        for target in _assignment_targets(node)
-        for pair in _assignment_value_pairs(target, node.value)
-    )
+@dataclass(frozen=True, slots=True)
+class _TypeNamespaceTransactionValue:
+    receiver: str | None
 
 
-def _transaction_receiver_name(node: ast.AST) -> str | None:
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        return node.attr
+@dataclass(frozen=True, slots=True)
+class _BoundGetattributeTransactionValue:
+    receiver: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _SequenceTransactionValue:
+    elements: tuple[frozenset[object], ...]
+
+
+_UNKNOWN_TRANSACTION_VALUES = frozenset({_UnknownTransactionValue()})
+_BUILTIN_TRANSACTION_MEMBERS = frozenset({"getattr", "object", "type", "vars"})
+_MAX_TRANSACTION_FLOW_ITERATIONS = 16
+
+
+def _builtin_transaction_values(name: str) -> frozenset[object] | None:
+    if name in {"builtins", "__builtins__"}:
+        return frozenset({_BuiltinTransactionValue("module")})
+    if name in _BUILTIN_TRANSACTION_MEMBERS:
+        return frozenset({_BuiltinTransactionValue(name)})
     return None
 
 
-def _transaction_reference(
-    node: ast.AST,
-    *,
-    aliases: dict[str, tuple[str | None, str]],
-    constants: dict[str, str],
-    getattr_aliases: set[str],
-    builtins_aliases: set[str],
-    method_names: frozenset[str],
-) -> tuple[str | None, str] | None:
+def _transaction_target_names(node: ast.AST) -> set[str]:
     if isinstance(node, ast.Name):
-        return aliases.get(node.id)
-    if isinstance(node, ast.Attribute) and node.attr in method_names:
-        return _transaction_receiver_name(node.value), node.attr
+        return {node.id}
+    if isinstance(node, ast.Starred):
+        return _transaction_target_names(node.value)
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return {
+            name for element in node.elts for name in _transaction_target_names(element)
+        }
+    return set()
 
-    if isinstance(node, ast.Subscript):
-        method = _constant_string(node.slice, constants)
-        container = node.value
-        type_call: ast.Call | None = None
-        if (
-            isinstance(container, ast.Call)
-            and len(container.args) == 1
-            and (
-                isinstance(container.func, ast.Name)
-                and container.func.id == "vars"
-                or isinstance(container.func, ast.Attribute)
-                and isinstance(container.func.value, ast.Name)
-                and container.func.value.id in builtins_aliases
-                and container.func.attr == "vars"
-            )
-            and isinstance(container.args[0], ast.Call)
-        ):
-            type_call = container.args[0]
-        elif (
-            isinstance(container, ast.Attribute)
-            and container.attr == "__dict__"
-            and isinstance(container.value, ast.Call)
-        ):
-            type_call = container.value
-        if (
-            method in method_names
-            and type_call is not None
-            and len(type_call.args) == 1
-            and (
-                isinstance(type_call.func, ast.Name)
-                and type_call.func.id == "type"
-                or isinstance(type_call.func, ast.Attribute)
-                and isinstance(type_call.func.value, ast.Name)
-                and type_call.func.value.id in builtins_aliases
-                and type_call.func.attr == "type"
-            )
-        ):
-            return _transaction_receiver_name(type_call.args[0]), method
 
-    if not isinstance(node, ast.Call):
-        return None
-    if (
-        isinstance(node.func, ast.Attribute)
-        and node.func.attr == "__getattribute__"
-        and node.args
-    ):
-        method = _constant_string(node.args[0], constants)
-        if method in method_names:
-            return _transaction_receiver_name(node.func.value), method
-    if len(node.args) < 2:
-        return None
-    is_getattr = (
-        isinstance(node.func, ast.Name)
-        and node.func.id in getattr_aliases
-        or isinstance(node.func, ast.Attribute)
-        and isinstance(node.func.value, ast.Name)
-        and node.func.value.id in builtins_aliases
-        and node.func.attr == "getattr"
+class _TransactionBindingCollector(ast.NodeVisitor):
+    """Collect compile-time bindings without crossing a nested Python scope."""
+
+    def __init__(self) -> None:
+        self.local_names: set[str] = set()
+        self.global_names: set[str] = set()
+        self.nonlocal_names: set[str] = set()
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if isinstance(node.ctx, (ast.Store, ast.Del)):
+            self.local_names.add(node.id)
+
+    def visit_Global(self, node: ast.Global) -> None:
+        self.global_names.update(node.names)
+
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+        self.nonlocal_names.update(node.names)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for imported in node.names:
+            self.local_names.add(
+                imported.asname or imported.name.split(".", maxsplit=1)[0]
+            )
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        for imported in node.names:
+            if imported.name != "*":
+                self.local_names.add(imported.asname or imported.name)
+
+    def _visit_function_definition_expressions(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+    ) -> None:
+        for decorator in getattr(node, "decorator_list", ()):
+            self.visit(decorator)
+        for argument in (
+            *node.args.posonlyargs,
+            *node.args.args,
+            *node.args.kwonlyargs,
+        ):
+            if argument.annotation is not None:
+                self.visit(argument.annotation)
+        if node.args.vararg is not None and node.args.vararg.annotation is not None:
+            self.visit(node.args.vararg.annotation)
+        if node.args.kwarg is not None and node.args.kwarg.annotation is not None:
+            self.visit(node.args.kwarg.annotation)
+        for default in (*node.args.defaults, *node.args.kw_defaults):
+            if default is not None:
+                self.visit(default)
+        returns = getattr(node, "returns", None)
+        if returns is not None:
+            self.visit(returns)
+        for type_parameter in getattr(node, "type_params", ()):
+            self.visit(type_parameter)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.local_names.add(node.name)
+        self._visit_function_definition_expressions(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.local_names.add(node.name)
+        self._visit_function_definition_expressions(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._visit_function_definition_expressions(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.local_names.add(node.name)
+        for decorator in node.decorator_list:
+            self.visit(decorator)
+        for base in node.bases:
+            self.visit(base)
+        for keyword in node.keywords:
+            self.visit(keyword.value)
+        for type_parameter in getattr(node, "type_params", ()):
+            self.visit(type_parameter)
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.type is not None:
+            self.visit(node.type)
+        if node.name is not None:
+            self.local_names.add(node.name)
+        for statement in node.body:
+            self.visit(statement)
+
+    def visit_MatchAs(self, node: ast.MatchAs) -> None:
+        if node.pattern is not None:
+            self.visit(node.pattern)
+        if node.name is not None:
+            self.local_names.add(node.name)
+
+    def visit_MatchStar(self, node: ast.MatchStar) -> None:
+        if node.name is not None:
+            self.local_names.add(node.name)
+
+    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
+        for key in node.keys:
+            self.visit(key)
+        for pattern in node.patterns:
+            self.visit(pattern)
+        if node.rest is not None:
+            self.local_names.add(node.rest)
+
+    def _visit_comprehension_expression(
+        self,
+        node: ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp,
+    ) -> None:
+        for generator in node.generators:
+            self.visit(generator.iter)
+            for condition in generator.ifs:
+                self.visit(condition)
+        if isinstance(node, ast.DictComp):
+            self.visit(node.key)
+            self.visit(node.value)
+        else:
+            self.visit(node.elt)
+
+    visit_ListComp = _visit_comprehension_expression
+    visit_SetComp = _visit_comprehension_expression
+    visit_GeneratorExp = _visit_comprehension_expression
+    visit_DictComp = _visit_comprehension_expression
+
+
+def _transaction_scope_declarations(
+    node: ast.Module
+    | ast.FunctionDef
+    | ast.AsyncFunctionDef
+    | ast.Lambda
+    | ast.ClassDef
+    | ast.ListComp
+    | ast.SetComp
+    | ast.GeneratorExp
+    | ast.DictComp,
+) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    collector = _TransactionBindingCollector()
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        collector.local_names.update(
+            argument.arg
+            for argument in (
+                *node.args.posonlyargs,
+                *node.args.args,
+                *node.args.kwonlyargs,
+            )
+        )
+        if node.args.vararg is not None:
+            collector.local_names.add(node.args.vararg.arg)
+        if node.args.kwarg is not None:
+            collector.local_names.add(node.args.kwarg.arg)
+        body = node.body if isinstance(node.body, list) else (node.body,)
+        for child in body:
+            collector.visit(child)
+    elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+        for generator in node.generators:
+            collector.local_names.update(_transaction_target_names(generator.target))
+    else:
+        for statement in node.body:
+            collector.visit(statement)
+    collector.local_names.difference_update(collector.global_names)
+    collector.local_names.difference_update(collector.nonlocal_names)
+    return (
+        frozenset(collector.local_names),
+        frozenset(collector.global_names),
+        frozenset(collector.nonlocal_names),
     )
-    if not is_getattr:
+
+
+@dataclass(slots=True)
+class _TransactionScope:
+    kind: str
+    bindings: dict[str, frozenset[object]]
+    local_names: frozenset[str]
+    global_names: frozenset[str]
+    nonlocal_names: frozenset[str]
+    closure: _TransactionScope | None = None
+    module: _TransactionScope | None = None
+
+    def clone(self) -> _TransactionScope:
+        memo: dict[int, _TransactionScope] = {}
+
+        def clone_scope(scope: _TransactionScope) -> _TransactionScope:
+            if id(scope) in memo:
+                return memo[id(scope)]
+            cloned = _TransactionScope(
+                kind=scope.kind,
+                bindings=dict(scope.bindings),
+                local_names=scope.local_names,
+                global_names=scope.global_names,
+                nonlocal_names=scope.nonlocal_names,
+            )
+            memo[id(scope)] = cloned
+            cloned.closure = (
+                clone_scope(scope.closure) if scope.closure is not None else None
+            )
+            cloned.module = (
+                cloned if scope.kind == "module" else clone_scope(scope.module)
+            )
+            return cloned
+
+        return clone_scope(self)
+
+    def adopt(self, other: _TransactionScope) -> None:
+        self.bindings = other.bindings
+        self.closure = other.closure
+        self.module = self if self.kind == "module" else other.module
+
+    def _module_lookup(self, name: str) -> frozenset[object]:
+        if name in self.bindings:
+            return self.bindings[name]
+        builtin = _builtin_transaction_values(name)
+        if builtin is not None:
+            return builtin
+        return frozenset({_ReceiverTransactionValue(name)})
+
+    def _find_nonlocal_owner(self, name: str) -> _TransactionScope | None:
+        current = self.closure
+        while current is not None and current.kind != "module":
+            if current.kind in {"function", "comprehension"} and (
+                name in current.local_names
+            ):
+                return current
+            current = current.closure
         return None
-    method = _constant_string(node.args[1], constants)
-    if method not in method_names:
-        return None
-    return _transaction_receiver_name(node.args[0]), method
+
+    def lookup(self, name: str) -> frozenset[object]:
+        if name in self.global_names:
+            assert self.module is not None
+            return self.module._module_lookup(name)
+        if name in self.nonlocal_names:
+            owner = self._find_nonlocal_owner(name)
+            return (
+                owner.lookup(name) if owner is not None else _UNKNOWN_TRANSACTION_VALUES
+            )
+        if self.kind in {"function", "comprehension"} and name in self.local_names:
+            return self.bindings.get(name, _UNKNOWN_TRANSACTION_VALUES)
+        if name in self.bindings:
+            return self.bindings[name]
+        if self.kind == "module":
+            return self._module_lookup(name)
+        if self.closure is not None:
+            return self.closure.lookup(name)
+        builtin = _builtin_transaction_values(name)
+        return builtin or frozenset({_ReceiverTransactionValue(name)})
+
+    def bind(self, name: str, values: frozenset[object]) -> None:
+        if name in self.global_names:
+            assert self.module is not None
+            self.module.bindings[name] = values
+            return
+        if name in self.nonlocal_names:
+            owner = self._find_nonlocal_owner(name)
+            if owner is not None:
+                owner.bindings[name] = values
+                return
+        if (
+            self.kind == "comprehension"
+            and name not in self.local_names
+            and self.closure is not None
+        ):
+            self.closure.bind(name, values)
+            return
+        self.bindings[name] = values
+
+
+def _merge_transaction_scopes(
+    scopes: Sequence[_TransactionScope],
+) -> _TransactionScope:
+    if not scopes:
+        raise ValueError("at least one transaction scope is required")
+    first = scopes[0]
+    merged_closure = (
+        _merge_transaction_scopes(
+            tuple(scope.closure for scope in scopes if scope.closure is not None)
+        )
+        if first.closure is not None
+        else None
+    )
+    merged = _TransactionScope(
+        kind=first.kind,
+        bindings={},
+        local_names=first.local_names,
+        global_names=first.global_names,
+        nonlocal_names=first.nonlocal_names,
+        closure=merged_closure,
+    )
+    merged.module = merged if merged.kind == "module" else merged_closure.module
+    names = set().union(*(scope.bindings for scope in scopes))
+    for name in names:
+        values: set[object] = set()
+        for scope in scopes:
+            if name in scope.bindings:
+                values.update(scope.bindings[name])
+            elif scope.kind in {"function", "comprehension"}:
+                values.update(_UNKNOWN_TRANSACTION_VALUES)
+            else:
+                values.update(scope.lookup(name))
+        merged.bindings[name] = frozenset(values)
+    return merged
+
+
+def _transaction_scopes_equal(
+    left: _TransactionScope,
+    right: _TransactionScope,
+) -> bool:
+    if (
+        left.kind != right.kind
+        or left.bindings != right.bindings
+        or left.local_names != right.local_names
+        or left.global_names != right.global_names
+        or left.nonlocal_names != right.nonlocal_names
+    ):
+        return False
+    if left.closure is None or right.closure is None:
+        return left.closure is right.closure
+    return _transaction_scopes_equal(left.closure, right.closure)
+
+
+def _transaction_qualified_name(parent: str, child: str) -> str:
+    return child if parent == "<module>" else f"{parent}.{child}"
+
+
+def _transaction_lambdas_in_current_scope(node: ast.AST) -> tuple[ast.Lambda, ...]:
+    """Return lambdas created by *node* without entering deferred bodies."""
+
+    found: list[ast.Lambda] = []
+
+    def visit_definition_expressions(
+        definition: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+    ) -> None:
+        for decorator in getattr(definition, "decorator_list", ()):
+            visit(decorator)
+        for argument in (
+            *definition.args.posonlyargs,
+            *definition.args.args,
+            *definition.args.kwonlyargs,
+        ):
+            if argument.annotation is not None:
+                visit(argument.annotation)
+        if (
+            definition.args.vararg is not None
+            and definition.args.vararg.annotation is not None
+        ):
+            visit(definition.args.vararg.annotation)
+        if (
+            definition.args.kwarg is not None
+            and definition.args.kwarg.annotation is not None
+        ):
+            visit(definition.args.kwarg.annotation)
+        for default in (
+            *definition.args.defaults,
+            *definition.args.kw_defaults,
+        ):
+            if default is not None:
+                visit(default)
+        returns = getattr(definition, "returns", None)
+        if returns is not None:
+            visit(returns)
+        for type_parameter in getattr(definition, "type_params", ()):
+            visit(type_parameter)
+
+    def visit(current: ast.AST) -> None:
+        if isinstance(current, ast.Lambda):
+            visit_definition_expressions(current)
+            found.append(current)
+            return
+        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            visit_definition_expressions(current)
+            return
+        if isinstance(current, ast.ClassDef):
+            for decorator in current.decorator_list:
+                visit(decorator)
+            for base in current.bases:
+                visit(base)
+            for keyword in current.keywords:
+                visit(keyword.value)
+            for type_parameter in getattr(current, "type_params", ()):
+                visit(type_parameter)
+            return
+        for child in ast.iter_child_nodes(current):
+            visit(child)
+
+    visit(node)
+    return tuple(found)
+
+
+class _TransactionBoundaryAnalyzer:
+    def __init__(
+        self,
+        *,
+        path: str,
+        methods: frozenset[str],
+        receiver_names: frozenset[str] | None,
+    ) -> None:
+        self.path = path
+        self.methods = methods
+        self.receiver_names = receiver_names
+        self.boundaries: list[TransactionBoundary] = []
+        self._seen_boundaries: set[tuple[int, str | None, str]] = set()
+
+    def analyze(self, tree: ast.Module) -> tuple[TransactionBoundary, ...]:
+        local_names, global_names, nonlocal_names = _transaction_scope_declarations(
+            tree
+        )
+        scope = _TransactionScope(
+            kind="module",
+            bindings={},
+            local_names=local_names,
+            global_names=global_names,
+            nonlocal_names=nonlocal_names,
+        )
+        scope.module = scope
+        self._analyze_statements(tree.body, scope, caller="<module>")
+        return tuple(sorted(self.boundaries))
+
+    def _record_call(
+        self,
+        node: ast.expr,
+        values: frozenset[object],
+        *,
+        caller: str,
+    ) -> None:
+        references = sorted(
+            (value for value in values if isinstance(value, _ResolvedTransactionValue)),
+            key=lambda value: (
+                value.receiver is not None,
+                value.receiver or "",
+                value.method,
+            ),
+        )
+        for reference in references:
+            if (
+                self.receiver_names is not None
+                and reference.receiver not in self.receiver_names
+            ):
+                continue
+            key = (id(node), reference.receiver, reference.method)
+            if key in self._seen_boundaries:
+                continue
+            self._seen_boundaries.add(key)
+            self.boundaries.append(
+                TransactionBoundary(
+                    path=self.path,
+                    line=node.lineno,
+                    column=node.col_offset,
+                    caller=caller,
+                    receiver=reference.receiver,
+                    method=reference.method,
+                )
+            )
+
+    @staticmethod
+    def _receiver_names(
+        node: ast.AST,
+        values: frozenset[object],
+    ) -> frozenset[str | None]:
+        receivers: set[str | None] = {
+            value.name
+            for value in values
+            if isinstance(value, _ReceiverTransactionValue)
+        }
+        receivers.update(
+            value.receiver
+            for value in values
+            if isinstance(
+                value, (_TypeTransactionValue, _TypeNamespaceTransactionValue)
+            )
+        )
+        if receivers:
+            return frozenset(receivers)
+        if isinstance(node, ast.Name):
+            return frozenset({node.id})
+        if isinstance(node, ast.Attribute):
+            return frozenset({node.attr})
+        return frozenset({None})
+
+    @staticmethod
+    def _constant_strings(values: frozenset[object]) -> frozenset[str]:
+        return frozenset(
+            value.value
+            for value in values
+            if isinstance(value, _ConstantTransactionValue)
+            and isinstance(value.value, str)
+        )
+
+    @staticmethod
+    def _constant_integers(values: frozenset[object]) -> frozenset[int]:
+        return frozenset(
+            value.value
+            for value in values
+            if isinstance(value, _ConstantTransactionValue)
+            and isinstance(value.value, int)
+            and not isinstance(value.value, bool)
+        )
+
+    @staticmethod
+    def _closure_parent(scope: _TransactionScope) -> _TransactionScope:
+        current = scope
+        while current.kind == "class" and current.closure is not None:
+            current = current.closure
+        return current
+
+    def _new_function_scope(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+        parent: _TransactionScope,
+    ) -> _TransactionScope:
+        closure = self._closure_parent(parent).clone()
+        local_names, global_names, nonlocal_names = _transaction_scope_declarations(
+            node
+        )
+        child = _TransactionScope(
+            kind="function",
+            bindings={},
+            local_names=local_names,
+            global_names=global_names,
+            nonlocal_names=nonlocal_names,
+            closure=closure,
+            module=closure.module,
+        )
+        for argument in (
+            *node.args.posonlyargs,
+            *node.args.args,
+            *node.args.kwonlyargs,
+        ):
+            child.bind(
+                argument.arg,
+                frozenset({_ReceiverTransactionValue(argument.arg)}),
+            )
+        if node.args.vararg is not None:
+            child.bind(
+                node.args.vararg.arg,
+                frozenset({_ReceiverTransactionValue(node.args.vararg.arg)}),
+            )
+        if node.args.kwarg is not None:
+            child.bind(
+                node.args.kwarg.arg,
+                frozenset({_ReceiverTransactionValue(node.args.kwarg.arg)}),
+            )
+        return child
+
+    def _eval_definition_expressions(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> None:
+        for decorator in getattr(node, "decorator_list", ()):
+            decorator_values = self._eval_expr(decorator, scope, caller=caller)
+            self._record_call(decorator, decorator_values, caller=caller)
+        for default in (*node.args.defaults, *node.args.kw_defaults):
+            if default is not None:
+                self._eval_expr(default, scope, caller=caller)
+        for argument in (
+            *node.args.posonlyargs,
+            *node.args.args,
+            *node.args.kwonlyargs,
+        ):
+            if argument.annotation is not None:
+                self._eval_expr(argument.annotation, scope, caller=caller)
+        if node.args.vararg is not None and node.args.vararg.annotation is not None:
+            self._eval_expr(node.args.vararg.annotation, scope, caller=caller)
+        if node.args.kwarg is not None and node.args.kwarg.annotation is not None:
+            self._eval_expr(node.args.kwarg.annotation, scope, caller=caller)
+        returns = getattr(node, "returns", None)
+        if returns is not None:
+            self._eval_expr(returns, scope, caller=caller)
+        for type_parameter in getattr(node, "type_params", ()):
+            self._eval_generic_node(type_parameter, scope, caller=caller)
+
+    def _analyze_function_definition(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> None:
+        self._eval_definition_expressions(node, scope, caller=caller)
+        scope.bind(node.name, _UNKNOWN_TRANSACTION_VALUES)
+
+    def _analyze_function_body(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> None:
+        qualified_name = _transaction_qualified_name(caller, node.name)
+        child = self._new_function_scope(node, scope)
+        self._analyze_statements(node.body, child, caller=qualified_name)
+
+    def _analyze_lambda_body(
+        self,
+        node: ast.Lambda,
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> None:
+        child = self._new_function_scope(node, scope)
+        lambda_caller = _transaction_qualified_name(caller, "<lambda>")
+        self._eval_expr(node.body, child, caller=lambda_caller)
+
+    def _analyze_class_definition(
+        self,
+        node: ast.ClassDef,
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> None:
+        for decorator in node.decorator_list:
+            decorator_values = self._eval_expr(decorator, scope, caller=caller)
+            self._record_call(decorator, decorator_values, caller=caller)
+        for base in node.bases:
+            self._eval_expr(base, scope, caller=caller)
+        for keyword in node.keywords:
+            self._eval_expr(keyword.value, scope, caller=caller)
+        for type_parameter in getattr(node, "type_params", ()):
+            self._eval_generic_node(type_parameter, scope, caller=caller)
+        self._analyze_class_body(node, scope, caller=caller, propagate=True)
+        scope.bind(node.name, _UNKNOWN_TRANSACTION_VALUES)
+
+    def _analyze_class_body(
+        self,
+        node: ast.ClassDef,
+        scope: _TransactionScope,
+        *,
+        caller: str,
+        propagate: bool = False,
+    ) -> None:
+        qualified_name = _transaction_qualified_name(caller, node.name)
+        closure_source = self._closure_parent(scope)
+        closure = closure_source if propagate else closure_source.clone()
+        local_names, global_names, nonlocal_names = _transaction_scope_declarations(
+            node
+        )
+        child = _TransactionScope(
+            kind="class",
+            bindings={},
+            local_names=local_names,
+            global_names=global_names,
+            nonlocal_names=nonlocal_names,
+            closure=closure,
+            module=closure.module,
+        )
+        self._analyze_statements(node.body, child, caller=qualified_name)
+        if propagate and child.closure is not None:
+            closure_source.adopt(child.closure)
+
+    def _analyze_statements(
+        self,
+        statements: Sequence[ast.stmt],
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> None:
+        history = [scope.clone()]
+        deferred: list[
+            tuple[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, int]
+        ] = []
+        deferred_lambdas: list[tuple[ast.Lambda, int]] = []
+        for statement in statements:
+            self._analyze_statement(statement, scope, caller=caller)
+            history.append(scope.clone())
+            if isinstance(
+                statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            ):
+                deferred.append((statement, len(history) - 1))
+            deferred_lambdas.extend(
+                (lambda_node, len(history) - 1)
+                for lambda_node in _transaction_lambdas_in_current_scope(statement)
+            )
+        for definition, history_index in deferred:
+            definition_scope = _merge_transaction_scopes(tuple(history[history_index:]))
+            if isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self._analyze_function_body(
+                    definition,
+                    definition_scope,
+                    caller=caller,
+                )
+            else:
+                self._analyze_deferred_class_definitions(
+                    definition,
+                    definition_scope,
+                    caller=caller,
+                )
+        for lambda_node, history_index in deferred_lambdas:
+            self._analyze_lambda_body(
+                lambda_node,
+                _merge_transaction_scopes(tuple(history[history_index:])),
+                caller=caller,
+            )
+
+    def _analyze_deferred_class_definitions(
+        self,
+        node: ast.ClassDef,
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> None:
+        """Revisit class callables without replaying its executed body.
+
+        A method can observe module or enclosing-function bindings established
+        after its class statement.  The class body itself, including method
+        decorators and defaults, ran at the class statement and must retain
+        that definition-time state.
+        """
+
+        qualified_name = _transaction_qualified_name(caller, node.name)
+
+        def analyze_nested(statement: ast.stmt) -> None:
+            for lambda_node in _transaction_lambdas_in_current_scope(statement):
+                self._analyze_lambda_body(
+                    lambda_node,
+                    scope,
+                    caller=qualified_name,
+                )
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self._analyze_function_body(
+                    statement,
+                    scope,
+                    caller=qualified_name,
+                )
+                return
+            if isinstance(statement, ast.ClassDef):
+                self._analyze_deferred_class_definitions(
+                    statement,
+                    scope,
+                    caller=qualified_name,
+                )
+                return
+            for child in ast.iter_child_nodes(statement):
+                if isinstance(child, ast.stmt):
+                    analyze_nested(child)
+
+        for statement in node.body:
+            analyze_nested(statement)
+
+    def _analyze_statement(
+        self,
+        node: ast.stmt,
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            self._analyze_function_definition(node, scope, caller=caller)
+            return
+        if isinstance(node, ast.ClassDef):
+            self._analyze_class_definition(node, scope, caller=caller)
+            return
+        if isinstance(node, ast.Assign):
+            values = self._eval_expr(node.value, scope, caller=caller)
+            for target in node.targets:
+                self._bind_target(target, values, scope, caller=caller)
+            return
+        if isinstance(node, ast.AnnAssign):
+            self._eval_expr(node.annotation, scope, caller=caller)
+            if node.value is not None:
+                values = self._eval_expr(node.value, scope, caller=caller)
+                self._bind_target(node.target, values, scope, caller=caller)
+            return
+        if isinstance(node, ast.TypeAlias):
+            self._eval_expr(node.value, scope, caller=caller)
+            for type_parameter in node.type_params:
+                self._eval_generic_node(type_parameter, scope, caller=caller)
+            self._bind_target(
+                node.name,
+                _UNKNOWN_TRANSACTION_VALUES,
+                scope,
+                caller=caller,
+            )
+            return
+        if isinstance(node, ast.AugAssign):
+            self._eval_expr(node.target, scope, caller=caller)
+            self._eval_expr(node.value, scope, caller=caller)
+            self._bind_target(
+                node.target, _UNKNOWN_TRANSACTION_VALUES, scope, caller=caller
+            )
+            return
+        if isinstance(node, ast.Expr):
+            self._eval_expr(node.value, scope, caller=caller)
+            return
+        if isinstance(node, (ast.Return, ast.Raise)):
+            value = node.value if isinstance(node, ast.Return) else node.exc
+            if value is not None:
+                self._eval_expr(value, scope, caller=caller)
+            if isinstance(node, ast.Raise) and node.cause is not None:
+                self._eval_expr(node.cause, scope, caller=caller)
+            return
+        if isinstance(node, ast.Assert):
+            self._eval_expr(node.test, scope, caller=caller)
+            if node.msg is not None:
+                self._eval_expr(node.msg, scope, caller=caller)
+            return
+        if isinstance(node, ast.If):
+            self._eval_expr(node.test, scope, caller=caller)
+            body_scope = scope.clone()
+            else_scope = scope.clone()
+            self._analyze_statements(node.body, body_scope, caller=caller)
+            self._analyze_statements(node.orelse, else_scope, caller=caller)
+            scope.adopt(_merge_transaction_scopes((body_scope, else_scope)))
+            return
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            iterable = self._eval_expr(node.iter, scope, caller=caller)
+            entry_scope = scope.clone()
+            loop_scope = entry_scope.clone()
+            for _iteration in range(_MAX_TRANSACTION_FLOW_ITERATIONS):
+                body_scope = loop_scope.clone()
+                self._bind_target(
+                    node.target,
+                    self._iterable_values(iterable),
+                    body_scope,
+                    caller=caller,
+                )
+                self._analyze_statements(node.body, body_scope, caller=caller)
+                merged = _merge_transaction_scopes((entry_scope, body_scope))
+                if _transaction_scopes_equal(loop_scope, merged):
+                    loop_scope = merged
+                    break
+                loop_scope = merged
+            self._analyze_statements(node.orelse, loop_scope, caller=caller)
+            scope.adopt(loop_scope)
+            return
+        if isinstance(node, ast.While):
+            entry_scope = scope.clone()
+            loop_scope = entry_scope.clone()
+            for _iteration in range(_MAX_TRANSACTION_FLOW_ITERATIONS):
+                body_scope = loop_scope.clone()
+                self._eval_expr(node.test, body_scope, caller=caller)
+                self._analyze_statements(node.body, body_scope, caller=caller)
+                merged = _merge_transaction_scopes((entry_scope, body_scope))
+                if _transaction_scopes_equal(loop_scope, merged):
+                    loop_scope = merged
+                    break
+                loop_scope = merged
+            self._analyze_statements(node.orelse, loop_scope, caller=caller)
+            scope.adopt(loop_scope)
+            return
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                self._eval_expr(item.context_expr, scope, caller=caller)
+                if item.optional_vars is not None:
+                    self._bind_target(
+                        item.optional_vars,
+                        _UNKNOWN_TRANSACTION_VALUES,
+                        scope,
+                        caller=caller,
+                    )
+            self._analyze_statements(node.body, scope, caller=caller)
+            return
+        if isinstance(node, (ast.Try, ast.TryStar)):
+            success = scope.clone()
+            handler_sources = [success.clone()]
+            deferred: list[
+                tuple[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, int]
+            ] = []
+            for statement in node.body:
+                self._analyze_statement(statement, success, caller=caller)
+                handler_sources.append(success.clone())
+                if isinstance(
+                    statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                ):
+                    deferred.append((statement, len(handler_sources) - 1))
+            for definition, history_index in deferred:
+                definition_scope = _merge_transaction_scopes(
+                    tuple(handler_sources[history_index:])
+                )
+                if isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    self._analyze_function_body(
+                        definition,
+                        definition_scope,
+                        caller=caller,
+                    )
+                else:
+                    self._analyze_class_body(
+                        definition,
+                        definition_scope,
+                        caller=caller,
+                    )
+            self._analyze_statements(node.orelse, success, caller=caller)
+            branches = [success]
+            handler_entry = _merge_transaction_scopes(tuple(handler_sources))
+            for handler in node.handlers:
+                branch = handler_entry.clone()
+                if handler.type is not None:
+                    self._eval_expr(handler.type, branch, caller=caller)
+                if handler.name is not None:
+                    branch.bind(handler.name, _UNKNOWN_TRANSACTION_VALUES)
+                self._analyze_statements(handler.body, branch, caller=caller)
+                branches.append(branch)
+            merged = _merge_transaction_scopes(tuple(branches))
+            self._analyze_statements(node.finalbody, merged, caller=caller)
+            scope.adopt(merged)
+            return
+        if isinstance(node, ast.Match):
+            self._eval_expr(node.subject, scope, caller=caller)
+            branches = [scope.clone()]
+            for case in node.cases:
+                branch = scope.clone()
+                for name in _transaction_pattern_names(case.pattern):
+                    branch.bind(name, _UNKNOWN_TRANSACTION_VALUES)
+                if case.guard is not None:
+                    self._eval_expr(case.guard, branch, caller=caller)
+                self._analyze_statements(case.body, branch, caller=caller)
+                branches.append(branch)
+            scope.adopt(_merge_transaction_scopes(tuple(branches)))
+            return
+        if isinstance(node, ast.Delete):
+            for target in node.targets:
+                for name in _transaction_target_names(target):
+                    scope.bind(name, _UNKNOWN_TRANSACTION_VALUES)
+            return
+        if isinstance(node, ast.Import):
+            for imported in node.names:
+                name = imported.asname or imported.name.split(".", maxsplit=1)[0]
+                values = (
+                    frozenset({_BuiltinTransactionValue("module")})
+                    if imported.name == "builtins"
+                    else _UNKNOWN_TRANSACTION_VALUES
+                )
+                scope.bind(name, values)
+            return
+        if isinstance(node, ast.ImportFrom):
+            for imported in node.names:
+                if imported.name == "*":
+                    continue
+                name = imported.asname or imported.name
+                values = (
+                    frozenset({_BuiltinTransactionValue(imported.name)})
+                    if node.module == "builtins"
+                    and imported.name in _BUILTIN_TRANSACTION_MEMBERS
+                    else _UNKNOWN_TRANSACTION_VALUES
+                )
+                scope.bind(name, values)
+            return
+        if isinstance(
+            node, (ast.Global, ast.Nonlocal, ast.Pass, ast.Break, ast.Continue)
+        ):
+            return
+        self._eval_generic_node(node, scope, caller=caller)
+
+    def _eval_generic_node(
+        self,
+        node: ast.AST,
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.expr):
+                self._eval_expr(child, scope, caller=caller)
+            elif isinstance(child, ast.stmt):
+                self._analyze_statement(child, scope, caller=caller)
+            else:
+                self._eval_generic_node(child, scope, caller=caller)
+
+    def _eval_expr(
+        self,
+        node: ast.expr,
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> frozenset[object]:
+        if isinstance(node, ast.Name):
+            return scope.lookup(node.id)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, (str, int)):
+                return frozenset({_ConstantTransactionValue(node.value)})
+            return _UNKNOWN_TRANSACTION_VALUES
+        if isinstance(node, ast.NamedExpr):
+            values = self._eval_expr(node.value, scope, caller=caller)
+            self._bind_target(node.target, values, scope, caller=caller)
+            return values
+        if isinstance(node, ast.Attribute):
+            owner_values = self._eval_expr(node.value, scope, caller=caller)
+            result: set[object] = set()
+            if node.attr in self.methods:
+                result.update(
+                    _ResolvedTransactionValue(receiver, node.attr)
+                    for receiver in self._receiver_names(node.value, owner_values)
+                )
+            if node.attr == "__call__":
+                result.update(owner_values)
+                return frozenset(result)
+            if node.attr == "__class__":
+                result.update(
+                    _TypeTransactionValue(receiver)
+                    for receiver in self._receiver_names(node.value, owner_values)
+                )
+                return frozenset(result)
+            for value in owner_values:
+                if (
+                    isinstance(value, _BuiltinTransactionValue)
+                    and value.name == "module"
+                ):
+                    if node.attr in _BUILTIN_TRANSACTION_MEMBERS:
+                        result.add(_BuiltinTransactionValue(node.attr))
+                if (
+                    isinstance(value, _BuiltinTransactionValue)
+                    and value.name == "object"
+                ):
+                    if node.attr == "__getattribute__":
+                        result.add(_BuiltinTransactionValue("object.__getattribute__"))
+                if isinstance(value, _TypeTransactionValue) and node.attr == "__dict__":
+                    result.add(_TypeNamespaceTransactionValue(value.receiver))
+            if node.attr == "__getattribute__":
+                result.update(
+                    _BoundGetattributeTransactionValue(receiver)
+                    for receiver in self._receiver_names(node.value, owner_values)
+                )
+            if not result:
+                result.add(_ReceiverTransactionValue(node.attr))
+            return frozenset(result)
+        if isinstance(node, ast.Subscript):
+            owner_values = self._eval_expr(node.value, scope, caller=caller)
+            slice_values = self._eval_expr(node.slice, scope, caller=caller)
+            result: set[object] = set()
+            strings = self._constant_strings(slice_values)
+            integers = self._constant_integers(slice_values)
+            for value in owner_values:
+                if isinstance(value, _SequenceTransactionValue):
+                    for index in integers:
+                        if -len(value.elements) <= index < len(value.elements):
+                            result.update(value.elements[index])
+                elif isinstance(value, _TypeNamespaceTransactionValue):
+                    result.update(
+                        _ResolvedTransactionValue(value.receiver, method)
+                        for method in strings
+                        if method in self.methods
+                    )
+                elif (
+                    isinstance(value, _BuiltinTransactionValue)
+                    and value.name == "module"
+                ):
+                    result.update(
+                        _BuiltinTransactionValue(name)
+                        for name in strings
+                        if name in _BUILTIN_TRANSACTION_MEMBERS
+                    )
+            return frozenset(result) if result else _UNKNOWN_TRANSACTION_VALUES
+        if isinstance(node, ast.Call):
+            function_values = self._eval_expr(node.func, scope, caller=caller)
+            argument_values = [
+                self._eval_expr(argument, scope, caller=caller)
+                for argument in node.args
+            ]
+            for keyword in node.keywords:
+                self._eval_expr(keyword.value, scope, caller=caller)
+            self._record_call(node, function_values, caller=caller)
+            return self._call_result(
+                node,
+                function_values,
+                argument_values,
+            )
+        if isinstance(node, ast.BinOp):
+            left = self._eval_expr(node.left, scope, caller=caller)
+            right = self._eval_expr(node.right, scope, caller=caller)
+            if isinstance(node.op, ast.Add):
+                strings = {
+                    _ConstantTransactionValue(left_value + right_value)
+                    for left_value in self._constant_strings(left)
+                    for right_value in self._constant_strings(right)
+                }
+                if strings:
+                    return frozenset(strings)
+            return _UNKNOWN_TRANSACTION_VALUES
+        if isinstance(node, (ast.Tuple, ast.List)):
+            elements = tuple(
+                self._eval_expr(element, scope, caller=caller) for element in node.elts
+            )
+            return frozenset({_SequenceTransactionValue(elements)})
+        if isinstance(
+            node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
+        ):
+            self._eval_comprehension(node, scope, caller=caller)
+            return _UNKNOWN_TRANSACTION_VALUES
+        if isinstance(node, ast.Lambda):
+            self._eval_definition_expressions(node, scope, caller=caller)
+            self._analyze_lambda_body(node, scope, caller=caller)
+            return _UNKNOWN_TRANSACTION_VALUES
+        if isinstance(node, ast.IfExp):
+            self._eval_expr(node.test, scope, caller=caller)
+            body_scope = scope.clone()
+            else_scope = scope.clone()
+            body_values = self._eval_expr(node.body, body_scope, caller=caller)
+            else_values = self._eval_expr(node.orelse, else_scope, caller=caller)
+            scope.adopt(_merge_transaction_scopes((body_scope, else_scope)))
+            return frozenset((*body_values, *else_values))
+        if isinstance(node, ast.BoolOp):
+            continuation = scope.clone()
+            possible_scopes: list[_TransactionScope] = []
+            result: set[object] = set()
+            for value in node.values:
+                result.update(self._eval_expr(value, continuation, caller=caller))
+                possible_scopes.append(continuation.clone())
+            scope.adopt(_merge_transaction_scopes(tuple(possible_scopes)))
+            return frozenset(result) if result else _UNKNOWN_TRANSACTION_VALUES
+        if isinstance(node, (ast.Await, ast.Yield, ast.YieldFrom, ast.Starred)):
+            value = node.value
+            return (
+                self._eval_expr(value, scope, caller=caller)
+                if value is not None
+                else _UNKNOWN_TRANSACTION_VALUES
+            )
+        self._eval_generic_node(node, scope, caller=caller)
+        return _UNKNOWN_TRANSACTION_VALUES
+
+    def _call_result(
+        self,
+        node: ast.Call,
+        function_values: frozenset[object],
+        argument_values: Sequence[frozenset[object]],
+    ) -> frozenset[object]:
+        result: set[object] = set()
+        for function in function_values:
+            if not isinstance(function, _BuiltinTransactionValue):
+                if isinstance(function, _BoundGetattributeTransactionValue) and (
+                    argument_values
+                ):
+                    result.update(
+                        _ResolvedTransactionValue(function.receiver, method)
+                        for method in self._constant_strings(argument_values[0])
+                        if method in self.methods
+                    )
+                continue
+            if function.name == "type" and argument_values:
+                result.update(
+                    _TypeTransactionValue(receiver)
+                    for receiver in self._receiver_names(
+                        node.args[0], argument_values[0]
+                    )
+                )
+            elif function.name == "vars" and argument_values:
+                result.update(
+                    _TypeNamespaceTransactionValue(value.receiver)
+                    for value in argument_values[0]
+                    if isinstance(value, _TypeTransactionValue)
+                )
+            elif (
+                function.name in {"getattr", "object.__getattribute__"}
+                and len(argument_values) >= 2
+            ):
+                result.update(
+                    self._reflective_attribute_values(
+                        node.args[0],
+                        argument_values[0],
+                        argument_values[1],
+                    )
+                )
+        return frozenset(result) if result else _UNKNOWN_TRANSACTION_VALUES
+
+    def _reflective_attribute_values(
+        self,
+        owner_node: ast.expr,
+        owner_values: frozenset[object],
+        attribute_values: frozenset[object],
+    ) -> frozenset[object]:
+        result: set[object] = set()
+        names = self._constant_strings(attribute_values)
+        for name in names:
+            if name in self.methods:
+                result.update(
+                    _ResolvedTransactionValue(receiver, name)
+                    for receiver in self._receiver_names(owner_node, owner_values)
+                )
+            if name == "__call__":
+                result.update(
+                    value
+                    for value in owner_values
+                    if isinstance(value, _ResolvedTransactionValue)
+                )
+            if name == "__getattribute__":
+                result.update(
+                    _BoundGetattributeTransactionValue(receiver)
+                    for receiver in self._receiver_names(owner_node, owner_values)
+                )
+            for value in owner_values:
+                if (
+                    isinstance(value, _BuiltinTransactionValue)
+                    and value.name == "module"
+                ):
+                    if name in _BUILTIN_TRANSACTION_MEMBERS:
+                        result.add(_BuiltinTransactionValue(name))
+                elif isinstance(value, _TypeTransactionValue) and name == "__dict__":
+                    result.add(_TypeNamespaceTransactionValue(value.receiver))
+        return frozenset(result) if result else _UNKNOWN_TRANSACTION_VALUES
+
+    def _bind_target(
+        self,
+        target: ast.expr,
+        values: frozenset[object],
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> None:
+        if isinstance(target, ast.Name):
+            scope.bind(target.id, values)
+            return
+        if isinstance(target, ast.Starred):
+            self._bind_target(target.value, values, scope, caller=caller)
+            return
+        if isinstance(target, (ast.Tuple, ast.List)):
+            sequences = tuple(
+                value
+                for value in values
+                if isinstance(value, _SequenceTransactionValue)
+            )
+            starred_indexes = [
+                index
+                for index, element in enumerate(target.elts)
+                if isinstance(element, ast.Starred)
+            ]
+            for index, child in enumerate(target.elts):
+                child_values: set[object] = set()
+                for sequence in sequences:
+                    if not starred_indexes and len(sequence.elements) == len(
+                        target.elts
+                    ):
+                        child_values.update(sequence.elements[index])
+                    elif (
+                        len(starred_indexes) == 1
+                        and len(sequence.elements) >= len(target.elts) - 1
+                    ):
+                        star = starred_indexes[0]
+                        if index < star:
+                            child_values.update(sequence.elements[index])
+                        elif index > star:
+                            offset = len(sequence.elements) - len(target.elts) + index
+                            child_values.update(sequence.elements[offset])
+                        else:
+                            stop = len(sequence.elements) - (
+                                len(target.elts) - star - 1
+                            )
+                            child_values.add(
+                                _SequenceTransactionValue(sequence.elements[star:stop])
+                            )
+                if len(sequences) != len(values) or not child_values:
+                    child_values.update(_UNKNOWN_TRANSACTION_VALUES)
+                self._bind_target(
+                    child,
+                    frozenset(child_values),
+                    scope,
+                    caller=caller,
+                )
+            return
+        if isinstance(target, ast.Attribute):
+            self._eval_expr(target.value, scope, caller=caller)
+        elif isinstance(target, ast.Subscript):
+            self._eval_expr(target.value, scope, caller=caller)
+            self._eval_expr(target.slice, scope, caller=caller)
+
+    @staticmethod
+    def _iterable_values(values: frozenset[object]) -> frozenset[object]:
+        result: set[object] = set()
+        for value in values:
+            if isinstance(value, _SequenceTransactionValue):
+                for element in value.elements:
+                    result.update(element)
+        return frozenset(result) if result else _UNKNOWN_TRANSACTION_VALUES
+
+    def _eval_comprehension(
+        self,
+        node: ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp,
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> None:
+        local_names, global_names, nonlocal_names = _transaction_scope_declarations(
+            node
+        )
+        first_generator = node.generators[0]
+        first_iterable = self._eval_expr(first_generator.iter, scope, caller=caller)
+        entry_scope = scope.clone()
+        iteration_scope = scope.clone()
+        closure = self._closure_parent(iteration_scope)
+        child = _TransactionScope(
+            kind="comprehension",
+            bindings={},
+            local_names=local_names,
+            global_names=global_names,
+            nonlocal_names=nonlocal_names,
+            closure=closure,
+            module=closure.module,
+        )
+        self._bind_target(
+            first_generator.target,
+            self._iterable_values(first_iterable),
+            child,
+            caller=caller,
+        )
+        for condition in first_generator.ifs:
+            self._eval_expr(condition, child, caller=caller)
+        for generator in node.generators[1:]:
+            iterable = self._eval_expr(generator.iter, child, caller=caller)
+            self._bind_target(
+                generator.target,
+                self._iterable_values(iterable),
+                child,
+                caller=caller,
+            )
+            for condition in generator.ifs:
+                self._eval_expr(condition, child, caller=caller)
+        if isinstance(node, ast.DictComp):
+            self._eval_expr(node.key, child, caller=caller)
+            self._eval_expr(node.value, child, caller=caller)
+        else:
+            self._eval_expr(node.elt, child, caller=caller)
+        if closure is iteration_scope and child.closure is not None:
+            scope.adopt(_merge_transaction_scopes((entry_scope, child.closure)))
+
+
+def _transaction_pattern_names(pattern: ast.pattern) -> frozenset[str]:
+    names: set[str] = set()
+    for node in ast.walk(pattern):
+        if isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name is not None:
+            names.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest is not None:
+            names.add(node.rest)
+    return frozenset(names)
+
+
+def _scan_transaction_boundaries(
+    root: str | Path,
+    *,
+    methods: Sequence[str],
+    receiver_names: Sequence[str] | None,
+) -> tuple[tuple[TransactionBoundary, ...], tuple[ArchitectureViolation, ...]]:
+    root_path = Path(root)
+    method_names = frozenset(methods)
+    scoped_receivers = frozenset(receiver_names) if receiver_names is not None else None
+    boundaries: list[TransactionBoundary] = []
+    parse_violations: list[ArchitectureViolation] = []
+    for path in _iter_python_files(root_path):
+        relative = (
+            Path(path.name) if root_path.is_file() else path.relative_to(root_path)
+        )
+        display_path = relative.as_posix()
+        tree, found_parse_violations = _parse_file(path, display_path=display_path)
+        parse_violations.extend(found_parse_violations)
+        if tree is None:
+            continue
+        boundaries.extend(
+            _TransactionBoundaryAnalyzer(
+                path=display_path,
+                methods=method_names,
+                receiver_names=scoped_receivers,
+            ).analyze(tree)
+        )
+    return tuple(sorted(boundaries)), tuple(sorted(set(parse_violations)))
+
+
+def find_transaction_boundaries(
+    root: str | Path,
+    *,
+    methods: Sequence[str] = ("begin", "commit", "rollback"),
+    receiver_names: Sequence[str] | None = None,
+) -> tuple[TransactionBoundary, ...]:
+    """Inventory every exact resolved transaction call in deterministic order.
+
+    Unlike architecture violations, inventory entries retain their zero-based
+    source column, so two calls on the same line remain distinct.  The default
+    scans every receiver; ``receiver_names`` is intended only for legacy code
+    where unrelated clients expose transaction-like method names.
+    """
+
+    boundaries, _parse_violations = _scan_transaction_boundaries(
+        root,
+        methods=methods,
+        receiver_names=receiver_names,
+    )
+    return boundaries
 
 
 def find_transaction_boundary_violations(
@@ -1116,185 +2398,32 @@ def find_transaction_boundary_violations(
     every receiver.
     """
 
-    root_path = Path(root)
     allowed = tuple(allowed_relative_globs)
     allowed_functions = tuple(allowed_function_globs)
-    method_names = frozenset(methods)
-    scoped_receivers = frozenset(receiver_names) if receiver_names is not None else None
+    boundaries, parse_violations = _scan_transaction_boundaries(
+        root,
+        methods=methods,
+        receiver_names=receiver_names,
+    )
     violations: list[ArchitectureViolation] = []
-    for path in _iter_python_files(root_path):
-        relative = (
-            Path(path.name) if root_path.is_file() else path.relative_to(root_path)
+    for violation in parse_violations:
+        if any(PurePath(violation.path).full_match(pattern) for pattern in allowed):
+            continue
+        violations.append(violation)
+    for boundary in boundaries:
+        if any(PurePath(boundary.path).full_match(pattern) for pattern in allowed):
+            continue
+        caller = f"{boundary.path}:{boundary.caller}"
+        if any(fnmatchcase(caller, pattern) for pattern in allowed_functions):
+            continue
+        violations.append(
+            ArchitectureViolation(
+                boundary.path,
+                boundary.line,
+                "transaction-boundary",
+                f"calls transaction method {boundary.method!r} outside an allowed module",
+            )
         )
-        if any(
-            PurePath(relative.as_posix()).full_match(pattern) for pattern in allowed
-        ):
-            continue
-        display_path = relative.as_posix()
-        tree, parse_violations = _parse_file(path, display_path=display_path)
-        violations.extend(parse_violations)
-        if tree is None:
-            continue
-        nodes_by_scope = _nodes_by_lexical_scope(tree)
-        scope_parents = _lexical_scope_parents(tree, nodes_by_scope)
-
-        def scope_qualified_name(scope: ast.AST) -> str:
-            names: list[str] = []
-            current: ast.AST | None = scope
-            while current is not None:
-                if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    names.append(current.name)
-                elif isinstance(current, ast.Lambda):
-                    names.append("<lambda>")
-                elif isinstance(current, ast.ClassDef):
-                    names.append(current.name)
-                current = scope_parents[current]
-            return ".".join(reversed(names)) or "<module>"
-
-        def scope_depth(scope: ast.AST) -> int:
-            depth = 0
-            while (scope := scope_parents[scope]) is not None:
-                depth += 1
-            return depth
-
-        constants_by_scope: dict[ast.AST, dict[str, str]] = {}
-        aliases_by_scope: dict[ast.AST, dict[str, tuple[str | None, str]]] = {}
-        getattr_aliases_by_scope: dict[ast.AST, set[str]] = {}
-        builtins_aliases_by_scope: dict[ast.AST, set[str]] = {}
-        for scope in sorted(nodes_by_scope, key=scope_depth):
-            scope_nodes = nodes_by_scope[scope]
-            parent_scope = scope_parents[scope]
-            constants = (
-                dict(constants_by_scope[parent_scope])
-                if parent_scope is not None
-                else {}
-            )
-            aliases = (
-                dict(aliases_by_scope[parent_scope]) if parent_scope is not None else {}
-            )
-            getattr_aliases = (
-                set(getattr_aliases_by_scope[parent_scope])
-                if parent_scope is not None
-                else {"getattr"}
-            )
-            builtins_aliases = (
-                set(builtins_aliases_by_scope[parent_scope])
-                if parent_scope is not None
-                else {"builtins", "__builtins__"}
-            )
-            for local_name in _scope_local_names(scope, scope_nodes):
-                constants.pop(local_name, None)
-                aliases.pop(local_name, None)
-                if local_name != "getattr":
-                    getattr_aliases.discard(local_name)
-
-            for import_node in scope_nodes:
-                if isinstance(import_node, ast.Import):
-                    for imported in import_node.names:
-                        if imported.name == "builtins":
-                            builtins_aliases.add(imported.asname or imported.name)
-                elif (
-                    isinstance(import_node, ast.ImportFrom)
-                    and import_node.module == "builtins"
-                ):
-                    for imported in import_node.names:
-                        if imported.name == "getattr":
-                            getattr_aliases.add(imported.asname or imported.name)
-
-            assignments = tuple(
-                node
-                for node in scope_nodes
-                if isinstance(node, (ast.Assign, ast.AnnAssign))
-                and node.value is not None
-            )
-            for _iteration in range(len(assignments) + 1):
-                changed = False
-                for assignment in assignments:
-                    for target, source in _assignment_pairs(assignment):
-                        constant = _constant_string(source, constants)
-                        if (
-                            constant is not None
-                            and constants.get(target.id) != constant
-                        ):
-                            constants[target.id] = constant
-                            changed = True
-                if not changed:
-                    break
-
-            for _iteration in range(len(assignments) + 1):
-                changed = False
-                for assignment in assignments:
-                    for target, source in _assignment_pairs(assignment):
-                        is_getattr_alias = (
-                            isinstance(source, ast.Name)
-                            and source.id in getattr_aliases
-                            or isinstance(source, ast.Attribute)
-                            and isinstance(source.value, ast.Name)
-                            and source.value.id in builtins_aliases
-                            and source.attr == "getattr"
-                        )
-                        if is_getattr_alias and target.id not in getattr_aliases:
-                            getattr_aliases.add(target.id)
-                            changed = True
-                if not changed:
-                    break
-
-            for _iteration in range(len(assignments) + 1):
-                changed = False
-                for assignment in assignments:
-                    for target, source in _assignment_pairs(assignment):
-                        reference = _transaction_reference(
-                            source,
-                            aliases=aliases,
-                            constants=constants,
-                            getattr_aliases=getattr_aliases,
-                            builtins_aliases=builtins_aliases,
-                            method_names=method_names,
-                        )
-                        if (
-                            reference is not None
-                            and aliases.get(target.id) != reference
-                        ):
-                            aliases[target.id] = reference
-                            changed = True
-                if not changed:
-                    break
-
-            constants_by_scope[scope] = constants
-            aliases_by_scope[scope] = aliases
-            getattr_aliases_by_scope[scope] = getattr_aliases
-            builtins_aliases_by_scope[scope] = builtins_aliases
-
-            for node in scope_nodes:
-                if not isinstance(node, ast.Call):
-                    continue
-                reference = _transaction_reference(
-                    node.func,
-                    aliases=aliases,
-                    constants=constants,
-                    getattr_aliases=getattr_aliases,
-                    builtins_aliases=builtins_aliases,
-                    method_names=method_names,
-                )
-                if reference is None:
-                    continue
-                receiver_name, method = reference
-                if (
-                    scoped_receivers is not None
-                    and receiver_name not in scoped_receivers
-                ):
-                    continue
-                caller = f"{display_path}:{scope_qualified_name(scope)}"
-                if any(fnmatchcase(caller, pattern) for pattern in allowed_functions):
-                    continue
-                violations.append(
-                    ArchitectureViolation(
-                        display_path,
-                        node.lineno,
-                        "transaction-boundary",
-                        f"calls transaction method {method!r} outside an allowed module",
-                    )
-                )
     return tuple(sorted(set(violations)))
 
 
@@ -1314,9 +2443,11 @@ __all__ = [
     "ImportBoundaryPolicy",
     "ImportCyclePolicy",
     "RouteAdapterPolicy",
+    "TransactionBoundary",
     "assert_no_architecture_violations",
     "find_import_boundary_violations",
     "find_import_cycle_violations",
     "find_route_adapter_violations",
+    "find_transaction_boundaries",
     "find_transaction_boundary_violations",
 ]

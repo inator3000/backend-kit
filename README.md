@@ -140,7 +140,7 @@ schema; everything else lives here.
 | semantic response models | strict computed/ORM projections plus explicit extensible responses |
 | `OperationContext` | verified scalar actor/workspace context for commands and queries |
 | `UnitOfWork` / `SQLAlchemyUnitOfWork` | top-level transaction contract and async-session adapter |
-| architecture testing helpers | import, one-call route and transaction-boundary AST ratchets |
+| architecture testing helpers | import, one-call route and exact transaction-boundary inventory/ratchets |
 | `IanaTimezoneName` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
 | workspace audit guard  | request actor stamping and immutable workspace ownership       |
 | `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |

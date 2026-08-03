@@ -207,6 +207,8 @@ At minimum, tests must call:
 - `find_route_adapter_violations()` for route modules;
 - `find_transaction_boundary_violations()` with dedicated UoW modules and
   exact ``path.py:command_function`` owners allowed;
+- `find_transaction_boundaries()` with an exact frozen inventory of every
+  allowed path, line, column, qualified caller, receiver and method;
 - `assert_no_architecture_violations()` on every result.
 
 Also test adversarial examples (aliased/dynamic imports and parameter
@@ -214,10 +216,10 @@ shadowing) so a ratchet cannot be bypassed by a mechanical refactor. The
 shared scanners already recognize common reflective import forms.
 
 Do not narrow the transaction scanner's default methods or receiver names in a
-new app. Inventory exact `(path, qualified function, method, count)` boundaries
-separately: an allowlisted function containing two commits is still wrong even
-though both calls have the same legitimate owner. Scan the entire transport
-tree so a newly added sibling route cannot evade the policy.
+new app. Freeze the exact `TransactionBoundary` inventory: an allowlisted
+function containing two commits is still wrong even when both calls share one
+source line and legitimate owner. Scan the entire transport tree so a newly
+added sibling route cannot evade the policy.
 
 Run pure-import checks for `application`, `domain`, `ports`, contracts and the
 shared architecture-test module in a fresh subprocess with deployment env

@@ -326,10 +326,12 @@ from inator_backend_kit.architecture_testing import (
     ImportBoundaryPolicy,
     ImportCyclePolicy,
     RouteAdapterPolicy,
+    TransactionBoundary,
     assert_no_architecture_violations,
     find_import_boundary_violations,
     find_import_cycle_violations,
     find_route_adapter_violations,
+    find_transaction_boundaries,
     find_transaction_boundary_violations,
 )
 
@@ -370,6 +372,17 @@ assert_no_architecture_violations(
     )
 )
 
+assert find_transaction_boundaries(APP_ROOT) == (
+    TransactionBoundary(
+        "application/widgets/commands.py",
+        42,
+        10,
+        "create_widget",
+        "uow",
+        "commit",
+    ),
+)
+
 assert_no_architecture_violations(
     find_import_cycle_violations(
         APP_ROOT,
@@ -397,8 +410,10 @@ Canonical applications keep the scanner defaults: all receivers and
 `begin`/`commit`/`rollback`. Narrowing either list makes aliases such as
 `session.commit`, `getattr(db, "begin")`, or a manually named connection easy
 to miss. Function allowlisting proves ownership, not cardinality: add an
-app-owned inventory assertion for the exact caller, method and call count, so a
-second commit cannot hide inside an already approved command.
+app-owned `find_transaction_boundaries()` assertion for the exact path, line,
+zero-based column, qualified caller, resolved receiver and method. Inventory
+entries are frozen and deterministically ordered, and same-line calls remain
+separate, so a second commit cannot hide inside an already approved command.
 
 The import scanner resolves relative imports, aliases, constant string
 concatenation, `__import__`, `importlib.import_module`, reflective `getattr`,

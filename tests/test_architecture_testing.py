@@ -9,10 +9,12 @@ from inator_backend_kit.architecture_testing import (
     ImportBoundaryPolicy,
     ImportCyclePolicy,
     RouteAdapterPolicy,
+    TransactionBoundary,
     assert_no_architecture_violations,
     find_import_boundary_violations,
     find_import_cycle_violations,
     find_route_adapter_violations,
+    find_transaction_boundaries,
     find_transaction_boundary_violations,
 )
 
@@ -374,6 +376,419 @@ def test_transaction_boundary_rejects_deep_reflection_and_unpacking(tmp_path) ->
         (7, "calls transaction method 'begin' outside an allowed module"),
         (9, "calls transaction method 'commit' outside an allowed module"),
     ]
+
+
+@pytest.mark.parametrize(
+    (
+        "source",
+        "receiver_names",
+        "allowed_function_globs",
+        "expected",
+    ),
+    (
+        pytest.param(
+            """
+            async def f(session):
+                method = 'commit'
+                await getattr(session, method)()
+                method = 'harmless'
+            """,
+            None,
+            (),
+            (4, "f", "session", "commit"),
+            id="flow-sensitive-constant",
+        ),
+        pytest.param(
+            """
+            async def f(session, source_control):
+                finish = session.commit
+                await finish()
+                finish = source_control.commit
+            """,
+            ("session", "db", "uow"),
+            (),
+            (4, "f", "session", "commit"),
+            id="flow-sensitive-legacy-receiver",
+        ),
+        pytest.param(
+            """
+            async def f(session):
+                await (finish := session.commit)()
+            """,
+            None,
+            (),
+            (3, "f", "session", "commit"),
+            id="walrus-alias",
+        ),
+        pytest.param(
+            """
+            async def f(session):
+                methods = (session.commit,)
+                (finish,) = methods
+                await finish()
+            """,
+            None,
+            (),
+            (5, "f", "session", "commit"),
+            id="intermediate-unpacking",
+        ),
+        pytest.param(
+            """
+            import builtins
+            runtime = builtins
+            async def f(session):
+                await runtime.getattr(session, 'commit')()
+            """,
+            None,
+            (),
+            (5, "f", "session", "commit"),
+            id="assigned-builtins-module",
+        ),
+        pytest.param(
+            """
+            from builtins import vars as fields, type as kind
+            async def f(session):
+                await fields(kind(session))['rollback'](session)
+            """,
+            None,
+            (),
+            (4, "f", "session", "rollback"),
+            id="imported-builtins-members",
+        ),
+        pytest.param(
+            """
+            async def outer(session):
+                finish = session.commit
+                async def inner():
+                    [None for finish in ()]
+                    await finish()
+            """,
+            None,
+            (),
+            (6, "outer.inner", "session", "commit"),
+            id="comprehension-scope",
+        ),
+        pytest.param(
+            """
+            finish = session.commit
+            class Worker:
+                finish = harmless
+                async def run(self):
+                    await finish()
+            """,
+            None,
+            (),
+            (6, "Worker.run", "session", "commit"),
+            id="method-skips-class-closure",
+        ),
+        pytest.param(
+            """
+            finish = session.commit
+            async def outer():
+                finish = harmless
+                async def inner():
+                    global finish
+                    await finish()
+            """,
+            None,
+            (),
+            (7, "outer.inner", "session", "commit"),
+            id="global-jumps-to-module",
+        ),
+        pytest.param(
+            """
+            def owner(value=session.commit()):
+                return value
+            """,
+            None,
+            ("probe.py:owner",),
+            (2, "<module>", "session", "commit"),
+            id="default-owned-by-enclosing-scope",
+        ),
+        pytest.param(
+            """
+            @session.commit()
+            def owner():
+                return None
+            """,
+            None,
+            ("probe.py:owner",),
+            (2, "<module>", "session", "commit"),
+            id="decorator-owned-by-enclosing-scope",
+        ),
+        pytest.param(
+            """
+            async def f(session):
+                await type(session).commit(session)
+            """,
+            ("session", "db", "uow"),
+            (),
+            (3, "f", "session", "commit"),
+            id="descriptor-call",
+        ),
+        pytest.param(
+            """
+            async def f(session):
+                await session.__getattribute__('commit').__call__()
+            """,
+            None,
+            (),
+            (3, "f", "session", "commit"),
+            id="explicit-dunder-call",
+        ),
+    ),
+)
+def test_transaction_boundary_rejects_exact_flow_and_scope_bypass_corpus(
+    tmp_path,
+    source,
+    receiver_names,
+    allowed_function_globs,
+    expected,
+) -> None:
+    path = tmp_path / "probe.py"
+    _write(path, source)
+
+    boundaries = find_transaction_boundaries(
+        path,
+        receiver_names=receiver_names,
+    )
+    violations = find_transaction_boundary_violations(
+        path,
+        allowed_relative_globs=(),
+        allowed_function_globs=allowed_function_globs,
+        receiver_names=receiver_names,
+    )
+
+    assert [
+        (
+            boundary.line,
+            boundary.caller,
+            boundary.receiver,
+            boundary.method,
+        )
+        for boundary in boundaries
+    ] == [expected]
+    assert [(violation.line, violation.rule) for violation in violations] == [
+        (expected[0], "transaction-boundary")
+    ]
+
+
+@pytest.mark.parametrize(
+    "source",
+    (
+        pytest.param(
+            """
+            async def f(session):
+                finish = session.commit
+                finish = harmless
+                await finish()
+            """,
+            id="stale-alias",
+        ),
+        pytest.param(
+            """
+            import builtins as runtime
+            async def f(session, runtime):
+                await runtime.getattr(session, 'commit')()
+            """,
+            id="builtins-module-parameter-shadow",
+        ),
+        pytest.param(
+            """
+            async def f(session, vars, type):
+                await vars(type(session))['rollback'](session)
+            """,
+            id="vars-type-parameter-shadow",
+        ),
+        pytest.param(
+            """
+            async def f(session, getattr):
+                await getattr(session, 'commit')()
+            """,
+            id="getattr-parameter-shadow",
+        ),
+        pytest.param(
+            """
+            finish = session.commit
+            async def f():
+                async def finish():
+                    return None
+                await finish()
+            """,
+            id="nested-definition-binding-shadow",
+        ),
+        pytest.param(
+            """
+            finish = harmless
+            class Worker:
+                finish()
+            finish = session.commit
+            """,
+            id="class-body-keeps-definition-time-binding",
+        ),
+    ),
+)
+def test_transaction_boundary_accepts_exact_shadowing_corpus(tmp_path, source) -> None:
+    path = tmp_path / "probe.py"
+    _write(path, source)
+
+    assert find_transaction_boundaries(path) == ()
+    assert (
+        find_transaction_boundary_violations(
+            path,
+            allowed_relative_globs=(),
+        )
+        == ()
+    )
+
+
+def test_transaction_boundary_inventory_retains_same_line_calls_and_exact_fields(
+    tmp_path,
+) -> None:
+    path = tmp_path / "probe.py"
+    _write(
+        path,
+        "async def mutate(session):\n"
+        "    await session.commit(); await session.commit()\n",
+    )
+
+    boundaries = find_transaction_boundaries(path)
+
+    assert boundaries == (
+        TransactionBoundary("probe.py", 2, 10, "mutate", "session", "commit"),
+        TransactionBoundary("probe.py", 2, 34, "mutate", "session", "commit"),
+    )
+    assert list(reversed(boundaries)) > list(boundaries)
+    assert (
+        find_transaction_boundary_violations(
+            path,
+            allowed_relative_globs=(),
+            allowed_function_globs=("probe.py:mutate",),
+        )
+        == ()
+    )
+
+
+def test_transaction_boundary_flow_merge_is_conservative(tmp_path) -> None:
+    path = tmp_path / "probe.py"
+    _write(
+        path,
+        """
+        async def mutate(session, enabled):
+            finish = harmless
+            if enabled:
+                finish = session.commit
+            await finish()
+        """,
+    )
+
+    assert [
+        (boundary.line, boundary.receiver, boundary.method)
+        for boundary in find_transaction_boundaries(path)
+    ] == [(6, "session", "commit")]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    (
+        pytest.param(
+            """
+            async def outer(session):
+                async def inner():
+                    await finish()
+                finish = session.commit
+                await inner()
+            """,
+            (4, "outer.inner"),
+            id="closure-binding-after-definition",
+        ),
+        pytest.param(
+            """
+            async def f():
+                await finish()
+            finish = session.commit
+            """,
+            (3, "f"),
+            id="global-binding-after-definition",
+        ),
+        pytest.param(
+            """
+            class Worker:
+                async def run(self):
+                    await finish()
+            finish = session.commit
+            """,
+            (4, "Worker.run"),
+            id="method-global-binding-after-class",
+        ),
+        pytest.param(
+            """
+            finish = harmless
+            runner = lambda: finish()
+            finish = session.commit
+            """,
+            (3, "<lambda>"),
+            id="lambda-global-binding-after-definition",
+        ),
+    ),
+)
+def test_transaction_boundary_closure_summary_includes_later_bindings(
+    tmp_path,
+    source,
+    expected,
+) -> None:
+    path = tmp_path / "probe.py"
+    _write(path, source)
+
+    boundaries = find_transaction_boundaries(path)
+
+    assert [(boundary.line, boundary.caller) for boundary in boundaries] == [expected]
+    assert boundaries[0].receiver == "session"
+    assert boundaries[0].method == "commit"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_line"),
+    (
+        pytest.param(
+            """
+            async def f(session, items):
+                finish = harmless
+                for item in items:
+                    await finish()
+                    finish = session.commit
+            """,
+            5,
+            id="later-loop-iteration",
+        ),
+        pytest.param(
+            """
+            async def f(session):
+                finish = harmless
+                try:
+                    finish = session.commit
+                    await operation()
+                    finish = harmless
+                except Error:
+                    await finish()
+            """,
+            9,
+            id="partial-try-state",
+        ),
+    ),
+)
+def test_transaction_boundary_loops_and_handlers_merge_all_reachable_states(
+    tmp_path,
+    source,
+    expected_line,
+) -> None:
+    path = tmp_path / "probe.py"
+    _write(path, source)
+
+    assert [
+        (boundary.line, boundary.receiver, boundary.method)
+        for boundary in find_transaction_boundaries(path)
+    ] == [(expected_line, "session", "commit")]
 
 
 def test_transaction_boundary_allows_only_exact_lexical_owners(tmp_path) -> None:
