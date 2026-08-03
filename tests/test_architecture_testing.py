@@ -348,6 +348,34 @@ def test_transaction_boundary_inherits_module_aliases_and_resolves_getattr_alias
     ]
 
 
+def test_transaction_boundary_rejects_deep_reflection_and_unpacking(tmp_path) -> None:
+    _write(
+        tmp_path / "commands.py",
+        """
+        from builtins import getattr as reflect
+
+        async def mutate(session):
+            await session.__getattribute__('commit')()
+            await vars(type(session))['rollback'](session)
+            await reflect(session, 'begin')()
+            (finish,) = (session.commit,)
+            await finish()
+        """,
+    )
+
+    violations = find_transaction_boundary_violations(
+        tmp_path,
+        allowed_relative_globs=(),
+    )
+
+    assert [(violation.line, violation.message) for violation in violations] == [
+        (5, "calls transaction method 'commit' outside an allowed module"),
+        (6, "calls transaction method 'rollback' outside an allowed module"),
+        (7, "calls transaction method 'begin' outside an allowed module"),
+        (9, "calls transaction method 'commit' outside an allowed module"),
+    ]
+
+
 def test_transaction_boundary_allows_only_exact_lexical_owners(tmp_path) -> None:
     _write(
         tmp_path / "application" / "notes.py",

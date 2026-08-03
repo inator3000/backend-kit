@@ -975,6 +975,37 @@ def _assignment_targets(node: ast.Assign | ast.AnnAssign) -> tuple[ast.expr, ...
     return tuple(node.targets) if isinstance(node, ast.Assign) else (node.target,)
 
 
+def _assignment_value_pairs(
+    target: ast.expr,
+    value: ast.expr,
+) -> tuple[tuple[ast.Name, ast.expr], ...]:
+    if isinstance(target, ast.Name):
+        return ((target, value),)
+    if (
+        isinstance(target, (ast.List, ast.Tuple))
+        and isinstance(value, (ast.List, ast.Tuple))
+        and len(target.elts) == len(value.elts)
+    ):
+        return tuple(
+            pair
+            for child_target, child_value in zip(target.elts, value.elts, strict=True)
+            for pair in _assignment_value_pairs(child_target, child_value)
+        )
+    return ()
+
+
+def _assignment_pairs(
+    node: ast.Assign | ast.AnnAssign,
+) -> tuple[tuple[ast.Name, ast.expr], ...]:
+    if node.value is None:
+        return ()
+    return tuple(
+        pair
+        for target in _assignment_targets(node)
+        for pair in _assignment_value_pairs(target, node.value)
+    )
+
+
 def _transaction_receiver_name(node: ast.AST) -> str | None:
     if isinstance(node, ast.Name):
         return node.id
@@ -989,20 +1020,71 @@ def _transaction_reference(
     aliases: dict[str, tuple[str | None, str]],
     constants: dict[str, str],
     getattr_aliases: set[str],
+    builtins_aliases: set[str],
     method_names: frozenset[str],
 ) -> tuple[str | None, str] | None:
     if isinstance(node, ast.Name):
         return aliases.get(node.id)
     if isinstance(node, ast.Attribute) and node.attr in method_names:
         return _transaction_receiver_name(node.value), node.attr
-    if not isinstance(node, ast.Call) or len(node.args) < 2:
+
+    if isinstance(node, ast.Subscript):
+        method = _constant_string(node.slice, constants)
+        container = node.value
+        type_call: ast.Call | None = None
+        if (
+            isinstance(container, ast.Call)
+            and len(container.args) == 1
+            and (
+                isinstance(container.func, ast.Name)
+                and container.func.id == "vars"
+                or isinstance(container.func, ast.Attribute)
+                and isinstance(container.func.value, ast.Name)
+                and container.func.value.id in builtins_aliases
+                and container.func.attr == "vars"
+            )
+            and isinstance(container.args[0], ast.Call)
+        ):
+            type_call = container.args[0]
+        elif (
+            isinstance(container, ast.Attribute)
+            and container.attr == "__dict__"
+            and isinstance(container.value, ast.Call)
+        ):
+            type_call = container.value
+        if (
+            method in method_names
+            and type_call is not None
+            and len(type_call.args) == 1
+            and (
+                isinstance(type_call.func, ast.Name)
+                and type_call.func.id == "type"
+                or isinstance(type_call.func, ast.Attribute)
+                and isinstance(type_call.func.value, ast.Name)
+                and type_call.func.value.id in builtins_aliases
+                and type_call.func.attr == "type"
+            )
+        ):
+            return _transaction_receiver_name(type_call.args[0]), method
+
+    if not isinstance(node, ast.Call):
+        return None
+    if (
+        isinstance(node.func, ast.Attribute)
+        and node.func.attr == "__getattribute__"
+        and node.args
+    ):
+        method = _constant_string(node.args[0], constants)
+        if method in method_names:
+            return _transaction_receiver_name(node.func.value), method
+    if len(node.args) < 2:
         return None
     is_getattr = (
         isinstance(node.func, ast.Name)
         and node.func.id in getattr_aliases
         or isinstance(node.func, ast.Attribute)
         and isinstance(node.func.value, ast.Name)
-        and node.func.value.id in {"builtins", "__builtins__"}
+        and node.func.value.id in builtins_aliases
         and node.func.attr == "getattr"
     )
     if not is_getattr:
@@ -1078,6 +1160,7 @@ def find_transaction_boundary_violations(
         constants_by_scope: dict[ast.AST, dict[str, str]] = {}
         aliases_by_scope: dict[ast.AST, dict[str, tuple[str | None, str]]] = {}
         getattr_aliases_by_scope: dict[ast.AST, set[str]] = {}
+        builtins_aliases_by_scope: dict[ast.AST, set[str]] = {}
         for scope in sorted(nodes_by_scope, key=scope_depth):
             scope_nodes = nodes_by_scope[scope]
             parent_scope = scope_parents[scope]
@@ -1094,11 +1177,29 @@ def find_transaction_boundary_violations(
                 if parent_scope is not None
                 else {"getattr"}
             )
+            builtins_aliases = (
+                set(builtins_aliases_by_scope[parent_scope])
+                if parent_scope is not None
+                else {"builtins", "__builtins__"}
+            )
             for local_name in _scope_local_names(scope, scope_nodes):
                 constants.pop(local_name, None)
                 aliases.pop(local_name, None)
                 if local_name != "getattr":
                     getattr_aliases.discard(local_name)
+
+            for import_node in scope_nodes:
+                if isinstance(import_node, ast.Import):
+                    for imported in import_node.names:
+                        if imported.name == "builtins":
+                            builtins_aliases.add(imported.asname or imported.name)
+                elif (
+                    isinstance(import_node, ast.ImportFrom)
+                    and import_node.module == "builtins"
+                ):
+                    for imported in import_node.names:
+                        if imported.name == "getattr":
+                            getattr_aliases.add(imported.asname or imported.name)
 
             assignments = tuple(
                 node
@@ -1109,12 +1210,10 @@ def find_transaction_boundary_violations(
             for _iteration in range(len(assignments) + 1):
                 changed = False
                 for assignment in assignments:
-                    constant = _constant_string(assignment.value, constants)
-                    if constant is None:
-                        continue
-                    for target in _assignment_targets(assignment):
+                    for target, source in _assignment_pairs(assignment):
+                        constant = _constant_string(source, constants)
                         if (
-                            isinstance(target, ast.Name)
+                            constant is not None
                             and constants.get(target.id) != constant
                         ):
                             constants[target.id] = constant
@@ -1125,22 +1224,16 @@ def find_transaction_boundary_violations(
             for _iteration in range(len(assignments) + 1):
                 changed = False
                 for assignment in assignments:
-                    source = assignment.value
-                    is_getattr_alias = (
-                        isinstance(source, ast.Name)
-                        and source.id in getattr_aliases
-                        or isinstance(source, ast.Attribute)
-                        and isinstance(source.value, ast.Name)
-                        and source.value.id in {"builtins", "__builtins__"}
-                        and source.attr == "getattr"
-                    )
-                    if not is_getattr_alias:
-                        continue
-                    for target in _assignment_targets(assignment):
-                        if (
-                            isinstance(target, ast.Name)
-                            and target.id not in getattr_aliases
-                        ):
+                    for target, source in _assignment_pairs(assignment):
+                        is_getattr_alias = (
+                            isinstance(source, ast.Name)
+                            and source.id in getattr_aliases
+                            or isinstance(source, ast.Attribute)
+                            and isinstance(source.value, ast.Name)
+                            and source.value.id in builtins_aliases
+                            and source.attr == "getattr"
+                        )
+                        if is_getattr_alias and target.id not in getattr_aliases:
                             getattr_aliases.add(target.id)
                             changed = True
                 if not changed:
@@ -1149,18 +1242,17 @@ def find_transaction_boundary_violations(
             for _iteration in range(len(assignments) + 1):
                 changed = False
                 for assignment in assignments:
-                    reference = _transaction_reference(
-                        assignment.value,
-                        aliases=aliases,
-                        constants=constants,
-                        getattr_aliases=getattr_aliases,
-                        method_names=method_names,
-                    )
-                    if reference is None:
-                        continue
-                    for target in _assignment_targets(assignment):
+                    for target, source in _assignment_pairs(assignment):
+                        reference = _transaction_reference(
+                            source,
+                            aliases=aliases,
+                            constants=constants,
+                            getattr_aliases=getattr_aliases,
+                            builtins_aliases=builtins_aliases,
+                            method_names=method_names,
+                        )
                         if (
-                            isinstance(target, ast.Name)
+                            reference is not None
                             and aliases.get(target.id) != reference
                         ):
                             aliases[target.id] = reference
@@ -1171,6 +1263,7 @@ def find_transaction_boundary_violations(
             constants_by_scope[scope] = constants
             aliases_by_scope[scope] = aliases
             getattr_aliases_by_scope[scope] = getattr_aliases
+            builtins_aliases_by_scope[scope] = builtins_aliases
 
             for node in scope_nodes:
                 if not isinstance(node, ast.Call):
@@ -1180,6 +1273,7 @@ def find_transaction_boundary_violations(
                     aliases=aliases,
                     constants=constants,
                     getattr_aliases=getattr_aliases,
+                    builtins_aliases=builtins_aliases,
                     method_names=method_names,
                 )
                 if reference is None:
