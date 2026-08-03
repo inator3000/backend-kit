@@ -83,10 +83,8 @@ def test_canonical_app_satisfies_shared_architecture_ratchets() -> None:
     assert_no_architecture_violations(
         find_transaction_boundary_violations(
             EXAMPLE_APP,
-            allowed_relative_globs=(
-                "application/notes.py",
-                "infrastructure/notes.py",
-            ),
+            allowed_relative_globs=("infrastructure/notes.py",),
+            allowed_function_globs=("application/notes.py:create_note",),
         )
     )
     assert_no_architecture_violations(

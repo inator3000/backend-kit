@@ -348,6 +348,43 @@ def test_transaction_boundary_inherits_module_aliases_and_resolves_getattr_alias
     ]
 
 
+def test_transaction_boundary_allows_only_exact_lexical_owners(tmp_path) -> None:
+    _write(
+        tmp_path / "application" / "notes.py",
+        """
+        async def create_note(db):
+            finish = db.commit
+            await finish()
+
+        async def helper(db):
+            finish = db.commit
+            await finish()
+
+        class Worker:
+            async def finalize(self, db):
+                await getattr(db, "commit")()
+
+            async def helper(self, db):
+                await db.rollback()
+        """,
+    )
+
+    violations = find_transaction_boundary_violations(
+        tmp_path,
+        allowed_relative_globs=(),
+        allowed_function_globs=(
+            "application/notes.py:create_note",
+            "application/notes.py:Worker.finalize",
+        ),
+        receiver_names=("db", "session", "uow"),
+    )
+
+    assert [(violation.line, violation.message) for violation in violations] == [
+        (8, "calls transaction method 'commit' outside an allowed module"),
+        (15, "calls transaction method 'rollback' outside an allowed module"),
+    ]
+
+
 def test_assertion_report_is_stable_and_readable() -> None:
     violations = (
         ArchitectureViolation("z.py", 2, "rule-z", "last"),

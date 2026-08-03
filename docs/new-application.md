@@ -186,8 +186,8 @@ At minimum, tests must call:
 - `find_import_boundary_violations()` for `application/` and `domain/`;
 - `find_import_cycle_violations()` for internal application/domain/port cycles;
 - `find_route_adapter_violations()` for route modules;
-- `find_transaction_boundary_violations()` with only explicit command/UoW
-  paths allowed;
+- `find_transaction_boundary_violations()` with dedicated UoW modules and
+  exact ``path.py:command_function`` owners allowed;
 - `assert_no_architecture_violations()` on every result.
 
 Also test adversarial examples (aliased/dynamic imports and parameter

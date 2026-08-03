@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path, PurePath
 
 
@@ -1016,10 +1017,16 @@ def find_transaction_boundary_violations(
     root: str | Path,
     *,
     allowed_relative_globs: Sequence[str],
+    allowed_function_globs: Sequence[str] = (),
     methods: Sequence[str] = ("begin", "commit", "rollback"),
     receiver_names: Sequence[str] | None = None,
 ) -> tuple[ArchitectureViolation, ...]:
-    """Find transaction methods outside explicit top-level/UoW modules.
+    """Find transaction methods outside explicit top-level/UoW owners.
+
+    ``allowed_relative_globs`` grants ownership to a whole module and should be
+    reserved for dedicated UoW adapters. ``allowed_function_globs`` grants it
+    to exact lexical callers using ``"relative/path.py:qualified.name"``
+    patterns, so a leaf helper beside a command cannot inherit commit rights.
 
     ``receiver_names`` can scope legacy applications to known session/UoW
     variable names when another domain client legitimately exposes a method
@@ -1029,6 +1036,7 @@ def find_transaction_boundary_violations(
 
     root_path = Path(root)
     allowed = tuple(allowed_relative_globs)
+    allowed_functions = tuple(allowed_function_globs)
     method_names = frozenset(methods)
     scoped_receivers = frozenset(receiver_names) if receiver_names is not None else None
     violations: list[ArchitectureViolation] = []
@@ -1047,6 +1055,19 @@ def find_transaction_boundary_violations(
             continue
         nodes_by_scope = _nodes_by_lexical_scope(tree)
         scope_parents = _lexical_scope_parents(tree, nodes_by_scope)
+
+        def scope_qualified_name(scope: ast.AST) -> str:
+            names: list[str] = []
+            current: ast.AST | None = scope
+            while current is not None:
+                if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    names.append(current.name)
+                elif isinstance(current, ast.Lambda):
+                    names.append("<lambda>")
+                elif isinstance(current, ast.ClassDef):
+                    names.append(current.name)
+                current = scope_parents[current]
+            return ".".join(reversed(names)) or "<module>"
 
         def scope_depth(scope: ast.AST) -> int:
             depth = 0
@@ -1168,6 +1189,9 @@ def find_transaction_boundary_violations(
                     scoped_receivers is not None
                     and receiver_name not in scoped_receivers
                 ):
+                    continue
+                caller = f"{display_path}:{scope_qualified_name(scope)}"
+                if any(fnmatchcase(caller, pattern) for pattern in allowed_functions):
                     continue
                 violations.append(
                     ArchitectureViolation(

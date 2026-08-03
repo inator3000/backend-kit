@@ -333,9 +333,10 @@ assert_no_architecture_violations(
 assert_no_architecture_violations(
     find_transaction_boundary_violations(
         APP_ROOT,
-        allowed_relative_globs=(
-            "application/**/commands.py",
-            "infrastructure/**/uow.py",
+        allowed_relative_globs=("infrastructure/**/uow.py",),
+        allowed_function_globs=(
+            "application/widgets/commands.py:create_widget",
+            "application/widgets/commands.py:update_widget",
         ),
     )
 )
@@ -351,9 +352,12 @@ assert_no_architecture_violations(
 )
 ```
 
-Keep this allowlist exact: query modules, repositories and generic
-infrastructure helpers must not inherit transaction ownership merely because
-they share a parent directory with a command or UoW adapter.
+Keep this allowlist exact. Grant whole-file ownership only to dedicated UoW
+adapters. Application commands use ``allowed_function_globs`` in
+``relative/path.py:qualified.name`` form, so query functions, leaf helpers and
+repositories cannot inherit transaction ownership merely because they share a
+module with a command. Class and nested-function names are dot-qualified; the
+patterns support shell-style wildcards, but explicit names are preferred.
 
 For a legacy transaction scan where a non-database client also has a method
 named `commit`, pass `receiver_names=("db", "session", "uow")` or split the
