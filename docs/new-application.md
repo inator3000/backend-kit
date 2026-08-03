@@ -221,6 +221,15 @@ function containing two commits is still wrong even when both calls share one
 source line and legitimate owner. Scan the entire transport tree so a newly
 added sibling route cannot evade the policy.
 
+Write transaction boundaries only as direct
+`receiver.begin/commit/rollback(...)` calls (or zero-argument
+`super().commit()` in a UoW subclass). The scanner is deliberately lexical: it
+inventories every direct call regardless of reachability or generator
+suspension. It rejects a protected method used indirectly as an alias,
+bound-method value, container/default/decorator value or reflective target as
+`transaction-indirect`. Neither an owner allowlist nor a module allowlist
+exempts indirect access or source parse errors.
+
 Run pure-import checks for `application`, `domain`, `ports`, contracts and the
 shared architecture-test module in a fresh subprocess with deployment env
 removed. Scan the full internal app graph for cycles; do not omit composition

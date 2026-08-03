@@ -401,17 +401,38 @@ repositories cannot inherit transaction ownership merely because they share a
 module with a command. Class and nested-function names are dot-qualified; the
 patterns support shell-style wildcards, but explicit names are preferred.
 
-For a legacy transaction scan where a non-database client also has a method
-named `commit`, pass `receiver_names=("db", "session", "uow")` or split the
-scanner by subtree. An empty `allowed_relative_globs` tuple intentionally
-means that no file may own a transaction boundary.
+The transaction ratchet is a conservative lexical guardrail, not a Python
+execution simulator. A legitimate boundary must be written directly as
+`receiver.begin(...)`, `receiver.commit(...)` or `receiver.rollback(...)`,
+where the receiver is a plain name/dotted attribute chain. Zero-argument
+`super().commit()` and its protected siblings are also supported for UoW
+subclasses. Calls are inventoried whether reachable or unreachable and whether
+they occur in ordinary functions, generator bodies, async-generator bodies,
+defaults, decorators or class-definition expressions. Definition expressions
+belong to their enclosing lexical owner.
+
+A protected method used as a value, callback, default, decorator, container
+member or descriptor is rejected as `transaction-indirect`. Reflective access
+through `getattr`, builtins/type namespaces, mappings or protected method
+strings is rejected when its transaction origin is statically visible. These
+violations cannot be exempted by module or function allowlists. Syntax errors
+are always `source-parse` violations, including inside an allowlisted UoW file.
+If a use case needs a transaction, write the direct call instead of teaching
+the scanner another alias or reflection form.
+
+For a legacy scan where a non-database client also exposes a direct method
+named `commit`, `receiver_names=("db", "session", "uow")` may filter a
+provably unrelated named receiver such as `source_control.commit()`. Unknown
+or complex receivers remain fail-closed, and indirect access through a selected
+receiver is still rejected. This filter weakens the guardrail; new applications
+must keep the all-receiver default. Splitting the scan by subtree is preferred.
+An empty `allowed_relative_globs` tuple means no file owns a direct boundary.
 
 Canonical applications keep the scanner defaults: all receivers and
-`begin`/`commit`/`rollback`. Narrowing either list makes aliases such as
-`session.commit`, `getattr(db, "begin")`, or a manually named connection easy
-to miss. Function allowlisting proves ownership, not cardinality: add an
+`begin`/`commit`/`rollback`. Function allowlisting proves ownership, not
+cardinality: add an
 app-owned `find_transaction_boundaries()` assertion for the exact path, line,
-zero-based column, qualified caller, resolved receiver and method. Inventory
+zero-based column, qualified caller, lexical receiver and method. Inventory
 entries are frozen and deterministically ordered, and same-line calls remain
 separate, so a second commit cannot hide inside an already approved command.
 
