@@ -85,6 +85,8 @@ main.py --------> every adapter needed for composition
 The following imports are forbidden:
 
 - `application` or `domain` importing FastAPI, Starlette, routes or `main`;
+- `application` or `domain` importing `config`, reading environment variables,
+  or constructing mutable process-global settings;
 - `application` importing concrete infrastructure;
 - infrastructure importing route modules;
 - leaf repositories/services importing compatibility route facades;
@@ -94,6 +96,12 @@ The following imports are forbidden:
 `contracts` may depend on semantic Pydantic bases and validation primitives.
 Domain code should prefer dataclasses/value types and remain Pydantic-free when
 there is no boundary-validation benefit.
+
+Configuration is an adapter dependency. Parse environment variables once at
+the composition root, copy only bounded immutable values into an app-owned
+settings dataclass, and inject that value through the application boundary. A
+pure import of every `application` and `domain` module must succeed in a fresh
+process with no deployment environment configured.
 
 ## Transport adapters
 
@@ -154,6 +162,13 @@ Application code depends on the `UnitOfWork` protocol or an app-owned protocol
 that extends it with repositories:
 
 ```python
+class NoteRepository(Protocol):
+    async def by_title(self, title: str) -> Note | None: ...
+    async def add(self, note: Note) -> None: ...
+    async def flush(self) -> None: ...
+    async def reload_for_response(self, note_id: UUID) -> Note: ...
+
+
 class NoteUnitOfWork(UnitOfWork, Protocol):
     notes: NoteRepository
 ```
@@ -178,8 +193,19 @@ async with uow:
             "A note with this title already exists",
         )
     await uow.notes.add(note)
+    await uow.notes.flush()
+    projected = await uow.notes.reload_for_response(note.id)
+    response = NoteOut.model_validate(projected)
     await uow.commit()
+    return response
 ```
+
+Build and validate the complete response before commit. Server-managed columns
+and relationships changed by the command require an explicit flush followed by
+an eager refresh/re-read. This avoids sync lazy-loading (`MissingGreenlet`) and
+ensures a projection failure rolls back the mutation instead of failing after
+it became durable. Do not perform database-backed projection work after
+`commit()`.
 
 Do not nest independently committing UoWs inside one command. When a use case
 spans multiple aggregates in the same database, expose them from one app-owned
@@ -191,6 +217,9 @@ larger database transaction disguised as a service call.
 Keep database locks short and deterministic:
 
 - fetch an external quote/snapshot before acquiring row locks when possible;
+- prove that no request transaction or pooled connection remains open while
+  waiting on the provider; authentication and planning reads often autobegin a
+  transaction even when no explicit lock was requested;
 - record a fingerprint/version for rows used to calculate the mutation;
 - acquire locks in a stable order;
 - re-read and validate the fingerprint under the lock;
@@ -363,6 +392,13 @@ For a legacy transaction scan where a non-database client also has a method
 named `commit`, pass `receiver_names=("db", "session", "uow")` or split the
 scanner by subtree. An empty `allowed_relative_globs` tuple intentionally
 means that no file may own a transaction boundary.
+
+Canonical applications keep the scanner defaults: all receivers and
+`begin`/`commit`/`rollback`. Narrowing either list makes aliases such as
+`session.commit`, `getattr(db, "begin")`, or a manually named connection easy
+to miss. Function allowlisting proves ownership, not cardinality: add an
+app-owned inventory assertion for the exact caller, method and call count, so a
+second commit cannot hide inside an already approved command.
 
 The import scanner resolves relative imports, aliases, constant string
 concatenation, `__import__`, `importlib.import_module`, reflective `getattr`,

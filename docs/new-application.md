@@ -35,6 +35,9 @@ Pin an immutable backend-kit version through `uv.lock`. Use
 
 Keep `main.py` a composition root. It may import concrete infrastructure and
 FastAPI because its job is to connect adapters; use cases must not import it.
+Parse environment/configuration there as well. Inject an immutable app-owned
+settings value into use cases; importing `application` must never require
+`DATABASE_URL`, API credentials, filesystem roots, or another deployment env.
 
 ## 3. Define strict contracts
 
@@ -65,6 +68,8 @@ Ports describe only what a use case needs:
 class WidgetRepository(Protocol):
     async def by_name(self, name: str) -> Widget | None: ...
     async def add(self, widget: Widget) -> None: ...
+    async def flush(self) -> None: ...
+    async def reload_for_response(self, widget_id: UUID) -> Widget: ...
 
 
 class WidgetUnitOfWork(UnitOfWork, Protocol):
@@ -100,13 +105,27 @@ async def create_widget(payload, *, context, uow) -> WidgetOut:
             )
         widget = Widget(...)
         await uow.widgets.add(widget)
+        await uow.widgets.flush()
+        projected = await uow.widgets.reload_for_response(widget.id)
+        response = WidgetOut.model_validate(projected)
         await uow.commit()
-    return WidgetOut.model_validate(widget)
+        return response
 ```
 
 Only top-level commands commit or roll back. Keep provider calls outside row
 locks where possible and use a fingerprint/revalidation step for data used
 before locking.
+
+Validate the response before the commit. If a mutation changes a relationship
+or a server-managed column, explicitly flush and eager re-read the whole
+response graph first. A test must prove that projection failure rolls back and
+that no async lazy load (`MissingGreenlet`) is required.
+
+Authentication and planning queries may already have autobegun a transaction.
+Before a slow provider call, assert the session contains no pending mutations,
+close that read transaction, copy a scalar fingerprint, perform I/O with no
+connection or row lock held, then lock and revalidate before applying the
+result.
 
 ## 7. Build verified dependencies
 
@@ -194,6 +213,17 @@ Also test adversarial examples (aliased/dynamic imports and parameter
 shadowing) so a ratchet cannot be bypassed by a mechanical refactor. The
 shared scanners already recognize common reflective import forms.
 
+Do not narrow the transaction scanner's default methods or receiver names in a
+new app. Inventory exact `(path, qualified function, method, count)` boundaries
+separately: an allowlisted function containing two commits is still wrong even
+though both calls have the same legitimate owner. Scan the entire transport
+tree so a newly added sibling route cannot evade the policy.
+
+Run pure-import checks for `application`, `domain`, `ports`, contracts and the
+shared architecture-test module in a fresh subprocess with deployment env
+removed. Scan the full internal app graph for cycles; do not omit composition
+modules merely because the current graph is acyclic.
+
 ## 13. Security and observability
 
 Before release, verify:
@@ -220,6 +250,11 @@ A new app is ready when:
 - every public body/response uses a semantic model base;
 - every expected failure has an explicit catalog entry and ASGI test;
 - commands own commits, repositories own no commits;
+- every command flushes/eagerly projects before its one commit, and a
+  projection failure rolls back;
+- provider concurrency gates prove no transaction/lock is held while I/O is
+  paused, stale results cannot overwrite newer state, and concurrent missing
+  rows converge to one persisted row;
 - OpenAPI and generated client are reproducible from a clean clone;
 - unit, ASGI, migration and deep-smoke tests are green;
 - release image is digest-pinned, signed/scanned and exposes health, ready and
