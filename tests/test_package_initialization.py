@@ -12,10 +12,10 @@ import pytest
 
 PACKAGE_ROOT = Path(__file__).parents[1]
 PUBLIC_EXPORTS_SHA256 = (
-    "e2d1d5577d8aa850c8d03905c3478cd99706ed265651a42926b8fbe9b81d4c8b"
+    "55b4b72239fd9ac49ef23fa790ea4a9dd1626d1c53aa34d70006787d29d2d191"
 )
 PUBLIC_EXPORT_MAP_SHA256 = (
-    "00e2de7b93b7b75089411f85257a38629af1ca484838a5d370b0e58dec3ef2d1"
+    "1c703e5739a7541981c9f6240808d04f8d2af713f2112aa9fc2f1a5b3304aab0"
 )
 PURE_MODULE_EXPORTS = {
     "models": (
@@ -105,6 +105,46 @@ PURE_MODULE_EXPORTS = {
         "keyset_order_by",
         "apply_keyset",
     ),
+    "errors": (
+        "ApplicationError",
+        "ConflictError",
+        "ErrorKind",
+        "ErrorParam",
+        "ForbiddenError",
+        "InvalidInputError",
+        "NotFoundError",
+        "ServiceError",
+        "UnavailableError",
+    ),
+    "application_models": (
+        "StrictResponseModel",
+        "OrmResponseModel",
+    ),
+    "context": (
+        "OperationAuthKind",
+        "OperationContext",
+    ),
+    "uow": (
+        "UnitOfWork",
+        "SQLAlchemyUnitOfWork",
+    ),
+    "architecture_testing": (
+        "ArchitectureViolation",
+        "ImportBoundaryPolicy",
+        "ImportCyclePolicy",
+        "RouteAdapterPolicy",
+        "assert_no_architecture_violations",
+        "find_import_boundary_violations",
+        "find_import_cycle_violations",
+        "find_route_adapter_violations",
+        "find_transaction_boundary_violations",
+    ),
+}
+
+PURE_MODULE_DEPENDENCIES = {
+    "models": ("ids",),
+    "application_models": ("api_models", "ids", "validation"),
+    "context": ("ids",),
 }
 
 
@@ -170,8 +210,10 @@ def test_direct_pure_module_import_does_not_load_transport(
     module_name: str,
 ) -> None:
     expected_modules = ["inator_backend_kit", f"inator_backend_kit.{module_name}"]
-    if module_name == "models":
-        expected_modules.append("inator_backend_kit.ids")
+    expected_modules.extend(
+        f"inator_backend_kit.{dependency}"
+        for dependency in PURE_MODULE_DEPENDENCIES.get(module_name, ())
+    )
 
     _run_fresh_process(
         f"""
@@ -207,8 +249,15 @@ kit_modules = sorted(
 )
 assert kit_modules == {
             sorted(
-                ["inator_backend_kit"]
-                + [f"inator_backend_kit.{name}" for name in PURE_MODULE_EXPORTS]
+                set(
+                    ["inator_backend_kit"]
+                    + [f"inator_backend_kit.{name}" for name in PURE_MODULE_EXPORTS]
+                    + [
+                        f"inator_backend_kit.{dependency}"
+                        for dependencies in PURE_MODULE_DEPENDENCIES.values()
+                        for dependency in dependencies
+                    ]
+                )
             )!r
         }, kit_modules
 {_transport_import_assertion()}
@@ -361,8 +410,8 @@ def test_public_export_surface_and_defining_modules_are_frozen() -> None:
         sort_keys=True,
     ).encode()
 
-    assert len(inator_backend_kit.__all__) == 177
-    assert len(set(inator_backend_kit.__all__)) == 177
+    assert len(inator_backend_kit.__all__) == 215
+    assert len(set(inator_backend_kit.__all__)) == 215
     assert set(inator_backend_kit.__all__) == set(inator_backend_kit._EXPORTS)
     assert set(inator_backend_kit._EXPORTS).isdisjoint(
         inator_backend_kit._MODULE_EXPORTS

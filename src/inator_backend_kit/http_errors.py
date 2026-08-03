@@ -1,0 +1,260 @@
+"""FastAPI adapters for transport-neutral application failures."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any, TypeAlias
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler
+from starlette.responses import Response
+
+from .errors import ApplicationError, ErrorKind, ServiceError, _validate_error_code
+
+
+ErrorDetailRenderer: TypeAlias = Callable[[ApplicationError], Any]
+ErrorHeadersRenderer: TypeAlias = Callable[[ApplicationError], Mapping[str, str] | None]
+ApplicationErrorHandler: TypeAlias = Callable[
+    [Request, ApplicationError], Awaitable[Response]
+]
+ServiceErrorHandler: TypeAlias = Callable[[Request, Any], Awaitable[Response]]
+
+
+DEFAULT_HTTP_STATUS_BY_ERROR_KIND: Mapping[ErrorKind, int] = MappingProxyType(
+    {
+        ErrorKind.INVALID_INPUT: 400,
+        ErrorKind.NOT_FOUND: 404,
+        ErrorKind.CONFLICT: 409,
+        ErrorKind.FORBIDDEN: 403,
+        ErrorKind.UNAVAILABLE: 503,
+        ErrorKind.INTERNAL: 500,
+    }
+)
+
+
+def render_application_error_detail(error: ApplicationError) -> dict[str, Any]:
+    """Render the canonical problem object nested below FastAPI ``detail``."""
+
+    detail: dict[str, Any] = {
+        "code": error.code,
+        "message": error.message,
+    }
+    if error.params:
+        detail["params"] = dict(error.params)
+    return detail
+
+
+def render_application_error_message(error: ApplicationError) -> str:
+    """Render a legacy string detail while an endpoint is being migrated."""
+
+    return error.message
+
+
+def no_error_headers(_error: ApplicationError) -> None:
+    """Default header renderer for application failures."""
+
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class ApplicationErrorHttpSpec:
+    """Explicit public transport contract for one application error code."""
+
+    kind: ErrorKind
+    status_code: int
+    detail_renderer: ErrorDetailRenderer = render_application_error_detail
+    headers_renderer: ErrorHeadersRenderer = no_error_headers
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, ErrorKind):
+            raise TypeError("Application error HTTP kind must be an ErrorKind")
+        if isinstance(self.status_code, bool) or not 400 <= self.status_code <= 599:
+            raise ValueError(
+                "Application error HTTP status must be between 400 and 599"
+            )
+        if not callable(self.detail_renderer):
+            raise TypeError("detail_renderer must be callable")
+        if not callable(self.headers_renderer):
+            raise TypeError("headers_renderer must be callable")
+
+
+def application_error_http_spec(
+    kind: ErrorKind,
+    *,
+    status_code: int | None = None,
+    detail_renderer: ErrorDetailRenderer = render_application_error_detail,
+    headers_renderer: ErrorHeadersRenderer = no_error_headers,
+) -> ApplicationErrorHttpSpec:
+    """Build a catalog entry from a semantic kind with optional overrides."""
+
+    return ApplicationErrorHttpSpec(
+        kind=kind,
+        status_code=(
+            DEFAULT_HTTP_STATUS_BY_ERROR_KIND[kind]
+            if status_code is None
+            else status_code
+        ),
+        detail_renderer=detail_renderer,
+        headers_renderer=headers_renderer,
+    )
+
+
+def _catalog_copy(
+    catalog: Mapping[str, ApplicationErrorHttpSpec],
+) -> dict[str, ApplicationErrorHttpSpec]:
+    if not isinstance(catalog, Mapping):
+        raise TypeError("Application error catalog must be a mapping")
+    copied: dict[str, ApplicationErrorHttpSpec] = {}
+    for code, spec in catalog.items():
+        _validate_error_code(code)
+        if not isinstance(spec, ApplicationErrorHttpSpec):
+            raise TypeError(
+                "Application error catalog values must be ApplicationErrorHttpSpec"
+            )
+        copied[code] = spec
+    return copied
+
+
+async def _render_http_exception(
+    request: Request,
+    *,
+    status_code: int,
+    detail: Any,
+    headers: Mapping[str, str] | None = None,
+) -> Response:
+    return await http_exception_handler(
+        request,
+        HTTPException(
+            status_code=status_code,
+            detail=detail,
+            headers=dict(headers) if headers is not None else None,
+        ),
+    )
+
+
+def make_application_error_handler(
+    *,
+    catalog: Mapping[str, ApplicationErrorHttpSpec],
+    unknown_detail: Any = "Internal server error",
+) -> ApplicationErrorHandler:
+    """Create a fail-closed handler for one explicit application catalog.
+
+    A code absent from the catalog, a naked/internal ``ApplicationError``, or
+    a broken renderer returns the generic 500 response.  The original message
+    and params are never reflected on those paths.
+    """
+
+    resolved_catalog = _catalog_copy(catalog)
+
+    async def render_unknown_error(request: Request) -> Response:
+        try:
+            return await _render_http_exception(
+                request,
+                status_code=500,
+                detail=unknown_detail,
+            )
+        except Exception:
+            return await _render_http_exception(
+                request,
+                status_code=500,
+                detail="Internal server error",
+            )
+
+    async def application_error_handler(
+        request: Request,
+        error: ApplicationError,
+    ) -> Response:
+        spec = resolved_catalog.get(error.code)
+        if (
+            spec is None
+            or error.kind is ErrorKind.INTERNAL
+            or error.kind is not spec.kind
+        ):
+            return await render_unknown_error(request)
+        try:
+            detail = spec.detail_renderer(error)
+            headers = spec.headers_renderer(error)
+            if headers is not None:
+                headers = dict(headers)
+                if any(
+                    not isinstance(name, str) or not isinstance(value, str)
+                    for name, value in headers.items()
+                ):
+                    raise TypeError("Application error headers must be strings")
+            return await _render_http_exception(
+                request,
+                status_code=spec.status_code,
+                detail=detail,
+                headers=headers,
+            )
+        except Exception:
+            return await render_unknown_error(request)
+
+    return application_error_handler
+
+
+def install_application_error_handler(
+    app: FastAPI,
+    *,
+    catalog: Mapping[str, ApplicationErrorHttpSpec],
+    unknown_detail: Any = "Internal server error",
+) -> ApplicationErrorHandler:
+    """Install and return the configured ``ApplicationError`` handler."""
+
+    handler = make_application_error_handler(
+        catalog=catalog,
+        unknown_detail=unknown_detail,
+    )
+    app.add_exception_handler(ApplicationError, handler)
+    return handler
+
+
+def make_service_error_handler(
+    error_type: type[Exception] = ServiceError,
+) -> ServiceErrorHandler:
+    """Create the exact FastAPI renderer for a legacy ServiceError type."""
+
+    if not isinstance(error_type, type) or not issubclass(error_type, Exception):
+        raise TypeError("error_type must be an Exception class")
+
+    async def service_error_handler(request: Request, error: Any) -> Response:
+        return await _render_http_exception(
+            request,
+            status_code=error.status_code,
+            detail=error.detail,
+            headers=error.headers,
+        )
+
+    return service_error_handler
+
+
+def install_service_error_handler(
+    app: FastAPI,
+    *,
+    error_type: type[Exception] = ServiceError,
+) -> ServiceErrorHandler:
+    """Install and return the compatibility handler for ``error_type``."""
+
+    handler = make_service_error_handler(error_type)
+    app.add_exception_handler(error_type, handler)
+    return handler
+
+
+__all__ = [
+    "ApplicationErrorHandler",
+    "ApplicationErrorHttpSpec",
+    "DEFAULT_HTTP_STATUS_BY_ERROR_KIND",
+    "ErrorDetailRenderer",
+    "ErrorHeadersRenderer",
+    "ServiceErrorHandler",
+    "application_error_http_spec",
+    "install_application_error_handler",
+    "install_service_error_handler",
+    "make_application_error_handler",
+    "make_service_error_handler",
+    "no_error_headers",
+    "render_application_error_detail",
+    "render_application_error_message",
+]

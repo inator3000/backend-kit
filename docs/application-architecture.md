@@ -1,0 +1,411 @@
+# Inator backend application architecture
+
+This document is the canonical backend boundary contract for Inator3000
+applications. It standardizes dependency direction, transactions, public
+errors and transport adapters while leaving business rules, SQL and external
+integrations inside each application.
+
+The executable reference is
+[`examples/canonical_app`](../examples/canonical_app/README.md). The example is
+tested with the package and is safer to copy than an isolated documentation
+snippet.
+
+## Goals
+
+The architecture must make these properties obvious and testable:
+
+- HTTP is an adapter, not the application model.
+- One top-level command owns one transaction.
+- Domain/application failures have stable codes without HTTP status values.
+- Request and response contracts reject accidental fields by default.
+- Authentication produces a small verified scalar context.
+- Feature code is grouped by domain without creating reverse dependencies.
+- Static ratchets prevent a refactor from drifting back into route or service
+  monoliths.
+
+It is not a requirement to build a repository class for every table, wrap
+every SQLAlchemy expression, or eliminate efficient application-owned SQL.
+
+## Canonical structure
+
+New applications start with this layout. Large domains may turn a module into
+a same-named package without changing the boundary.
+
+```text
+backend/
+  app/
+    main.py                         # composition root only
+    config.py
+    contracts/
+      notes.py                      # request/response DTOs
+    domain/
+      notes.py                      # entities, value objects, pure rules
+    application/
+      notes.py                      # commands and queries
+    ports/
+      notes.py                      # repository/provider/UoW Protocols
+    infrastructure/
+      notes.py                      # SQLAlchemy and external adapters
+    transport/
+      dependencies.py              # verified context and adapter construction
+      http/
+        notes.py                    # FastAPI routes: parse -> one call
+    models/                         # SQLAlchemy mapped models, app-owned
+  migrations/                      # Alembic revisions and domain assertions
+  tests/
+```
+
+For a large feature, use feature folders at the same layer:
+
+```text
+application/farm/{commands,queries}.py
+contracts/farm/{requests,responses}.py
+infrastructure/farm/{repository,steam_client}.py
+transport/http/farm/{accounts,inventory}.py
+```
+
+Do not put `routes`, FastAPI dependencies or compatibility facades below
+`application/` merely to keep a legacy import path alive.
+
+## Dependency direction
+
+The allowed flow is:
+
+```text
+transport/http --> application --> domain
+       |                |
+       |                +-------> ports
+       |
+       +-------> contracts
+
+infrastructure --> ports + domain
+main.py --------> every adapter needed for composition
+```
+
+The following imports are forbidden:
+
+- `application` or `domain` importing FastAPI, Starlette, routes or `main`;
+- `application` importing concrete infrastructure;
+- infrastructure importing route modules;
+- leaf repositories/services importing compatibility route facades;
+- domain objects holding `Request`, `AsyncSession`, ORM rows from unrelated
+  aggregates, or transport exceptions.
+
+`contracts` may depend on semantic Pydantic bases and validation primitives.
+Domain code should prefer dataclasses/value types and remain Pydantic-free when
+there is no boundary-validation benefit.
+
+## Transport adapters
+
+An HTTP endpoint performs only transport work:
+
+1. FastAPI parses the path/query/body and resolves authentication.
+2. Dependencies construct `OperationContext` and application-owned ports.
+3. The endpoint makes one awaited command/query call and returns its result.
+
+Canonical endpoint:
+
+```python
+@router.post("", response_model=NoteOut)
+async def create_note(
+    payload: CreateNoteIn,
+    context: OperationContextDependency,
+    uow: NoteUnitOfWorkDependency,
+) -> NoteOut:
+    return await note_commands.create_note(payload, context=context, uow=uow)
+```
+
+Routes must not execute SQL, call `commit`/`rollback`, translate integrity
+errors, coordinate multiple services, or construct ad-hoc response mappings.
+Transport-only concerns such as cookies, cache headers, streaming and HTTP
+status selection remain in this layer.
+
+The default `RouteAdapterPolicy` intentionally enforces the common one-call
+shape. A route that must construct a `StreamingResponse`, set/delete cookies or
+apply endpoint-specific cache headers should live in a clearly named transport
+module scanned separately with `require_single_awaited_call=False`. The shared
+scanner will still reject persistence imports/calls, dynamic imports, helpers
+and wildcard imports. Add an app-owned AST/ASGI assertion for the small set of
+allowed transport statements; do not disable the one-call rule for the whole
+route tree.
+
+## Application commands and queries
+
+A command is a top-level mutation use case. It may:
+
+- load aggregates through a repository or focused query port;
+- enforce authorization and domain invariants;
+- coordinate domain operations and provider ports;
+- own a transaction through a UoW;
+- return a strict response DTO or domain result.
+
+A query is a read use case. Efficient SQLAlchemy queries are allowed directly
+in an application-owned query adapter; avoid repository-per-table ceremony.
+Queries still return explicit contracts and apply workspace/actor scoping.
+
+Leaf helpers and repositories never call `commit()` or `rollback()`. They may
+`flush()` only when their documented contract requires generated values before
+the top-level command commits. A flush is not a transaction boundary and its
+integrity errors remain visible to the command/infrastructure adapter.
+
+## Unit of work
+
+Application code depends on the `UnitOfWork` protocol or an app-owned protocol
+that extends it with repositories:
+
+```python
+class NoteUnitOfWork(UnitOfWork, Protocol):
+    notes: NoteRepository
+```
+
+`SQLAlchemyUnitOfWork(session)` is the standard adapter for an existing
+request-scoped `AsyncSession`. It has these guarantees:
+
+- the caller owns session construction and closing;
+- one UoW instance is entered once;
+- `commit()` completes the transaction once;
+- an exception or clean exit without commit rolls back;
+- SQLAlchemy exceptions are not changed into HTTP errors.
+
+Canonical command:
+
+```python
+async with uow:
+    existing = await uow.notes.by_title(payload.title)
+    if existing is not None:
+        raise ConflictError(
+            "note.title_conflict",
+            "A note with this title already exists",
+        )
+    await uow.notes.add(note)
+    await uow.commit()
+```
+
+Do not nest independently committing UoWs inside one command. When a use case
+spans multiple aggregates in the same database, expose them from one app-owned
+UoW. Cross-system atomicity requires an idempotency/outbox/saga design, not a
+larger database transaction disguised as a service call.
+
+## Locks and external I/O
+
+Keep database locks short and deterministic:
+
+- fetch an external quote/snapshot before acquiring row locks when possible;
+- record a fingerprint/version for rows used to calculate the mutation;
+- acquire locks in a stable order;
+- re-read and validate the fingerprint under the lock;
+- mutate and commit;
+- retry the whole command only under an explicit idempotency contract.
+
+Do not perform unbounded network I/O while holding row locks. If an external
+side effect must happen after commit, store an outbox record in the same
+transaction and deliver it asynchronously. If it must happen before commit,
+define compensation and idempotency behavior explicitly.
+
+## Application errors and HTTP
+
+Application/domain code raises semantic errors from
+`inator_backend_kit.errors`:
+
+- `InvalidInputError`
+- `NotFoundError`
+- `ConflictError`
+- `ForbiddenError`
+- `UnavailableError`
+
+Each instance has a stable lowercase `code`, a public `message`, optional
+scalar public `params`, and a semantic `kind`. It never contains an HTTP status
+or headers.
+
+The composition root installs an explicit per-application catalog:
+
+```python
+install_application_error_handler(
+    app,
+    catalog={
+        "note.title_conflict": application_error_http_spec(ErrorKind.CONFLICT),
+    },
+)
+```
+
+The canonical wire response is:
+
+```json
+{
+  "detail": {
+    "code": "note.title_conflict",
+    "message": "A note with this title already exists",
+    "params": {"title": "Roadmap"}
+  }
+}
+```
+
+Catalog entries may override status, detail rendering and safe headers for a
+real transport requirement. An unknown code, a direct/internal
+`ApplicationError`, or a failing renderer returns a generic 500. This
+fail-closed behavior prevents a new internal message from becoming public by
+accident.
+
+App-specific codes and messages stay in the app. The kit owns semantic kinds,
+validation and the FastAPI adapter, not a global fleet error catalog.
+
+`ServiceError(status_code, detail, headers)` and
+`install_service_error_handler()` are migration-only compatibility. They
+preserve the existing `{"detail": ...}` response exactly and accept both the
+Money keyword form and Steam positional form. New code must not raise
+`ServiceError`.
+
+## Pydantic boundary models
+
+Choose the semantic base, not raw `BaseModel`:
+
+| Base | Use | Extra fields |
+| --- | --- | --- |
+| `StrictRequestModel` | JSON request bodies | forbidden |
+| `StrictResponseModel` | canonical computed responses | forbidden |
+| `OrmResponseModel` | canonical ORM/domain projections | forbidden, `from_attributes=True` |
+| `ExtensibleResponseModel` | deliberately extensible/external projections | allowed |
+
+`StrictRequestModel` and `ExtensibleResponseModel` retain their historical
+class identities; importing them through `application_models` is additive.
+Use bounded validation primitives for every public string, collection, URL and
+JSON document. `ExtensibleResponseModel` is an explicit exception, never the
+fleet default.
+
+## Operation context
+
+`OperationContext` carries only verified scalar identity/scope:
+
+- `actor_id`: integer or UUID;
+- `workspace_id`: UUID;
+- optional role, auth kind and request ID.
+
+Construct it after authentication and workspace membership checks. Do not put
+the raw token, `Request`, ORM user/workspace rows, secrets or a database session
+inside it. An app may wrap or extend the concept with another immutable
+dataclass if it needs additional verified scalar claims.
+
+Background jobs use the same application handlers and a deliberately
+constructed system/actor context. They do not call HTTP route functions.
+
+## Architecture ratchets
+
+The shared static helpers make boundaries part of the test suite:
+
+```python
+from inator_backend_kit.architecture_testing import (
+    ImportBoundaryPolicy,
+    ImportCyclePolicy,
+    RouteAdapterPolicy,
+    assert_no_architecture_violations,
+    find_import_boundary_violations,
+    find_import_cycle_violations,
+    find_route_adapter_violations,
+    find_transaction_boundary_violations,
+)
+
+assert_no_architecture_violations(
+    find_import_boundary_violations(
+        APP_ROOT / "application",
+        policy=ImportBoundaryPolicy(
+            package="app.application",
+            forbidden_prefixes=("fastapi", "starlette", "app.transport"),
+            allowed_application_prefixes=(
+                "app.application",
+                "app.contracts",
+                "app.domain",
+                "app.ports",
+            ),
+        ),
+    )
+)
+
+assert_no_architecture_violations(
+    find_route_adapter_violations(
+        APP_ROOT / "transport/http",
+        policy=RouteAdapterPolicy(
+            package="app.transport.http",
+            delegate_prefixes=("app.application",),
+        ),
+    )
+)
+
+assert_no_architecture_violations(
+    find_transaction_boundary_violations(
+        APP_ROOT,
+        allowed_relative_globs=(
+            "application/**/commands.py",
+            "infrastructure/**/uow.py",
+        ),
+    )
+)
+
+assert_no_architecture_violations(
+    find_import_cycle_violations(
+        APP_ROOT,
+        policy=ImportCyclePolicy(
+            package="app",
+            include_prefixes=("app.application", "app.domain", "app.ports"),
+        ),
+    )
+)
+```
+
+Keep this allowlist exact: query modules, repositories and generic
+infrastructure helpers must not inherit transaction ownership merely because
+they share a parent directory with a command or UoW adapter.
+
+For a legacy transaction scan where a non-database client also has a method
+named `commit`, pass `receiver_names=("db", "session", "uow")` or split the
+scanner by subtree. An empty `allowed_relative_globs` tuple intentionally
+means that no file may own a transaction boundary.
+
+The import scanner resolves relative imports, aliases, constant string
+concatenation, `__import__`, `importlib.import_module`, reflective `getattr`,
+`eval` and `exec`, and rejects wildcard imports by default. The cycle scanner
+builds an internal module graph and reports deterministic strongly connected
+components; use explicit ignore prefixes only for reviewed composition or
+temporary compatibility modules. Ratchets are a backstop, not a replacement
+for code review; apps should also freeze route order/contracts and add
+feature-specific size or dependency assertions where valuable.
+
+## Kit-owned versus app-owned
+
+The backend kit owns:
+
+- semantic error classes and FastAPI error installers;
+- semantic Pydantic bases and bounded validators;
+- scalar operation context;
+- generic UoW protocol and SQLAlchemy session adapter;
+- architecture test helpers;
+- shared auth, pagination, migration and delivery primitives.
+
+Each application owns:
+
+- error codes/messages and their public catalog;
+- request/response fields and domain objects;
+- repositories, SQL, locks and transaction choreography;
+- Steam/Market/Proxmox/other provider ports and adapters;
+- legacy migration fixtures and domain schema assertions;
+- authorization rules beyond shared authentication/workspace primitives.
+
+If a helper mentions an app entity, table, provider or error code, it normally
+belongs in that app. Promote it only after multiple consumers share the same
+contract and tests, not merely similar-looking code.
+
+## Legacy migration
+
+Migrations are additive and feature-by-feature:
+
+1. Install the shared handlers/models/UoW without changing endpoints.
+2. Move the app's `ServiceError` definition to a re-export of the compatibility
+   class and install its exact compatibility handler.
+3. Choose one feature and define strict contracts and application errors.
+4. Move transaction ownership to its top-level command.
+5. Make its route a one-call adapter and enable ratchets for that feature.
+6. Repeat; remove compatibility facades only when no imports remain.
+
+Existing HTTP-coupled persistence helpers such as `commit_or_409()` and
+`CursorCodec.decode_or_422()` remain supported for compatibility. New
+application code should use pure SQLAlchemy/UoW behavior and `CursorCodec.decode()`
+with an app error at the application boundary.

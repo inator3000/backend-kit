@@ -24,6 +24,18 @@ if TYPE_CHECKING:
         WorkspaceOut,
     )
     from .app import setup_inator_app
+    from .application_models import OrmResponseModel, StrictResponseModel
+    from .architecture_testing import (
+        ArchitectureViolation,
+        ImportBoundaryPolicy,
+        ImportCyclePolicy,
+        RouteAdapterPolicy,
+        assert_no_architecture_violations,
+        find_import_boundary_violations,
+        find_import_cycle_violations,
+        find_route_adapter_violations,
+        find_transaction_boundary_violations,
+    )
     from .audit import (
         ACTOR_ID_INFO_KEY,
         DEFAULT_WORKSPACE_AUDIT_CONFIG,
@@ -62,6 +74,7 @@ if TYPE_CHECKING:
         local_month_utc_bounds,
         local_year_utc_bounds,
     )
+    from .context import OperationAuthKind, OperationContext
     from .delivery import (
         DEFAULT_INATOR_SPA_CONTENT_SECURITY_POLICY,
         DEFAULT_INATOR_SPA_PERMISSIONS_POLICY,
@@ -71,6 +84,33 @@ if TYPE_CHECKING:
         production_spa_delivery,
     )
     from .deps import make_get_current_user
+    from .errors import (
+        ApplicationError,
+        ConflictError,
+        ErrorKind,
+        ErrorParam,
+        ForbiddenError,
+        InvalidInputError,
+        NotFoundError,
+        ServiceError,
+        UnavailableError,
+    )
+    from .http_errors import (
+        DEFAULT_HTTP_STATUS_BY_ERROR_KIND,
+        ApplicationErrorHandler,
+        ApplicationErrorHttpSpec,
+        ErrorDetailRenderer,
+        ErrorHeadersRenderer,
+        ServiceErrorHandler,
+        application_error_http_spec,
+        install_application_error_handler,
+        install_service_error_handler,
+        make_application_error_handler,
+        make_service_error_handler,
+        no_error_headers,
+        render_application_error_detail,
+        render_application_error_message,
+    )
     from .ids import (
         EntityId,
         EntityIdKind,
@@ -188,6 +228,7 @@ if TYPE_CHECKING:
         make_jwt_or_token_auth,
         parse_expires_in,
     )
+    from .uow import SQLAlchemyUnitOfWork, UnitOfWork
     from .validation import (
         DEFAULT_HTTP_URL_MAX_LENGTH,
         DEFAULT_JSON_MAX_BYTES,
@@ -228,6 +269,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ExtensibleResponseModel",
+    "StrictResponseModel",
+    "OrmResponseModel",
     "AuthAccessTokenOut",
     "AuthMeCoreOut",
     "AuthTokensOut",
@@ -237,6 +280,42 @@ __all__ = [
     "OperationOkOut",
     "WorkspaceOut",
     "WorkspaceListOut",
+    "ApplicationError",
+    "InvalidInputError",
+    "NotFoundError",
+    "ConflictError",
+    "ForbiddenError",
+    "UnavailableError",
+    "ServiceError",
+    "ErrorKind",
+    "ErrorParam",
+    "ApplicationErrorHandler",
+    "ApplicationErrorHttpSpec",
+    "DEFAULT_HTTP_STATUS_BY_ERROR_KIND",
+    "ErrorDetailRenderer",
+    "ErrorHeadersRenderer",
+    "ServiceErrorHandler",
+    "application_error_http_spec",
+    "install_application_error_handler",
+    "install_service_error_handler",
+    "make_application_error_handler",
+    "make_service_error_handler",
+    "no_error_headers",
+    "render_application_error_detail",
+    "render_application_error_message",
+    "OperationAuthKind",
+    "OperationContext",
+    "UnitOfWork",
+    "SQLAlchemyUnitOfWork",
+    "ArchitectureViolation",
+    "ImportBoundaryPolicy",
+    "ImportCyclePolicy",
+    "RouteAdapterPolicy",
+    "assert_no_architecture_violations",
+    "find_import_boundary_violations",
+    "find_import_cycle_violations",
+    "find_route_adapter_violations",
+    "find_transaction_boundary_violations",
     "SecurityConfig",
     "PasswordWorkLimiter",
     "security_config_from_env",
@@ -428,6 +507,56 @@ _MODULE_EXPORTS = {
         "OperationOkOut",
         "WorkspaceOut",
         "WorkspaceListOut",
+    ),
+    "application_models": (
+        "StrictResponseModel",
+        "OrmResponseModel",
+    ),
+    "errors": (
+        "ApplicationError",
+        "ConflictError",
+        "ErrorKind",
+        "ErrorParam",
+        "ForbiddenError",
+        "InvalidInputError",
+        "NotFoundError",
+        "ServiceError",
+        "UnavailableError",
+    ),
+    "http_errors": (
+        "ApplicationErrorHandler",
+        "ApplicationErrorHttpSpec",
+        "DEFAULT_HTTP_STATUS_BY_ERROR_KIND",
+        "ErrorDetailRenderer",
+        "ErrorHeadersRenderer",
+        "ServiceErrorHandler",
+        "application_error_http_spec",
+        "install_application_error_handler",
+        "install_service_error_handler",
+        "make_application_error_handler",
+        "make_service_error_handler",
+        "no_error_headers",
+        "render_application_error_detail",
+        "render_application_error_message",
+    ),
+    "context": (
+        "OperationAuthKind",
+        "OperationContext",
+    ),
+    "uow": (
+        "UnitOfWork",
+        "SQLAlchemyUnitOfWork",
+    ),
+    "architecture_testing": (
+        "ArchitectureViolation",
+        "ImportBoundaryPolicy",
+        "ImportCyclePolicy",
+        "RouteAdapterPolicy",
+        "assert_no_architecture_violations",
+        "find_import_boundary_violations",
+        "find_import_cycle_violations",
+        "find_route_adapter_violations",
+        "find_transaction_boundary_violations",
     ),
     "version": (
         "get_app_version",

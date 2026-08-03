@@ -4,6 +4,11 @@ Shared FastAPI building blocks for the Inator3000 family.
 
 Requires Python 3.14 or newer.
 
+For application code, start with the normative
+[architecture contract](docs/application-architecture.md), the
+[new-application guide](docs/new-application.md) and the
+[tested canonical app](examples/canonical_app/README.md).
+
 ## Install
 
 ```toml
@@ -36,8 +41,8 @@ from inator_backend_kit import (
     make_get_current_user,
     make_version_router,
     ensure_first_invite,
+    StrictRequestModel,
 )
-from pydantic import BaseModel
 from db.models import User, InviteCode
 from db.session import async_session  # your project's sessionmaker
 
@@ -52,7 +57,7 @@ async def get_db():
 get_current_user = make_get_current_user(User, get_db, SEC)
 
 
-class UpdateMeIn(BaseModel):
+class UpdateMeIn(StrictRequestModel):
     avatar_url: str | None = None
     locale: str | None = None
     email: str | None = None
@@ -131,6 +136,11 @@ schema; everything else lives here.
 | `run_migration_entrypoint` | self-hosted auto-migrate plus managed deploy CLI |
 | `SlidingWindowRateLimiter` | bounded in-process FastAPI request limiter |
 | `StrictRequestModel` / bounded validators | reject extra fields and cap strings, collections, URLs and JSON |
+| application errors / HTTP adapters | transport-neutral failures with an explicit fail-closed app catalog |
+| semantic response models | strict computed/ORM projections plus explicit extensible responses |
+| `OperationContext` | verified scalar actor/workspace context for commands and queries |
+| `UnitOfWork` / `SQLAlchemyUnitOfWork` | top-level transaction contract and async-session adapter |
+| architecture testing helpers | import, one-call route and transaction-boundary AST ratchets |
 | `IanaTimezoneName` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
 | workspace audit guard  | request actor stamping and immutable workspace ownership       |
 | `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |
@@ -149,6 +159,33 @@ schema; everything else lives here.
 | `workspace_owned_row_or_404` | one-query workspace lookup without ID disclosure |
 | `flush_or_409` / `commit_or_409` | duplicate-only IntegrityError translation |
 | `archive_row` / `restore_row` / guards | small lifecycle helpers without generic CRUD |
+
+### Application architecture primitives
+
+New application code imports pure errors, context, model bases and UoW
+contracts from their direct modules. FastAPI mapping stays in `http_errors`:
+
+```python
+from inator_backend_kit.application_models import OrmResponseModel, StrictRequestModel
+from inator_backend_kit.context import OperationContext
+from inator_backend_kit.errors import ConflictError, ErrorKind
+from inator_backend_kit.http_errors import (
+    application_error_http_spec,
+    install_application_error_handler,
+)
+from inator_backend_kit.uow import SQLAlchemyUnitOfWork, UnitOfWork
+```
+
+Every public application error code must appear in the app's explicit HTTP
+catalog. Unregistered/internal errors fail closed to a generic HTTP 500. Only a
+top-level command commits through its UoW; routes and leaf repositories never
+commit.
+
+`ServiceError`, `install_service_error_handler()`, `commit_or_409()` and
+`CursorCodec.decode_or_422()` remain available to migrate existing consumers
+without changing wire responses. They are compatibility APIs, not templates
+for new features. See the architecture contract for the staged migration
+path.
 
 `setup_inator_app()` resolves the application version, updates FastAPI's
 OpenAPI metadata, and exposes the same value at `/api/version` as

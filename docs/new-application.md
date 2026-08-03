@@ -1,0 +1,231 @@
+# Building a new Inator backend
+
+This is the implementation checklist for a new application. Read the
+[architecture contract](application-architecture.md) first, then copy from the
+[tested canonical app](../examples/canonical_app/README.md).
+
+## 1. Create the layers
+
+Start with these packages even if each contains only one module:
+
+```text
+app/
+  main.py
+  config.py
+  contracts/
+  domain/
+  application/
+  ports/
+  infrastructure/
+  transport/http/
+  transport/dependencies.py
+  models/
+```
+
+Group code by feature inside each layer. Do not create a generic `helpers.py`,
+`utils.py` or `core.py` dependency hub; name the capability it owns.
+
+## 2. Pin and wire the shared kit
+
+Pin an immutable backend-kit version through `uv.lock`. Use
+`create_async_session_bundle()` for the engine/session factory,
+`run_migration_entrypoint()` for self-hosted/managed migrations,
+`setup_inator_app()` for health/readiness/common routers and
+`inator_spa_delivery()` for the standard SPA policy.
+
+Keep `main.py` a composition root. It may import concrete infrastructure and
+FastAPI because its job is to connect adapters; use cases must not import it.
+
+## 3. Define strict contracts
+
+Use semantic bases and bounded fields:
+
+```python
+class CreateWidgetIn(StrictRequestModel):
+    name: Annotated[str, bounded_string(min_length=1, max_length=128)]
+
+
+class WidgetOut(OrmResponseModel):
+    id: UUID
+    workspace_id: UUID
+    name: str
+```
+
+Use `StrictResponseModel` for computed DTOs and `OrmResponseModel` for
+attribute projection. Use `ExtensibleResponseModel` only when extra fields are
+an intentional part of the public contract. Never use raw `BaseModel` as a
+shortcut at an API boundary.
+
+## 4. Define domain objects and ports
+
+Domain objects contain rules and values without FastAPI or database sessions.
+Ports describe only what a use case needs:
+
+```python
+class WidgetRepository(Protocol):
+    async def by_name(self, name: str) -> Widget | None: ...
+    async def add(self, widget: Widget) -> None: ...
+
+
+class WidgetUnitOfWork(UnitOfWork, Protocol):
+    widgets: WidgetRepository
+```
+
+Prefer focused repository/provider interfaces over generic CRUD bases. A
+complex read endpoint may use a dedicated query port returning its response
+projection directly.
+
+## 5. Implement infrastructure adapters
+
+Place SQLAlchemy repositories, provider clients and the app-owned UoW in
+`infrastructure/`. Repositories apply workspace scope to every lookup and do
+not commit. Map unique/check/foreign-key failures to application errors at the
+narrowest layer that understands their meaning; do not leak driver messages.
+
+Construct `SQLAlchemyUnitOfWork` with the request-scoped session when the
+generic adapter is sufficient. If the app UoW exposes repositories, wrap or
+subclass by composition and keep the same lifecycle contract.
+
+## 6. Write one top-level handler
+
+A mutation handler owns the complete transaction:
+
+```python
+async def create_widget(payload, *, context, uow) -> WidgetOut:
+    async with uow:
+        if await uow.widgets.by_name(payload.name) is not None:
+            raise ConflictError(
+                "widget.name_conflict",
+                "A widget with this name already exists",
+            )
+        widget = Widget(...)
+        await uow.widgets.add(widget)
+        await uow.commit()
+    return WidgetOut.model_validate(widget)
+```
+
+Only top-level commands commit or roll back. Keep provider calls outside row
+locks where possible and use a fingerprint/revalidation step for data used
+before locking.
+
+## 7. Build verified dependencies
+
+Authentication/workspace dependencies construct `OperationContext` after
+verification. UoW/repository dependencies construct adapters around the
+request-scoped session. Put these factories in `transport/dependencies.py`,
+not in a route module and not in `application/`.
+
+The context contains scalar IDs/claims only. Never pass `Request`, raw tokens,
+secrets or ORM identity rows into application handlers.
+
+## 8. Add one-call routes
+
+Route modules define routers and endpoints, not helper/service logic:
+
+```python
+@router.post("", response_model=WidgetOut)
+async def create_widget(
+    payload: CreateWidgetIn,
+    context: OperationContextDependency,
+    uow: WidgetUnitOfWorkDependency,
+) -> WidgetOut:
+    return await widget_commands.create_widget(payload, context=context, uow=uow)
+```
+
+Cookies, streaming and cache headers are legitimate transport concerns. SQL,
+transactions, locks and provider choreography are not.
+
+Scan ordinary routes with the default one-call policy. Scan the exceptional
+cookie/streaming module separately with `require_single_awaited_call=False`
+and add a focused app-owned assertion for its bounded transport statements;
+never weaken the entire route directory for one endpoint.
+
+## 9. Register the public error catalog
+
+Choose stable namespaced codes and register every public code explicitly:
+
+```python
+ERROR_CATALOG = {
+    "widget.name_conflict": application_error_http_spec(ErrorKind.CONFLICT),
+    "widget.not_found": application_error_http_spec(ErrorKind.NOT_FOUND),
+}
+
+install_application_error_handler(app, catalog=ERROR_CATALOG)
+```
+
+Treat code, status, detail shape and safe headers as API contract. Add an ASGI
+test for each distinct rendering rule. Unknown codes intentionally return a
+generic 500.
+
+## 10. Add migrations and release fixtures
+
+Create Alembic revisions with reversible upgrade/downgrade behavior where the
+data model permits it. Add app-owned validators for:
+
+- fresh database upgrade;
+- legacy supported revision/data fixture;
+- previous-head upgrade;
+- retry/idempotency behavior;
+- rollback marker or explicit irreversible policy.
+
+Self-hosted `docker compose pull && docker compose up -d` keeps auto-migration
+enabled. Managed CI runs the same migration implementation once, then starts
+the app with `AUTO_MIGRATE=0`.
+
+## 11. Generate and test the API contract
+
+Generate OpenAPI from the composed app and treat it as a versioned contract.
+Generate the frontend client from that schema; do not hand-maintain a second
+set of request/response interfaces. Include response models on every endpoint
+and test validation for extra fields, maximum sizes and invalid identifiers.
+
+## 12. Install architecture ratchets
+
+At minimum, tests must call:
+
+- `find_import_boundary_violations()` for `application/` and `domain/`;
+- `find_import_cycle_violations()` for internal application/domain/port cycles;
+- `find_route_adapter_violations()` for route modules;
+- `find_transaction_boundary_violations()` with only explicit command/UoW
+  paths allowed;
+- `assert_no_architecture_violations()` on every result.
+
+Also test adversarial examples (aliased/dynamic imports and parameter
+shadowing) so a ratchet cannot be bypassed by a mechanical refactor. The
+shared scanners already recognize common reflective import forms.
+
+## 13. Security and observability
+
+Before release, verify:
+
+- bounded request fields and pagination;
+- workspace scope on every direct ID lookup;
+- secrets are redacted before subprocess/provider stdout enters logs;
+- no authentication secrets, refresh tokens or provider shared secrets are
+  present in exception details;
+- timeouts and response-size limits on outbound HTTP/process calls;
+- proxy-aware auth rate limiting is configured correctly;
+- final-image vulnerability scanning is blocking under the fleet policy.
+
+Log stable error codes and request IDs, not raw secrets or unbounded provider
+payloads. Application errors are safe client messages, not a place for driver
+or subprocess stderr.
+
+## 14. Definition of done
+
+A new app is ready when:
+
+- dependency direction and transaction ratchets are green;
+- routes are one-call adapters;
+- every public body/response uses a semantic model base;
+- every expected failure has an explicit catalog entry and ASGI test;
+- commands own commits, repositories own no commits;
+- OpenAPI and generated client are reproducible from a clean clone;
+- unit, ASGI, migration and deep-smoke tests are green;
+- release image is digest-pinned, signed/scanned and exposes health, ready and
+  version endpoints;
+- self-hosted auto-migrate and managed one-shot migration use the same code.
+
+When uncertain, begin with the canonical example and add app-owned concepts
+one at a time. Do not promote domain behavior into backend-kit merely to make
+the new app tree smaller.
