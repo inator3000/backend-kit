@@ -791,6 +791,461 @@ def test_transaction_boundary_loops_and_handlers_merge_all_reachable_states(
     ] == [(expected_line, "session", "commit")]
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    (
+        pytest.param(
+            """
+            def f(session, items):
+                finish = harmless
+                pending = (finish() for _ in items)
+                finish = session.commit
+                next(pending)
+            """,
+            ((4, "session", "commit"),),
+            id="generator-late-binding-at-next",
+        ),
+        pytest.param(
+            """
+            def f(session, items):
+                finish = session.commit
+                pending = (finish() for _ in items)
+                finish = harmless
+                next(pending)
+            """,
+            (),
+            id="generator-rebinding-before-next",
+        ),
+        pytest.param(
+            """
+            async def f(session, items):
+                finish = harmless
+                pending = (finish() async for _ in items)
+                finish = session.commit
+                await anext(pending)
+            """,
+            ((4, "session", "commit"),),
+            id="async-generator-late-binding-at-anext",
+        ),
+        pytest.param(
+            """
+            async def f(session, items):
+                finish = session.commit
+                pending = (finish() async for _ in items)
+                finish = harmless
+                await anext(pending)
+            """,
+            (),
+            id="async-generator-rebinding-before-anext",
+        ),
+        pytest.param(
+            """
+            def f(session):
+                finish = harmless
+                def pending():
+                    yield finish()
+                iterator = pending()
+                finish = session.commit
+                iterator.__next__()
+            """,
+            ((5, "session", "commit"),),
+            id="generator-function-late-binding-at-dunder-next",
+        ),
+        pytest.param(
+            """
+            async def f(session):
+                finish = session.commit
+                async def pending():
+                    yield finish()
+                iterator = pending()
+                finish = harmless
+                await iterator.__anext__()
+            """,
+            (),
+            id="async-generator-function-rebinding-before-dunder-anext",
+        ),
+        pytest.param(
+            """
+            def f(session, items):
+                finish = session.commit
+                [finish() for _ in items]
+                finish = harmless
+            """,
+            ((4, "session", "commit"),),
+            id="list-comprehension-remains-eager",
+        ),
+        pytest.param(
+            """
+            def f(session, items):
+                finish = harmless
+                {finish() for _ in items}
+                finish = session.commit
+            """,
+            (),
+            id="set-comprehension-remains-eager",
+        ),
+        pytest.param(
+            """
+            def f(session, items):
+                finish = harmless
+                {item: finish() for item in items}
+                finish = session.commit
+            """,
+            (),
+            id="dict-comprehension-remains-eager",
+        ),
+    ),
+)
+def test_transaction_boundary_models_lazy_and_eager_comprehensions(
+    tmp_path,
+    source,
+    expected,
+) -> None:
+    path = tmp_path / "probe.py"
+    _write(path, source)
+
+    assert (
+        tuple(
+            (boundary.line, boundary.receiver, boundary.method)
+            for boundary in find_transaction_boundaries(path)
+        )
+        == expected
+    )
+
+
+def test_transaction_boundary_resumes_generator_on_later_loop_iterations(
+    tmp_path,
+) -> None:
+    path = tmp_path / "probe.py"
+    _write(
+        path,
+        """
+        async def f(session, items):
+            finish = harmless
+            pending = (finish() for _ in items)
+            for _ in pending:
+                finish = session.commit
+        """,
+    )
+
+    assert [
+        (boundary.line, boundary.receiver, boundary.method)
+        for boundary in find_transaction_boundaries(path)
+    ] == [(4, "session", "commit")]
+
+
+@pytest.mark.parametrize(
+    "source",
+    (
+        pytest.param(
+            """
+            async def f(session):
+                return
+                await session.commit()
+            """,
+            id="return",
+        ),
+        pytest.param(
+            """
+            async def f(session):
+                raise Error
+                await session.commit()
+            """,
+            id="raise",
+        ),
+        pytest.param(
+            """
+            async def f(session, items):
+                for _ in items:
+                    break
+                    await session.commit()
+            """,
+            id="break",
+        ),
+        pytest.param(
+            """
+            async def f(session, items):
+                for _ in items:
+                    continue
+                    await session.commit()
+            """,
+            id="continue",
+        ),
+    ),
+)
+def test_transaction_boundary_stops_at_abrupt_control_transfer(
+    tmp_path,
+    source,
+) -> None:
+    path = tmp_path / "probe.py"
+    _write(path, source)
+
+    assert find_transaction_boundaries(path) == ()
+
+
+def test_transaction_boundary_loop_else_excludes_break_state(tmp_path) -> None:
+    path = tmp_path / "probe.py"
+    _write(
+        path,
+        """
+        async def f(session, items):
+            finish = harmless
+            for _ in items:
+                finish = session.commit
+                break
+            else:
+                await finish()
+            await finish()
+        """,
+    )
+
+    assert [
+        (boundary.line, boundary.receiver, boundary.method)
+        for boundary in find_transaction_boundaries(path)
+    ] == [(9, "session", "commit")]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_line"),
+    (
+        pytest.param(
+            """
+            async def f(session):
+                finish = harmless
+                try:
+                    finish = session.commit
+                    return
+                finally:
+                    await finish()
+            """,
+            8,
+            id="finally-sees-return-state",
+        ),
+        pytest.param(
+            """
+            async def f(session):
+                finish = harmless
+                try:
+                    (finish := session.commit, operation(), finish := harmless)
+                except Error:
+                    await finish()
+            """,
+            7,
+            id="handler-sees-partial-expression-state",
+        ),
+        pytest.param(
+            """
+            async def f(session, value):
+                finish = harmless
+                match value:
+                    case _ if (finish := session.commit) and False:
+                        pass
+                    case _:
+                        await finish()
+            """,
+            8,
+            id="later-case-sees-failed-guard-walrus",
+        ),
+    ),
+)
+def test_transaction_boundary_propagates_abrupt_and_partial_states(
+    tmp_path,
+    source,
+    expected_line,
+) -> None:
+    path = tmp_path / "probe.py"
+    _write(path, source)
+
+    assert [
+        (boundary.line, boundary.receiver, boundary.method)
+        for boundary in find_transaction_boundaries(path)
+    ] == [(expected_line, "session", "commit")]
+
+
+def test_transaction_boundary_failed_guard_rebinding_avoids_stale_alias(
+    tmp_path,
+) -> None:
+    path = tmp_path / "probe.py"
+    _write(
+        path,
+        """
+        async def f(session, value):
+            finish = session.commit
+            match value:
+                case _ if (finish := harmless) and False:
+                    pass
+                case _:
+                    await finish()
+        """,
+    )
+
+    assert find_transaction_boundaries(path) == ()
+
+
+def test_transaction_boundary_loop_fixed_point_has_no_silent_iteration_cap(
+    tmp_path,
+) -> None:
+    path = tmp_path / "probe.py"
+    aliases = "\n".join(f"    finish{index} = harmless" for index in range(1, 18))
+    shifts = "\n".join(
+        f"        finish{index} = finish{index - 1}" for index in range(17, 0, -1)
+    )
+    _write(
+        path,
+        "async def f(session, enabled):\n"
+        "    finish0 = session.commit\n"
+        f"{aliases}\n"
+        "    while enabled:\n"
+        f"{shifts}\n"
+        "    await finish17()\n",
+    )
+
+    assert [
+        (boundary.receiver, boundary.method)
+        for boundary in find_transaction_boundaries(path)
+    ] == [("session", "commit")]
+
+
+def test_transaction_boundary_loop_widening_retains_transaction_leaf(tmp_path) -> None:
+    path = tmp_path / "probe.py"
+    _write(
+        path,
+        """
+        async def f(session, enabled):
+            alias = session.commit
+            while enabled:
+                alias = (alias,)
+            (finish,) = alias
+            await finish()
+        """,
+    )
+
+    assert [
+        (boundary.receiver, boundary.method)
+        for boundary in find_transaction_boundaries(path)
+    ] == [("session", "commit")]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    (
+        "builtins.__dict__['getattr'](session, 'commit')()",
+        "vars(builtins)['getattr'](session, 'commit')()",
+        "type(session).__dict__.get('commit')(session)",
+        "type(session).commit.__get__(session, type(session))()",
+        "session.commit.__func__(session)",
+    ),
+)
+def test_transaction_boundary_rejects_namespace_and_descriptor_reflection(
+    tmp_path,
+    expression,
+) -> None:
+    path = tmp_path / "probe.py"
+    _write(
+        path,
+        f"import builtins\n\nasync def f(session):\n    await {expression}\n",
+    )
+
+    assert [
+        (boundary.line, boundary.receiver, boundary.method)
+        for boundary in find_transaction_boundaries(path)
+    ] == [(4, "session", "commit")]
+
+
+@pytest.mark.parametrize(
+    ("definition", "invocation"),
+    (
+        pytest.param(
+            "def set_finish():\n        nonlocal finish\n"
+            "        finish = session.commit",
+            "set_finish()",
+            id="sync-nonlocal-setter",
+        ),
+        pytest.param(
+            "async def set_finish():\n        nonlocal finish\n"
+            "        finish = session.commit",
+            "await set_finish()",
+            id="async-nonlocal-setter",
+        ),
+    ),
+)
+def test_transaction_boundary_called_nested_setter_propagates_nonlocal_mutation(
+    tmp_path,
+    definition,
+    invocation,
+) -> None:
+    path = tmp_path / "probe.py"
+    _write(
+        path,
+        "async def outer(session):\n"
+        "    finish = harmless\n"
+        f"    {definition}\n"
+        f"    {invocation}\n"
+        "    await finish()\n",
+    )
+
+    boundaries = find_transaction_boundaries(path)
+    assert [(boundary.receiver, boundary.method) for boundary in boundaries] == [
+        ("session", "commit")
+    ]
+
+
+def test_transaction_boundary_uncalled_nested_setter_does_not_mutate_closure(
+    tmp_path,
+) -> None:
+    path = tmp_path / "probe.py"
+    _write(
+        path,
+        """
+        async def outer(session):
+            finish = harmless
+            def set_finish():
+                nonlocal finish
+                finish = session.commit
+            await finish()
+        """,
+    )
+
+    assert find_transaction_boundaries(path) == ()
+
+
+@pytest.mark.parametrize(
+    ("definition", "invocation"),
+    (
+        pytest.param(
+            "def set_finish(session):\n    global finish\n    finish = session.commit",
+            "set_finish(session)",
+            id="sync-global-setter",
+        ),
+        pytest.param(
+            "async def set_finish(session):\n    global finish\n"
+            "    finish = session.commit",
+            "await set_finish(session)",
+            id="async-global-setter",
+        ),
+    ),
+)
+def test_transaction_boundary_called_setter_propagates_global_mutation(
+    tmp_path,
+    definition,
+    invocation,
+) -> None:
+    path = tmp_path / "probe.py"
+    _write(
+        path,
+        "finish = harmless\n"
+        f"{definition}\n\n"
+        "async def outer(session):\n"
+        f"    {invocation}\n"
+        "    await finish()\n",
+    )
+
+    boundaries = find_transaction_boundaries(path)
+    assert [(boundary.receiver, boundary.method) for boundary in boundaries] == [
+        ("session", "commit")
+    ]
+
+
 def test_transaction_boundary_allows_only_exact_lexical_owners(tmp_path) -> None:
     _write(
         tmp_path / "application" / "notes.py",

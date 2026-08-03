@@ -976,13 +976,55 @@ class _BoundGetattributeTransactionValue:
 
 
 @dataclass(frozen=True, slots=True)
+class _NamespaceGetTransactionValue:
+    namespace: str
+    receiver: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _DescriptorGetTransactionValue:
+    value: _ResolvedTransactionValue
+
+
+@dataclass(frozen=True, slots=True)
+class _CallableTransactionValue:
+    token: int
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingCallableTransactionValue:
+    token: int
+    arguments: tuple[frozenset[object], ...]
+    keywords: tuple[tuple[str | None, frozenset[object]], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _GeneratorTransactionValue:
+    token: int
+    arguments: tuple[frozenset[object], ...] = ()
+    keywords: tuple[tuple[str | None, frozenset[object]], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _GeneratorMethodTransactionValue:
+    generator: _GeneratorTransactionValue
+
+
+@dataclass(frozen=True, slots=True)
 class _SequenceTransactionValue:
     elements: tuple[frozenset[object], ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _WidenedSequenceTransactionValue:
+    elements: frozenset[object]
+
+
 _UNKNOWN_TRANSACTION_VALUES = frozenset({_UnknownTransactionValue()})
-_BUILTIN_TRANSACTION_MEMBERS = frozenset({"getattr", "object", "type", "vars"})
-_MAX_TRANSACTION_FLOW_ITERATIONS = 16
+_BUILTIN_TRANSACTION_MEMBERS = frozenset(
+    {"anext", "getattr", "next", "object", "type", "vars"}
+)
+_MAX_TRANSACTION_SEQUENCE_DEPTH = 8
 
 
 def _builtin_transaction_values(name: str) -> frozenset[object] | None:
@@ -991,6 +1033,54 @@ def _builtin_transaction_values(name: str) -> frozenset[object] | None:
     if name in _BUILTIN_TRANSACTION_MEMBERS:
         return frozenset({_BuiltinTransactionValue(name)})
     return None
+
+
+def _flatten_transaction_sequence_values(
+    values: Iterable[object],
+) -> frozenset[object]:
+    flattened: set[object] = set()
+    pending = list(values)
+    while pending:
+        value = pending.pop()
+        if isinstance(value, _SequenceTransactionValue):
+            pending.extend(child for element in value.elements for child in element)
+        elif isinstance(value, _WidenedSequenceTransactionValue):
+            pending.extend(value.elements)
+        else:
+            flattened.add(value)
+    flattened.update(_UNKNOWN_TRANSACTION_VALUES)
+    return frozenset(flattened)
+
+
+def _transaction_sequence_depth(value: object) -> int:
+    if isinstance(value, _WidenedSequenceTransactionValue):
+        return _MAX_TRANSACTION_SEQUENCE_DEPTH
+    if not isinstance(value, _SequenceTransactionValue):
+        return 0
+    return 1 + max(
+        (
+            _transaction_sequence_depth(child)
+            for element in value.elements
+            for child in element
+        ),
+        default=0,
+    )
+
+
+def _transaction_sequence_value(
+    elements: tuple[frozenset[object], ...],
+) -> _SequenceTransactionValue | _WidenedSequenceTransactionValue:
+    """Keep loop flow finite while retaining every transaction-capable leaf."""
+
+    children = tuple(child for element in elements for child in element)
+    if any(
+        _transaction_sequence_depth(child) >= _MAX_TRANSACTION_SEQUENCE_DEPTH - 1
+        for child in children
+    ):
+        return _WidenedSequenceTransactionValue(
+            _flatten_transaction_sequence_values(children)
+        )
+    return _SequenceTransactionValue(elements)
 
 
 def _transaction_target_names(node: ast.AST) -> set[str]:
@@ -1173,6 +1263,7 @@ def _transaction_scope_declarations(
 
 @dataclass(slots=True)
 class _TransactionScope:
+    identity: int
     kind: str
     bindings: dict[str, frozenset[object]]
     local_names: frozenset[str]
@@ -1188,6 +1279,7 @@ class _TransactionScope:
             if id(scope) in memo:
                 return memo[id(scope)]
             cloned = _TransactionScope(
+                identity=scope.identity,
                 kind=scope.kind,
                 bindings=dict(scope.bindings),
                 local_names=scope.local_names,
@@ -1282,6 +1374,7 @@ def _merge_transaction_scopes(
         else None
     )
     merged = _TransactionScope(
+        identity=first.identity,
         kind=first.kind,
         bindings={},
         local_names=first.local_names,
@@ -1309,7 +1402,8 @@ def _transaction_scopes_equal(
     right: _TransactionScope,
 ) -> bool:
     if (
-        left.kind != right.kind
+        left.identity != right.identity
+        or left.kind != right.kind
         or left.bindings != right.bindings
         or left.local_names != right.local_names
         or left.global_names != right.global_names
@@ -1389,6 +1483,78 @@ def _transaction_lambdas_in_current_scope(node: ast.AST) -> tuple[ast.Lambda, ..
     return tuple(found)
 
 
+def _transaction_function_is_generator(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+) -> bool:
+    class YieldFinder(ast.NodeVisitor):
+        found = False
+
+        def visit_Yield(self, node: ast.Yield) -> None:
+            self.found = True
+
+        def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
+            self.found = True
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            return
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+            return
+
+        def visit_Lambda(self, node: ast.Lambda) -> None:
+            return
+
+        def visit_ClassDef(self, node: ast.ClassDef) -> None:
+            return
+
+    finder = YieldFinder()
+    body = node.body if isinstance(node.body, list) else (node.body,)
+    for child in body:
+        finder.visit(child)
+    return finder.found
+
+
+@dataclass(frozen=True, slots=True)
+class _TransactionCallableDefinition:
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
+    owner_identity: int
+    caller: str
+    is_async: bool
+    is_generator: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _TransactionGeneratorDefinition:
+    node: ast.GeneratorExp
+    owner_identity: int
+    caller: str
+    first_iterable: frozenset[object]
+
+
+@dataclass(slots=True)
+class _TransactionFlow:
+    normal: _TransactionScope | None
+    breaks: list[_TransactionScope] = field(default_factory=list)
+    continues: list[_TransactionScope] = field(default_factory=list)
+    returns: list[tuple[_TransactionScope, frozenset[object]]] = field(
+        default_factory=list
+    )
+    raises: list[_TransactionScope] = field(default_factory=list)
+
+    def absorb(self, other: _TransactionFlow) -> None:
+        self.breaks.extend(other.breaks)
+        self.continues.extend(other.continues)
+        self.returns.extend(other.returns)
+        self.raises.extend(other.raises)
+
+
+def _merge_optional_transaction_scopes(
+    scopes: Iterable[_TransactionScope],
+) -> _TransactionScope | None:
+    available = tuple(scopes)
+    return _merge_transaction_scopes(available) if available else None
+
+
 class _TransactionBoundaryAnalyzer:
     def __init__(
         self,
@@ -1400,14 +1566,29 @@ class _TransactionBoundaryAnalyzer:
         self.path = path
         self.methods = methods
         self.receiver_names = receiver_names
+        self._max_transaction_string_length = max(
+            map(
+                len,
+                (
+                    *methods,
+                    *_BUILTIN_TRANSACTION_MEMBERS,
+                    "__getattribute__",
+                ),
+            )
+        )
         self.boundaries: list[TransactionBoundary] = []
         self._seen_boundaries: set[tuple[int, str | None, str]] = set()
+        self._callables: dict[int, _TransactionCallableDefinition] = {}
+        self._generators: dict[int, _TransactionGeneratorDefinition] = {}
+        self._active_callables: set[int] = set()
+        self._exception_sinks: list[tuple[int, list[_TransactionScope]]] = []
 
     def analyze(self, tree: ast.Module) -> tuple[TransactionBoundary, ...]:
         local_names, global_names, nonlocal_names = _transaction_scope_declarations(
             tree
         )
         scope = _TransactionScope(
+            identity=id(tree),
             kind="module",
             bindings={},
             local_names=local_names,
@@ -1417,6 +1598,25 @@ class _TransactionBoundaryAnalyzer:
         scope.module = scope
         self._analyze_statements(tree.body, scope, caller="<module>")
         return tuple(sorted(self.boundaries))
+
+    def _capture_exception(self, scope: _TransactionScope) -> None:
+        if self._exception_sinks:
+            identity, states = self._exception_sinks[-1]
+            captured = self._scope_with_identity(scope, identity)
+            if captured is not None:
+                states.append(captured.clone())
+
+    @staticmethod
+    def _scope_with_identity(
+        scope: _TransactionScope,
+        identity: int,
+    ) -> _TransactionScope | None:
+        current: _TransactionScope | None = scope
+        while current is not None:
+            if current.identity == identity:
+                return current
+            current = current.closure
+        return None
 
     def _record_call(
         self,
@@ -1515,6 +1715,7 @@ class _TransactionBoundaryAnalyzer:
             node
         )
         child = _TransactionScope(
+            identity=id(node),
             kind="function",
             bindings={},
             local_names=local_names,
@@ -1582,7 +1783,16 @@ class _TransactionBoundaryAnalyzer:
         caller: str,
     ) -> None:
         self._eval_definition_expressions(node, scope, caller=caller)
-        scope.bind(node.name, _UNKNOWN_TRANSACTION_VALUES)
+        token = id(node)
+        qualified_name = _transaction_qualified_name(caller, node.name)
+        self._callables[token] = _TransactionCallableDefinition(
+            node=node,
+            owner_identity=scope.identity,
+            caller=qualified_name,
+            is_async=isinstance(node, ast.AsyncFunctionDef),
+            is_generator=_transaction_function_is_generator(node),
+        )
+        scope.bind(node.name, frozenset({_CallableTransactionValue(token)}))
 
     def _analyze_function_body(
         self,
@@ -1640,6 +1850,7 @@ class _TransactionBoundaryAnalyzer:
             node
         )
         child = _TransactionScope(
+            identity=id(node),
             kind="class",
             bindings={},
             local_names=local_names,
@@ -1658,14 +1869,26 @@ class _TransactionBoundaryAnalyzer:
         scope: _TransactionScope,
         *,
         caller: str,
-    ) -> None:
+    ) -> _TransactionFlow:
         history = [scope.clone()]
         deferred: list[
             tuple[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, int]
         ] = []
         deferred_lambdas: list[tuple[ast.Lambda, int]] = []
+        result = _TransactionFlow(normal=scope)
         for statement in statements:
-            self._analyze_statement(statement, scope, caller=caller)
+            if result.normal is None:
+                break
+            statement_flow = self._analyze_statement(
+                statement,
+                result.normal,
+                caller=caller,
+            )
+            result.absorb(statement_flow)
+            result.normal = statement_flow.normal
+            if result.normal is None:
+                break
+            scope.adopt(result.normal)
             history.append(scope.clone())
             if isinstance(
                 statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
@@ -1678,6 +1901,8 @@ class _TransactionBoundaryAnalyzer:
         for definition, history_index in deferred:
             definition_scope = _merge_transaction_scopes(tuple(history[history_index:]))
             if isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if _transaction_function_is_generator(definition):
+                    continue
                 self._analyze_function_body(
                     definition,
                     definition_scope,
@@ -1690,11 +1915,14 @@ class _TransactionBoundaryAnalyzer:
                     caller=caller,
                 )
         for lambda_node, history_index in deferred_lambdas:
+            if _transaction_function_is_generator(lambda_node):
+                continue
             self._analyze_lambda_body(
                 lambda_node,
                 _merge_transaction_scopes(tuple(history[history_index:])),
                 caller=caller,
             )
+        return result
 
     def _analyze_deferred_class_definitions(
         self,
@@ -1721,6 +1949,8 @@ class _TransactionBoundaryAnalyzer:
                     caller=qualified_name,
                 )
             if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if _transaction_function_is_generator(statement):
+                    return
                 self._analyze_function_body(
                     statement,
                     scope,
@@ -1747,24 +1977,24 @@ class _TransactionBoundaryAnalyzer:
         scope: _TransactionScope,
         *,
         caller: str,
-    ) -> None:
+    ) -> _TransactionFlow:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             self._analyze_function_definition(node, scope, caller=caller)
-            return
+            return _TransactionFlow(scope)
         if isinstance(node, ast.ClassDef):
             self._analyze_class_definition(node, scope, caller=caller)
-            return
+            return _TransactionFlow(scope)
         if isinstance(node, ast.Assign):
             values = self._eval_expr(node.value, scope, caller=caller)
             for target in node.targets:
                 self._bind_target(target, values, scope, caller=caller)
-            return
+            return _TransactionFlow(scope)
         if isinstance(node, ast.AnnAssign):
             self._eval_expr(node.annotation, scope, caller=caller)
             if node.value is not None:
                 values = self._eval_expr(node.value, scope, caller=caller)
                 self._bind_target(node.target, values, scope, caller=caller)
-            return
+            return _TransactionFlow(scope)
         if isinstance(node, ast.TypeAlias):
             self._eval_expr(node.value, scope, caller=caller)
             for type_parameter in node.type_params:
@@ -1775,73 +2005,155 @@ class _TransactionBoundaryAnalyzer:
                 scope,
                 caller=caller,
             )
-            return
+            return _TransactionFlow(scope)
         if isinstance(node, ast.AugAssign):
             self._eval_expr(node.target, scope, caller=caller)
             self._eval_expr(node.value, scope, caller=caller)
             self._bind_target(
                 node.target, _UNKNOWN_TRANSACTION_VALUES, scope, caller=caller
             )
-            return
+            return _TransactionFlow(scope)
         if isinstance(node, ast.Expr):
             self._eval_expr(node.value, scope, caller=caller)
-            return
-        if isinstance(node, (ast.Return, ast.Raise)):
-            value = node.value if isinstance(node, ast.Return) else node.exc
-            if value is not None:
-                self._eval_expr(value, scope, caller=caller)
-            if isinstance(node, ast.Raise) and node.cause is not None:
+            return _TransactionFlow(scope)
+        if isinstance(node, ast.Return):
+            values = (
+                self._eval_expr(node.value, scope, caller=caller)
+                if node.value is not None
+                else _UNKNOWN_TRANSACTION_VALUES
+            )
+            return _TransactionFlow(None, returns=[(scope.clone(), values)])
+        if isinstance(node, ast.Raise):
+            if node.exc is not None:
+                self._eval_expr(node.exc, scope, caller=caller)
+            if node.cause is not None:
                 self._eval_expr(node.cause, scope, caller=caller)
-            return
+            return _TransactionFlow(None, raises=[scope.clone()])
         if isinstance(node, ast.Assert):
             self._eval_expr(node.test, scope, caller=caller)
             if node.msg is not None:
                 self._eval_expr(node.msg, scope, caller=caller)
-            return
+            return _TransactionFlow(scope, raises=[scope.clone()])
         if isinstance(node, ast.If):
             self._eval_expr(node.test, scope, caller=caller)
-            body_scope = scope.clone()
-            else_scope = scope.clone()
-            self._analyze_statements(node.body, body_scope, caller=caller)
-            self._analyze_statements(node.orelse, else_scope, caller=caller)
-            scope.adopt(_merge_transaction_scopes((body_scope, else_scope)))
-            return
+            body_flow = self._analyze_statements(
+                node.body,
+                scope.clone(),
+                caller=caller,
+            )
+            else_flow = self._analyze_statements(
+                node.orelse,
+                scope.clone(),
+                caller=caller,
+            )
+            normal = _merge_optional_transaction_scopes(
+                candidate
+                for candidate in (body_flow.normal, else_flow.normal)
+                if candidate is not None
+            )
+            result = _TransactionFlow(normal)
+            result.absorb(body_flow)
+            result.absorb(else_flow)
+            if normal is not None:
+                scope.adopt(normal)
+                result.normal = scope
+            return result
         if isinstance(node, (ast.For, ast.AsyncFor)):
             iterable = self._eval_expr(node.iter, scope, caller=caller)
             entry_scope = scope.clone()
             loop_scope = entry_scope.clone()
-            for _iteration in range(_MAX_TRANSACTION_FLOW_ITERATIONS):
+            loop_exits = _TransactionFlow(None)
+            # Scope merging is monotone over the finite, sequence-widened value
+            # domain, so convergence has no arbitrary iteration ceiling.
+            while True:
                 body_scope = loop_scope.clone()
+                self._resume_generators(iterable, body_scope, caller=caller)
                 self._bind_target(
                     node.target,
                     self._iterable_values(iterable),
                     body_scope,
                     caller=caller,
                 )
-                self._analyze_statements(node.body, body_scope, caller=caller)
-                merged = _merge_transaction_scopes((entry_scope, body_scope))
+                body_flow = self._analyze_statements(
+                    node.body,
+                    body_scope,
+                    caller=caller,
+                )
+                loop_exits.absorb(body_flow)
+                feedback = [entry_scope]
+                if body_flow.normal is not None:
+                    feedback.append(body_flow.normal)
+                feedback.extend(body_flow.continues)
+                merged = _merge_transaction_scopes(tuple(feedback))
                 if _transaction_scopes_equal(loop_scope, merged):
                     loop_scope = merged
                     break
                 loop_scope = merged
-            self._analyze_statements(node.orelse, loop_scope, caller=caller)
-            scope.adopt(loop_scope)
-            return
+            else_flow = self._analyze_statements(
+                node.orelse,
+                loop_scope.clone(),
+                caller=caller,
+            )
+            normal = _merge_optional_transaction_scopes(
+                candidate
+                for candidate in (*loop_exits.breaks, else_flow.normal)
+                if candidate is not None
+            )
+            result = _TransactionFlow(normal)
+            result.returns.extend(loop_exits.returns)
+            result.raises.extend(loop_exits.raises)
+            result.absorb(else_flow)
+            result.breaks = list(else_flow.breaks)
+            result.continues = list(else_flow.continues)
+            if normal is not None:
+                scope.adopt(normal)
+                result.normal = scope
+            return result
         if isinstance(node, ast.While):
             entry_scope = scope.clone()
             loop_scope = entry_scope.clone()
-            for _iteration in range(_MAX_TRANSACTION_FLOW_ITERATIONS):
+            loop_exits = _TransactionFlow(None)
+            # See the corresponding ``for`` worklist above.
+            while True:
                 body_scope = loop_scope.clone()
                 self._eval_expr(node.test, body_scope, caller=caller)
-                self._analyze_statements(node.body, body_scope, caller=caller)
-                merged = _merge_transaction_scopes((entry_scope, body_scope))
+                body_flow = self._analyze_statements(
+                    node.body,
+                    body_scope,
+                    caller=caller,
+                )
+                loop_exits.absorb(body_flow)
+                feedback = [entry_scope]
+                if body_flow.normal is not None:
+                    feedback.append(body_flow.normal)
+                feedback.extend(body_flow.continues)
+                merged = _merge_transaction_scopes(tuple(feedback))
                 if _transaction_scopes_equal(loop_scope, merged):
                     loop_scope = merged
                     break
                 loop_scope = merged
-            self._analyze_statements(node.orelse, loop_scope, caller=caller)
-            scope.adopt(loop_scope)
-            return
+            exhausted = loop_scope.clone()
+            self._eval_expr(node.test, exhausted, caller=caller)
+            else_flow = self._analyze_statements(
+                node.orelse,
+                exhausted,
+                caller=caller,
+            )
+            normal = _merge_optional_transaction_scopes(
+                candidate
+                for candidate in (*loop_exits.breaks, else_flow.normal)
+                if candidate is not None
+            )
+            result = _TransactionFlow(normal)
+            result.returns.extend(loop_exits.returns)
+            result.raises.extend(loop_exits.raises)
+            result.absorb(else_flow)
+            result.breaks = list(else_flow.breaks)
+            result.continues = list(else_flow.continues)
+            if normal is not None:
+                scope.adopt(normal)
+                result.normal = scope
+            return result
         if isinstance(node, (ast.With, ast.AsyncWith)):
             for item in node.items:
                 self._eval_expr(item.context_expr, scope, caller=caller)
@@ -1852,70 +2164,113 @@ class _TransactionBoundaryAnalyzer:
                         scope,
                         caller=caller,
                     )
-            self._analyze_statements(node.body, scope, caller=caller)
-            return
+            return self._analyze_statements(node.body, scope, caller=caller)
         if isinstance(node, (ast.Try, ast.TryStar)):
-            success = scope.clone()
-            handler_sources = [success.clone()]
-            deferred: list[
-                tuple[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, int]
-            ] = []
-            for statement in node.body:
-                self._analyze_statement(statement, success, caller=caller)
-                handler_sources.append(success.clone())
-                if isinstance(
-                    statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-                ):
-                    deferred.append((statement, len(handler_sources) - 1))
-            for definition, history_index in deferred:
-                definition_scope = _merge_transaction_scopes(
-                    tuple(handler_sources[history_index:])
+            exception_states = [scope.clone()]
+            self._exception_sinks.append((scope.identity, exception_states))
+            body_flow = self._analyze_statements(
+                node.body,
+                scope.clone(),
+                caller=caller,
+            )
+            self._exception_sinks.pop()
+
+            success_flow = (
+                self._analyze_statements(
+                    node.orelse,
+                    body_flow.normal,
+                    caller=caller,
                 )
-                if isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    self._analyze_function_body(
-                        definition,
-                        definition_scope,
-                        caller=caller,
-                    )
-                else:
-                    self._analyze_class_body(
-                        definition,
-                        definition_scope,
-                        caller=caller,
-                    )
-            self._analyze_statements(node.orelse, success, caller=caller)
-            branches = [success]
-            handler_entry = _merge_transaction_scopes(tuple(handler_sources))
+                if body_flow.normal is not None
+                else _TransactionFlow(None)
+            )
+            handler_sources = (*exception_states, *body_flow.raises)
+            handler_entry = _merge_transaction_scopes(handler_sources)
+            handler_flows: list[_TransactionFlow] = []
             for handler in node.handlers:
                 branch = handler_entry.clone()
                 if handler.type is not None:
                     self._eval_expr(handler.type, branch, caller=caller)
                 if handler.name is not None:
                     branch.bind(handler.name, _UNKNOWN_TRANSACTION_VALUES)
-                self._analyze_statements(handler.body, branch, caller=caller)
-                branches.append(branch)
-            merged = _merge_transaction_scopes(tuple(branches))
-            self._analyze_statements(node.finalbody, merged, caller=caller)
-            scope.adopt(merged)
-            return
+                handler_flows.append(
+                    self._analyze_statements(
+                        handler.body,
+                        branch,
+                        caller=caller,
+                    )
+                )
+
+            normal = _merge_optional_transaction_scopes(
+                candidate
+                for candidate in (
+                    success_flow.normal,
+                    *(flow.normal for flow in handler_flows),
+                )
+                if candidate is not None
+            )
+            combined = _TransactionFlow(normal)
+            combined.breaks.extend(body_flow.breaks)
+            combined.continues.extend(body_flow.continues)
+            combined.returns.extend(body_flow.returns)
+            combined.absorb(success_flow)
+            if not node.handlers:
+                combined.raises.extend(body_flow.raises)
+                combined.raises.extend(exception_states)
+            for handler_flow in handler_flows:
+                combined.absorb(handler_flow)
+            combined = self._apply_finally(
+                combined,
+                node.finalbody,
+                caller=caller,
+            )
+            if combined.normal is not None:
+                scope.adopt(combined.normal)
+                combined.normal = scope
+            return combined
         if isinstance(node, ast.Match):
             self._eval_expr(node.subject, scope, caller=caller)
-            branches = [scope.clone()]
+            remaining: _TransactionScope | None = scope.clone()
+            result = _TransactionFlow(None)
+            normal_branches: list[_TransactionScope] = []
             for case in node.cases:
-                branch = scope.clone()
+                if remaining is None:
+                    break
+                pattern_entry = remaining.clone()
+                branch = remaining.clone()
                 for name in _transaction_pattern_names(case.pattern):
                     branch.bind(name, _UNKNOWN_TRANSACTION_VALUES)
                 if case.guard is not None:
                     self._eval_expr(case.guard, branch, caller=caller)
-                self._analyze_statements(case.body, branch, caller=caller)
-                branches.append(branch)
-            scope.adopt(_merge_transaction_scopes(tuple(branches)))
-            return
+                    remaining = branch.clone()
+                    if not _transaction_pattern_is_irrefutable(case.pattern):
+                        remaining = _merge_transaction_scopes(
+                            (pattern_entry, remaining)
+                        )
+                elif _transaction_pattern_is_irrefutable(case.pattern):
+                    remaining = None
+                else:
+                    remaining = pattern_entry
+                case_flow = self._analyze_statements(
+                    case.body,
+                    branch,
+                    caller=caller,
+                )
+                result.absorb(case_flow)
+                if case_flow.normal is not None:
+                    normal_branches.append(case_flow.normal)
+            if remaining is not None:
+                normal_branches.append(remaining)
+            normal = _merge_optional_transaction_scopes(normal_branches)
+            if normal is not None:
+                scope.adopt(normal)
+                result.normal = scope
+            return result
         if isinstance(node, ast.Delete):
             for target in node.targets:
                 for name in _transaction_target_names(target):
                     scope.bind(name, _UNKNOWN_TRANSACTION_VALUES)
-            return
+            return _TransactionFlow(scope)
         if isinstance(node, ast.Import):
             for imported in node.names:
                 name = imported.asname or imported.name.split(".", maxsplit=1)[0]
@@ -1925,7 +2280,7 @@ class _TransactionBoundaryAnalyzer:
                     else _UNKNOWN_TRANSACTION_VALUES
                 )
                 scope.bind(name, values)
-            return
+            return _TransactionFlow(scope)
         if isinstance(node, ast.ImportFrom):
             for imported in node.names:
                 if imported.name == "*":
@@ -1938,12 +2293,60 @@ class _TransactionBoundaryAnalyzer:
                     else _UNKNOWN_TRANSACTION_VALUES
                 )
                 scope.bind(name, values)
-            return
-        if isinstance(
-            node, (ast.Global, ast.Nonlocal, ast.Pass, ast.Break, ast.Continue)
-        ):
-            return
+            return _TransactionFlow(scope)
+        if isinstance(node, ast.Break):
+            return _TransactionFlow(None, breaks=[scope.clone()])
+        if isinstance(node, ast.Continue):
+            return _TransactionFlow(None, continues=[scope.clone()])
+        if isinstance(node, (ast.Global, ast.Nonlocal, ast.Pass)):
+            return _TransactionFlow(scope)
         self._eval_generic_node(node, scope, caller=caller)
+        return _TransactionFlow(scope)
+
+    def _apply_finally(
+        self,
+        flow: _TransactionFlow,
+        statements: Sequence[ast.stmt],
+        *,
+        caller: str,
+    ) -> _TransactionFlow:
+        if not statements:
+            return flow
+        entrants: list[tuple[str, _TransactionScope, frozenset[object] | None]] = []
+        if flow.normal is not None:
+            entrants.append(("normal", flow.normal, None))
+        entrants.extend(("break", state, None) for state in flow.breaks)
+        entrants.extend(("continue", state, None) for state in flow.continues)
+        entrants.extend(("return", state, values) for state, values in flow.returns)
+        entrants.extend(("raise", state, None) for state in flow.raises)
+        if not entrants:
+            return flow
+
+        entry = _merge_transaction_scopes(
+            tuple(state for _kind, state, _values in entrants)
+        )
+        final_flow = self._analyze_statements(statements, entry, caller=caller)
+        result = _TransactionFlow(None)
+        if final_flow.normal is not None:
+            for kind, _state, values in entrants:
+                resumed = final_flow.normal.clone()
+                if kind == "normal":
+                    result.normal = (
+                        resumed
+                        if result.normal is None
+                        else _merge_transaction_scopes((result.normal, resumed))
+                    )
+                elif kind == "break":
+                    result.breaks.append(resumed)
+                elif kind == "continue":
+                    result.continues.append(resumed)
+                elif kind == "return":
+                    assert values is not None
+                    result.returns.append((resumed, values))
+                else:
+                    result.raises.append(resumed)
+        result.absorb(final_flow)
+        return result
 
     def _eval_generic_node(
         self,
@@ -1979,6 +2382,7 @@ class _TransactionBoundaryAnalyzer:
             return values
         if isinstance(node, ast.Attribute):
             owner_values = self._eval_expr(node.value, scope, caller=caller)
+            self._capture_exception(scope)
             result: set[object] = set()
             if node.attr in self.methods:
                 result.update(
@@ -1995,12 +2399,25 @@ class _TransactionBoundaryAnalyzer:
                 )
                 return frozenset(result)
             for value in owner_values:
+                if isinstance(value, _GeneratorTransactionValue) and node.attr in {
+                    "__anext__",
+                    "__next__",
+                }:
+                    result.add(_GeneratorMethodTransactionValue(value))
                 if (
                     isinstance(value, _BuiltinTransactionValue)
                     and value.name == "module"
                 ):
                     if node.attr in _BUILTIN_TRANSACTION_MEMBERS:
                         result.add(_BuiltinTransactionValue(node.attr))
+                    elif node.attr == "__dict__":
+                        result.add(_BuiltinTransactionValue("namespace"))
+                if (
+                    isinstance(value, _BuiltinTransactionValue)
+                    and value.name == "namespace"
+                    and node.attr == "get"
+                ):
+                    result.add(_NamespaceGetTransactionValue("builtins"))
                 if (
                     isinstance(value, _BuiltinTransactionValue)
                     and value.name == "object"
@@ -2009,6 +2426,16 @@ class _TransactionBoundaryAnalyzer:
                         result.add(_BuiltinTransactionValue("object.__getattribute__"))
                 if isinstance(value, _TypeTransactionValue) and node.attr == "__dict__":
                     result.add(_TypeNamespaceTransactionValue(value.receiver))
+                if (
+                    isinstance(value, _TypeNamespaceTransactionValue)
+                    and node.attr == "get"
+                ):
+                    result.add(_NamespaceGetTransactionValue("type", value.receiver))
+                if isinstance(value, _ResolvedTransactionValue):
+                    if node.attr == "__get__":
+                        result.add(_DescriptorGetTransactionValue(value))
+                    elif node.attr == "__func__":
+                        result.add(value)
             if node.attr == "__getattribute__":
                 result.update(
                     _BoundGetattributeTransactionValue(receiver)
@@ -2020,6 +2447,7 @@ class _TransactionBoundaryAnalyzer:
         if isinstance(node, ast.Subscript):
             owner_values = self._eval_expr(node.value, scope, caller=caller)
             slice_values = self._eval_expr(node.slice, scope, caller=caller)
+            self._capture_exception(scope)
             result: set[object] = set()
             strings = self._constant_strings(slice_values)
             integers = self._constant_integers(slice_values)
@@ -2028,16 +2456,18 @@ class _TransactionBoundaryAnalyzer:
                     for index in integers:
                         if -len(value.elements) <= index < len(value.elements):
                             result.update(value.elements[index])
+                elif isinstance(value, _WidenedSequenceTransactionValue):
+                    result.update(value.elements)
                 elif isinstance(value, _TypeNamespaceTransactionValue):
                     result.update(
                         _ResolvedTransactionValue(value.receiver, method)
                         for method in strings
                         if method in self.methods
                     )
-                elif (
-                    isinstance(value, _BuiltinTransactionValue)
-                    and value.name == "module"
-                ):
+                elif isinstance(value, _BuiltinTransactionValue) and value.name in {
+                    "module",
+                    "namespace",
+                }:
                     result.update(
                         _BuiltinTransactionValue(name)
                         for name in strings
@@ -2050,13 +2480,19 @@ class _TransactionBoundaryAnalyzer:
                 self._eval_expr(argument, scope, caller=caller)
                 for argument in node.args
             ]
-            for keyword in node.keywords:
-                self._eval_expr(keyword.value, scope, caller=caller)
+            keyword_values = [
+                (keyword.arg, self._eval_expr(keyword.value, scope, caller=caller))
+                for keyword in node.keywords
+            ]
+            self._capture_exception(scope)
             self._record_call(node, function_values, caller=caller)
             return self._call_result(
                 node,
                 function_values,
                 argument_values,
+                keyword_values,
+                scope,
+                caller=caller,
             )
         if isinstance(node, ast.BinOp):
             left = self._eval_expr(node.left, scope, caller=caller)
@@ -2066,24 +2502,51 @@ class _TransactionBoundaryAnalyzer:
                     _ConstantTransactionValue(left_value + right_value)
                     for left_value in self._constant_strings(left)
                     for right_value in self._constant_strings(right)
+                    if len(left_value + right_value)
+                    <= self._max_transaction_string_length
                 }
                 if strings:
+                    if any(
+                        not isinstance(value, _ConstantTransactionValue)
+                        for value in (*left, *right)
+                    ):
+                        strings.update(_UNKNOWN_TRANSACTION_VALUES)
                     return frozenset(strings)
             return _UNKNOWN_TRANSACTION_VALUES
         if isinstance(node, (ast.Tuple, ast.List)):
             elements = tuple(
                 self._eval_expr(element, scope, caller=caller) for element in node.elts
             )
-            return frozenset({_SequenceTransactionValue(elements)})
-        if isinstance(
-            node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
-        ):
+            return frozenset({_transaction_sequence_value(elements)})
+        if isinstance(node, ast.GeneratorExp):
+            first_iterable = self._eval_expr(
+                node.generators[0].iter,
+                scope,
+                caller=caller,
+            )
+            token = id(node)
+            self._generators[token] = _TransactionGeneratorDefinition(
+                node=node,
+                owner_identity=scope.identity,
+                caller=caller,
+                first_iterable=first_iterable,
+            )
+            return frozenset({_GeneratorTransactionValue(token)})
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp)):
             self._eval_comprehension(node, scope, caller=caller)
             return _UNKNOWN_TRANSACTION_VALUES
         if isinstance(node, ast.Lambda):
             self._eval_definition_expressions(node, scope, caller=caller)
-            self._analyze_lambda_body(node, scope, caller=caller)
-            return _UNKNOWN_TRANSACTION_VALUES
+            token = id(node)
+            lambda_caller = _transaction_qualified_name(caller, "<lambda>")
+            self._callables[token] = _TransactionCallableDefinition(
+                node=node,
+                owner_identity=scope.identity,
+                caller=lambda_caller,
+                is_async=False,
+                is_generator=_transaction_function_is_generator(node),
+            )
+            return frozenset({_CallableTransactionValue(token)})
         if isinstance(node, ast.IfExp):
             self._eval_expr(node.test, scope, caller=caller)
             body_scope = scope.clone()
@@ -2101,7 +2564,10 @@ class _TransactionBoundaryAnalyzer:
                 possible_scopes.append(continuation.clone())
             scope.adopt(_merge_transaction_scopes(tuple(possible_scopes)))
             return frozenset(result) if result else _UNKNOWN_TRANSACTION_VALUES
-        if isinstance(node, (ast.Await, ast.Yield, ast.YieldFrom, ast.Starred)):
+        if isinstance(node, ast.Await):
+            values = self._eval_expr(node.value, scope, caller=caller)
+            return self._resume_pending_callables(values, scope, caller=caller)
+        if isinstance(node, (ast.Yield, ast.YieldFrom, ast.Starred)):
             value = node.value
             return (
                 self._eval_expr(value, scope, caller=caller)
@@ -2116,9 +2582,71 @@ class _TransactionBoundaryAnalyzer:
         node: ast.Call,
         function_values: frozenset[object],
         argument_values: Sequence[frozenset[object]],
+        keyword_values: Sequence[tuple[str | None, frozenset[object]]],
+        scope: _TransactionScope,
+        *,
+        caller: str,
     ) -> frozenset[object]:
         result: set[object] = set()
         for function in function_values:
+            if isinstance(function, _CallableTransactionValue):
+                definition = self._callables.get(function.token)
+                if definition is None:
+                    continue
+                if definition.is_generator:
+                    result.add(
+                        _GeneratorTransactionValue(
+                            function.token,
+                            tuple(argument_values),
+                            tuple(keyword_values),
+                        )
+                    )
+                elif definition.is_async:
+                    result.add(
+                        _PendingCallableTransactionValue(
+                            function.token,
+                            tuple(argument_values),
+                            tuple(keyword_values),
+                        )
+                    )
+                else:
+                    result.update(
+                        self._invoke_callable(
+                            function.token,
+                            argument_values,
+                            keyword_values,
+                            scope,
+                            caller=caller,
+                        )
+                    )
+                continue
+            if isinstance(function, _GeneratorMethodTransactionValue):
+                self._resume_generator_value(
+                    function.generator,
+                    scope,
+                    caller=caller,
+                )
+                continue
+            if isinstance(function, _DescriptorGetTransactionValue):
+                result.add(function.value)
+                continue
+            if isinstance(function, _NamespaceGetTransactionValue):
+                if not argument_values:
+                    continue
+                names = self._constant_strings(argument_values[0])
+                if function.namespace == "type":
+                    result.update(
+                        _ResolvedTransactionValue(function.receiver, name)
+                        for name in names
+                        if name in self.methods
+                    )
+                else:
+                    result.update(
+                        _BuiltinTransactionValue(name)
+                        for name in names
+                        if name in _BUILTIN_TRANSACTION_MEMBERS
+                    )
+                continue
             if not isinstance(function, _BuiltinTransactionValue):
                 if isinstance(function, _BoundGetattributeTransactionValue) and (
                     argument_values
@@ -2142,6 +2670,14 @@ class _TransactionBoundaryAnalyzer:
                     for value in argument_values[0]
                     if isinstance(value, _TypeTransactionValue)
                 )
+                if any(
+                    isinstance(value, _BuiltinTransactionValue)
+                    and value.name == "module"
+                    for value in argument_values[0]
+                ):
+                    result.add(_BuiltinTransactionValue("namespace"))
+            elif function.name in {"anext", "next"} and argument_values:
+                self._resume_generators(argument_values[0], scope, caller=caller)
             elif (
                 function.name in {"getattr", "object.__getattribute__"}
                 and len(argument_values) >= 2
@@ -2154,6 +2690,225 @@ class _TransactionBoundaryAnalyzer:
                     )
                 )
         return frozenset(result) if result else _UNKNOWN_TRANSACTION_VALUES
+
+    def _invoke_callable(
+        self,
+        token: int,
+        argument_values: Sequence[frozenset[object]],
+        keyword_values: Sequence[tuple[str | None, frozenset[object]]],
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> frozenset[object]:
+        definition = self._callables.get(token)
+        if definition is None or token in self._active_callables:
+            return _UNKNOWN_TRANSACTION_VALUES
+        owner = self._scope_with_identity(scope, definition.owner_identity)
+        if owner is None:
+            return _UNKNOWN_TRANSACTION_VALUES
+
+        self._active_callables.add(token)
+        callable_exceptions: list[_TransactionScope] = []
+        self._exception_sinks.append((definition.owner_identity, callable_exceptions))
+        try:
+            child = self._new_function_scope(definition.node, owner)
+            self._bind_callable_arguments(
+                definition.node,
+                child,
+                argument_values,
+                keyword_values,
+            )
+            if isinstance(definition.node, ast.Lambda):
+                returned = self._eval_expr(
+                    definition.node.body,
+                    child,
+                    caller=definition.caller,
+                )
+                flow = _TransactionFlow(
+                    None,
+                    returns=[(child, returned)],
+                )
+            else:
+                flow = self._analyze_statements(
+                    definition.node.body,
+                    child,
+                    caller=definition.caller,
+                )
+        finally:
+            self._exception_sinks.pop()
+            self._active_callables.remove(token)
+
+        completed = [
+            state
+            for state in (
+                flow.normal,
+                *(state for state, _values in flow.returns),
+            )
+            if state is not None
+        ]
+        owner_states = [
+            found
+            for state in completed
+            if (found := self._scope_with_identity(state, definition.owner_identity))
+            is not None
+        ]
+        if owner_states:
+            owner.adopt(_merge_transaction_scopes(tuple(owner_states)))
+
+        if self._exception_sinks:
+            for raised in (*callable_exceptions, *flow.raises):
+                raised_owner = self._scope_with_identity(
+                    raised,
+                    definition.owner_identity,
+                )
+                if raised_owner is None:
+                    continue
+                exception_scope = scope.clone()
+                exception_owner = self._scope_with_identity(
+                    exception_scope,
+                    definition.owner_identity,
+                )
+                if exception_owner is not None:
+                    exception_owner.adopt(raised_owner)
+                    self._exception_sinks[-1][1].append(exception_scope)
+
+        result: set[object] = {
+            value for _state, values in flow.returns for value in values
+        }
+        if flow.normal is not None:
+            result.update(_UNKNOWN_TRANSACTION_VALUES)
+        return frozenset(result) if result else _UNKNOWN_TRANSACTION_VALUES
+
+    @staticmethod
+    def _bind_callable_arguments(
+        node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+        scope: _TransactionScope,
+        argument_values: Sequence[frozenset[object]],
+        keyword_values: Sequence[tuple[str | None, frozenset[object]]],
+    ) -> None:
+        positional = (*node.args.posonlyargs, *node.args.args)
+        for argument, values in zip(positional, argument_values, strict=False):
+            scope.bind(argument.arg, values)
+        by_name = {
+            argument.arg: argument
+            for argument in (*node.args.args, *node.args.kwonlyargs)
+        }
+        for name, values in keyword_values:
+            if name is not None and name in by_name:
+                scope.bind(name, values)
+
+    def _resume_pending_callables(
+        self,
+        values: frozenset[object],
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> frozenset[object]:
+        result: set[object] = set()
+        resumed = False
+        for value in values:
+            if not isinstance(value, _PendingCallableTransactionValue):
+                result.add(value)
+                continue
+            resumed = True
+            result.update(
+                self._invoke_callable(
+                    value.token,
+                    value.arguments,
+                    value.keywords,
+                    scope,
+                    caller=caller,
+                )
+            )
+        if not result and resumed:
+            return _UNKNOWN_TRANSACTION_VALUES
+        return frozenset(result) if result else values
+
+    def _resume_generators(
+        self,
+        values: frozenset[object],
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> None:
+        for value in values:
+            if isinstance(value, _GeneratorTransactionValue):
+                self._resume_generator_value(value, scope, caller=caller)
+
+    def _resume_generator_value(
+        self,
+        value: _GeneratorTransactionValue,
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> None:
+        if value.token in self._callables:
+            self._invoke_callable(
+                value.token,
+                value.arguments,
+                value.keywords,
+                scope,
+                caller=caller,
+            )
+            return
+        self._resume_generator(value.token, scope, caller=caller)
+
+    def _resume_generator(
+        self,
+        token: int,
+        scope: _TransactionScope,
+        *,
+        caller: str,
+    ) -> None:
+        definition = self._generators.get(token)
+        if definition is None:
+            return
+        owner = self._scope_with_identity(scope, definition.owner_identity)
+        if owner is None:
+            return
+        node = definition.node
+        local_names, global_names, nonlocal_names = _transaction_scope_declarations(
+            node
+        )
+        entry_scope = owner.clone()
+        iteration_scope = owner.clone()
+        closure = self._closure_parent(iteration_scope)
+        child = _TransactionScope(
+            identity=id(node),
+            kind="comprehension",
+            bindings={},
+            local_names=local_names,
+            global_names=global_names,
+            nonlocal_names=nonlocal_names,
+            closure=closure,
+            module=closure.module,
+        )
+        first_generator = node.generators[0]
+        self._bind_target(
+            first_generator.target,
+            self._iterable_values(definition.first_iterable),
+            child,
+            caller=definition.caller,
+        )
+        for condition in first_generator.ifs:
+            self._eval_expr(condition, child, caller=definition.caller)
+        for generator in node.generators[1:]:
+            iterable = self._eval_expr(
+                generator.iter,
+                child,
+                caller=definition.caller,
+            )
+            self._bind_target(
+                generator.target,
+                self._iterable_values(iterable),
+                child,
+                caller=definition.caller,
+            )
+            for condition in generator.ifs:
+                self._eval_expr(condition, child, caller=definition.caller)
+        self._eval_expr(node.elt, child, caller=definition.caller)
+        if child.closure is not None and child.closure.identity == owner.identity:
+            owner.adopt(_merge_transaction_scopes((entry_scope, child.closure)))
 
     def _reflective_attribute_values(
         self,
@@ -2211,6 +2966,11 @@ class _TransactionBoundaryAnalyzer:
                 for value in values
                 if isinstance(value, _SequenceTransactionValue)
             )
+            widened = tuple(
+                value
+                for value in values
+                if isinstance(value, _WidenedSequenceTransactionValue)
+            )
             starred_indexes = [
                 index
                 for index, element in enumerate(target.elts)
@@ -2218,6 +2978,8 @@ class _TransactionBoundaryAnalyzer:
             ]
             for index, child in enumerate(target.elts):
                 child_values: set[object] = set()
+                for sequence in widened:
+                    child_values.update(sequence.elements)
                 for sequence in sequences:
                     if not starred_indexes and len(sequence.elements) == len(
                         target.elts
@@ -2238,9 +3000,11 @@ class _TransactionBoundaryAnalyzer:
                                 len(target.elts) - star - 1
                             )
                             child_values.add(
-                                _SequenceTransactionValue(sequence.elements[star:stop])
+                                _transaction_sequence_value(
+                                    sequence.elements[star:stop]
+                                )
                             )
-                if len(sequences) != len(values) or not child_values:
+                if len(sequences) + len(widened) != len(values) or not child_values:
                     child_values.update(_UNKNOWN_TRANSACTION_VALUES)
                 self._bind_target(
                     child,
@@ -2262,6 +3026,8 @@ class _TransactionBoundaryAnalyzer:
             if isinstance(value, _SequenceTransactionValue):
                 for element in value.elements:
                     result.update(element)
+            elif isinstance(value, _WidenedSequenceTransactionValue):
+                result.update(value.elements)
         return frozenset(result) if result else _UNKNOWN_TRANSACTION_VALUES
 
     def _eval_comprehension(
@@ -2280,6 +3046,7 @@ class _TransactionBoundaryAnalyzer:
         iteration_scope = scope.clone()
         closure = self._closure_parent(iteration_scope)
         child = _TransactionScope(
+            identity=id(node),
             kind="comprehension",
             bindings={},
             local_names=local_names,
@@ -2323,6 +3090,18 @@ def _transaction_pattern_names(pattern: ast.pattern) -> frozenset[str]:
         elif isinstance(node, ast.MatchMapping) and node.rest is not None:
             names.add(node.rest)
     return frozenset(names)
+
+
+def _transaction_pattern_is_irrefutable(pattern: ast.pattern) -> bool:
+    if isinstance(pattern, ast.MatchAs):
+        return pattern.pattern is None or _transaction_pattern_is_irrefutable(
+            pattern.pattern
+        )
+    if isinstance(pattern, ast.MatchOr):
+        return any(
+            _transaction_pattern_is_irrefutable(child) for child in pattern.patterns
+        )
+    return False
 
 
 def _scan_transaction_boundaries(
