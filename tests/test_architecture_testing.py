@@ -719,6 +719,178 @@ def test_legacy_receiver_filter_ignores_proven_unrelated_direct_calls_only(
     ]
 
 
+@pytest.mark.parametrize(
+    "source",
+    (
+        "from builtins import getattr as reflect\n"
+        "def f(session):\n"
+        "    reflect(session, 'harmless')\n",
+        "reflect = getattr\ndef f(session):\n    reflect(session, 'harmless')\n",
+    ),
+)
+def test_benign_reflection_aliases_are_not_transactions(tmp_path, source) -> None:
+    path = tmp_path / "probe.py"
+    _write(path, source)
+
+    assert find_transaction_boundaries(path) == ()
+    assert (
+        find_transaction_boundary_violations(
+            path,
+            allowed_relative_globs=(),
+        )
+        == ()
+    )
+
+
+def test_transaction_facts_do_not_leak_between_sibling_functions(tmp_path) -> None:
+    path = tmp_path / "probe.py"
+    _write(
+        path,
+        "def selected(session):\n"
+        "    target = session\n"
+        "    method = 'commit'\n"
+        "def unrelated(source_control):\n"
+        "    target = source_control\n"
+        "    target.commit()\n"
+        "    method = 'harmless'\n"
+        "    getattr(source_control, method)()\n",
+    )
+
+    assert (
+        find_transaction_boundaries(
+            path,
+            receiver_names=("session", "db", "uow"),
+        )
+        == ()
+    )
+    assert (
+        find_transaction_boundary_violations(
+            path,
+            allowed_relative_globs=(),
+            receiver_names=("session", "db", "uow"),
+        )
+        == ()
+    )
+
+    method_path = tmp_path / "methods.py"
+    _write(
+        method_path,
+        "def selected():\n"
+        "    method = 'commit'\n"
+        "def benign(session):\n"
+        "    method = 'harmless'\n"
+        "    getattr(session, method)()\n",
+    )
+    assert (
+        find_transaction_boundary_violations(
+            method_path,
+            allowed_relative_globs=(),
+        )
+        == ()
+    )
+
+
+def test_transaction_facts_inherit_lexically_until_shadowed(tmp_path) -> None:
+    inherited = tmp_path / "inherited.py"
+    _write(
+        inherited,
+        "reflect = getattr\n"
+        "def outer(session):\n"
+        "    method = 'commit'\n"
+        "    def inner():\n"
+        "        reflect(session, method)()\n",
+    )
+    assert [
+        (violation.line, violation.rule)
+        for violation in find_transaction_boundary_violations(
+            inherited,
+            allowed_relative_globs=("inherited.py",),
+        )
+    ] == [(5, "transaction-indirect")]
+
+    shadowed = tmp_path / "shadowed.py"
+    _write(
+        shadowed,
+        "reflect = getattr\n"
+        "method = 'commit'\n"
+        "def benign(session, reflect):\n"
+        "    method = 'harmless'\n"
+        "    reflect(session, method)()\n",
+    )
+    assert (
+        find_transaction_boundary_violations(
+            shadowed,
+            allowed_relative_globs=(),
+        )
+        == ()
+    )
+
+
+def test_receiver_filter_resolves_dotted_receivers_and_local_aliases(tmp_path) -> None:
+    path = tmp_path / "probe.py"
+    _write(
+        path,
+        "async def f(self):\n"
+        "    await self.session.commit()\n"
+        "    await self.source_control.commit()\n"
+        "    target = self.session\n"
+        "    await target.commit()\n"
+        "    source_target = self.source_control\n"
+        "    await source_target.commit()\n"
+        "    await getattr(self.session, 'rollback')()\n"
+        "    await getattr(self.source_control, 'rollback')()\n"
+        "    args = (self.session, 'begin')\n"
+        "    await getattr(*args)()\n"
+        "    await make_session().commit()\n",
+    )
+
+    receivers = ("session", "db", "uow")
+    assert find_transaction_boundaries(path, receiver_names=receivers) == (
+        TransactionBoundary("probe.py", 2, 10, "f", "session", "commit"),
+        TransactionBoundary("probe.py", 5, 10, "f", "target", "commit"),
+    )
+    violations = find_transaction_boundary_violations(
+        path,
+        allowed_relative_globs=("probe.py",),
+        receiver_names=receivers,
+    )
+    assert [(violation.line, violation.rule) for violation in violations] == [
+        (8, "transaction-indirect"),
+        (11, "transaction-indirect"),
+        (12, "transaction-indirect"),
+    ]
+
+
+def test_reflection_folds_strings_and_parameter_defaults_per_scope(tmp_path) -> None:
+    path = tmp_path / "probe.py"
+    _write(
+        path,
+        "def concatenated(session):\n"
+        "    getattr(session, 'com' + 'mit')()\n"
+        "def positional(session, method='commit'):\n"
+        "    getattr(session, method)()\n"
+        "def keyword(session, *, method='rollback'):\n"
+        "    getattr(session, method)()\n"
+        "invoke = lambda session, method='begin': getattr(session, method)()\n"
+        "def packed(args=(session, 'commit')):\n"
+        "    getattr(*args)()\n",
+    )
+
+    assert find_transaction_boundaries(path) == ()
+    violations = find_transaction_boundary_violations(
+        path,
+        allowed_relative_globs=("probe.py",),
+        allowed_function_globs=("probe.py:*",),
+    )
+    assert [(violation.line, violation.rule) for violation in violations] == [
+        (2, "transaction-indirect"),
+        (4, "transaction-indirect"),
+        (6, "transaction-indirect"),
+        (7, "transaction-indirect"),
+        (9, "transaction-indirect"),
+    ]
+
+
 def test_transaction_parse_errors_cannot_be_allowlisted(tmp_path) -> None:
     path = tmp_path / "allowed.py"
     path.write_text("async def broken(:\n", encoding="utf-8")
