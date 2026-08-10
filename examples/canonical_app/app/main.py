@@ -7,7 +7,7 @@ from inator_backend_kit.http_errors import (
     install_application_error_handler,
 )
 
-from .transport.http.notes import router as notes_router
+from .transport.http.router import router as api_router
 
 
 app = FastAPI(title="Canonical Inator application")
@@ -17,7 +17,7 @@ install_application_error_handler(
         "note.title_conflict": application_error_http_spec(ErrorKind.CONFLICT),
     },
 )
-app.include_router(notes_router)
+app.include_router(api_router)
 
 
 __all__ = ["app"]

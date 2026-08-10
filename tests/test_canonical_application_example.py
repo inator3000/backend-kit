@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import httpx
@@ -22,6 +23,16 @@ from inator_backend_kit.architecture_testing import (
 
 
 EXAMPLE_APP = Path(__file__).parents[1] / "examples/canonical_app/app"
+
+
+def _include_router_calls(tree: ast.AST) -> tuple[ast.Call, ...]:
+    return tuple(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "include_router"
+    )
 
 
 @pytest.mark.asyncio
@@ -51,6 +62,71 @@ async def test_canonical_app_command_and_error_contract_end_to_end() -> None:
     assert invalid.status_code == 422
 
 
+def test_canonical_app_has_one_fail_closed_http_namespace() -> None:
+    assert (EXAMPLE_APP / "transport/dependencies.py").is_file()
+    assert tuple(
+        path.relative_to(EXAMPLE_APP / "transport/http").as_posix()
+        for path in sorted((EXAMPLE_APP / "transport/http").rglob("*.py"))
+    ) == ("__init__.py", "notes.py", "router.py")
+
+    legacy_routes = tuple(
+        path.relative_to(EXAMPLE_APP).as_posix()
+        for path in sorted(EXAMPLE_APP.rglob("*.py"))
+        if "routes" in path.relative_to(EXAMPLE_APP).parts
+        or path.name == "routes.py"
+        or path.name.endswith("_routes.py")
+    )
+    assert legacy_routes == ()
+
+    main_tree = ast.parse(
+        (EXAMPLE_APP / "main.py").read_text(encoding="utf-8"),
+        filename="main.py",
+    )
+    main_http_imports = tuple(
+        (
+            node.level,
+            node.module,
+            tuple((alias.name, alias.asname) for alias in node.names),
+        )
+        for node in ast.walk(main_tree)
+        if isinstance(node, ast.ImportFrom)
+        and node.module is not None
+        and node.module.startswith("transport.http")
+    )
+    assert main_http_imports == (
+        (1, "transport.http.router", (("router", "api_router"),)),
+    )
+    main_includes = _include_router_calls(main_tree)
+    assert len(main_includes) == 1
+    assert len(main_includes[0].args) == 1
+    assert isinstance(main_includes[0].args[0], ast.Name)
+    assert main_includes[0].args[0].id == "api_router"
+
+    aggregator_tree = ast.parse(
+        (EXAMPLE_APP / "transport/http/router.py").read_text(encoding="utf-8"),
+        filename="transport/http/router.py",
+    )
+    assert not any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        for node in ast.walk(aggregator_tree)
+    )
+    relative_imports = tuple(
+        (
+            node.level,
+            node.module,
+            tuple((alias.name, alias.asname) for alias in node.names),
+        )
+        for node in ast.walk(aggregator_tree)
+        if isinstance(node, ast.ImportFrom) and node.level
+    )
+    assert relative_imports == ((1, None, (("notes", None),)),)
+    aggregator_includes = _include_router_calls(aggregator_tree)
+    assert len(aggregator_includes) == 1
+    assert ast.unparse(aggregator_includes[0].func.value) == "router"
+    assert len(aggregator_includes[0].args) == 1
+    assert ast.unparse(aggregator_includes[0].args[0]) == "notes.router"
+
+
 def test_canonical_app_satisfies_shared_architecture_ratchets() -> None:
     pure_policy = ImportBoundaryPolicy(
         package="examples.canonical_app.app.application",
@@ -75,7 +151,7 @@ def test_canonical_app_satisfies_shared_architecture_ratchets() -> None:
     )
     assert_no_architecture_violations(
         find_route_adapter_violations(
-            EXAMPLE_APP / "transport/http/notes.py",
+            EXAMPLE_APP / "transport/http",
             policy=RouteAdapterPolicy(
                 package="examples.canonical_app.app.transport.http",
                 delegate_prefixes=("examples.canonical_app.app.application",),

@@ -5,6 +5,9 @@ This runnable app is the smallest complete example of the architecture in
 It demonstrates strict request/response contracts, scalar operation context,
 an app-owned repository/UoW port, a top-level command transaction, an explicit
 fail-closed error catalog and a one-call FastAPI route adapter.
+The feature router is composed through the single
+`app/transport/http/router.py` aggregator; `main.py` never imports feature
+routes directly.
 
 Run it from the repository root:
 

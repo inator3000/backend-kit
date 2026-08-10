@@ -17,8 +17,10 @@ app/
   application/
   ports/
   infrastructure/
-  transport/http/
   transport/dependencies.py
+  transport/http/
+    router.py
+    widgets.py
   models/
 ```
 
@@ -154,6 +156,25 @@ async def create_widget(
 Cookies, streaming and cache headers are legitimate transport concerns. SQL,
 transactions, locks and provider choreography are not.
 
+Aggregate feature routers in exactly one module:
+
+```python
+# app/transport/http/router.py
+from fastapi import APIRouter
+
+from . import widgets
+
+
+router = APIRouter()
+router.include_router(widgets.router)
+```
+
+`app/main.py` imports this `router` (normally as `api_router`) and calls
+`app.include_router(api_router)` exactly once. It never imports feature route
+modules directly. Do not create `app/routes/`, top-level `routes.py`,
+`*_routes.py` or router re-export facades; tests call the application layer
+directly when they do not need an ASGI boundary.
+
 Scan ordinary routes with the default one-call policy. Scan the exceptional
 cookie/streaming module separately with `require_single_awaited_call=False`
 and add a focused app-owned assertion for its bounded transport statements;
@@ -210,6 +231,14 @@ At minimum, tests must call:
 - `find_transaction_boundaries()` with an exact frozen inventory of every
   allowed path, line, column, qualified caller, receiver and method;
 - `assert_no_architecture_violations()` on every result.
+
+Also freeze the HTTP namespace locally: require
+`transport/dependencies.py` and `transport/http/router.py`, scan the entire
+`transport/http` tree, inventory its feature modules, assert that `main.py`
+includes only the aggregator, and reject `routes.py`, `routes/` and
+`*_routes.py` anywhere outside the canonical namespace. This structural
+ratchet is app-owned because package roots and the small set of exceptional
+transport modules differ by application.
 
 Also test adversarial examples (aliased/dynamic imports and parameter
 shadowing) so a ratchet cannot be bypassed by a mechanical refactor. The

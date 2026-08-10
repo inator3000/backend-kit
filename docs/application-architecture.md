@@ -49,6 +49,7 @@ backend/
     transport/
       dependencies.py              # verified context and adapter construction
       http/
+        router.py                   # aggregate feature routers, no endpoints
         notes.py                    # FastAPI routes: parse -> one call
     models/                         # SQLAlchemy mapped models, app-owned
   migrations/                      # Alembic revisions and domain assertions
@@ -79,7 +80,8 @@ transport/http --> application --> domain
        +-------> contracts
 
 infrastructure --> ports + domain
-main.py --------> every adapter needed for composition
+transport/http/router.py --> transport/http feature routers
+main.py -----------------> the one HTTP router aggregator + composition adapters
 ```
 
 The following imports are forbidden:
@@ -104,6 +106,35 @@ pure import of every `application` and `domain` module must succeed in a fresh
 process with no deployment environment configured.
 
 ## Transport adapters
+
+Every application has one canonical HTTP namespace. Feature endpoints live
+below `app/transport/http/`; `app/transport/http/router.py` only aggregates
+those feature routers, and `app/main.py` includes that aggregator exactly once.
+`main.py` must not import or include individual feature routers. A nested large
+feature may have its own `router.py`, but it is included transitively by the
+top-level aggregator:
+
+```python
+# app/transport/http/router.py
+from fastapi import APIRouter
+
+from . import notes
+
+
+router = APIRouter()
+router.include_router(notes.router)
+```
+
+`app/transport/dependencies.py` is the only transport dependency factory
+module. It turns verified request/auth/session inputs into bounded scalar
+contexts and app-owned ports; it does not define endpoints or business use
+cases.
+
+Once an application is migrated, delete `app/routes/`, top-level `routes.py`,
+`*_routes.py`, router re-export modules and direct-call compatibility facades.
+Tests and background jobs import application handlers or contracts directly;
+they must not keep an obsolete HTTP import path alive. There is no supported
+second route namespace.
 
 An HTTP endpoint performs only transport work:
 
@@ -136,6 +167,11 @@ scanner will still reject persistence imports/calls, dynamic imports, helpers
 and wildcard imports. Add an app-owned AST/ASGI assertion for the small set of
 allowed transport statements; do not disable the one-call rule for the whole
 route tree.
+
+Scan the complete `app/transport/http` tree, including newly added sibling
+modules. Keep a separate exact inventory for the intentionally statementful
+cookie/streaming modules. The aggregator itself contains no endpoint functions,
+so it is compatible with the default scanner.
 
 ## Application commands and queries
 
@@ -360,6 +396,14 @@ assert_no_architecture_violations(
         ),
     )
 )
+
+# App-owned namespace ratchet: keep these exact and update deliberately when a
+# feature is added. A legacy facade or a second router root must fail the gate.
+assert (APP_ROOT / "transport/dependencies.py").is_file()
+assert (APP_ROOT / "transport/http/router.py").is_file()
+assert not (APP_ROOT / "routes.py").exists()
+assert not (APP_ROOT / "routes").exists()
+assert not tuple(APP_ROOT.glob("*_routes.py"))
 
 assert_no_architecture_violations(
     find_transaction_boundary_violations(
