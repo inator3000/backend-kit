@@ -240,6 +240,16 @@ includes only the aggregator, and reject `routes.py`, `routes/` and
 ratchet is app-owned because package roots and the small set of exceptional
 transport modules differ by application.
 
+Make that inventory exact and recursive; a pair of `Path.exists()` checks is
+not a ratchet. Parse both composition modules with `ast`. The aggregator may
+contain only exact imports, one `router = APIRouter(...)`, and the reviewed
+ordered `router.include_router(feature.router, ...)` calls. `main.py` may have
+one canonical `router as api_router` import and one exact top-level
+`app.include_router(api_router)` call. Add adversarial fixtures for absolute
+and dynamic feature imports, aliases, nested/reflected registration,
+`add_api_route`, lambdas/endpoints in the aggregator, nested legacy route files
+and extra dependency factory modules.
+
 Also test adversarial examples (aliased/dynamic imports and parameter
 shadowing) so a ratchet cannot be bypassed by a mechanical refactor. The
 shared scanners already recognize common reflective import forms.

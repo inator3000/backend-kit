@@ -397,13 +397,26 @@ assert_no_architecture_violations(
     )
 )
 
-# App-owned namespace ratchet: keep these exact and update deliberately when a
-# feature is added. A legacy facade or a second router root must fail the gate.
-assert (APP_ROOT / "transport/dependencies.py").is_file()
-assert (APP_ROOT / "transport/http/router.py").is_file()
-assert not (APP_ROOT / "routes.py").exists()
-assert not (APP_ROOT / "routes").exists()
-assert not tuple(APP_ROOT.glob("*_routes.py"))
+# App-owned namespace ratchet: keep this exact and update deliberately when a
+# feature is added. Existence checks alone are fail-open.
+EXPECTED_TRANSPORT_MODULES = (
+    "__init__.py",
+    "dependencies.py",
+    "http/__init__.py",
+    "http/router.py",
+    "http/widgets.py",
+)
+assert tuple(
+    path.relative_to(APP_ROOT / "transport").as_posix()
+    for path in sorted((APP_ROOT / "transport").rglob("*.py"))
+) == EXPECTED_TRANSPORT_MODULES
+assert not tuple(
+    path
+    for path in APP_ROOT.rglob("*")
+    if "routes" in path.relative_to(APP_ROOT).parts
+    or path.name in {"route.py", "routes.py"}
+    or path.name.endswith(("_route.py", "_routes.py"))
+)
 
 assert_no_architecture_violations(
     find_transaction_boundary_violations(
@@ -488,6 +501,18 @@ components; use explicit ignore prefixes only for reviewed composition or
 temporary compatibility modules. Ratchets are a backstop, not a replacement
 for code review; apps should also freeze route order/contracts and add
 feature-specific size or dependency assertions where valuable.
+
+The namespace ratchet must parse `main.py` and the top-level aggregator with
+`ast`, not search source text. Freeze the exact top-level statements in
+`transport/http/router.py`: reviewed imports, one `router = APIRouter(...)`,
+then the ordered `router.include_router(feature.router, ...)` calls. Reject
+every other executable statement, including endpoint decorators,
+`add_api_route`, aliases, lambdas and helper definitions. In `main.py`, allow
+one exact canonical import of `router as api_router` and one exact top-level
+`app.include_router(api_router)` expression. Reject absolute/dynamic feature
+imports, nested/aliased/reflective registration and any other route wiring.
+Keep the expected transport module inventory exact so a new dependency factory
+or compatibility facade cannot bypass a filename-only check.
 
 ## Kit-owned versus app-owned
 
