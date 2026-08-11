@@ -410,10 +410,13 @@ EXPECTED_TRANSPORT_MODULES = (
     "http/router.py",
     "http/widgets.py",
 )
-assert tuple(
-    path.relative_to(APP_ROOT / "transport").as_posix()
-    for path in sorted((APP_ROOT / "transport").rglob("*.py"))
-) == EXPECTED_TRANSPORT_MODULES
+assert (
+    tuple(
+        path.relative_to(APP_ROOT / "transport").as_posix()
+        for path in sorted((APP_ROOT / "transport").rglob("*.py"))
+    )
+    == EXPECTED_TRANSPORT_MODULES
+)
 assert not tuple(
     path
     for path in APP_ROOT.rglob("*")
@@ -535,11 +538,37 @@ inventory. Record, at minimum, path/path format, methods, route and operation
 identifiers, status, response class/media type, schema inclusion, tags,
 deprecation, endpoint and response-model symbols. Recursively inventory the
 complete `Dependant` graph—not only each route's direct children—with every
-dependency's index/name path, callable, cache flag and scope. This runtime
-ratchet detects duplicate aggregator inclusion, hidden programmatic routes and
-nested auth/workspace dependency drift even if their source spelling evades a
-static rule. Update both the feature-module AST inventory and effective route
-inventory deliberately whenever the public API changes.
+dependency's index/name path, callable fingerprint, cache flag, execution
+scope, request/connection injection names, `security_scopes_param_name`,
+`own_oauth_scopes` and `parent_oauth_scopes`. A callable fingerprint is more
+than `module.qualname`: factory-generated auth/workspace dependencies often
+share that name. Include deterministic, secret-safe normalized positional and
+keyword defaults plus closure semantics. Callable instances include their
+class identity and secret-safe public/dataclass configuration; callable
+security instances additionally include public scheme configuration, such as
+scheme/flow URLs, declared scopes and `auto_error`. Redact secret-bearing
+defaults and closure cells by semantic field name; never place credentials,
+tokens or private keys in a frozen test snapshot or fingerprint input. This
+inventory must also freeze FastAPI's compiled parameter contract for every
+node in the dependency graph. Preserve the ordered path, query, header, cookie
+and body `ModelField` lists, including field class, name, alias, required flag,
+mode, type/annotation and secret-safe default. Normalize `FieldInfo.asdict()`
+and an exact whitelist of parameter-subclass state that affects transport
+semantics: `convert_underscores`, `embed`, `media_type`,
+`include_in_schema`, `deprecated`, `example` and `openapi_examples`. Do not use
+`dir()` or execute arbitrary properties or default factories while creating
+the snapshot. Freeze a default
+factory's callable identity and secret-safe configuration instead of its
+time-dependent result. Large applications may store the route/node counts and
+SHA-256 of the complete deterministic ordered semantic tuple instead of a
+multi-hundred-kilobyte literal, provided the serializer has direct field-level
+regressions, secrets are proven absent and the digest is stable across fresh
+processes. This runtime ratchet detects
+duplicate aggregator inclusion, hidden programmatic routes, OAuth scope drift,
+nested auth/workspace dependency drift and Header/Query/Body contract drift
+even if their source spelling evades a static rule. Update both the
+feature-module AST inventory and effective route inventory deliberately
+whenever the public API changes.
 
 ## Kit-owned versus app-owned
 

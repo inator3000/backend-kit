@@ -268,10 +268,32 @@ must fail the app-owned ratchet. From the composed FastAPI app, also freeze the
 ordered effective routes: path and methods, route/operation identifiers,
 status, response class/media type, schema flags/tags, endpoint and response
 model. Recursively serialize the complete dependency graph with each
-dependency's index/name path, callable, cache flag and scope; direct children
-alone do not detect nested auth/workspace drift. Add explicit failing fixtures
-for including the aggregator twice, appending a hidden feature route and
-changing a nested dependency while its direct parent remains unchanged.
+dependency's index/name path, callable fingerprint, cache flag, execution
+scope, injection parameter names and OAuth scope metadata; direct children
+alone do not detect nested auth/workspace drift. Fingerprint factory-generated
+callables with their module/qualname plus secret-safe normalized defaults,
+keyword defaults and closure semantics. Fingerprint callable security objects
+with their class and public scheme configuration, and other callable instances
+with secret-safe public/dataclass configuration. Redact secret-bearing cells,
+defaults and instance fields before hashing; snapshots must never contain
+tokens, credentials or private keys. For every node, freeze the ordered
+path/query/header/cookie/body `ModelField` lists with field class, name, alias,
+required flag, mode, type/annotation and secret-safe default. Normalize
+`FieldInfo.asdict()` plus only the reviewed parameter-subclass properties
+`convert_underscores`, `embed`, `media_type`, `include_in_schema` and
+`deprecated`, plus the public OpenAPI properties `example` and
+`openapi_examples`; never use `dir()`, execute arbitrary properties or call a
+default factory merely to inventory its current result. Freeze factory
+identity and secret-safe configuration. For a large graph, an exact route/node count plus
+SHA-256 of the complete deterministic tuple is acceptable when the serializer
+itself has direct regressions, contains no secrets and produces the same digest
+in fresh processes. Add explicit
+failing fixtures for including the aggregator twice, appending a hidden
+feature route, swapping same-named factory closures, changing same-class
+security configuration, changing only nested OAuth scopes, changing a nested
+dependency while its direct parent remains unchanged, and direct-default plus
+`Annotated` Header, Query and Body contract-only drift. Prove separately that
+secret defaults are redacted before snapshotting and hashing.
 
 Also test adversarial examples (aliased/dynamic imports and parameter
 shadowing) so a ratchet cannot be bypassed by a mechanical refactor. The
