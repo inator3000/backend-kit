@@ -518,6 +518,12 @@ imports, nested/aliased/reflective registration and any other route wiring.
 Keep the expected transport module inventory exact so a new dependency factory
 or compatibility facade cannot bypass a filename-only check.
 
+Freeze the reviewed AST of `transport/dependencies.py` as well, including its
+top-level statement, import/export and call shapes. A denylist of names is not
+sufficient: reflective access such as `fastapi.__dict__[...]` plus a computed
+`globals()[...]` export can otherwise construct and publish a router without
+spelling `APIRouter` or `*_router` as one token.
+
 Feature route modules are composition surfaces too. Freeze the reviewed
 top-level AST inventory/shape for every expected feature module and reject any
 extra executable statement. `RouteAdapterPolicy` validates endpoint bodies;
@@ -527,12 +533,13 @@ by itself it cannot prove that a module did not append a hidden
 Finally, compose the real FastAPI app and freeze its ordered effective route
 inventory. Record, at minimum, path/path format, methods, route and operation
 identifiers, status, response class/media type, schema inclusion, tags,
-deprecation, endpoint and response-model symbols, plus every dependency's
-name, callable, cache flag and scope in resolution order. This runtime ratchet
-detects duplicate aggregator inclusion and hidden programmatic routes even if
-their source spelling evades a static rule. Update both the feature-module AST
-inventory and effective route inventory deliberately whenever the public API
-changes.
+deprecation, endpoint and response-model symbols. Recursively inventory the
+complete `Dependant` graph—not only each route's direct children—with every
+dependency's index/name path, callable, cache flag and scope. This runtime
+ratchet detects duplicate aggregator inclusion, hidden programmatic routes and
+nested auth/workspace dependency drift even if their source spelling evades a
+static rule. Update both the feature-module AST inventory and effective route
+inventory deliberately whenever the public API changes.
 
 ## Kit-owned versus app-owned
 

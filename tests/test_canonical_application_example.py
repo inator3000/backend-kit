@@ -4,10 +4,11 @@ import ast
 from pathlib import Path
 import shutil
 from textwrap import dedent
+from typing import Annotated
 
 import httpx
 import pytest
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 
 from examples.canonical_app.app.main import app
 from examples.canonical_app.app.transport.dependencies import NOTE_STORE
@@ -55,12 +56,6 @@ EXPECTED_TRANSPORT_MODULES = (
     "http/router.py",
 )
 EXPECTED_HTTP_FEATURES = ("notes",)
-HTTP_ROUTE_METHODS = frozenset(
-    {"delete", "get", "head", "options", "patch", "post", "put"}
-)
-ROUTER_MUTATION_METHODS = HTTP_ROUTE_METHODS | frozenset(
-    {"add_api_route", "add_route", "include_router", "mount"}
-)
 
 
 def _ast_inventory(source: str) -> str:
@@ -92,6 +87,52 @@ EXPECTED_MAIN_AST = _ast_inventory(
 
 
     __all__ = ["app"]
+    '''
+)
+EXPECTED_DEPENDENCIES_AST = _ast_inventory(
+    '''
+    """FastAPI dependencies that construct scalar context and app-owned ports."""
+
+    from typing import Annotated
+    from uuid import UUID
+
+    from fastapi import Depends
+    from inator_backend_kit.context import OperationContext
+
+    from ..infrastructure.notes import InMemoryNoteUnitOfWork
+    from ..ports.notes import NoteUnitOfWork
+
+
+    NOTE_STORE = {}
+
+
+    async def verified_operation_context() -> OperationContext:
+        return OperationContext(
+            actor_id=1,
+            workspace_id=UUID("0198a706-4990-72e7-8902-a1f274f84be8"),
+            role="owner",
+            auth_kind="jwt",
+        )
+
+
+    async def note_uow() -> NoteUnitOfWork:
+        return InMemoryNoteUnitOfWork(NOTE_STORE)
+
+
+    OperationContextDependency = Annotated[
+        OperationContext,
+        Depends(verified_operation_context),
+    ]
+    NoteUnitOfWorkDependency = Annotated[NoteUnitOfWork, Depends(note_uow)]
+
+
+    __all__ = [
+        "NOTE_STORE",
+        "NoteUnitOfWorkDependency",
+        "OperationContextDependency",
+        "note_uow",
+        "verified_operation_context",
+    ]
     '''
 )
 EXPECTED_FEATURE_MODULE_ASTS = {
@@ -149,14 +190,14 @@ EXPECTED_EFFECTIVE_ROUTE_INVENTORY = (
         "examples.canonical_app.app.contracts.notes.NoteOut",
         (
             (
-                "context",
+                ((0, "context"),),
                 "examples.canonical_app.app.transport.dependencies."
                 "verified_operation_context",
                 True,
                 None,
             ),
             (
-                "uow",
+                ((1, "uow"),),
                 "examples.canonical_app.app.transport.dependencies.note_uow",
                 True,
                 None,
@@ -235,44 +276,10 @@ def _assert_exact_feature_route_modules(app_root: Path) -> None:
         assert ast.dump(tree, include_attributes=False) == expected_ast
 
 
-def _assert_dependencies_are_factories_only(app_root: Path) -> None:
+def _assert_exact_dependencies_module(app_root: Path) -> None:
     path = app_root / "transport/dependencies.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename="dependencies.py")
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            assert not any(
-                alias.name == "APIRouter"
-                or alias.name.endswith("_router")
-                or (alias.asname or "").endswith("_router")
-                for alias in node.names
-            )
-        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else (node.target,)
-            assert not any(
-                isinstance(target, ast.Name)
-                and (target.id == "router" or target.id.endswith("_router"))
-                for target in targets
-            )
-        elif isinstance(node, ast.Call):
-            target = ast.unparse(node.func)
-            assert not target.endswith("APIRouter")
-            assert not (
-                target.rsplit(".", maxsplit=1)[-1].startswith("create_")
-                and target.endswith("_router")
-            )
-            assert not (
-                isinstance(node.func, ast.Attribute)
-                and node.func.attr in ROUTER_MUTATION_METHODS
-            )
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            assert node.name != "router" and not node.name.endswith("_router")
-            assert not any(
-                isinstance(decorator, ast.Call)
-                and isinstance(decorator.func, ast.Attribute)
-                and decorator.func.attr
-                in {"delete", "get", "head", "options", "patch", "post", "put"}
-                for decorator in node.decorator_list
-            )
+    assert ast.dump(tree, include_attributes=False) == EXPECTED_DEPENDENCIES_AST
 
 
 def _assert_exact_http_namespace(app_root: Path) -> None:
@@ -305,7 +312,7 @@ def _assert_exact_http_namespace(app_root: Path) -> None:
         )
     )
     assert legacy_routes == ()
-    _assert_dependencies_are_factories_only(app_root)
+    _assert_exact_dependencies_module(app_root)
     _assert_exact_main_router_wiring(app_root)
     _assert_exact_router_aggregator(app_root)
     _assert_exact_feature_route_modules(app_root)
@@ -326,6 +333,26 @@ def _symbol_name(value: object | None) -> str | None:
 def _resolved_response_class(context: object) -> object:
     response_class = context.response_class
     return getattr(response_class, "value", response_class)
+
+
+def _dependency_inventory(
+    dependant: object,
+    *,
+    parent_path: tuple[tuple[int, str | None], ...] = (),
+) -> tuple[tuple[object, ...], ...]:
+    inventory: list[tuple[object, ...]] = []
+    for index, dependency in enumerate(dependant.dependencies):
+        path = (*parent_path, (index, dependency.name))
+        inventory.append(
+            (
+                path,
+                _symbol_name(dependency.call),
+                dependency.use_cache,
+                dependency.scope,
+            )
+        )
+        inventory.extend(_dependency_inventory(dependency, parent_path=path))
+    return tuple(inventory)
 
 
 def _effective_route_inventory(application: FastAPI) -> tuple[tuple[object, ...], ...]:
@@ -354,15 +381,7 @@ def _effective_route_inventory(application: FastAPI) -> tuple[tuple[object, ...]
             getattr(_resolved_response_class(context), "media_type", None),
             _symbol_name(context.endpoint),
             _symbol_name(context.response_model),
-            tuple(
-                (
-                    dependency.name,
-                    _symbol_name(dependency.call),
-                    dependency.use_cache,
-                    dependency.scope,
-                )
-                for dependency in context.dependant.dependencies
-            ),
+            _dependency_inventory(context.dependant),
         )
         for context in contexts
     )
@@ -370,6 +389,29 @@ def _effective_route_inventory(application: FastAPI) -> tuple[tuple[object, ...]
 
 def _assert_effective_route_inventory(application: FastAPI) -> None:
     assert _effective_route_inventory(application) == EXPECTED_EFFECTIVE_ROUTE_INVENTORY
+
+
+async def _nested_dependency_leaf() -> str:
+    return "leaf"
+
+
+async def _replacement_nested_dependency_leaf() -> str:
+    return "replacement"
+
+
+async def _nested_dependency_parent(
+    value: Annotated[
+        str,
+        Depends(_nested_dependency_leaf, use_cache=False, scope="function"),
+    ],
+) -> str:
+    return value
+
+
+async def _nested_dependency_endpoint(
+    value: Annotated[str, Depends(_nested_dependency_parent, scope="request")],
+) -> dict[str, str]:
+    return {"value": value}
 
 
 @pytest.mark.asyncio
@@ -425,6 +467,34 @@ def test_effective_route_inventory_rejects_hidden_feature_route() -> None:
 
     with pytest.raises(AssertionError):
         _assert_effective_route_inventory(candidate)
+
+
+def test_effective_route_inventory_freezes_recursive_dependency_graph() -> None:
+    candidate = FastAPI()
+    candidate.get("/nested")(_nested_dependency_endpoint)
+    frozen = _effective_route_inventory(candidate)
+
+    assert frozen[0][-1] == (
+        (
+            ((0, "value"),),
+            _symbol_name(_nested_dependency_parent),
+            True,
+            "request",
+        ),
+        (
+            ((0, "value"), (0, "value")),
+            _symbol_name(_nested_dependency_leaf),
+            False,
+            "function",
+        ),
+    )
+
+    route = next(route for route in candidate.routes if route.path == "/nested")
+    route.dependant.dependencies[0].dependencies[
+        0
+    ].call = _replacement_nested_dependency_leaf
+
+    assert _effective_route_inventory(candidate) != frozen
 
 
 def test_feature_module_ratchet_rejects_module_level_route_mutation(
@@ -646,6 +716,12 @@ def test_http_namespace_ratchet_rejects_legacy_and_extra_modules(
         pytest.param(
             "\n@router.get('/hidden')\nasync def hidden():\n    return {}\n",
             id="endpoint-decorator",
+        ),
+        pytest.param(
+            "\nimport fastapi\n"
+            "candidate = fastapi.__dict__['API' + 'Router']()\n"
+            "globals()['workspaces_' + 'router'] = candidate\n",
+            id="dynamic-api-router-export",
         ),
     ),
 )

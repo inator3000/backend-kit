@@ -256,14 +256,22 @@ and dynamic feature imports, aliases, nested/reflected registration,
 `add_api_route`, lambdas/endpoints in the aggregator, nested legacy route files
 and extra dependency factory modules.
 
+Freeze the reviewed AST of `transport/dependencies.py`, including its exact
+top-level statements, imports/exports and call shapes. Name-based checks alone
+are fail-open against reflective construction through `fastapi.__dict__` and
+computed exports through `globals()`.
+
 Freeze the reviewed top-level AST inventory/shape of every expected feature
 route module as well. The one-call scanner checks endpoint bodies, but an extra
 module-level `router.add_api_route(...)` is a separate composition mutation and
 must fail the app-owned ratchet. From the composed FastAPI app, also freeze the
 ordered effective routes: path and methods, route/operation identifiers,
 status, response class/media type, schema flags/tags, endpoint and response
-model, and dependency callable/order/cache/scope. Add explicit failing fixtures
-for including the aggregator twice and for appending a hidden feature route.
+model. Recursively serialize the complete dependency graph with each
+dependency's index/name path, callable, cache flag and scope; direct children
+alone do not detect nested auth/workspace drift. Add explicit failing fixtures
+for including the aggregator twice, appending a hidden feature route and
+changing a nested dependency while its direct parent remains unchanged.
 
 Also test adversarial examples (aliased/dynamic imports and parameter
 shadowing) so a ratchet cannot be bypassed by a mechanical refactor. The
