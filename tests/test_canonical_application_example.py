@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import fields, is_dataclass
 from enum import Enum
 from functools import partial
@@ -212,7 +212,7 @@ EXPECTED_EFFECTIVE_ROUTE_INVENTORY = (
         "application/json",
         "examples.canonical_app.app.transport.http.notes.create_note",
         "examples.canonical_app.app.contracts.notes.NoteOut",
-        (3, "4d1b50625167167440e4f50e7cfdb8f90bd124ce53f7b2deef211d1c777fe8e9"),
+        (3, "436ac414bebb09010cc50fa06ac99ab475a1808804ef1a4cf63bcd8bb39a587d"),
     ),
 )
 
@@ -610,8 +610,80 @@ def _resolved_response_class(context: object) -> object:
     return getattr(response_class, "value", response_class)
 
 
-def _optional_string_tuple(value: list[str] | None) -> tuple[str, ...] | None:
-    return None if value is None else tuple(value)
+def _unwrapped_dependency_call(value: object | None) -> object | None:
+    while isinstance(value, partial):
+        value = value.func
+    return None if value is None else inspect.unwrap(value)
+
+
+def _dependency_callable_matches(
+    value: object | None,
+    predicate: Callable[[object], bool],
+) -> bool:
+    if value is None:
+        return False
+    while isinstance(value, partial):
+        value = value.func
+    unwrapped = inspect.unwrap(value)
+    if predicate(value) or predicate(unwrapped):
+        return True
+    if inspect.isclass(unwrapped):
+        return False
+    for candidate in (value, unwrapped):
+        dunder_call = getattr(candidate, "__call__", None)
+        if dunder_call is None:
+            continue
+        while isinstance(dunder_call, partial):
+            dunder_call = dunder_call.func
+        if predicate(dunder_call) or predicate(inspect.unwrap(dunder_call)):
+            return True
+    return False
+
+
+def _dependency_callable_kind(value: object | None) -> str:
+    if _dependency_callable_matches(value, inspect.isasyncgenfunction):
+        return "async-generator"
+    if _dependency_callable_matches(value, inspect.isgeneratorfunction):
+        return "generator"
+    return "function"
+
+
+def _dependency_scope_contract(dependant: object) -> tuple[object, ...]:
+    # FastAPI has exposed these derived values as both cached attributes and
+    # module functions; recompute them from the declared dependency graph.
+    own_scopes = tuple(getattr(dependant, "own_oauth_scopes", None) or ())
+    parent_scopes = tuple(getattr(dependant, "parent_oauth_scopes", None) or ())
+    effective_scopes = list(parent_scopes)
+    for scope in own_scopes:
+        if scope not in effective_scopes:
+            effective_scopes.append(scope)
+
+    callable_kind = _dependency_callable_kind(dependant.call)
+    configured_scope = dependant.scope
+    effective_scope = configured_scope
+    if effective_scope is None and callable_kind in {"async-generator", "generator"}:
+        effective_scope = "request"
+
+    unwrapped_call = _unwrapped_dependency_call(dependant.call)
+    is_security_scheme = isinstance(unwrapped_call, SecurityBase)
+    uses_scopes = bool(own_scopes) or dependant.security_scopes_param_name is not None
+    uses_scopes = (
+        uses_scopes
+        or is_security_scheme
+        or any(
+            _dependency_scope_contract(child)[-1] for child in dependant.dependencies
+        )
+    )
+    return (
+        tuple(effective_scopes),
+        own_scopes,
+        parent_scopes,
+        effective_scope,
+        callable_kind == "async-generator",
+        callable_kind == "generator",
+        is_security_scheme,
+        uses_scopes,
+    )
 
 
 def _annotation_contract(annotation: object) -> object:
@@ -748,6 +820,7 @@ def _dependency_inventory(
     *,
     parent_path: tuple[tuple[int, str | None], ...] = (),
 ) -> tuple[tuple[object, ...], ...]:
+    scope_contract = _dependency_scope_contract(dependant)
     inventory: list[tuple[object, ...]] = [
         (
             parent_path,
@@ -762,15 +835,7 @@ def _dependency_inventory(
             dependant.response_param_name,
             dependant.background_tasks_param_name,
             dependant.security_scopes_param_name,
-            _optional_string_tuple(getattr(dependant, "oauth_scopes", None)),
-            _optional_string_tuple(dependant.own_oauth_scopes),
-            _optional_string_tuple(dependant.parent_oauth_scopes),
-            getattr(dependant, "computed_scope", None),
-            getattr(dependant, "is_async_gen_callable", None),
-            getattr(dependant, "is_gen_callable", None),
-            getattr(dependant, "_is_security_scheme", None),
-            _optional_string_tuple(getattr(dependant, "security_scopes", None)),
-            getattr(dependant, "_uses_scopes", None),
+            *scope_contract,
             _compiled_parameter_inventory(dependant),
         )
     ]
@@ -1067,7 +1132,7 @@ def test_effective_route_digest_is_stable_across_fresh_processes() -> None:
 
     assert (
         outputs
-        == ("(3, '4d1b50625167167440e4f50e7cfdb8f90bd124ce53f7b2deef211d1c777fe8e9')",)
+        == ("(3, '436ac414bebb09010cc50fa06ac99ab475a1808804ef1a4cf63bcd8bb39a587d')",)
         * 2
     )
 
@@ -1147,7 +1212,7 @@ def test_dependency_inventory_rejects_nested_security_scope_only_drift() -> None
     assert _dependency_inventory(route.dependant) != frozen
 
 
-def test_dependency_inventory_rejects_raw_oauth_scope_order_drift() -> None:
+def test_dependency_inventory_rejects_declared_oauth_scope_order_drift() -> None:
     dependant = SimpleNamespace(
         path_params=[],
         query_params=[],
@@ -1163,8 +1228,7 @@ def test_dependency_inventory_rejects_raw_oauth_scope_order_drift() -> None:
         response_param_name=None,
         background_tasks_param_name=None,
         security_scopes_param_name=None,
-        oauth_scopes=["notes:read", "notes:write"],
-        own_oauth_scopes=None,
+        own_oauth_scopes=["notes:read", "notes:write"],
         parent_oauth_scopes=None,
         use_cache=True,
         path="/scoped",
@@ -1173,9 +1237,49 @@ def test_dependency_inventory_rejects_raw_oauth_scope_order_drift() -> None:
     frozen = _dependency_inventory(dependant)
 
     assert frozen[0][12] == ("notes:read", "notes:write")
-    dependant.oauth_scopes.reverse()
+    assert frozen[0][13] == ("notes:read", "notes:write")
+    dependant.own_oauth_scopes.reverse()
 
     assert _dependency_inventory(dependant) != frozen
+
+
+def test_dependency_inventory_ignores_framework_private_cache_shape() -> None:
+    semantic_state = {
+        "path_params": [],
+        "query_params": [],
+        "header_params": [],
+        "cookie_params": [],
+        "body_params": [],
+        "dependencies": [],
+        "name": None,
+        "call": _nested_dependency_leaf,
+        "request_param_name": None,
+        "websocket_param_name": None,
+        "http_connection_param_name": None,
+        "response_param_name": None,
+        "background_tasks_param_name": None,
+        "security_scopes_param_name": None,
+        "own_oauth_scopes": None,
+        "parent_oauth_scopes": None,
+        "use_cache": True,
+        "path": "/stable",
+        "scope": None,
+    }
+    dependency_without_private_cache = SimpleNamespace(**semantic_state)
+    dependency_with_stale_private_cache = SimpleNamespace(
+        **semantic_state,
+        oauth_scopes=["stale:scope"],
+        computed_scope="request",
+        is_async_gen_callable=True,
+        is_gen_callable=True,
+        _is_security_scheme=True,
+        security_scopes=["stale:scope"],
+        _uses_scopes=True,
+    )
+
+    assert _dependency_inventory(
+        dependency_without_private_cache
+    ) == _dependency_inventory(dependency_with_stale_private_cache)
 
 
 def test_dependency_inventory_rejects_security_scheme_config_only_drift() -> None:
