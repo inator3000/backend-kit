@@ -3,12 +3,16 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 import shutil
+from textwrap import dedent
 
 import httpx
 import pytest
+from fastapi import APIRouter, FastAPI
 
 from examples.canonical_app.app.main import app
 from examples.canonical_app.app.transport.dependencies import NOTE_STORE
+from examples.canonical_app.app.transport.http.notes import router as notes_router
+from examples.canonical_app.app.transport.http.router import router as api_router
 from inator_backend_kit.architecture_testing import (
     ImportBoundaryPolicy,
     ImportCyclePolicy,
@@ -51,131 +55,121 @@ EXPECTED_TRANSPORT_MODULES = (
     "http/router.py",
 )
 EXPECTED_HTTP_FEATURES = ("notes",)
-ROUTE_WIRING_ATTRIBUTES = frozenset(
-    {
-        "add_api_route",
-        "add_route",
-        "__dict__",
-        "__getattribute__",
-        "append",
-        "delete",
-        "extend",
-        "get",
-        "head",
-        "include_router",
-        "mount",
-        "options",
-        "patch",
-        "post",
-        "put",
-        "router",
-        "routes",
-    }
+HTTP_ROUTE_METHODS = frozenset(
+    {"delete", "get", "head", "options", "patch", "post", "put"}
 )
-REFLECTIVE_ROUTE_CALLS = frozenset({"delattr", "getattr", "hasattr", "setattr", "vars"})
+ROUTER_MUTATION_METHODS = HTTP_ROUTE_METHODS | frozenset(
+    {"add_api_route", "add_route", "include_router", "mount"}
+)
 
 
-def _include_router_calls(tree: ast.AST) -> tuple[ast.Call, ...]:
-    return tuple(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "include_router"
+def _ast_inventory(source: str) -> str:
+    return ast.dump(ast.parse(dedent(source)), include_attributes=False)
+
+
+EXPECTED_MAIN_AST = _ast_inventory(
+    '''
+    """Composition root for the canonical example."""
+
+    from fastapi import FastAPI
+    from inator_backend_kit.errors import ErrorKind
+    from inator_backend_kit.http_errors import (
+        application_error_http_spec,
+        install_application_error_handler,
     )
 
+    from .transport.http.router import router as api_router
 
-def _static_string(node: ast.AST) -> str | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left = _static_string(node.left)
-        right = _static_string(node.right)
-        if left is not None and right is not None:
-            return left + right
-    return None
+
+    app = FastAPI(title="Canonical Inator application")
+    install_application_error_handler(
+        app,
+        catalog={
+            "note.title_conflict": application_error_http_spec(ErrorKind.CONFLICT),
+        },
+    )
+    app.include_router(api_router)
+
+
+    __all__ = ["app"]
+    '''
+)
+EXPECTED_FEATURE_MODULE_ASTS = {
+    "notes.py": _ast_inventory(
+        '''
+        """One-call HTTP adapter for notes."""
+
+        from fastapi import APIRouter
+
+        from ...application import notes as note_commands
+        from ...contracts.notes import CreateNoteIn, NoteOut
+        from ..dependencies import (
+            NoteUnitOfWorkDependency,
+            OperationContextDependency,
+        )
+
+
+        router = APIRouter(prefix="/api/notes", tags=["notes"])
+
+
+        @router.post("", response_model=NoteOut)
+        async def create_note(
+            payload: CreateNoteIn,
+            context: OperationContextDependency,
+            uow: NoteUnitOfWorkDependency,
+        ) -> NoteOut:
+            return await note_commands.create_note(
+                payload,
+                context=context,
+                uow=uow,
+            )
+
+
+        __all__ = ["router"]
+        '''
+    ),
+}
+EXPECTED_EFFECTIVE_ROUTE_INVENTORY = (
+    (
+        "/api/notes",
+        "/api/notes",
+        ("POST",),
+        "create_note",
+        "create_note_api_notes_post",
+        None,
+        None,
+        ("notes",),
+        True,
+        "Successful Response",
+        None,
+        True,
+        "starlette.responses.JSONResponse",
+        "application/json",
+        "examples.canonical_app.app.transport.http.notes.create_note",
+        "examples.canonical_app.app.contracts.notes.NoteOut",
+        (
+            (
+                "context",
+                "examples.canonical_app.app.transport.dependencies."
+                "verified_operation_context",
+                True,
+                None,
+            ),
+            (
+                "uow",
+                "examples.canonical_app.app.transport.dependencies.note_uow",
+                True,
+                None,
+            ),
+        ),
+    ),
+)
 
 
 def _assert_exact_main_router_wiring(app_root: Path) -> None:
     main_path = app_root / "main.py"
     tree = ast.parse(main_path.read_text(encoding="utf-8"), filename="main.py")
-    assert_no_architecture_violations(
-        find_import_boundary_violations(
-            main_path,
-            policy=ImportBoundaryPolicy(
-                package="examples.canonical_app.app",
-                forbidden_prefixes=(),
-            ),
-        )
-    )
-
-    http_imports: list[ast.Import | ast.ImportFrom] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import) and any(
-            "transport.http" in alias.name for alias in node.names
-        ):
-            http_imports.append(node)
-        elif isinstance(node, ast.ImportFrom):
-            module = node.module or ""
-            if "transport.http" in module or (
-                module.endswith("transport")
-                and any(alias.name == "http" for alias in node.names)
-            ):
-                http_imports.append(node)
-
-    assert len(http_imports) == 1
-    imported_router = http_imports[0]
-    assert imported_router in tree.body
-    assert isinstance(imported_router, ast.ImportFrom)
-    assert imported_router.level == 1
-    assert imported_router.module == "transport.http.router"
-    assert tuple((alias.name, alias.asname) for alias in imported_router.names) == (
-        ("router", "api_router"),
-    )
-
-    exact_include_statements = tuple(
-        statement
-        for statement in tree.body
-        if isinstance(statement, ast.Expr)
-        and isinstance(statement.value, ast.Call)
-        and isinstance(statement.value.func, ast.Attribute)
-        and isinstance(statement.value.func.value, ast.Name)
-        and statement.value.func.value.id == "app"
-        and statement.value.func.attr == "include_router"
-        and len(statement.value.args) == 1
-        and isinstance(statement.value.args[0], ast.Name)
-        and statement.value.args[0].id == "api_router"
-        and not statement.value.keywords
-    )
-    assert len(exact_include_statements) == 1
-    exact_include = exact_include_statements[0].value
-    wiring_attributes = tuple(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Attribute) and node.attr in ROUTE_WIRING_ATTRIBUTES
-    )
-    assert wiring_attributes == (exact_include.func,)
-    assert _include_router_calls(tree) == (exact_include,)
-    assert tuple(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Name) and node.id == "api_router"
-    ) == (exact_include.args[0],)
-    assert not any(
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id in REFLECTIVE_ROUTE_CALLS
-        for node in ast.walk(tree)
-    )
-    assert not any(
-        _static_string(node) in ROUTE_WIRING_ATTRIBUTES
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Constant, ast.BinOp))
-    )
-    assert not any(
-        isinstance(node, ast.Call) and ast.unparse(node.func).endswith("APIRouter")
-        for node in ast.walk(tree)
-    )
+    assert ast.dump(tree, include_attributes=False) == EXPECTED_MAIN_AST
 
 
 def _assert_exact_router_aggregator(app_root: Path) -> None:
@@ -227,6 +221,60 @@ def _assert_exact_router_aggregator(app_root: Path) -> None:
         assert call.keywords == []
 
 
+def _assert_exact_feature_route_modules(app_root: Path) -> None:
+    http_root = app_root / "transport/http"
+    assert tuple(sorted(EXPECTED_FEATURE_MODULE_ASTS)) == tuple(
+        f"{feature}.py" for feature in EXPECTED_HTTP_FEATURES
+    )
+    for relative_path, expected_ast in EXPECTED_FEATURE_MODULE_ASTS.items():
+        path = http_root / relative_path
+        tree = ast.parse(
+            path.read_text(encoding="utf-8"),
+            filename=f"transport/http/{relative_path}",
+        )
+        assert ast.dump(tree, include_attributes=False) == expected_ast
+
+
+def _assert_dependencies_are_factories_only(app_root: Path) -> None:
+    path = app_root / "transport/dependencies.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename="dependencies.py")
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            assert not any(
+                alias.name == "APIRouter"
+                or alias.name.endswith("_router")
+                or (alias.asname or "").endswith("_router")
+                for alias in node.names
+            )
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else (node.target,)
+            assert not any(
+                isinstance(target, ast.Name)
+                and (target.id == "router" or target.id.endswith("_router"))
+                for target in targets
+            )
+        elif isinstance(node, ast.Call):
+            target = ast.unparse(node.func)
+            assert not target.endswith("APIRouter")
+            assert not (
+                target.rsplit(".", maxsplit=1)[-1].startswith("create_")
+                and target.endswith("_router")
+            )
+            assert not (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr in ROUTER_MUTATION_METHODS
+            )
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            assert node.name != "router" and not node.name.endswith("_router")
+            assert not any(
+                isinstance(decorator, ast.Call)
+                and isinstance(decorator.func, ast.Attribute)
+                and decorator.func.attr
+                in {"delete", "get", "head", "options", "patch", "post", "put"}
+                for decorator in node.decorator_list
+            )
+
+
 def _assert_exact_http_namespace(app_root: Path) -> None:
     assert (
         tuple(
@@ -257,14 +305,71 @@ def _assert_exact_http_namespace(app_root: Path) -> None:
         )
     )
     assert legacy_routes == ()
+    _assert_dependencies_are_factories_only(app_root)
     _assert_exact_main_router_wiring(app_root)
     _assert_exact_router_aggregator(app_root)
+    _assert_exact_feature_route_modules(app_root)
 
 
 def _copy_example_app(tmp_path: Path) -> Path:
     copied = tmp_path / "app"
     shutil.copytree(EXAMPLE_APP, copied)
     return copied
+
+
+def _symbol_name(value: object | None) -> str | None:
+    if value is None:
+        return None
+    return f"{value.__module__}.{value.__qualname__}"
+
+
+def _resolved_response_class(context: object) -> object:
+    response_class = context.response_class
+    return getattr(response_class, "value", response_class)
+
+
+def _effective_route_inventory(application: FastAPI) -> tuple[tuple[object, ...], ...]:
+    contexts: list[object] = []
+    for route in application.routes:
+        effective_contexts = getattr(route, "effective_route_contexts", None)
+        if callable(effective_contexts):
+            contexts.extend(effective_contexts())
+        elif hasattr(route, "dependant"):
+            contexts.append(route)
+    return tuple(
+        (
+            context.path,
+            context.path_format,
+            tuple(sorted(context.methods or ())),
+            context.name,
+            context.unique_id,
+            context.operation_id,
+            context.status_code,
+            tuple(context.tags or ()),
+            context.include_in_schema,
+            context.response_description,
+            context.deprecated,
+            context.strict_content_type,
+            _symbol_name(_resolved_response_class(context)),
+            getattr(_resolved_response_class(context), "media_type", None),
+            _symbol_name(context.endpoint),
+            _symbol_name(context.response_model),
+            tuple(
+                (
+                    dependency.name,
+                    _symbol_name(dependency.call),
+                    dependency.use_cache,
+                    dependency.scope,
+                )
+                for dependency in context.dependant.dependencies
+            ),
+        )
+        for context in contexts
+    )
+
+
+def _assert_effective_route_inventory(application: FastAPI) -> None:
+    assert _effective_route_inventory(application) == EXPECTED_EFFECTIVE_ROUTE_INVENTORY
 
 
 @pytest.mark.asyncio
@@ -296,6 +401,45 @@ async def test_canonical_app_command_and_error_contract_end_to_end() -> None:
 
 def test_canonical_app_has_one_fail_closed_http_namespace() -> None:
     _assert_exact_http_namespace(EXAMPLE_APP)
+
+
+def test_canonical_composed_app_effective_route_inventory_is_exact() -> None:
+    _assert_effective_route_inventory(app)
+
+
+def test_effective_route_inventory_rejects_duplicate_aggregator_inclusion() -> None:
+    candidate = FastAPI()
+    candidate.include_router(api_router)
+    candidate.include_router(api_router)
+
+    with pytest.raises(AssertionError):
+        _assert_effective_route_inventory(candidate)
+
+
+def test_effective_route_inventory_rejects_hidden_feature_route() -> None:
+    feature = APIRouter()
+    feature.include_router(notes_router)
+    feature.add_api_route("/hidden", lambda: {}, methods=["GET"])
+    candidate = FastAPI()
+    candidate.include_router(feature)
+
+    with pytest.raises(AssertionError):
+        _assert_effective_route_inventory(candidate)
+
+
+def test_feature_module_ratchet_rejects_module_level_route_mutation(
+    tmp_path: Path,
+) -> None:
+    copied = _copy_example_app(tmp_path)
+    feature = copied / "transport/http/notes.py"
+    feature.write_text(
+        feature.read_text(encoding="utf-8")
+        + "\nrouter.add_api_route('/hidden', lambda: {})\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(AssertionError):
+        _assert_exact_http_namespace(copied)
 
 
 @pytest.mark.parametrize(
@@ -438,6 +582,14 @@ def test_main_router_ratchet_rejects_aliased_nested_and_indirect_wiring(
             "from .transport import http\n",
             id="package-feature-import",
         ),
+        pytest.param(
+            "import operator\n"
+            "operator.methodcaller(\n"
+            "    ''.join(('include', '_router')),\n"
+            "    globals()[''.join(('api', '_router'))],\n"
+            ")(app)\n",
+            id="operator-methodcaller-include",
+        ),
     ),
 )
 def test_main_router_ratchet_rejects_noncanonical_feature_imports(
@@ -474,6 +626,39 @@ def test_http_namespace_ratchet_rejects_legacy_and_extra_modules(
     extra = copied / relative_path
     extra.parent.mkdir(parents=True, exist_ok=True)
     extra.write_text("# forbidden compatibility module\n", encoding="utf-8")
+
+    with pytest.raises(AssertionError):
+        _assert_exact_http_namespace(copied)
+
+
+@pytest.mark.parametrize(
+    "extra_source",
+    (
+        pytest.param(
+            "\nfrom fastapi import APIRouter\nrouter = APIRouter()\n",
+            id="api-router",
+        ),
+        pytest.param(
+            "\nfrom package import create_workspaces_router\n"
+            "workspaces_router = create_workspaces_router()\n",
+            id="shared-router-factory",
+        ),
+        pytest.param(
+            "\n@router.get('/hidden')\nasync def hidden():\n    return {}\n",
+            id="endpoint-decorator",
+        ),
+    ),
+)
+def test_dependency_module_ratchet_rejects_http_router_ownership(
+    tmp_path: Path,
+    extra_source: str,
+) -> None:
+    copied = _copy_example_app(tmp_path)
+    dependencies = copied / "transport/dependencies.py"
+    dependencies.write_text(
+        dependencies.read_text(encoding="utf-8") + extra_source,
+        encoding="utf-8",
+    )
 
     with pytest.raises(AssertionError):
         _assert_exact_http_namespace(copied)

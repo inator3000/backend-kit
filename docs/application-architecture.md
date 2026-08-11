@@ -128,7 +128,11 @@ router.include_router(notes.router)
 `app/transport/dependencies.py` is the only transport dependency factory
 module. It turns verified request/auth/session inputs into bounded scalar
 contexts and app-owned ports; it does not define endpoints or business use
-cases.
+cases. It must not construct `APIRouter`, call a shared router factory such as
+`create_workspaces_router()`, export a `*_router`, or decorate an endpoint.
+Shared auth/workspace HTTP surfaces are ordinary feature adapters (for example
+`app/transport/http/workspaces.py`) and are included by the canonical
+aggregator in the same reviewed order as app-owned features.
 
 Once an application is migrated, delete `app/routes/`, top-level `routes.py`,
 `*_routes.py`, router re-export modules and direct-call compatibility facades.
@@ -513,6 +517,22 @@ one exact canonical import of `router as api_router` and one exact top-level
 imports, nested/aliased/reflective registration and any other route wiring.
 Keep the expected transport module inventory exact so a new dependency factory
 or compatibility facade cannot bypass a filename-only check.
+
+Feature route modules are composition surfaces too. Freeze the reviewed
+top-level AST inventory/shape for every expected feature module and reject any
+extra executable statement. `RouteAdapterPolicy` validates endpoint bodies;
+by itself it cannot prove that a module did not append a hidden
+`router.add_api_route(...)` call after those endpoints.
+
+Finally, compose the real FastAPI app and freeze its ordered effective route
+inventory. Record, at minimum, path/path format, methods, route and operation
+identifiers, status, response class/media type, schema inclusion, tags,
+deprecation, endpoint and response-model symbols, plus every dependency's
+name, callable, cache flag and scope in resolution order. This runtime ratchet
+detects duplicate aggregator inclusion and hidden programmatic routes even if
+their source spelling evades a static rule. Update both the feature-module AST
+inventory and effective route inventory deliberately whenever the public API
+changes.
 
 ## Kit-owned versus app-owned
 

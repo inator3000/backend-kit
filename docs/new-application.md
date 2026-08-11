@@ -175,6 +175,12 @@ modules directly. Do not create `app/routes/`, top-level `routes.py`,
 `*_routes.py` or router re-export facades; tests call the application layer
 directly when they do not need an ASGI boundary.
 
+`transport/dependencies.py` constructs verified contexts and concrete adapters
+only. It contains no `APIRouter`, `create_workspaces_router()` (or another
+shared router factory), endpoint decorators or `*_router` exports. Put shared
+workspace/auth HTTP routers in a feature module such as
+`transport/http/workspaces.py` and include them through `router.py`.
+
 Scan ordinary routes with the default one-call policy. Scan the exceptional
 cookie/streaming module separately with `require_single_awaited_call=False`
 and add a focused app-owned assertion for its bounded transport statements;
@@ -249,6 +255,15 @@ one canonical `router as api_router` import and one exact top-level
 and dynamic feature imports, aliases, nested/reflected registration,
 `add_api_route`, lambdas/endpoints in the aggregator, nested legacy route files
 and extra dependency factory modules.
+
+Freeze the reviewed top-level AST inventory/shape of every expected feature
+route module as well. The one-call scanner checks endpoint bodies, but an extra
+module-level `router.add_api_route(...)` is a separate composition mutation and
+must fail the app-owned ratchet. From the composed FastAPI app, also freeze the
+ordered effective routes: path and methods, route/operation identifiers,
+status, response class/media type, schema flags/tags, endpoint and response
+model, and dependency callable/order/cache/scope. Add explicit failing fixtures
+for including the aggregator twice and for appending a hidden feature route.
 
 Also test adversarial examples (aliased/dynamic imports and parameter
 shadowing) so a ratchet cannot be bypassed by a mechanical refactor. The
