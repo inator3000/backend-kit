@@ -318,8 +318,9 @@ contains no secrets and produces the same digest in fresh processes. Add
 explicit failing fixtures for including the aggregator twice, appending a
 hidden feature route, swapping same-named factory closures, mutating captured
 object configuration, changing same-class security configuration, changing
-raw or nested OAuth scope order, changing a nested dependency while its direct
-parent remains unchanged, `Path.in_` drift, and direct-default plus `Annotated`
+declared `own_oauth_scopes` or `parent_oauth_scopes` order, changing nested
+scope propagation or a nested dependency while its direct parent remains
+unchanged, `Path.in_` drift, and direct-default plus `Annotated`
 Header, Query and Body contract-only drift. Prove separately that secret
 defaults are redacted before snapshotting and hashing, default factories are
 never called, and real limiter/dependency use does not change the digest.

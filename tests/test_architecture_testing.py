@@ -1052,6 +1052,82 @@ def test_http_composition_rejects_reflective_routes_replacement(tmp_path) -> Non
 
 
 @pytest.mark.parametrize(
+    ("relative_path", "source"),
+    (
+        (
+            "main.py",
+            """\
+            async def hidden():
+                return None
+
+            def resolve(owner, method):
+                return getattr(owner, method)
+
+            resolve(app, "add_api_route")("/hidden", hidden)
+            """,
+        ),
+        (
+            "transport/http/notes.py",
+            """\
+            async def hidden():
+                return None
+
+            def resolve(owner, method):
+                return getattr(owner, method)
+
+            def invoke(owner, method, *args):
+                return resolve(owner, method)(*args)
+
+            invoke(router, "add_api_route", "/hidden", hidden)
+            """,
+        ),
+        (
+            "transport/http/notes.py",
+            """\
+            async def hidden():
+                return None
+
+            def resolve(owner, method):
+                return vars(owner)[method]
+
+            resolve(router, "add_api_route")("/hidden", hidden)
+            """,
+        ),
+        (
+            "transport/http/notes.py",
+            """\
+            async def hidden():
+                return None
+
+            def resolve(owner, method):
+                return owner.__getattribute__(method)
+
+            resolve(router, "add_api_route")("/hidden", hidden)
+            """,
+        ),
+    ),
+)
+def test_http_composition_rejects_parameter_forwarded_route_reflection(
+    tmp_path,
+    relative_path,
+    source,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    target = tmp_path / relative_path
+    _write(target, target.read_text(encoding="utf-8") + "\n" + dedent(source))
+
+    violations = find_http_composition_violations(
+        tmp_path,
+        policy=_canonical_http_policy(),
+    )
+
+    assert any(
+        violation.path == relative_path and violation.rule == "http-route-alias"
+        for violation in violations
+    )
+
+
+@pytest.mark.parametrize(
     "endpoint_source",
     (
         """\

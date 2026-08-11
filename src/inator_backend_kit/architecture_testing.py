@@ -99,6 +99,15 @@ _HTTP_SCAN_MAX_MODULES = 2048
 _HTTP_SCAN_MAX_AST_NODES = 250_000
 _HTTP_SCAN_MAX_PROTOCOL_BINDINGS = 50_000
 _HTTP_SCAN_MAX_LINEAGE_WORK = 2_000_000
+_HTTP_DIRECT_APP_OWNER_CALLS = frozenset(
+    {
+        "install_application_error_handler",
+        "install_error_handlers",
+        "install_netrun_application_error_handler",
+        "install_request_body_admission",
+        "setup_inator_app",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -2936,6 +2945,7 @@ def find_http_composition_violations(
             )
 
     allowed_route_attributes: set[int] = set()
+    allowed_owner_argument_calls: set[int] = set()
     for module in modules.values():
         inside_http = _is_relative_to_directory(
             module.relative_path,
@@ -3033,6 +3043,7 @@ def find_http_composition_violations(
                 )
                 continue
             allowed_route_attributes.add(id(call.func))
+            allowed_owner_argument_calls.add(id(call))
             source_key = ast.dump(call.args[0], include_attributes=False)
             if source_key in included_sources:
                 violations.append(
@@ -3162,6 +3173,7 @@ def find_http_composition_violations(
                 continue
             canonical_calls.append(call)
             allowed_route_attributes.add(id(call.func))
+            allowed_owner_argument_calls.add(id(call))
         if len(canonical_calls) != 1:
             violations.append(
                 ArchitectureViolation(
@@ -3171,6 +3183,19 @@ def find_http_composition_violations(
                     "main must include only the canonical aggregator exactly once",
                 )
             )
+
+        for statement in main_module.tree.body:
+            value = getattr(statement, "value", None)
+            if not isinstance(value, ast.Call):
+                continue
+            target = _http_expression_name(
+                value.func,
+                main_module.bindings,
+                main_module.constants,
+            )
+            terminal = target.rsplit(".", maxsplit=1)[-1] if target else ""
+            if target and "." in target and terminal in _HTTP_DIRECT_APP_OWNER_CALLS:
+                allowed_owner_argument_calls.add(id(value))
 
     aggregator = modules.get(policy.aggregator_module)
     composition_modules = tuple(
@@ -3370,6 +3395,28 @@ def find_http_composition_violations(
                         )
                     )
             elif isinstance(node, ast.Call):
+                if (
+                    (inside_http or module.relative_path == policy.main_module)
+                    and id(node) not in allowed_owner_argument_calls
+                    and any(
+                        _contains_proven_fastapi_endpoint_owner(
+                            value,
+                            module=module,
+                        )
+                        for value in (
+                            *node.args,
+                            *(keyword.value for keyword in node.keywords),
+                        )
+                    )
+                ):
+                    violations.append(
+                        ArchitectureViolation(
+                            module.relative_path,
+                            node.lineno,
+                            "http-route-alias",
+                            "passes a FastAPI app/router through indirect helper wiring",
+                        )
+                    )
                 protocol = _http_expression_protocol(node.func, module=module)
                 if protocol in {
                     _FASTAPI_APP_PROTOCOL,
