@@ -94,6 +94,11 @@ _HTTP_ROUTE_REFERENCE_PROTOCOLS = _HTTP_ROUTE_PROTOCOLS | _HTTP_ROUTE_INSTANCE_P
 _HTTP_ROUTER_REFERENCE_PROTOCOLS = (
     _HTTP_ROUTER_PROTOCOLS | _HTTP_ROUTER_INSTANCE_PROTOCOLS
 )
+_HTTP_LINEAGE_MAX_PASSES = 32
+_HTTP_SCAN_MAX_MODULES = 2048
+_HTTP_SCAN_MAX_AST_NODES = 250_000
+_HTTP_SCAN_MAX_PROTOCOL_BINDINGS = 50_000
+_HTTP_SCAN_MAX_LINEAGE_WORK = 2_000_000
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -1131,6 +1136,17 @@ class _HttpSourceModule:
     protocol_bindings: dict[str, str]
     qualified_protocols: dict[str, str]
     non_http_router_prefixes: tuple[str, ...]
+    shadowed_name_ids: set[int]
+    nodes: tuple[ast.AST, ...]
+    route_decorator_owner_names: set[str]
+    candidate_owner_names: set[str]
+    unresolved_binding_names: set[str]
+    import_bindings: tuple[tuple[str, str], ...]
+    class_definitions: tuple[ast.ClassDef, ...]
+    assignments: tuple[ast.Assign | ast.AnnAssign | ast.NamedExpr, ...]
+    final_top_level_assignments: dict[str, int]
+    top_level_statement_ids: set[int]
+    expression_protocol_nodes: dict[int, tuple[ast.AST, ...]]
 
 
 def _relative_module_name(relative_path: str, *, package: str) -> str:
@@ -1183,11 +1199,13 @@ def _http_constant_string(
 def _http_constants(
     tree: ast.Module,
     initial: dict[str, str],
+    *,
+    nodes: tuple[ast.AST, ...] | None = None,
 ) -> dict[str, str]:
     constants = dict(initial)
     assignments = tuple(
         node
-        for node in ast.walk(tree)
+        for node in (nodes if nodes is not None else ast.walk(tree))
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
     )
     for _iteration in range(len(assignments) + 1):
@@ -1366,6 +1384,13 @@ def _http_expression_protocol(
     qualified_protocols: dict[str, str] | None = None,
 ) -> str | None:
     if isinstance(node, ast.Name):
+        if id(node) in module.shadowed_name_ids:
+            shadowed_protocol = module.protocol_bindings.get(node.id)
+            return (
+                shadowed_protocol
+                if shadowed_protocol == _NON_HTTP_ROUTER_PROTOCOL
+                else None
+            )
         protocol = module.protocol_bindings.get(node.id)
         if protocol is not None:
             return protocol
@@ -1432,12 +1457,16 @@ def _http_value_protocol(
         qualified_protocols=qualified_protocols,
     )
     referenced_protocol = None
-    for candidate in (
-        descendant
-        for descendant in ast.walk(node)
-        if descendant is not target
-        and isinstance(descendant, (ast.Name, ast.Attribute, ast.Subscript))
-    ):
+    protocol_nodes = module.expression_protocol_nodes.get(id(node))
+    if protocol_nodes is None:
+        protocol_nodes = tuple(
+            descendant
+            for descendant in ast.walk(node)
+            if descendant is not target
+            and isinstance(descendant, (ast.Name, ast.Attribute, ast.Subscript))
+        )
+        module.expression_protocol_nodes[id(node)] = protocol_nodes
+    for candidate in protocol_nodes:
         candidate_protocol = _http_expression_protocol(
             candidate,
             module=module,
@@ -1476,6 +1505,61 @@ def _http_assignment_names(node: ast.AST) -> set[str]:
             name for element in node.elts for name in _http_assignment_names(element)
         }
     return set()
+
+
+def _http_shadowed_name_ids(
+    tree: ast.Module,
+    *,
+    nodes: tuple[ast.AST, ...] | None = None,
+) -> set[int]:
+    source_nodes = nodes if nodes is not None else tuple(ast.walk(tree))
+    parents = {
+        id(child): parent
+        for parent in source_nodes
+        for child in ast.iter_child_nodes(parent)
+    }
+    scope_types = (
+        ast.FunctionDef,
+        ast.AsyncFunctionDef,
+        ast.Lambda,
+        ast.ClassDef,
+        ast.ListComp,
+        ast.SetComp,
+        ast.GeneratorExp,
+        ast.DictComp,
+    )
+    declarations: dict[
+        int,
+        tuple[frozenset[str], frozenset[str], frozenset[str]],
+    ] = {}
+    shadowed: set[int] = set()
+    for name in (node for node in source_nodes if isinstance(node, ast.Name)):
+        current = parents.get(id(name))
+        while current is not None:
+            if isinstance(current, scope_types):
+                scope_declarations = declarations.get(id(current))
+                if scope_declarations is None:
+                    scope_declarations = _transaction_scope_declarations(current)
+                    declarations[id(current)] = scope_declarations
+                local_names, global_names, _nonlocal_names = scope_declarations
+                if name.id in global_names:
+                    break
+                if name.id in local_names:
+                    shadowed.add(id(name))
+                    break
+            current = parents.get(id(current))
+    return shadowed
+
+
+def _http_final_top_level_assignments(tree: ast.Module) -> dict[str, int]:
+    final: dict[str, int] = {}
+    for statement in tree.body:
+        if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
+            continue
+        for target in _assignment_targets(statement):
+            for name in _http_assignment_names(target):
+                final[name] = id(statement)
+    return final
 
 
 def _http_assignment_pairs(
@@ -1573,17 +1657,16 @@ def _http_assignment_pairs(
     yield target, value
 
 
-def _http_candidate_owner_names(tree: ast.Module) -> set[str]:
-    names = {
-        node.value.id
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Attribute)
-        and isinstance(node.value, ast.Name)
-        and node.attr in _ROUTE_MUTATION_METHODS | {"routes"}
-    }
+def _http_route_decorator_owner_names(
+    tree: ast.Module,
+    *,
+    nodes: tuple[ast.AST, ...] | None = None,
+) -> set[str]:
+    source_nodes = nodes if nodes is not None else ast.walk(tree)
+    names: set[str] = set()
     for definition in (
         node
-        for node in ast.walk(tree)
+        for node in source_nodes
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     ):
         for _decorator, route_attribute in _route_method_decorators(definition):
@@ -1595,9 +1678,29 @@ def _http_candidate_owner_names(tree: ast.Module) -> set[str]:
     return names
 
 
-def _http_unresolved_binding_names(tree: ast.Module) -> set[str]:
+def _http_candidate_owner_names(
+    tree: ast.Module,
+    *,
+    nodes: tuple[ast.AST, ...] | None = None,
+) -> set[str]:
+    source_nodes = nodes if nodes is not None else tuple(ast.walk(tree))
+    names = {
+        node.value.id
+        for node in source_nodes
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.attr in _ROUTE_MUTATION_METHODS | {"routes"}
+    }
+    return names | _http_route_decorator_owner_names(tree, nodes=source_nodes)
+
+
+def _http_unresolved_binding_names(
+    tree: ast.Module,
+    *,
+    nodes: tuple[ast.AST, ...] | None = None,
+) -> set[str]:
     names: set[str] = set()
-    for node in ast.walk(tree):
+    for node in nodes if nodes is not None else ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             names.update(
                 argument.arg
@@ -1628,7 +1731,7 @@ def _http_non_http_annotated_parameter_names(
     qualified_protocols: dict[str, str],
 ) -> set[str]:
     proven: dict[str, bool] = {}
-    for node in ast.walk(module.tree):
+    for node in module.nodes:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             positional = (*node.args.posonlyargs, *node.args.args)
             for argument in (*positional, *node.args.kwonlyargs):
@@ -1661,7 +1764,7 @@ def _http_non_http_annotated_parameter_names(
 def _http_import_bindings(
     module: _HttpSourceModule,
 ) -> Iterable[tuple[str, str]]:
-    for node in ast.walk(module.tree):
+    for node in module.nodes:
         if isinstance(node, ast.Import):
             for imported in node.names:
                 name = imported.asname or imported.name.split(".", maxsplit=1)[0]
@@ -1696,9 +1799,14 @@ def _derived_http_protocol(protocol: str) -> str:
 
 def _populate_http_protocol_lineage(
     modules: dict[str, _HttpSourceModule],
-) -> None:
+) -> bool:
     taint_unresolved_imports = False
-    while True:
+    base_work = sum(len(module.nodes) for module in modules.values())
+    lineage_work = 0
+    for _pass in range(_HTTP_LINEAGE_MAX_PASSES):
+        lineage_work += base_work
+        if lineage_work > _HTTP_SCAN_MAX_LINEAGE_WORK:
+            return True
         changed = False
         qualified_protocols = {
             f"{module.module}.{name}": protocol
@@ -1707,25 +1815,28 @@ def _populate_http_protocol_lineage(
         }
         for module in modules.values():
             candidates = dict(module.protocol_bindings)
-            candidate_owner_names = _http_candidate_owner_names(module.tree)
+            candidate_owner_names = module.candidate_owner_names
             unresolved_candidates = candidate_owner_names.intersection(
-                _http_unresolved_binding_names(module.tree)
+                module.unresolved_binding_names
             )
             annotated_non_http = _http_non_http_annotated_parameter_names(
                 module,
                 qualified_protocols=qualified_protocols,
             )
-            for name in unresolved_candidates.intersection(annotated_non_http):
+            trusted_annotated_non_http = (
+                annotated_non_http - module.route_decorator_owner_names
+            )
+            for name in unresolved_candidates.intersection(trusted_annotated_non_http):
                 candidates[name] = _merge_http_protocol(
                     candidates.get(name),
                     _NON_HTTP_ROUTER_PROTOCOL,
                 )
-            for name in unresolved_candidates - annotated_non_http:
+            for name in unresolved_candidates - trusted_annotated_non_http:
                 candidates[name] = _merge_http_protocol(
                     candidates.get(name),
                     _AMBIGUOUS_HTTP_ROUTER_INSTANCE_PROTOCOL,
                 )
-            for name, target in _http_import_bindings(module):
+            for name, target in module.import_bindings:
                 protocol = _http_protocol_for_target(
                     target,
                     module=module,
@@ -1757,9 +1868,7 @@ def _populate_http_protocol_lineage(
                         candidates.get(name),
                         protocol,
                     )
-            for class_definition in (
-                node for node in ast.walk(module.tree) if isinstance(node, ast.ClassDef)
-            ):
+            for class_definition in module.class_definitions:
                 for base in class_definition.bases:
                     protocol = _http_expression_protocol(
                         base,
@@ -1771,17 +1880,15 @@ def _populate_http_protocol_lineage(
                             candidates.get(class_definition.name),
                             _derived_http_protocol(protocol),
                         )
-            for assignment in (
-                node
-                for node in ast.walk(module.tree)
-                if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
-                and node.value is not None
-            ):
+            for assignment in module.assignments:
                 for target in _assignment_targets(assignment):
                     for paired_target, paired_value in _http_assignment_pairs(
                         target,
                         assignment.value,
                     ):
+                        lineage_work += 1
+                        if lineage_work > _HTTP_SCAN_MAX_LINEAGE_WORK:
+                            return True
                         protocol = _http_value_protocol(
                             paired_value,
                             module=module,
@@ -1799,6 +1906,21 @@ def _populate_http_protocol_lineage(
                         ):
                             binding_names.add(resolved_target)
                         for name in binding_names:
+                            lineage_work += 1
+                            if lineage_work > _HTTP_SCAN_MAX_LINEAGE_WORK:
+                                return True
+                            if (
+                                isinstance(paired_target, ast.Name)
+                                and id(paired_target) in module.shadowed_name_ids
+                                and paired_target.id in module.bindings
+                            ):
+                                continue
+                            if (
+                                id(assignment) in module.top_level_statement_ids
+                                and module.final_top_level_assignments.get(name)
+                                not in {None, id(assignment)}
+                            ):
+                                continue
                             binding_protocol = protocol
                             if (
                                 binding_protocol is None
@@ -1827,13 +1949,16 @@ def _populate_http_protocol_lineage(
                                 candidates.get(name),
                                 binding_protocol,
                             )
+                            if len(candidates) > _HTTP_SCAN_MAX_PROTOCOL_BINDINGS:
+                                return True
             if candidates != module.protocol_bindings:
                 module.protocol_bindings = candidates
                 changed = True
         if not changed:
             if taint_unresolved_imports:
-                break
+                return False
             taint_unresolved_imports = True
+    return True
 
 
 def _is_apirouter_call(call: ast.Call, module: _HttpSourceModule) -> bool:
@@ -1931,6 +2056,22 @@ def _route_method_decorators(
     )
 
 
+def _contains_proven_fastapi_endpoint_owner(
+    node: ast.AST,
+    *,
+    module: _HttpSourceModule,
+) -> bool:
+    return any(
+        _http_expression_protocol(candidate, module=module)
+        in {
+            _FASTAPI_APP_INSTANCE_PROTOCOL,
+            _FASTAPI_ROUTER_INSTANCE_PROTOCOL,
+        }
+        for candidate in ast.walk(node)
+        if isinstance(candidate, ast.expr)
+    )
+
+
 def _http_endpoint_definitions_from_module(
     module: _HttpSourceModule,
     *,
@@ -1966,7 +2107,12 @@ def _load_http_source_modules(
 ) -> tuple[dict[str, _HttpSourceModule], list[ArchitectureViolation]]:
     modules: dict[str, _HttpSourceModule] = {}
     violations: list[ArchitectureViolation] = []
+    ast_node_count = 0
+    resource_exhausted = False
     for path in _iter_python_files(root_path):
+        if len(modules) >= _HTTP_SCAN_MAX_MODULES:
+            resource_exhausted = True
+            break
         relative_path = path.relative_to(root_path).as_posix()
         module_name, is_package = _module_name(
             path,
@@ -1977,10 +2123,18 @@ def _load_http_source_modules(
         violations.extend(parse_violations)
         if tree is None:
             continue
+        nodes = tuple(ast.walk(tree))
+        ast_node_count += len(nodes)
+        if ast_node_count > _HTTP_SCAN_MAX_AST_NODES:
+            resource_exhausted = True
+            break
         bindings, initial_constants = _module_bindings(
             tree,
             current_module=module_name,
             current_is_package=is_package,
+        )
+        route_decorator_owner_names = _http_route_decorator_owner_names(
+            tree, nodes=nodes
         )
         module = _HttpSourceModule(
             path=path,
@@ -1989,14 +2143,41 @@ def _load_http_source_modules(
             is_package=is_package,
             tree=tree,
             bindings=bindings,
-            constants=_http_constants(tree, initial_constants),
+            constants=_http_constants(tree, initial_constants, nodes=nodes),
             router_names=set(),
             protocol_bindings={},
             qualified_protocols={},
             non_http_router_prefixes=policy.non_http_router_prefixes,
+            shadowed_name_ids=_http_shadowed_name_ids(tree, nodes=nodes),
+            nodes=nodes,
+            route_decorator_owner_names=route_decorator_owner_names,
+            candidate_owner_names=_http_candidate_owner_names(tree, nodes=nodes),
+            unresolved_binding_names=_http_unresolved_binding_names(tree, nodes=nodes),
+            import_bindings=(),
+            class_definitions=tuple(
+                node for node in nodes if isinstance(node, ast.ClassDef)
+            ),
+            assignments=tuple(
+                node
+                for node in nodes
+                if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
+                and node.value is not None
+            ),
+            final_top_level_assignments=_http_final_top_level_assignments(tree),
+            top_level_statement_ids={id(statement) for statement in tree.body},
+            expression_protocol_nodes={},
         )
+        module.import_bindings = tuple(_http_import_bindings(module))
         modules[relative_path] = module
-    _populate_http_protocol_lineage(modules)
+    if resource_exhausted or _populate_http_protocol_lineage(modules):
+        violations.append(
+            ArchitectureViolation(
+                policy.main_module,
+                1,
+                "http-scan-resource-limit",
+                "HTTP composition scan exceeded its static analysis resource budget",
+            )
+        )
     qualified_protocols = {
         f"{module.module}.{name}": protocol
         for module in modules.values()
@@ -2209,6 +2390,38 @@ def _reflective_route_wiring_violations(
     module: _HttpSourceModule,
 ) -> list[ArchitectureViolation]:
     violations: list[ArchitectureViolation] = []
+
+    def reflected_names(arguments: Iterable[ast.AST]) -> set[str]:
+        return {
+            value
+            for argument in arguments
+            if (value := _http_constant_string(argument, module.constants)) is not None
+        }.intersection(_ROUTE_REFLECTION_NAMES)
+
+    def proven_owner(expressions: Iterable[ast.AST]) -> bool:
+        return any(
+            _contains_proven_fastapi_endpoint_owner(
+                expression,
+                module=module,
+            )
+            for expression in expressions
+        )
+
+    def reflected_constructor(expression: ast.AST) -> bool:
+        return _http_expression_protocol(expression, module=module) in (
+            _HTTP_APP_PROTOCOLS | _HTTP_ROUTE_PROTOCOLS | _HTTP_ROUTER_PROTOCOLS
+        )
+
+    def add_violation(node: ast.AST, name: str) -> None:
+        violations.append(
+            ArchitectureViolation(
+                module.relative_path,
+                getattr(node, "lineno", 1),
+                "http-route-reflection",
+                f"reflects route attribute {name!r}",
+            )
+        )
+
     for node in ast.walk(module.tree):
         if isinstance(node, ast.Call):
             target = _http_expression_name(
@@ -2217,39 +2430,37 @@ def _reflective_route_wiring_violations(
                 module.constants,
             )
             terminal = target.rsplit(".", maxsplit=1)[-1] if target else None
-            if terminal in {"getattr", "__getattribute__", "methodcaller"}:
-                reflected = {
-                    value
-                    for argument in node.args
-                    if (
-                        value := _http_constant_string(
-                            argument,
-                            module.constants,
-                        )
-                    )
-                    is not None
-                }
-                forbidden = sorted(reflected.intersection(_ROUTE_REFLECTION_NAMES))
-                if forbidden:
-                    violations.append(
-                        ArchitectureViolation(
-                            module.relative_path,
-                            node.lineno,
-                            "http-route-reflection",
-                            f"reflects route attribute {forbidden[0]!r}",
-                        )
-                    )
+            if terminal in {"getattr", "setattr", "__getattribute__"}:
+                forbidden = sorted(reflected_names(node.args))
+                owner_expressions: tuple[ast.AST, ...] = tuple(node.args[:1])
+                if terminal == "__getattribute__" and isinstance(
+                    node.func,
+                    ast.Attribute,
+                ):
+                    owner_expressions = (node.func.value, *owner_expressions)
+                if forbidden and (
+                    proven_owner(owner_expressions) or reflected_constructor(node)
+                ):
+                    add_violation(node, forbidden[0])
+            if isinstance(node.func, ast.Call):
+                factory = _http_expression_name(
+                    node.func.func,
+                    module.bindings,
+                    module.constants,
+                )
+                factory_terminal = (
+                    factory.rsplit(".", maxsplit=1)[-1] if factory else None
+                )
+                if factory_terminal in {"attrgetter", "methodcaller"}:
+                    forbidden = sorted(reflected_names(node.func.args))
+                    if forbidden and proven_owner(node.args):
+                        add_violation(node, forbidden[0])
         elif isinstance(node, ast.Subscript):
             key = _http_constant_string(node.slice, module.constants)
-            if key in _ROUTE_REFLECTION_NAMES:
-                violations.append(
-                    ArchitectureViolation(
-                        module.relative_path,
-                        node.lineno,
-                        "http-route-reflection",
-                        f"looks up route attribute {key!r} through a mapping",
-                    )
-                )
+            if key in _ROUTE_REFLECTION_NAMES and (
+                proven_owner((node.value,)) or reflected_constructor(node)
+            ):
+                add_violation(node, key)
     return violations
 
 
@@ -2341,6 +2552,25 @@ def _dynamic_http_facade_violations(
                 if isinstance(node.value, ast.Call)
                 else None
             )
+            if (
+                isinstance(node.ctx, ast.Store)
+                and key is not None
+                and globals_target in {"globals", "builtins.globals"}
+                and (
+                    key in module.protocol_bindings
+                    or key == "app"
+                    or key == "router"
+                    or key.endswith("_router")
+                )
+            ):
+                violations.append(
+                    ArchitectureViolation(
+                        module.relative_path,
+                        node.lineno,
+                        "dynamic-module-facade",
+                        f"reflectively overwrites composition binding {key!r}",
+                    )
+                )
             if key == "__getattr__" and globals_target in {
                 "globals",
                 "builtins.globals",
@@ -2713,6 +2943,11 @@ def find_http_composition_violations(
         )
         is_router_module = PurePath(module.relative_path).name == "router.py"
         is_package_module = PurePath(module.relative_path).name == "__init__.py"
+        module_level_definitions = {
+            id(statement)
+            for statement in module.tree.body
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
         for node in ast.walk(module.tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
@@ -2741,6 +2976,7 @@ def find_http_composition_violations(
                     and inside_http
                     and not is_router_module
                     and not is_package_module
+                    and id(node) in module_level_definitions
                     and isinstance(route_attribute.value, ast.Name)
                     and route_attribute.value.id in module.router_names
                 ):
@@ -2813,7 +3049,20 @@ def find_http_composition_violations(
                 module=module,
                 known_modules=known_http_modules,
             )
-            if target is not None and target != module_name:
+            local_router_source = (
+                isinstance(call.args[0], ast.Name)
+                and call.args[0].id in module.router_names
+            )
+            if target is None and not local_router_source:
+                violations.append(
+                    ArchitectureViolation(
+                        module.relative_path,
+                        call.lineno,
+                        "http-router-registration",
+                        "included router must come from a statically known transport/http module",
+                    )
+                )
+            elif target is not None and target != module_name:
                 graph[module_name].add(target)
 
     main_module = modules.get(policy.main_module)
@@ -3031,11 +3280,10 @@ def find_http_composition_violations(
                     )
                 elif (
                     node.attr in _ROUTE_METHODS
-                    and _http_expression_protocol(node.value, module=module)
-                    in {
-                        _FASTAPI_APP_INSTANCE_PROTOCOL,
-                        _FASTAPI_ROUTER_INSTANCE_PROTOCOL,
-                    }
+                    and _contains_proven_fastapi_endpoint_owner(
+                        node.value,
+                        module=module,
+                    )
                     and id(node) not in allowed_route_attributes
                 ):
                     violations.append(

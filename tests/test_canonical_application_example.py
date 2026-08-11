@@ -686,6 +686,36 @@ def _dependency_scope_contract(dependant: object) -> tuple[object, ...]:
     )
 
 
+async def _async_generator_dependency():
+    yield "value"
+
+
+def _generator_dependency():
+    yield "value"
+
+
+async def _ordinary_dependency() -> str:
+    return "value"
+
+
+def _scope_dependant(
+    call: object,
+    *,
+    scope: str | None = None,
+    own: tuple[str, ...] = (),
+    parent: tuple[str, ...] = (),
+    children: tuple[object, ...] = (),
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        call=call,
+        scope=scope,
+        own_oauth_scopes=list(own) or None,
+        parent_oauth_scopes=list(parent) or None,
+        dependencies=list(children),
+        security_scopes_param_name=None,
+    )
+
+
 def _annotation_contract(annotation: object) -> object:
     origin = get_origin(annotation)
     if origin is not None:
@@ -1241,6 +1271,61 @@ def test_dependency_inventory_rejects_declared_oauth_scope_order_drift() -> None
     dependant.own_oauth_scopes.reverse()
 
     assert _dependency_inventory(dependant) != frozen
+
+
+def test_dependency_scope_contract_reconstructs_callable_kinds_and_scope() -> None:
+    assert _dependency_scope_contract(_scope_dependant(_generator_dependency)) == (
+        (),
+        (),
+        (),
+        "request",
+        False,
+        True,
+        False,
+        False,
+    )
+    assert _dependency_scope_contract(
+        _scope_dependant(_async_generator_dependency)
+    ) == ((), (), (), "request", True, False, False, False)
+    assert _dependency_scope_contract(
+        _scope_dependant(_async_generator_dependency, scope="function")
+    ) == ((), (), (), "function", True, False, False, False)
+
+
+def test_dependency_scope_contract_reconstructs_security_scheme() -> None:
+    scheme = HTTPBearer(auto_error=False)
+
+    assert _dependency_scope_contract(_scope_dependant(scheme)) == (
+        (),
+        (),
+        (),
+        None,
+        False,
+        False,
+        True,
+        True,
+    )
+
+
+def test_dependency_scope_contract_reconstructs_nested_scope_semantics() -> None:
+    leaf = _scope_dependant(
+        _ordinary_dependency,
+        own=("leaf:read", "shared"),
+        parent=("route:read", "shared"),
+    )
+    root = _scope_dependant(_ordinary_dependency, children=(leaf,))
+
+    assert _dependency_scope_contract(leaf) == (
+        ("route:read", "shared", "leaf:read"),
+        ("leaf:read", "shared"),
+        ("route:read", "shared"),
+        None,
+        False,
+        False,
+        False,
+        True,
+    )
+    assert _dependency_scope_contract(root)[-1] is True
 
 
 def test_dependency_inventory_ignores_framework_private_cache_shape() -> None:

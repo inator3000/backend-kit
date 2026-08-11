@@ -580,10 +580,11 @@ deprecation, endpoint and response-model symbols. Recursively inventory the
 complete `Dependant` graph—not only each route's direct children—with every
 dependency's index/name path, callable fingerprint, cache flag, execution
 scope, request/connection injection names, `security_scopes_param_name`,
-raw `oauth_scopes`, `own_oauth_scopes` and `parent_oauth_scopes`, preserving
-scope order, plus the installed FastAPI version's computed scope,
-generator-callable and security-scheme flags. A callable fingerprint is more
-than `module.qualname`:
+and ordered `own_oauth_scopes` and `parent_oauth_scopes`. Recompute effective
+OAuth scopes, effective dependency scope, generator-callable kind,
+security-scheme status and transitive scope-use semantics from the declared
+callable/dependency graph; do not snapshot FastAPI's version-specific cached
+derived attributes. A callable fingerprint is more than `module.qualname`:
 factory-generated auth/workspace dependencies often share that name. Include
 deterministic, secret-safe normalized positional and keyword defaults plus
 closure semantics. Callable instances and captured configuration objects

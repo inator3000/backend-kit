@@ -289,9 +289,11 @@ ordered effective routes: path and methods, route/operation identifiers,
 status, response class/media type, schema flags/tags, endpoint and response
 model. Recursively serialize the complete dependency graph with each
 dependency's index/name path, callable fingerprint, cache flag, execution
-scope, injection parameter names and raw/own/parent OAuth scope metadata with
-order preserved, plus current-version computed scope, generator-callable and
-security-scheme flags; direct children alone do not detect nested
+scope, injection parameter names and ordered own/parent OAuth scopes.
+Recompute effective OAuth scopes, effective dependency scope,
+generator-callable kind, security-scheme status and transitive scope-use
+semantics from the declared callable/dependency graph; do not snapshot
+FastAPI's version-specific cached derived attributes. Direct children alone do not detect nested
 auth/workspace drift. Fingerprint factory-generated callables with their module/qualname plus
 secret-safe normalized defaults, keyword defaults and closure semantics.
 Fingerprint callable security objects with their class and public scheme
