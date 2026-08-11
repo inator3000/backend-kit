@@ -414,6 +414,8 @@ HTTP_POLICY = HttpCompositionPolicy(
         "widgets.py",
     ),
     expected_endpoint_modules=("widgets.py",),
+    # Extend only for trusted non-HTTP router frameworks used by this app.
+    non_http_router_prefixes=("aiogram",),
 )
 assert_no_architecture_violations(
     find_http_composition_violations(APP_ROOT, policy=HTTP_POLICY)

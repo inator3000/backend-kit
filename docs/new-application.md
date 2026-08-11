@@ -256,6 +256,13 @@ that `main.py` includes only the imported canonical aggregator, and rejects
 extra `deps.py`/dependency factory facades and imports of those obsolete
 namespaces.
 
+Router and route-method classification follows constructor and import lineage,
+not method names alone. The default policy recognizes exact FastAPI
+`FastAPI`/`APIRouter`/`APIRoute` origins while excluding routers proven to come
+from `aiogram`. Add other trusted non-HTTP framework roots with
+`non_http_router_prefixes=("aiogram", "eventbus")`; unresolved FastAPI-shaped
+constructors and router-mutation owners remain fail-closed.
+
 Make both inventories exact and recursive; a pair of `Path.exists()` checks is
 not a ratchet. The shared AST grammar allows the aggregator only static router
 composition: imports, module-scope `APIRouter`/`Depends` setup and direct

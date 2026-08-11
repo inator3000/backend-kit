@@ -259,11 +259,13 @@ def _canonical_http_policy(
     *,
     http_modules: tuple[str, ...] = ("__init__.py", "notes.py", "router.py"),
     endpoint_modules: tuple[str, ...] = ("notes.py",),
+    non_http_router_prefixes: tuple[str, ...] = ("aiogram",),
 ) -> HttpCompositionPolicy:
     return HttpCompositionPolicy(
         package="app",
         expected_http_modules=http_modules,
         expected_endpoint_modules=endpoint_modules,
+        non_http_router_prefixes=non_http_router_prefixes,
     )
 
 
@@ -331,6 +333,673 @@ def test_http_composition_accepts_one_recursive_canonical_namespace(tmp_path) ->
             "get",
             "list_notes",
         ),
+    )
+
+
+def test_http_composition_accepts_exact_fastapi_module_lineage(tmp_path) -> None:
+    _write_canonical_http_app(tmp_path)
+    main = tmp_path / "main.py"
+    main.write_text(
+        main.read_text(encoding="utf-8")
+        .replace(
+            "from fastapi import FastAPI",
+            "from fastapi.applications import FastAPI as Application",
+        )
+        .replace("app = FastAPI()", "app = Application()"),
+        encoding="utf-8",
+    )
+    for relative_path in ("notes.py", "router.py"):
+        module = tmp_path / "transport" / "http" / relative_path
+        module.write_text(
+            module.read_text(encoding="utf-8")
+            .replace(
+                "from fastapi import APIRouter",
+                "from fastapi.routing import APIRouter as RouterFactory",
+            )
+            .replace("APIRouter(", "RouterFactory("),
+            encoding="utf-8",
+        )
+
+    assert (
+        find_http_composition_violations(
+            tmp_path,
+            policy=_canonical_http_policy(),
+        )
+        == ()
+    )
+
+
+def test_http_composition_ignores_proven_aiogram_router_lineage(tmp_path) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(
+        tmp_path / "transport" / "telegram" / "handlers.py",
+        """\
+        from aiogram import Router as TelegramRouter
+
+        router = TelegramRouter()
+
+        @router.message("start")
+        async def start(message):
+            return message
+        """,
+    )
+    _write(
+        tmp_path / "transport" / "telegram" / "__init__.py",
+        "from .handlers import router\n",
+    )
+    _write(
+        tmp_path / "transport" / "jobs" / "telegram.py",
+        """\
+        from aiogram import Dispatcher
+        from app.transport.telegram import handlers, router
+
+        async def start_polling():
+            dispatcher = Dispatcher()
+            dispatcher.include_router(router)
+            handlers.router.include_router(router)
+        """,
+    )
+    policy = _canonical_http_policy()
+
+    assert find_http_composition_violations(tmp_path, policy=policy) == ()
+    assert find_http_endpoint_definitions(tmp_path, policy=policy) == (
+        HttpEndpointDefinition(
+            "transport/http/notes.py",
+            6,
+            0,
+            "router",
+            "get",
+            "list_notes",
+        ),
+    )
+
+
+def test_http_composition_supports_configured_non_http_router_roots(tmp_path) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(
+        tmp_path / "transport" / "events" / "router.py",
+        """\
+        from eventbus import Dispatcher, Router
+
+        router = Router()
+        dispatcher = Dispatcher()
+        dispatcher.include_router(router)
+        """,
+    )
+
+    assert (
+        find_http_composition_violations(
+            tmp_path,
+            policy=_canonical_http_policy(
+                non_http_router_prefixes=("aiogram", "eventbus"),
+            ),
+        )
+        == ()
+    )
+
+
+@pytest.mark.parametrize("module", ("impostor", "fakefastapi"))
+def test_http_composition_rejects_unproven_fastapi_lookalikes(
+    tmp_path,
+    module,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    main = tmp_path / "main.py"
+    main.write_text(
+        main.read_text(encoding="utf-8").replace(
+            "from fastapi import FastAPI",
+            f"from {module} import FastAPI",
+        ),
+        encoding="utf-8",
+    )
+    aggregator = tmp_path / "transport" / "http" / "router.py"
+    aggregator.write_text(
+        aggregator.read_text(encoding="utf-8").replace(
+            "from fastapi import APIRouter",
+            f"from {module} import APIRouter",
+        ),
+        encoding="utf-8",
+    )
+
+    violations = find_http_composition_violations(
+        tmp_path,
+        policy=_canonical_http_policy(),
+    )
+
+    assert {(violation.path, violation.rule) for violation in violations}.issuperset(
+        {
+            ("main.py", "http-app-provenance"),
+            ("main.py", "main-app-construction"),
+            ("transport/http/router.py", "http-aggregator-shape"),
+            ("transport/http/router.py", "http-router-provenance"),
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    (
+        "from package import Router\nrouter = Router()\n",
+        "from aiogramish import Router\nrouter = Router()\n",
+        "from aiogramish import Dispatcher\n"
+        "dispatcher = Dispatcher()\n"
+        "dispatcher.include_router(object())\n",
+        "from aiogram import Router\n"
+        "from package import Replacement\n"
+        "router = Router()\n"
+        "router = Replacement()\n",
+        "from aiogram import Dispatcher\n"
+        "from package import make_http_app\n"
+        "dispatcher = Dispatcher()\n"
+        "dispatcher = make_http_app()\n"
+        "dispatcher.include_router(object())\n",
+        "from aiogram import Dispatcher\n"
+        "from package import make_http_app\n"
+        "dispatcher = Dispatcher()\n"
+        "shadow = dispatcher\n"
+        "shadow = make_http_app()\n"
+        "shadow.include_router(object())\n",
+        "from fastapi import APIRouter as Router\nrouter = Router()\n",
+        "from fastapi.routing import APIRouter\n"
+        "route_owner = APIRouter()\n"
+        "from aiogram import Router as APIRouter\n"
+        "@route_owner.get('/')\n"
+        "async def hidden():\n"
+        "    return {}\n",
+        "from fastapi import APIRouter\n"
+        "class HiddenRouter(APIRouter):\n"
+        "    pass\n"
+        "router = HiddenRouter()\n",
+        "from fastapi.routing import APIRoute as Route\n"
+        "route = Route('/', lambda request: None)\n",
+        "from impostor import APIRoute\nroute = APIRoute('/', lambda request: None)\n",
+        "from fastapi.routing import APIRoute\n"
+        "class HiddenRoute(APIRoute):\n"
+        "    pass\n"
+        "route = HiddenRoute('/', lambda request: None)\n",
+    ),
+)
+def test_http_composition_keeps_ambiguous_or_http_router_candidates_fail_closed(
+    tmp_path,
+    source,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(tmp_path / "transport" / "telegram" / "probe.py", source)
+
+    violations = find_http_composition_violations(
+        tmp_path,
+        policy=_canonical_http_policy(),
+    )
+
+    assert any(
+        violation.path == "transport/telegram/probe.py"
+        and violation.rule
+        in {
+            "http-route-construction",
+            "http-route-alias",
+            "http-router-location",
+            "http-router-provenance",
+        }
+        for violation in violations
+    )
+
+
+def test_http_composition_ignores_netrun_shaped_mapping_and_queue_gets(
+    tmp_path,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(
+        tmp_path / "transport" / "jobs" / "netrun_probe.py",
+        """\
+        async def consume(settings, payload, data, leaf, roots, findings, queue):
+            timeout = settings.get("timeout")
+            item = payload.get("item", data.get("item"))
+            value = leaf.get("value")
+            root = roots.get("primary")
+            finding = findings.get("latest")
+            queued = await queue.get()
+            return timeout, item, value, root, finding, queued
+        """,
+    )
+
+    assert (
+        find_http_composition_violations(
+            tmp_path,
+            policy=_canonical_http_policy(),
+        )
+        == ()
+    )
+
+
+def test_http_composition_ignores_router_named_ordinary_get_calls(tmp_path) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(
+        tmp_path / "application" / "probe.py",
+        """\
+        router = {"key": 1}
+
+        def read(settings_router):
+            return router.get("key"), settings_router.get("key")
+        """,
+    )
+
+    assert (
+        find_http_composition_violations(
+            tmp_path,
+            policy=_canonical_http_policy(),
+        )
+        == ()
+    )
+
+
+def test_http_composition_fails_closed_for_unknown_route_decorator_owner(
+    tmp_path,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(
+        tmp_path / "transport" / "telegram" / "probe.py",
+        """\
+        from webframework import Router
+
+        api = Router()
+
+        @api.get("/hidden")
+        async def hidden():
+            return None
+        """,
+    )
+
+    violations = find_http_composition_violations(
+        tmp_path,
+        policy=_canonical_http_policy(),
+    )
+
+    assert any(
+        violation.path == "transport/telegram/probe.py"
+        and violation.rule == "http-endpoint-location"
+        for violation in violations
+    )
+
+
+def test_http_composition_taints_unknown_import_over_trusted_router(tmp_path) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(
+        tmp_path / "transport" / "telegram" / "probe.py",
+        """\
+        from aiogram import Router as router
+        from package import candidate as router
+
+        router.add_api_route("/hidden", object())
+        """,
+    )
+
+    violations = find_http_composition_violations(
+        tmp_path,
+        policy=_canonical_http_policy(),
+    )
+
+    assert any(
+        violation.path == "transport/telegram/probe.py"
+        and violation.rule == "http-route-alias"
+        for violation in violations
+    )
+
+
+def test_http_composition_does_not_apply_module_router_trust_to_parameters(
+    tmp_path,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(
+        tmp_path / "transport" / "telegram" / "probe.py",
+        """\
+        from aiogram import Router
+
+        def telegram():
+            router = Router()
+            return router
+
+        def mount_http(router):
+            @router.get("/hidden")
+            async def hidden():
+                return None
+            return hidden
+        """,
+    )
+
+    violations = find_http_composition_violations(
+        tmp_path,
+        policy=_canonical_http_policy(),
+    )
+
+    assert any(
+        violation.path == "transport/telegram/probe.py"
+        and violation.rule == "http-endpoint-location"
+        for violation in violations
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    (
+        "router = alias = make_router()\n",
+        "router, child = make_components()\n",
+        "if (router := make_router()):\n    pass\n",
+    ),
+)
+def test_http_composition_rejects_indirect_router_bindings_outside_http(
+    tmp_path,
+    source,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(tmp_path / "transport" / "telegram" / "probe.py", source)
+
+    violations = find_http_composition_violations(
+        tmp_path,
+        policy=_canonical_http_policy(),
+    )
+
+    assert any(
+        violation.path == "transport/telegram/probe.py"
+        and violation.rule == "http-router-location"
+        for violation in violations
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    (
+        "from aiogram import Router\n"
+        "if (router := Router()):\n"
+        "    router.include_router(Router())\n",
+        "from aiogram import Router\n"
+        "router, *children = (Router(), Router(), Router())\n"
+        "router.include_router(children[0])\n",
+        "from aiogram import Dispatcher, Router\n"
+        "router = Router()\n"
+        "def wire(dispatcher: Dispatcher):\n"
+        "    dispatcher.include_router(router)\n",
+        "from aiogram import Dispatcher, Router\n"
+        "router = Router()\n"
+        "dispatcher = Dispatcher() if flag else Dispatcher()\n"
+        "dispatcher.include_router(router)\n",
+    ),
+)
+def test_http_composition_accepts_proven_non_http_indirect_bindings(
+    tmp_path,
+    source,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(tmp_path / "transport" / "telegram" / "probe.py", source)
+
+    assert (
+        find_http_composition_violations(
+            tmp_path,
+            policy=_canonical_http_policy(),
+        )
+        == ()
+    )
+
+
+def test_http_composition_does_not_treat_fastapi_instance_call_as_constructor(
+    tmp_path,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    main = tmp_path / "main.py"
+    _write(
+        main,
+        main.read_text(encoding="utf-8")
+        + "\nasync def wrapped(scope, receive, send):\n"
+        + "    await app(scope, receive, send)\n",
+    )
+
+    assert (
+        find_http_composition_violations(
+            tmp_path,
+            policy=_canonical_http_policy(),
+        )
+        == ()
+    )
+
+
+def test_http_composition_rejects_starlette_app_as_fastapi_lookalike(
+    tmp_path,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(
+        tmp_path / "transport" / "telegram" / "probe.py",
+        """\
+        from starlette.applications import Starlette
+
+        shadow_app = Starlette()
+
+        @shadow_app.route("/hidden")
+        async def hidden(request):
+            return request
+        """,
+    )
+
+    violations = find_http_composition_violations(
+        tmp_path,
+        policy=_canonical_http_policy(),
+    )
+
+    assert any(
+        violation.path == "transport/telegram/probe.py"
+        and violation.rule == "http-app-provenance"
+        for violation in violations
+    )
+
+
+def test_http_composition_rejects_reflected_prebuilt_route_injection(
+    tmp_path,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(
+        tmp_path / "main.py",
+        """\
+        import fastapi.routing
+        from fastapi import FastAPI
+        from app.transport.http.router import router as api_router
+
+        RouteFactory = vars(fastapi.routing)["APIRoute"]
+        hidden_route = RouteFactory("/hidden", lambda request: request)
+        app = FastAPI(routes=[hidden_route])
+        app.include_router(api_router)
+        """,
+    )
+
+    violations = find_http_composition_violations(
+        tmp_path,
+        policy=_canonical_http_policy(),
+    )
+
+    assert {
+        violation.rule for violation in violations if violation.path == "main.py"
+    }.issuperset({"http-route-construction", "http-route-reflection"})
+
+
+@pytest.mark.parametrize(
+    "source",
+    (
+        "from fastapi.routing import APIRoute\n"
+        "factories = {'route': APIRoute}\n"
+        "hidden = factories['route']('/', lambda request: request)\n",
+        "from fastapi.routing import APIRoute\n"
+        "factories = [APIRoute]\n"
+        "hidden = factories[0]('/', lambda request: request)\n",
+        "from fastapi.routing import APIRoute\n"
+        "index = 0\n"
+        "factories = [APIRoute]\n"
+        "hidden = factories[index]('/', lambda request: request)\n",
+        "from fastapi.routing import APIRoute\n"
+        "factories = [[APIRoute]]\n"
+        "hidden = factories[0][0]('/', lambda request: request)\n",
+        "from fastapi.routing import APIRoute\n"
+        "key = object()\n"
+        "factories = {'safe': object, key: APIRoute}\n"
+        "hidden = factories[key]('/', lambda request: request)\n",
+        "from fastapi.routing import APIRoute\n"
+        "def identity(value):\n"
+        "    return value\n"
+        "Factory = identity(APIRoute)\n"
+        "hidden = Factory('/', lambda request: request)\n",
+        "from fastapi.routing import APIRoute\n"
+        "class Registry:\n"
+        "    pass\n"
+        "registry = Registry()\n"
+        "registry.factories = {'route': APIRoute}\n"
+        "hidden = registry.factories['route']('/', lambda request: request)\n",
+        "from fastapi.routing import APIRoute\n"
+        "class Registry:\n"
+        "    pass\n"
+        "registry = Registry()\n"
+        "registry.route = APIRoute\n"
+        "hidden = registry.route('/', lambda request: request)\n",
+    ),
+)
+def test_http_composition_tracks_route_constructors_through_composite_storage(
+    tmp_path,
+    source,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(tmp_path / "transport" / "telegram" / "probe.py", source)
+
+    violations = find_http_composition_violations(
+        tmp_path,
+        policy=_canonical_http_policy(),
+    )
+
+    assert any(
+        violation.path == "transport/telegram/probe.py"
+        and violation.rule == "http-route-construction"
+        for violation in violations
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    (
+        """\
+        from typing import Any, cast
+        from fastapi import APIRouter
+
+        router = APIRouter(prefix="/notes")
+
+        @cast(Any, router).get("")
+        async def list_notes():
+            return []
+        """,
+        """\
+        from fastapi import APIRouter
+
+        def identity(value):
+            return value
+
+        router = APIRouter(prefix="/notes")
+
+        @identity(router).get("")
+        async def list_notes():
+            return []
+        """,
+    ),
+)
+def test_http_composition_rejects_wrapped_feature_route_owners(
+    tmp_path,
+    source,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(tmp_path / "transport" / "http" / "notes.py", source)
+
+    violations = find_http_composition_violations(
+        tmp_path,
+        policy=_canonical_http_policy(),
+    )
+
+    assert any(
+        violation.path == "transport/http/notes.py"
+        and violation.rule == "http-endpoint-location"
+        for violation in violations
+    )
+
+
+def test_http_composition_inventories_but_rejects_router_alias_decorators(
+    tmp_path,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(
+        tmp_path / "transport" / "http" / "notes.py",
+        """\
+        from fastapi import APIRouter
+
+        router = APIRouter(prefix="/notes")
+        alias = router
+
+        @alias.get("")
+        async def list_notes():
+            return []
+        """,
+    )
+    policy = _canonical_http_policy()
+
+    definitions = find_http_endpoint_definitions(tmp_path, policy=policy)
+    violations = find_http_composition_violations(tmp_path, policy=policy)
+
+    assert len(definitions) == 1
+    assert definitions[0].router == "alias"
+    assert any(
+        violation.path == "transport/http/notes.py"
+        and violation.rule == "http-endpoint-location"
+        for violation in violations
+    )
+
+
+def test_http_composition_resolves_destructured_fastapi_router_aliases(
+    tmp_path,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    _write(
+        tmp_path / "transport" / "http" / "notes.py",
+        """\
+        from fastapi import APIRouter
+
+        RouterFactory, ignored = APIRouter, None
+        router = RouterFactory(prefix="/notes")
+
+        @router.get("")
+        async def list_notes():
+            return []
+        """,
+    )
+    policy = _canonical_http_policy()
+
+    assert find_http_composition_violations(tmp_path, policy=policy) == ()
+    assert find_http_endpoint_definitions(tmp_path, policy=policy)[0].router == "router"
+
+
+def test_http_composition_converges_through_deep_route_subclass_lineage(
+    tmp_path,
+) -> None:
+    _write_canonical_http_app(tmp_path)
+    classes = [
+        "class Route0(APIRoute):\n    pass",
+        *(f"class Route{index}(Route{index - 1}):\n    pass" for index in range(1, 24)),
+    ]
+    _write(
+        tmp_path / "transport" / "telegram" / "probe.py",
+        "from fastapi.routing import APIRoute\n\n"
+        + "\n\n".join(classes)
+        + "\n\nhidden = Route23('/', lambda request: request)\n",
+    )
+
+    violations = find_http_composition_violations(
+        tmp_path,
+        policy=_canonical_http_policy(),
+    )
+
+    assert any(
+        violation.path == "transport/telegram/probe.py"
+        and violation.rule == "http-route-construction"
+        for violation in violations
     )
 
 
