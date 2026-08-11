@@ -14,7 +14,39 @@ from fnmatch import fnmatchcase
 from pathlib import Path, PurePath
 
 
-_ROUTE_METHODS = frozenset({"delete", "get", "head", "options", "patch", "post", "put"})
+_ROUTE_METHODS = frozenset(
+    {
+        "api_route",
+        "delete",
+        "get",
+        "head",
+        "options",
+        "patch",
+        "post",
+        "put",
+        "route",
+        "trace",
+        "websocket",
+        "websocket_route",
+    }
+)
+_ROUTE_MUTATION_METHODS = frozenset(
+    {
+        "add_api_route",
+        "add_api_websocket_route",
+        "add_route",
+        "add_websocket_route",
+        "include_router",
+        "mount",
+    }
+)
+_ROUTE_REFLECTION_NAMES = frozenset(
+    {
+        "APIRouter",
+        "routes",
+        *_ROUTE_MUTATION_METHODS,
+    }
+)
 _REFLECTIVE_IMPORT_ROOTS = frozenset({"builtins", "importlib"})
 
 
@@ -160,11 +192,112 @@ class RouteAdapterPolicy:
             raise ValueError("router_names must contain Python identifiers")
 
 
+@dataclass(frozen=True, slots=True, order=True)
+class HttpEndpointDefinition:
+    """One statically declared HTTP endpoint in an application tree.
+
+    The inventory is deliberately source-addressable and recursive.  A caller
+    can freeze the complete tuple so that adding a sibling or nested feature
+    endpoint requires an explicit architecture-review update.
+    """
+
+    path: str
+    line: int
+    column: int
+    router: str = field(compare=False)
+    method: str = field(compare=False)
+    endpoint: str = field(compare=False)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HttpCompositionPolicy:
+    """Canonical FastAPI source layout owned by one application.
+
+    Paths are POSIX-style and relative to the supplied application package
+    root.  ``expected_http_modules`` and ``expected_endpoint_modules`` are
+    optional exact recursive inventories relative to ``http_directory``.
+    Applications should set both once migration is complete.
+    """
+
+    package: str
+    main_module: str = "main.py"
+    transport_directory: str = "transport"
+    dependencies_module: str = "transport/dependencies.py"
+    http_directory: str = "transport/http"
+    aggregator_module: str = "transport/http/router.py"
+    app_name: str = "app"
+    aggregator_export: str = "router"
+    expected_http_modules: tuple[str, ...] | None = None
+    expected_endpoint_modules: tuple[str, ...] | None = None
+    reject_dynamic_imports: bool = True
+    reject_reflective_route_wiring: bool = True
+    reject_legacy_route_modules: bool = True
+    reject_dependency_facades: bool = True
+
+    def __post_init__(self) -> None:
+        _validate_module_prefix(self.package, field_name="package")
+        if not self.app_name.isidentifier():
+            raise ValueError("app_name must be a Python identifier")
+        if not self.aggregator_export.isidentifier():
+            raise ValueError("aggregator_export must be a Python identifier")
+        _validate_relative_python_path(self.main_module, field_name="main_module")
+        _validate_relative_directory(
+            self.transport_directory,
+            field_name="transport_directory",
+        )
+        _validate_relative_python_path(
+            self.dependencies_module,
+            field_name="dependencies_module",
+        )
+        _validate_relative_directory(
+            self.http_directory,
+            field_name="http_directory",
+        )
+        _validate_relative_python_path(
+            self.aggregator_module,
+            field_name="aggregator_module",
+        )
+        http_prefix = f"{self.http_directory.rstrip('/')}/"
+        if not self.aggregator_module.startswith(http_prefix):
+            raise ValueError("aggregator_module must be inside http_directory")
+        if not self.dependencies_module.startswith(
+            f"{self.transport_directory.rstrip('/')}/"
+        ):
+            raise ValueError("dependencies_module must be inside transport_directory")
+        for field_name, inventory in (
+            ("expected_http_modules", self.expected_http_modules),
+            ("expected_endpoint_modules", self.expected_endpoint_modules),
+        ):
+            if inventory is None:
+                continue
+            if len(set(inventory)) != len(inventory):
+                raise ValueError(f"{field_name} must not contain duplicates")
+            for relative_path in inventory:
+                _validate_relative_python_path(
+                    relative_path,
+                    field_name=field_name,
+                )
+
+
 def _validate_module_prefix(value: str, *, field_name: str) -> None:
     if not isinstance(value, str) or not value:
         raise ValueError(f"{field_name} must be a non-empty module name")
     if any(not part.isidentifier() for part in value.split(".")):
         raise ValueError(f"{field_name} must be a dotted Python module name")
+
+
+def _validate_relative_directory(value: str, *, field_name: str) -> None:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{field_name} must be a relative directory path")
+    path = PurePath(value)
+    if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
+        raise ValueError(f"{field_name} must be a relative directory path")
+
+
+def _validate_relative_python_path(value: str, *, field_name: str) -> None:
+    _validate_relative_directory(value, field_name=field_name)
+    if PurePath(value).suffix != ".py":
+        raise ValueError(f"{field_name} must name a Python source file")
 
 
 def _matches_prefix(module: str, prefix: str) -> bool:
@@ -931,6 +1064,1366 @@ def find_route_adapter_violations(
                         f"route {node.name!r} does not call an allowed application module",
                     )
                 )
+    return tuple(sorted(set(violations)))
+
+
+@dataclass(slots=True)
+class _HttpSourceModule:
+    path: Path
+    relative_path: str
+    module: str
+    is_package: bool
+    tree: ast.Module
+    bindings: dict[str, str | None]
+    constants: dict[str, str]
+    router_names: set[str]
+
+
+def _relative_module_name(relative_path: str, *, package: str) -> str:
+    parts = list(PurePath(relative_path).with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        parts.pop()
+    return ".".join((package, *parts))
+
+
+def _is_relative_to_directory(relative_path: str, directory: str) -> bool:
+    path_parts = PurePath(relative_path).parts
+    directory_parts = PurePath(directory).parts
+    return path_parts[: len(directory_parts)] == directory_parts
+
+
+def _http_constant_string(
+    node: ast.AST,
+    constants: dict[str, str],
+) -> str | None:
+    resolved = _constant_string(node, constants)
+    if resolved is not None:
+        return resolved
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for value in node.values:
+            if not isinstance(value, ast.Constant) or not isinstance(value.value, str):
+                return None
+            parts.append(value.value)
+        return "".join(parts)
+    if (
+        isinstance(node, ast.Call)
+        and not node.keywords
+        and len(node.args) == 1
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "join"
+    ):
+        separator = _http_constant_string(node.func.value, constants)
+        values = node.args[0]
+        if separator is None or not isinstance(values, (ast.List, ast.Set, ast.Tuple)):
+            return None
+        parts = tuple(
+            _http_constant_string(element, constants) for element in values.elts
+        )
+        if any(part is None for part in parts):
+            return None
+        return separator.join(part for part in parts if part is not None)
+    return None
+
+
+def _http_constants(
+    tree: ast.Module,
+    initial: dict[str, str],
+) -> dict[str, str]:
+    constants = dict(initial)
+    assignments = tuple(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
+    )
+    for _iteration in range(len(assignments) + 1):
+        changed = False
+        for assignment in assignments:
+            value = _http_constant_string(assignment.value, constants)
+            if value is None:
+                continue
+            targets = (
+                assignment.targets
+                if isinstance(assignment, ast.Assign)
+                else (assignment.target,)
+            )
+            for target in targets:
+                if isinstance(target, ast.Name) and constants.get(target.id) != value:
+                    constants[target.id] = value
+                    changed = True
+        if not changed:
+            break
+    return constants
+
+
+def _http_expression_name(
+    node: ast.AST,
+    bindings: dict[str, str | None],
+    constants: dict[str, str],
+) -> str | None:
+    if isinstance(node, ast.Name):
+        return bindings.get(node.id) or node.id
+    if isinstance(node, ast.Attribute):
+        owner = _http_expression_name(node.value, bindings, constants)
+        return f"{owner}.{node.attr}" if owner else None
+    if isinstance(node, ast.Subscript):
+        owner = _http_expression_name(node.value, bindings, constants)
+        key = _http_constant_string(node.slice, constants)
+        if owner and key:
+            return f"{owner}.{key}"
+    if isinstance(node, ast.Call):
+        target = _http_expression_name(node.func, bindings, constants)
+        if (
+            target
+            and target.rsplit(".", maxsplit=1)[-1]
+            in {
+                "getattr",
+                "__getattribute__",
+            }
+            and len(node.args) >= 2
+        ):
+            owner = _http_expression_name(node.args[0], bindings, constants)
+            attribute = _http_constant_string(node.args[1], constants)
+            if owner and attribute:
+                return f"{owner}.{attribute}"
+    return None
+
+
+def _assignment_targets(
+    statement: ast.Assign | ast.AnnAssign,
+) -> tuple[ast.expr, ...]:
+    if isinstance(statement, ast.Assign):
+        return tuple(statement.targets)
+    return (statement.target,)
+
+
+def _simple_assignment_name(
+    statement: ast.Assign | ast.AnnAssign,
+) -> str | None:
+    targets = _assignment_targets(statement)
+    if len(targets) == 1 and isinstance(targets[0], ast.Name):
+        return targets[0].id
+    return None
+
+
+def _is_apirouter_call(call: ast.Call, module: _HttpSourceModule) -> bool:
+    target = _http_expression_name(call.func, module.bindings, module.constants)
+    return target == "fastapi.APIRouter" or bool(
+        target and target.rsplit(".", maxsplit=1)[-1] == "APIRouter"
+    )
+
+
+def _is_fastapi_call(call: ast.Call, module: _HttpSourceModule) -> bool:
+    target = _http_expression_name(call.func, module.bindings, module.constants)
+    return target == "fastapi.FastAPI" or bool(
+        target and target.rsplit(".", maxsplit=1)[-1] == "FastAPI"
+    )
+
+
+def _router_constructor_assignments(module: _HttpSourceModule) -> dict[str, ast.Call]:
+    constructors: dict[str, ast.Call] = {}
+    for statement in module.tree.body:
+        if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
+            continue
+        name = _simple_assignment_name(statement)
+        value = statement.value
+        if name and isinstance(value, ast.Call) and _is_apirouter_call(value, module):
+            constructors[name] = value
+    return constructors
+
+
+def _route_owner_name(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    if isinstance(node, ast.Subscript):
+        if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
+            return node.slice.value
+    return None
+
+
+def _looks_like_router_owner(
+    node: ast.AST,
+    *,
+    router_names: set[str],
+    app_name: str,
+) -> bool:
+    owner = _route_owner_name(node)
+    return bool(
+        owner
+        and (
+            owner == app_name
+            or owner in router_names
+            or owner == "router"
+            or owner.endswith("_router")
+        )
+    )
+
+
+def _direct_route_decorators(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    *,
+    router_names: set[str],
+    app_name: str,
+) -> tuple[tuple[ast.Call, ast.Attribute], ...]:
+    found: list[tuple[ast.Call, ast.Attribute]] = []
+    for decorator in node.decorator_list:
+        if (
+            isinstance(decorator, ast.Call)
+            and isinstance(decorator.func, ast.Attribute)
+            and decorator.func.attr in _ROUTE_METHODS
+            and _looks_like_router_owner(
+                decorator.func.value,
+                router_names=router_names,
+                app_name=app_name,
+            )
+        ):
+            found.append((decorator, decorator.func))
+    return tuple(found)
+
+
+def _http_endpoint_definitions_from_module(
+    module: _HttpSourceModule,
+    *,
+    app_name: str,
+) -> tuple[HttpEndpointDefinition, ...]:
+    definitions: list[HttpEndpointDefinition] = []
+    for node in ast.walk(module.tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for _decorator, route_attribute in _direct_route_decorators(
+            node,
+            router_names=module.router_names,
+            app_name=app_name,
+        ):
+            definitions.append(
+                HttpEndpointDefinition(
+                    module.relative_path,
+                    node.lineno,
+                    node.col_offset,
+                    ast.unparse(route_attribute.value),
+                    route_attribute.attr,
+                    node.name,
+                )
+            )
+    return tuple(sorted(definitions))
+
+
+def _load_http_source_modules(
+    root_path: Path,
+    *,
+    policy: HttpCompositionPolicy,
+) -> tuple[dict[str, _HttpSourceModule], list[ArchitectureViolation]]:
+    modules: dict[str, _HttpSourceModule] = {}
+    violations: list[ArchitectureViolation] = []
+    for path in _iter_python_files(root_path):
+        relative_path = path.relative_to(root_path).as_posix()
+        module_name, is_package = _module_name(
+            path,
+            root=root_path,
+            package=policy.package,
+        )
+        tree, parse_violations = _parse_file(path, display_path=relative_path)
+        violations.extend(parse_violations)
+        if tree is None:
+            continue
+        bindings, initial_constants = _module_bindings(
+            tree,
+            current_module=module_name,
+            current_is_package=is_package,
+        )
+        module = _HttpSourceModule(
+            path=path,
+            relative_path=relative_path,
+            module=module_name,
+            is_package=is_package,
+            tree=tree,
+            bindings=bindings,
+            constants=_http_constants(tree, initial_constants),
+            router_names=set(),
+        )
+        module.router_names.update(_router_constructor_assignments(module))
+        modules[relative_path] = module
+    return modules, violations
+
+
+def find_http_endpoint_definitions(
+    root: str | Path,
+    *,
+    policy: HttpCompositionPolicy,
+) -> tuple[HttpEndpointDefinition, ...]:
+    """Recursively inventory direct FastAPI endpoint decorators.
+
+    Parse errors are reported by :func:`find_http_composition_violations`.
+    This function returns the successfully parsed inventory so applications
+    can freeze the exact path, source location, router, method and endpoint.
+    """
+
+    root_path = Path(root)
+    if not root_path.is_dir():
+        raise ValueError("HTTP composition root must be a directory")
+    modules, _violations = _load_http_source_modules(root_path, policy=policy)
+    definitions = (
+        definition
+        for module in modules.values()
+        for definition in _http_endpoint_definitions_from_module(
+            module,
+            app_name=policy.app_name,
+        )
+    )
+    return tuple(sorted(definitions))
+
+
+def _legacy_route_path(relative_path: str, *, http_directory: str) -> bool:
+    path = PurePath(relative_path)
+    stem = path.stem
+    inside_http = _is_relative_to_directory(relative_path, http_directory)
+    if any(part in {"route", "routes"} for part in path.parts[:-1]):
+        return True
+    if stem in {"route", "routes"} or stem.endswith(("_route", "_routes")):
+        return True
+    return not inside_http and (stem == "router" or stem.endswith("_router"))
+
+
+def _dependency_facade_path(
+    relative_path: str,
+    *,
+    dependencies_module: str,
+    transport_directory: str,
+) -> bool:
+    if relative_path == dependencies_module:
+        return False
+    stem = PurePath(relative_path).stem
+    dependency_name = stem in {"deps", "dependencies"} or stem.endswith(
+        ("_deps", "_dependencies")
+    )
+    if not dependency_name:
+        return False
+    return len(PurePath(relative_path).parts) == 1 or _is_relative_to_directory(
+        relative_path,
+        transport_directory,
+    )
+
+
+def _legacy_route_module(module: str, *, package: str, http_package: str) -> bool:
+    if not _matches_prefix(module, package):
+        return False
+    relative = module.removeprefix(package).lstrip(".")
+    if not relative:
+        return False
+    parts = relative.split(".")
+    terminal = parts[-1]
+    if any(part in {"route", "routes"} for part in parts):
+        return True
+    if terminal.endswith(("_route", "_routes")):
+        return True
+    return not _matches_prefix(module, http_package) and (
+        terminal == "router" or terminal.endswith("_router")
+    )
+
+
+def _is_legacy_route_import(
+    node: ast.Import | ast.ImportFrom,
+    imported: str,
+    *,
+    module: _HttpSourceModule,
+    package: str,
+    http_package: str,
+) -> bool:
+    if isinstance(node, ast.Import):
+        return _legacy_route_module(
+            imported,
+            package=package,
+            http_package=http_package,
+        )
+    imported_from = _resolve_import_from(
+        node,
+        current_module=module.module,
+        current_is_package=module.is_package,
+    )
+    if imported == imported_from:
+        return _legacy_route_module(
+            imported,
+            package=package,
+            http_package=http_package,
+        )
+    symbol = imported.rsplit(".", maxsplit=1)[-1]
+    return bool(
+        imported_from
+        and _matches_prefix(imported_from, package)
+        and not _matches_prefix(imported_from, http_package)
+        and symbol in {"route", "router", "routes"}
+    )
+
+
+def _top_level_call_ids(tree: ast.Module) -> set[int]:
+    return {
+        id(statement.value)
+        for statement in tree.body
+        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
+    }
+
+
+def _is_safe_composition_value(
+    node: ast.AST,
+    *,
+    module: _HttpSourceModule,
+    router_names: set[str],
+    allow_router_reference: bool = False,
+) -> bool:
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.Name):
+        return allow_router_reference or node.id not in router_names
+    if isinstance(node, ast.Attribute):
+        return node.attr not in _ROUTE_METHODS | _ROUTE_MUTATION_METHODS | {"routes"}
+    if isinstance(node, (ast.List, ast.Set, ast.Tuple)):
+        return all(
+            _is_safe_composition_value(
+                element,
+                module=module,
+                router_names=router_names,
+                allow_router_reference=allow_router_reference,
+            )
+            for element in node.elts
+        )
+    if isinstance(node, ast.Dict):
+        return all(
+            (
+                key is None
+                or _is_safe_composition_value(
+                    key,
+                    module=module,
+                    router_names=router_names,
+                    allow_router_reference=allow_router_reference,
+                )
+            )
+            and _is_safe_composition_value(
+                value,
+                module=module,
+                router_names=router_names,
+                allow_router_reference=allow_router_reference,
+            )
+            for key, value in zip(node.keys, node.values, strict=True)
+        )
+    if isinstance(node, ast.Call):
+        target = _http_expression_name(node.func, module.bindings, module.constants)
+        if not target or target.rsplit(".", maxsplit=1)[-1] not in {
+            "APIRouter",
+            "Depends",
+            "Security",
+        }:
+            return False
+        return all(
+            _is_safe_composition_value(
+                value,
+                module=module,
+                router_names=router_names,
+                allow_router_reference=allow_router_reference,
+            )
+            for value in (
+                *node.args,
+                *(keyword.value for keyword in node.keywords),
+            )
+        )
+    return False
+
+
+def _reflective_route_wiring_violations(
+    module: _HttpSourceModule,
+) -> list[ArchitectureViolation]:
+    violations: list[ArchitectureViolation] = []
+    for node in ast.walk(module.tree):
+        if isinstance(node, ast.Call):
+            target = _http_expression_name(
+                node.func,
+                module.bindings,
+                module.constants,
+            )
+            terminal = target.rsplit(".", maxsplit=1)[-1] if target else None
+            if terminal in {"getattr", "__getattribute__", "methodcaller"}:
+                reflected = {
+                    value
+                    for argument in node.args
+                    if (
+                        value := _http_constant_string(
+                            argument,
+                            module.constants,
+                        )
+                    )
+                    is not None
+                }
+                forbidden = sorted(reflected.intersection(_ROUTE_REFLECTION_NAMES))
+                if forbidden:
+                    violations.append(
+                        ArchitectureViolation(
+                            module.relative_path,
+                            node.lineno,
+                            "http-route-reflection",
+                            f"reflects route attribute {forbidden[0]!r}",
+                        )
+                    )
+        elif isinstance(node, ast.Subscript):
+            key = _http_constant_string(node.slice, module.constants)
+            if key in _ROUTE_REFLECTION_NAMES:
+                violations.append(
+                    ArchitectureViolation(
+                        module.relative_path,
+                        node.lineno,
+                        "http-route-reflection",
+                        f"looks up route attribute {key!r} through a mapping",
+                    )
+                )
+    return violations
+
+
+def _dynamic_http_facade_violations(
+    module: _HttpSourceModule,
+    *,
+    package: str,
+    http_package: str,
+) -> list[ArchitectureViolation]:
+    violations: list[ArchitectureViolation] = []
+    for statement in module.tree.body:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
+            statement.name == "__getattr__"
+        ):
+            violations.append(
+                ArchitectureViolation(
+                    module.relative_path,
+                    statement.lineno,
+                    "dynamic-module-facade",
+                    "module-level __getattr__ can publish untracked route aliases",
+                )
+            )
+
+    for node in ast.walk(module.tree):
+        if isinstance(node, ast.Call):
+            target = _http_expression_name(
+                node.func,
+                module.bindings,
+                module.constants,
+            )
+            terminal = target.rsplit(".", maxsplit=1)[-1] if target else None
+            if terminal not in {"__import__", "import_module"} or not node.args:
+                continue
+            imported = _http_constant_string(node.args[0], module.constants)
+            if imported and (
+                _matches_prefix(imported, http_package)
+                or imported == f"{package}.main"
+                or _legacy_route_module(
+                    imported,
+                    package=package,
+                    http_package=http_package,
+                )
+            ):
+                violations.append(
+                    ArchitectureViolation(
+                        module.relative_path,
+                        node.lineno,
+                        "dynamic-module-facade",
+                        f"dynamically imports composition module {imported!r}",
+                    )
+                )
+        elif isinstance(node, ast.Subscript):
+            owner = _http_expression_name(
+                node.value,
+                module.bindings,
+                module.constants,
+            )
+            key = _http_constant_string(node.slice, module.constants)
+            if owner == "sys.modules" and (
+                (key is None and isinstance(node.ctx, ast.Store))
+                or (
+                    key is not None
+                    and _matches_prefix(key, package)
+                    and (
+                        _matches_prefix(key, http_package)
+                        or key == f"{package}.main"
+                        or _legacy_route_module(
+                            key,
+                            package=package,
+                            http_package=http_package,
+                        )
+                    )
+                )
+            ):
+                violations.append(
+                    ArchitectureViolation(
+                        module.relative_path,
+                        node.lineno,
+                        "dynamic-module-facade",
+                        "accesses an application composition module through sys.modules",
+                    )
+                )
+            globals_target = (
+                _http_expression_name(
+                    node.value.func,
+                    module.bindings,
+                    module.constants,
+                )
+                if isinstance(node.value, ast.Call)
+                else None
+            )
+            if key == "__getattr__" and globals_target in {
+                "globals",
+                "builtins.globals",
+            }:
+                violations.append(
+                    ArchitectureViolation(
+                        module.relative_path,
+                        node.lineno,
+                        "dynamic-module-facade",
+                        "reflectively publishes module-level __getattr__",
+                    )
+                )
+    return violations
+
+
+def _router_export_violations(
+    module: _HttpSourceModule,
+) -> list[ArchitectureViolation]:
+    violations: list[ArchitectureViolation] = []
+    for node in ast.walk(module.tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            for target in _assignment_targets(node):
+                if isinstance(target, ast.Name) and (
+                    target.id == "router" or target.id.endswith("_router")
+                ):
+                    violations.append(
+                        ArchitectureViolation(
+                            module.relative_path,
+                            node.lineno,
+                            "dependency-http-ownership",
+                            f"exports router binding {target.id!r}",
+                        )
+                    )
+                elif isinstance(target, ast.Subscript):
+                    key = _http_constant_string(target.slice, module.constants)
+                    if key and (key == "router" or key.endswith("_router")):
+                        violations.append(
+                            ArchitectureViolation(
+                                module.relative_path,
+                                node.lineno,
+                                "dependency-http-ownership",
+                                f"reflectively exports router binding {key!r}",
+                            )
+                        )
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for imported in node.names:
+                name = imported.asname or imported.name.rsplit(".", maxsplit=1)[-1]
+                if name == "APIRouter" or name == "router" or name.endswith("_router"):
+                    violations.append(
+                        ArchitectureViolation(
+                            module.relative_path,
+                            node.lineno,
+                            "dependency-http-ownership",
+                            f"imports router binding {name!r}",
+                        )
+                    )
+        elif isinstance(node, ast.Call):
+            target = _http_expression_name(
+                node.func,
+                module.bindings,
+                module.constants,
+            )
+            terminal = target.rsplit(".", maxsplit=1)[-1] if target else ""
+            if _is_apirouter_call(node, module) or (
+                terminal.startswith("create_") and terminal.endswith("_router")
+            ):
+                violations.append(
+                    ArchitectureViolation(
+                        module.relative_path,
+                        node.lineno,
+                        "dependency-http-ownership",
+                        f"constructs HTTP router through {terminal or '<dynamic>'!r}",
+                    )
+                )
+    return violations
+
+
+def _included_http_module(
+    node: ast.AST,
+    *,
+    module: _HttpSourceModule,
+    known_modules: frozenset[str],
+) -> str | None:
+    resolved = _http_expression_name(node, module.bindings, module.constants)
+    if not resolved:
+        return None
+    return next(
+        (
+            candidate
+            for candidate in sorted(
+                known_modules,
+                key=lambda value: (-len(value), value),
+            )
+            if _matches_prefix(resolved, candidate)
+        ),
+        None,
+    )
+
+
+def _http_module_relative_path(
+    definition: HttpEndpointDefinition,
+    *,
+    http_directory: str,
+) -> str:
+    return PurePath(definition.path).relative_to(PurePath(http_directory)).as_posix()
+
+
+def find_http_composition_violations(
+    root: str | Path,
+    *,
+    policy: HttpCompositionPolicy,
+) -> tuple[ArchitectureViolation, ...]:
+    """Enforce one recursive, statically composed FastAPI HTTP namespace.
+
+    The scan rejects legacy route/dependency facades, route ownership outside
+    ``transport/http``, indirect/reflected registration, an app composition
+    root that includes anything except the canonical aggregator, endpoint
+    definitions in aggregator modules, and endpoint modules not reachable
+    through static ``include_router`` composition.
+    """
+
+    root_path = Path(root)
+    if not root_path.is_dir():
+        raise ValueError("HTTP composition root must be a directory")
+
+    modules, violations = _load_http_source_modules(root_path, policy=policy)
+    required_paths = (
+        policy.main_module,
+        policy.dependencies_module,
+        policy.aggregator_module,
+    )
+    for relative_path in required_paths:
+        if relative_path not in modules:
+            violations.append(
+                ArchitectureViolation(
+                    relative_path,
+                    1,
+                    "http-layout",
+                    "required canonical source module is missing or invalid",
+                )
+            )
+
+    http_root = root_path / policy.http_directory
+    actual_http_modules = tuple(
+        path.relative_to(http_root).as_posix() for path in _iter_python_files(http_root)
+    )
+    if policy.expected_http_modules is not None:
+        expected = frozenset(policy.expected_http_modules)
+        actual = frozenset(actual_http_modules)
+        for relative_path in sorted(expected - actual):
+            violations.append(
+                ArchitectureViolation(
+                    f"{policy.http_directory}/{relative_path}",
+                    1,
+                    "http-module-inventory",
+                    "expected HTTP module is missing",
+                )
+            )
+        for relative_path in sorted(actual - expected):
+            violations.append(
+                ArchitectureViolation(
+                    f"{policy.http_directory}/{relative_path}",
+                    1,
+                    "http-module-inventory",
+                    "unreviewed HTTP module is present",
+                )
+            )
+
+    http_package = _relative_module_name(
+        f"{policy.http_directory}/__init__.py",
+        package=policy.package,
+    )
+    aggregator_package = _relative_module_name(
+        policy.aggregator_module,
+        package=policy.package,
+    )
+    relevant_dynamic_paths = {
+        policy.main_module,
+        policy.dependencies_module,
+    }
+
+    for relative_path, module in modules.items():
+        inside_http = _is_relative_to_directory(
+            relative_path,
+            policy.http_directory,
+        )
+        if policy.reject_legacy_route_modules and _legacy_route_path(
+            relative_path,
+            http_directory=policy.http_directory,
+        ):
+            violations.append(
+                ArchitectureViolation(
+                    relative_path,
+                    1,
+                    "legacy-route-module",
+                    "legacy or facade route module is outside the canonical namespace",
+                )
+            )
+        if policy.reject_dependency_facades and _dependency_facade_path(
+            relative_path,
+            dependencies_module=policy.dependencies_module,
+            transport_directory=policy.transport_directory,
+        ):
+            violations.append(
+                ArchitectureViolation(
+                    relative_path,
+                    1,
+                    "dependency-facade",
+                    "dependency factory must live only in the canonical transport module",
+                )
+            )
+
+        for import_node, imported in _static_imports(
+            module.tree,
+            current_module=module.module,
+            current_is_package=module.is_package,
+        ):
+            if not inside_http and imported == "fastapi.APIRouter":
+                violations.append(
+                    ArchitectureViolation(
+                        relative_path,
+                        getattr(import_node, "lineno", 1),
+                        "http-router-location",
+                        "imports APIRouter outside transport/http",
+                    )
+                )
+            if policy.reject_legacy_route_modules and _is_legacy_route_import(
+                import_node,
+                imported,
+                module=module,
+                package=policy.package,
+                http_package=http_package,
+            ):
+                violations.append(
+                    ArchitectureViolation(
+                        relative_path,
+                        getattr(import_node, "lineno", 1),
+                        "legacy-route-import",
+                        f"imports legacy route module {imported!r}",
+                    )
+                )
+            if (
+                relative_path != policy.main_module
+                and not inside_http
+                and _matches_prefix(imported, http_package)
+            ):
+                violations.append(
+                    ArchitectureViolation(
+                        relative_path,
+                        getattr(import_node, "lineno", 1),
+                        "http-facade-import",
+                        f"imports HTTP adapter outside the canonical namespace: {imported!r}",
+                    )
+                )
+            if (
+                relative_path != policy.main_module
+                and imported == f"{policy.package}.main"
+            ):
+                violations.append(
+                    ArchitectureViolation(
+                        relative_path,
+                        getattr(import_node, "lineno", 1),
+                        "composition-root-import",
+                        "application module imports main composition root",
+                    )
+                )
+
+        violations.extend(
+            _dynamic_http_facade_violations(
+                module,
+                package=policy.package,
+                http_package=http_package,
+            )
+        )
+
+        if policy.reject_dynamic_imports and (
+            relative_path in relevant_dynamic_paths or inside_http
+        ):
+            violations.extend(
+                _dynamic_import_violations(
+                    module.tree,
+                    path=relative_path,
+                    current_module=module.module,
+                    current_is_package=module.is_package,
+                    reject_reflective_imports=True,
+                )
+            )
+            violations.extend(
+                _wildcard_import_violations(
+                    module.tree,
+                    path=relative_path,
+                    current_module=module.module,
+                    current_is_package=module.is_package,
+                )
+            )
+        if policy.reject_reflective_route_wiring and (
+            relative_path in relevant_dynamic_paths or inside_http
+        ):
+            violations.extend(_reflective_route_wiring_violations(module))
+
+        if relative_path == policy.dependencies_module:
+            violations.extend(_router_export_violations(module))
+
+    definitions = tuple(
+        sorted(
+            definition
+            for module in modules.values()
+            for definition in _http_endpoint_definitions_from_module(
+                module,
+                app_name=policy.app_name,
+            )
+        )
+    )
+    endpoint_modules = frozenset(
+        _http_module_relative_path(
+            definition,
+            http_directory=policy.http_directory,
+        )
+        for definition in definitions
+        if _is_relative_to_directory(definition.path, policy.http_directory)
+    )
+    if policy.expected_endpoint_modules is not None:
+        expected = frozenset(policy.expected_endpoint_modules)
+        for relative_path in sorted(expected - endpoint_modules):
+            violations.append(
+                ArchitectureViolation(
+                    f"{policy.http_directory}/{relative_path}",
+                    1,
+                    "http-endpoint-inventory",
+                    "expected endpoint module has no static endpoint",
+                )
+            )
+        for relative_path in sorted(endpoint_modules - expected):
+            violations.append(
+                ArchitectureViolation(
+                    f"{policy.http_directory}/{relative_path}",
+                    1,
+                    "http-endpoint-inventory",
+                    "unreviewed endpoint module is present",
+                )
+            )
+
+    allowed_route_attributes: set[int] = set()
+    for module in modules.values():
+        inside_http = _is_relative_to_directory(
+            module.relative_path,
+            policy.http_directory,
+        )
+        is_router_module = PurePath(module.relative_path).name == "router.py"
+        is_package_module = PurePath(module.relative_path).name == "__init__.py"
+        for node in ast.walk(module.tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for _decorator, route_attribute in _direct_route_decorators(
+                node,
+                router_names=module.router_names,
+                app_name=policy.app_name,
+            ):
+                if inside_http and not is_router_module and not is_package_module:
+                    if (
+                        isinstance(route_attribute.value, ast.Name)
+                        and route_attribute.value.id in module.router_names
+                    ):
+                        allowed_route_attributes.add(id(route_attribute))
+                        continue
+                violations.append(
+                    ArchitectureViolation(
+                        module.relative_path,
+                        node.lineno,
+                        "http-endpoint-location",
+                        "endpoint must use a local router in a transport/http feature module",
+                    )
+                )
+
+    graph: dict[str, set[str]] = {}
+    http_modules = {
+        module.module: module
+        for module in modules.values()
+        if _is_relative_to_directory(
+            module.relative_path,
+            policy.http_directory,
+        )
+    }
+    known_http_modules = frozenset(http_modules)
+    for module_name, module in http_modules.items():
+        graph[module_name] = set()
+        top_level_calls = _top_level_call_ids(module.tree)
+        included_sources: set[str] = set()
+        for call in (
+            node for node in ast.walk(module.tree) if isinstance(node, ast.Call)
+        ):
+            if not (
+                isinstance(call.func, ast.Attribute)
+                and call.func.attr == "include_router"
+            ):
+                continue
+            owner_ok = (
+                isinstance(call.func.value, ast.Name)
+                and call.func.value.id in module.router_names
+            )
+            if id(call) not in top_level_calls or not owner_ok or len(call.args) != 1:
+                violations.append(
+                    ArchitectureViolation(
+                        module.relative_path,
+                        call.lineno,
+                        "http-router-registration",
+                        "include_router must be one direct top-level call on a local router",
+                    )
+                )
+                continue
+            allowed_route_attributes.add(id(call.func))
+            source_key = ast.dump(call.args[0], include_attributes=False)
+            if source_key in included_sources:
+                violations.append(
+                    ArchitectureViolation(
+                        module.relative_path,
+                        call.lineno,
+                        "http-router-registration",
+                        "includes the same router more than once",
+                    )
+                )
+            included_sources.add(source_key)
+            target = _included_http_module(
+                call.args[0],
+                module=module,
+                known_modules=known_http_modules,
+            )
+            if target is not None and target != module_name:
+                graph[module_name].add(target)
+
+    main_module = modules.get(policy.main_module)
+    allowed_fastapi_constructors: set[int] = set()
+    if main_module is not None:
+        app_constructors: list[ast.Call] = []
+        for statement in main_module.tree.body:
+            if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                continue
+            if _simple_assignment_name(statement) != policy.app_name:
+                continue
+            if isinstance(statement.value, ast.Call) and _is_fastapi_call(
+                statement.value,
+                main_module,
+            ):
+                app_constructors.append(statement.value)
+                allowed_fastapi_constructors.add(id(statement.value))
+        if len(app_constructors) != 1:
+            violations.append(
+                ArchitectureViolation(
+                    policy.main_module,
+                    app_constructors[0].lineno if app_constructors else 1,
+                    "main-app-construction",
+                    "main must construct the canonical FastAPI app exactly once",
+                )
+            )
+
+        expected_aggregator_module = aggregator_package
+        canonical_imports: list[tuple[ast.ImportFrom, str]] = []
+        for statement in main_module.tree.body:
+            if not isinstance(statement, ast.ImportFrom):
+                continue
+            imported_module = _resolve_import_from(
+                statement,
+                current_module=main_module.module,
+                current_is_package=main_module.is_package,
+            )
+            if imported_module != expected_aggregator_module:
+                continue
+            for imported in statement.names:
+                if imported.name == policy.aggregator_export:
+                    canonical_imports.append(
+                        (statement, imported.asname or imported.name)
+                    )
+        if len(canonical_imports) != 1:
+            violations.append(
+                ArchitectureViolation(
+                    policy.main_module,
+                    canonical_imports[0][0].lineno if canonical_imports else 1,
+                    "main-http-import",
+                    "main must import the canonical aggregator export exactly once",
+                )
+            )
+            local_aggregator = None
+        else:
+            local_aggregator = canonical_imports[0][1]
+
+        allowed_http_imports = {
+            expected_aggregator_module,
+            f"{expected_aggregator_module}.{policy.aggregator_export}",
+        }
+        for import_node, imported in _static_imports(
+            main_module.tree,
+            current_module=main_module.module,
+            current_is_package=main_module.is_package,
+        ):
+            if (
+                _matches_prefix(imported, http_package)
+                and imported not in allowed_http_imports
+            ):
+                violations.append(
+                    ArchitectureViolation(
+                        policy.main_module,
+                        getattr(import_node, "lineno", 1),
+                        "main-http-import",
+                        f"main imports noncanonical HTTP module {imported!r}",
+                    )
+                )
+
+        canonical_calls: list[ast.Call] = []
+        for statement in main_module.tree.body:
+            if not (
+                isinstance(statement, ast.Expr)
+                and isinstance(statement.value, ast.Call)
+            ):
+                continue
+            call = statement.value
+            if not (
+                isinstance(call.func, ast.Attribute)
+                and isinstance(call.func.value, ast.Name)
+                and call.func.value.id == policy.app_name
+                and call.func.attr == "include_router"
+                and len(call.args) == 1
+                and isinstance(call.args[0], ast.Name)
+                and call.args[0].id == local_aggregator
+            ):
+                continue
+            canonical_calls.append(call)
+            allowed_route_attributes.add(id(call.func))
+        if len(canonical_calls) != 1:
+            violations.append(
+                ArchitectureViolation(
+                    policy.main_module,
+                    canonical_calls[0].lineno if canonical_calls else 1,
+                    "main-http-registration",
+                    "main must include only the canonical aggregator exactly once",
+                )
+            )
+
+    aggregator = modules.get(policy.aggregator_module)
+    composition_modules = tuple(
+        module
+        for module in http_modules.values()
+        if PurePath(module.relative_path).name == "router.py"
+    )
+    for composition_module in composition_modules:
+        constructors = _router_constructor_assignments(composition_module)
+        if policy.aggregator_export not in constructors:
+            violations.append(
+                ArchitectureViolation(
+                    composition_module.relative_path,
+                    1,
+                    "http-aggregator-shape",
+                    f"aggregator must construct {policy.aggregator_export!r} with APIRouter",
+                )
+            )
+        for statement in composition_module.tree.body:
+            if (
+                isinstance(statement, ast.Expr)
+                and isinstance(statement.value, ast.Constant)
+                and isinstance(statement.value.value, str)
+            ):
+                continue
+            if isinstance(statement, (ast.Import, ast.ImportFrom)):
+                continue
+            if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                name = _simple_assignment_name(statement)
+                value = statement.value
+                if (
+                    name is not None
+                    and value is not None
+                    and _is_safe_composition_value(
+                        value,
+                        module=composition_module,
+                        router_names=composition_module.router_names,
+                    )
+                ):
+                    continue
+            if (
+                isinstance(statement, ast.Expr)
+                and isinstance(statement.value, ast.Call)
+                and isinstance(statement.value.func, ast.Attribute)
+                and statement.value.func.attr == "include_router"
+                and id(statement.value.func) in allowed_route_attributes
+                and all(
+                    _is_safe_composition_value(
+                        value,
+                        module=composition_module,
+                        router_names=composition_module.router_names,
+                        allow_router_reference=True,
+                    )
+                    for value in (
+                        *statement.value.args,
+                        *(keyword.value for keyword in statement.value.keywords),
+                    )
+                )
+            ):
+                continue
+            violations.append(
+                ArchitectureViolation(
+                    composition_module.relative_path,
+                    getattr(statement, "lineno", 1),
+                    "http-aggregator-shape",
+                    "aggregator may contain only imports, static router setup and include_router calls",
+                )
+            )
+
+    for module in modules.values():
+        inside_http = _is_relative_to_directory(
+            module.relative_path,
+            policy.http_directory,
+        )
+        constructors = _router_constructor_assignments(module)
+        for node in ast.walk(module.tree):
+            if isinstance(node, ast.Attribute):
+                if node.attr in _ROUTE_MUTATION_METHODS:
+                    if id(node) not in allowed_route_attributes:
+                        violations.append(
+                            ArchitectureViolation(
+                                module.relative_path,
+                                node.lineno,
+                                "http-route-alias",
+                                f"uses noncanonical or indirect {node.attr!r} wiring",
+                            )
+                        )
+                elif node.attr == "routes" and _looks_like_router_owner(
+                    node.value,
+                    router_names=module.router_names,
+                    app_name=policy.app_name,
+                ):
+                    violations.append(
+                        ArchitectureViolation(
+                            module.relative_path,
+                            node.lineno,
+                            "http-routes-mutation",
+                            "accesses a router routes collection directly",
+                        )
+                    )
+                elif (
+                    node.attr in _ROUTE_METHODS
+                    and _looks_like_router_owner(
+                        node.value,
+                        router_names=module.router_names,
+                        app_name=policy.app_name,
+                    )
+                    and id(node) not in allowed_route_attributes
+                ):
+                    violations.append(
+                        ArchitectureViolation(
+                            module.relative_path,
+                            node.lineno,
+                            "http-route-alias",
+                            f"uses route decorator {node.attr!r} indirectly",
+                        )
+                    )
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)) and not inside_http:
+                name = _simple_assignment_name(node)
+                value = node.value
+                resolved = (
+                    _http_expression_name(value, module.bindings, module.constants)
+                    if value is not None
+                    else None
+                )
+                if (
+                    name
+                    and (name == "router" or name.endswith("_router"))
+                    and (
+                        isinstance(value, ast.Call)
+                        or bool(
+                            resolved
+                            and resolved.rsplit(".", maxsplit=1)[-1].endswith("router")
+                        )
+                    )
+                ):
+                    violations.append(
+                        ArchitectureViolation(
+                            module.relative_path,
+                            node.lineno,
+                            "http-router-location",
+                            f"exports router binding {name!r} outside transport/http",
+                        )
+                    )
+            elif isinstance(node, ast.Call) and _is_apirouter_call(node, module):
+                allowed_constructor = any(
+                    constructor is node for constructor in constructors.values()
+                )
+                if not (inside_http and allowed_constructor):
+                    violations.append(
+                        ArchitectureViolation(
+                            module.relative_path,
+                            node.lineno,
+                            "http-router-location",
+                            "APIRouter must be constructed once at module scope under transport/http",
+                        )
+                    )
+                if module.relative_path == policy.dependencies_module:
+                    violations.append(
+                        ArchitectureViolation(
+                            module.relative_path,
+                            node.lineno,
+                            "dependency-http-ownership",
+                            "dependency module constructs APIRouter",
+                        )
+                    )
+            elif isinstance(node, ast.Call) and _is_fastapi_call(node, module):
+                if id(node) not in allowed_fastapi_constructors:
+                    violations.append(
+                        ArchitectureViolation(
+                            module.relative_path,
+                            node.lineno,
+                            "http-app-location",
+                            "FastAPI must be constructed only as the canonical app in main",
+                        )
+                    )
+            elif isinstance(node, ast.Call) and not inside_http:
+                target = _http_expression_name(
+                    node.func,
+                    module.bindings,
+                    module.constants,
+                )
+                terminal = target.rsplit(".", maxsplit=1)[-1] if target else ""
+                if terminal.startswith("create_") and terminal.endswith("_router"):
+                    violations.append(
+                        ArchitectureViolation(
+                            module.relative_path,
+                            node.lineno,
+                            "http-router-location",
+                            f"constructs router through {terminal!r} outside transport/http",
+                        )
+                    )
+
+    if aggregator is not None:
+        reachable = {aggregator.module}
+        pending = [aggregator.module]
+        while pending:
+            current = pending.pop()
+            for target in sorted(graph.get(current, ())):
+                if target not in reachable:
+                    reachable.add(target)
+                    pending.append(target)
+        definition_modules = {
+            modules[definition.path].module
+            for definition in definitions
+            if definition.path in modules
+            and _is_relative_to_directory(
+                definition.path,
+                policy.http_directory,
+            )
+        }
+        for module_name in sorted(definition_modules - reachable):
+            orphan = http_modules[module_name]
+            violations.append(
+                ArchitectureViolation(
+                    orphan.relative_path,
+                    1,
+                    "http-endpoint-reachability",
+                    "endpoint module is not included by the canonical aggregator",
+                )
+            )
+
     return tuple(sorted(set(violations)))
 
 
@@ -2004,11 +3497,15 @@ def assert_no_architecture_violations(
 
 __all__ = [
     "ArchitectureViolation",
+    "HttpCompositionPolicy",
+    "HttpEndpointDefinition",
     "ImportBoundaryPolicy",
     "ImportCyclePolicy",
     "RouteAdapterPolicy",
     "TransactionBoundary",
     "assert_no_architecture_violations",
+    "find_http_composition_violations",
+    "find_http_endpoint_definitions",
     "find_import_boundary_violations",
     "find_import_cycle_violations",
     "find_route_adapter_violations",

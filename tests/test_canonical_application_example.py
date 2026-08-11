@@ -13,11 +13,13 @@ import shutil
 import subprocess
 import sys
 from textwrap import dedent
+from types import SimpleNamespace
 from typing import Annotated, get_args, get_origin
 
 import httpx
 import pytest
-from fastapi import APIRouter, Body, Depends, FastAPI, Header, Query, Security
+from fastapi import APIRouter, Body, Depends, FastAPI, Header, Query, Request, Security
+from fastapi import Path as PathParameter
 from fastapi.security import HTTPBearer, OAuth2PasswordBearer, SecurityScopes
 from fastapi.security.base import SecurityBase
 
@@ -26,17 +28,22 @@ from examples.canonical_app.app.transport.dependencies import NOTE_STORE
 from examples.canonical_app.app.transport.http.notes import router as notes_router
 from examples.canonical_app.app.transport.http.router import router as api_router
 from inator_backend_kit.architecture_testing import (
+    HttpCompositionPolicy,
+    HttpEndpointDefinition,
     ImportBoundaryPolicy,
     ImportCyclePolicy,
     RouteAdapterPolicy,
     TransactionBoundary,
     assert_no_architecture_violations,
+    find_http_composition_violations,
+    find_http_endpoint_definitions,
     find_import_boundary_violations,
     find_import_cycle_violations,
     find_route_adapter_violations,
     find_transaction_boundaries,
     find_transaction_boundary_violations,
 )
+from inator_backend_kit.rate_limit import SlidingWindowRateLimiter
 
 
 PROJECT_ROOT = Path(__file__).parents[1]
@@ -68,6 +75,11 @@ EXPECTED_TRANSPORT_MODULES = (
     "http/router.py",
 )
 EXPECTED_HTTP_FEATURES = ("notes",)
+CANONICAL_HTTP_POLICY = HttpCompositionPolicy(
+    package="examples.canonical_app.app",
+    expected_http_modules=("__init__.py", "notes.py", "router.py"),
+    expected_endpoint_modules=("notes.py",),
+)
 
 
 def _ast_inventory(source: str) -> str:
@@ -200,7 +212,7 @@ EXPECTED_EFFECTIVE_ROUTE_INVENTORY = (
         "application/json",
         "examples.canonical_app.app.transport.http.notes.create_note",
         "examples.canonical_app.app.contracts.notes.NoteOut",
-        (3, "ce7373ce32693b224a8562eba02ed86358511e8056040c5e6efef86d71dacf09"),
+        (3, "4d1b50625167167440e4f50e7cfdb8f90bd124ce53f7b2deef211d1c777fe8e9"),
     ),
 )
 
@@ -353,6 +365,20 @@ _SENSITIVE_CONFIG_NAMES = frozenset(
         "token",
     }
 )
+_RUNTIME_ONLY_OBJECT_STATE = frozenset(
+    {
+        "_buckets",
+        "_cache",
+        "_caches",
+        "_checks",
+        "_counter",
+        "_counters",
+        "_lock",
+        "_locks",
+        "_semaphore",
+        "_semaphores",
+    }
+)
 
 
 def _is_sensitive_config_name(name: str | None) -> bool:
@@ -371,7 +397,8 @@ def _semantic_config(
     seen: frozenset[int] = frozenset(),
 ) -> object:
     if _is_sensitive_config_name(field_name):
-        return ("redacted", _symbol_name(type(value)))
+        identity = _symbol_name(value) if callable(value) else _symbol_name(type(value))
+        return ("redacted", identity)
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, bytes):
@@ -428,7 +455,37 @@ def _semantic_config(
                 for field in fields(value)
             ),
         )
+    attributes = getattr(value, "__dict__", None)
+    if isinstance(attributes, Mapping):
+        return (
+            "object",
+            _symbol_name(type(value)),
+            _object_state_semantic_config(value, seen=nested_seen),
+        )
     return ("opaque", _symbol_name(value))
+
+
+def _object_state_semantic_config(
+    value: object,
+    *,
+    seen: frozenset[int],
+) -> tuple[tuple[str, object], ...]:
+    attributes = getattr(value, "__dict__", None)
+    if not isinstance(attributes, Mapping):
+        return ()
+    return tuple(
+        (
+            name,
+            (
+                "runtime-state",
+                _symbol_name(type(item)),
+            )
+            if name in _RUNTIME_ONLY_OBJECT_STATE
+            else _semantic_config(item, field_name=name, seen=seen),
+        )
+        for name, item in sorted(attributes.items())
+        if isinstance(name, str) and not name.startswith("__")
+    )
 
 
 def _function_semantic_config(
@@ -487,17 +544,8 @@ def _callable_instance_semantic_config(
             )
             for field in fields(value)
         )
-    attributes = getattr(value, "__dict__", None)
-    if isinstance(attributes, Mapping):
-        return tuple(
-            (
-                name,
-                _semantic_config(item, field_name=name, seen=seen),
-            )
-            for name, item in sorted(attributes.items())
-            if isinstance(name, str) and not name.startswith("_")
-        )
-    return ("opaque",)
+    state = _object_state_semantic_config(value, seen=seen)
+    return state if state else ("opaque",)
 
 
 def _callable_fingerprint(
@@ -581,19 +629,38 @@ def _annotation_contract(annotation: object) -> object:
     return ("annotation", _symbol_name(annotation), repr(annotation))
 
 
-_FIELD_INFO_PUBLIC_STATE = (
-    "convert_underscores",
-    "embed",
-    "media_type",
-    "include_in_schema",
-    "deprecated",
-    "example",
-    "openapi_examples",
+_FIELD_INFO_PARAMETER_VALUE_STATE = frozenset(
+    {
+        "default",
+        "default_factory",
+        "example",
+        "examples",
+        "json_schema_extra",
+        "openapi_examples",
+    }
 )
+
+
+def _field_info_state_field_name(
+    *,
+    parameter_name: str,
+    state_name: str,
+) -> str:
+    if state_name in _FIELD_INFO_PARAMETER_VALUE_STATE:
+        return parameter_name
+    return state_name
+
+
+def _parameter_semantic_name(field: object) -> str:
+    alias = field.alias
+    if isinstance(alias, str) and _is_sensitive_config_name(alias):
+        return alias
+    return field.name
 
 
 def _field_info_contract(field: object) -> tuple[object, ...]:
     field_info = field.field_info
+    semantic_name = _parameter_semantic_name(field)
     data = field_info.asdict()
     attributes = data["attributes"]
     return (
@@ -605,38 +672,46 @@ def _field_info_contract(field: object) -> tuple[object, ...]:
                 name,
                 _semantic_config(
                     value,
-                    field_name=field.name
-                    if name in {"default", "default_factory"}
-                    else name,
+                    field_name=_field_info_state_field_name(
+                        parameter_name=semantic_name,
+                        state_name=name,
+                    ),
                 ),
             )
             for name, value in sorted(attributes.items())
         ),
-        tuple(
-            (
-                name,
-                _semantic_config(
-                    getattr(field_info, name),
-                    field_name=(
-                        field.name if name in {"example", "openapi_examples"} else name
+        (
+            "instance-state",
+            tuple(
+                (
+                    name,
+                    _semantic_config(
+                        value,
+                        field_name=_field_info_state_field_name(
+                            parameter_name=semantic_name,
+                            state_name=name,
+                        ),
                     ),
-                ),
-            )
-            for name in _FIELD_INFO_PUBLIC_STATE
-            if hasattr(field_info, name)
+                )
+                for name, value in sorted(vars(field_info).items())
+            ),
         ),
     )
 
 
 def _compiled_parameter_field_contract(field: object) -> tuple[object, ...]:
     field_info = field.field_info
+    semantic_name = _parameter_semantic_name(field)
     if field_info.default_factory is not None:
         default_contract: object = (
             "factory",
-            _semantic_config(field_info.default_factory, field_name=field.name),
+            _semantic_config(field_info.default_factory, field_name=semantic_name),
         )
     else:
-        default_contract = _semantic_config(field_info.default, field_name=field.name)
+        default_contract = _semantic_config(
+            field_info.default,
+            field_name=semantic_name,
+        )
     return (
         _symbol_name(field),
         field.name,
@@ -687,8 +762,15 @@ def _dependency_inventory(
             dependant.response_param_name,
             dependant.background_tasks_param_name,
             dependant.security_scopes_param_name,
+            _optional_string_tuple(getattr(dependant, "oauth_scopes", None)),
             _optional_string_tuple(dependant.own_oauth_scopes),
             _optional_string_tuple(dependant.parent_oauth_scopes),
+            getattr(dependant, "computed_scope", None),
+            getattr(dependant, "is_async_gen_callable", None),
+            getattr(dependant, "is_gen_callable", None),
+            getattr(dependant, "_is_security_scheme", None),
+            _optional_string_tuple(getattr(dependant, "security_scopes", None)),
+            getattr(dependant, "_uses_scopes", None),
             _compiled_parameter_inventory(dependant),
         )
     ]
@@ -824,6 +906,19 @@ class _ConfiguredCallableDependency:
         return self.header
 
 
+class _WorkspaceHeaderConfig:
+    def __init__(self, *, header: str, client_secret: str) -> None:
+        self.header = header
+        self.client_secret = client_secret
+
+
+def _configured_closure_dependency_factory(config: _WorkspaceHeaderConfig):
+    async def generated_dependency() -> str:
+        return config.header
+
+    return generated_dependency
+
+
 async def _direct_header_dependency(
     value: str = Header(alias="X-Special", convert_underscores=True),
 ) -> str:
@@ -856,6 +951,12 @@ async def _compiled_parameter_endpoint(
     }
 
 
+async def _path_parameter_endpoint(
+    item_id: Annotated[str, PathParameter(min_length=1)],
+) -> dict[str, str]:
+    return {"item_id": item_id}
+
+
 async def _secret_header_dependency(
     access_token: str = Header(default="do-not-snapshot-a"),
 ) -> str:
@@ -866,6 +967,24 @@ async def _secret_header_endpoint(
     access_token: Annotated[str, Depends(_secret_header_dependency)],
 ) -> dict[str, str]:
     return {"access_token": access_token}
+
+
+async def _sensitive_alias_header_dependency(
+    value: str = Header(
+        default="do-not-snapshot-alias-a",
+        alias="Authorization",
+        openapi_examples={
+            "credential": {"value": "do-not-snapshot-alias-a"},
+        },
+    ),
+) -> str:
+    return value
+
+
+async def _sensitive_alias_header_endpoint(
+    value: Annotated[str, Depends(_sensitive_alias_header_dependency)],
+) -> dict[str, str]:
+    return {"value": value}
 
 
 def _raising_default_factory(marker: str):
@@ -948,7 +1067,7 @@ def test_effective_route_digest_is_stable_across_fresh_processes() -> None:
 
     assert (
         outputs
-        == ("(3, 'ce7373ce32693b224a8562eba02ed86358511e8056040c5e6efef86d71dacf09')",)
+        == ("(3, '4d1b50625167167440e4f50e7cfdb8f90bd124ce53f7b2deef211d1c777fe8e9')",)
         * 2
     )
 
@@ -1021,11 +1140,42 @@ def test_dependency_inventory_rejects_nested_security_scope_only_drift() -> None
     assert frozen[0][11] == "security_scopes"
     oauth_dependency = route.dependant.dependencies[0].dependencies[0].dependencies[0]
     assert oauth_dependency.own_oauth_scopes == ["notes:read"]
-    assert next(entry for entry in frozen if entry[12] == ("notes:read",))[13] == ()
+    assert next(entry for entry in frozen if entry[13] == ("notes:read",))[14] == ()
 
     oauth_dependency.own_oauth_scopes[:] = ["notes:write"]
 
     assert _dependency_inventory(route.dependant) != frozen
+
+
+def test_dependency_inventory_rejects_raw_oauth_scope_order_drift() -> None:
+    dependant = SimpleNamespace(
+        path_params=[],
+        query_params=[],
+        header_params=[],
+        cookie_params=[],
+        body_params=[],
+        dependencies=[],
+        name=None,
+        call=_nested_dependency_leaf,
+        request_param_name=None,
+        websocket_param_name=None,
+        http_connection_param_name=None,
+        response_param_name=None,
+        background_tasks_param_name=None,
+        security_scopes_param_name=None,
+        oauth_scopes=["notes:read", "notes:write"],
+        own_oauth_scopes=None,
+        parent_oauth_scopes=None,
+        use_cache=True,
+        path="/scoped",
+        scope=None,
+    )
+    frozen = _dependency_inventory(dependant)
+
+    assert frozen[0][12] == ("notes:read", "notes:write")
+    dependant.oauth_scopes.reverse()
+
+    assert _dependency_inventory(dependant) != frozen
 
 
 def test_dependency_inventory_rejects_security_scheme_config_only_drift() -> None:
@@ -1110,6 +1260,54 @@ def test_callable_fingerprint_freezes_public_instance_config_and_redacts_secrets
     assert "do-not-snapshot" not in primary_fingerprint
 
 
+def test_callable_fingerprint_freezes_mutable_captured_object_config() -> None:
+    config = _WorkspaceHeaderConfig(
+        header="X-Workspace",
+        client_secret="do-not-snapshot-a",
+    )
+    dependency = _configured_closure_dependency_factory(config)
+    frozen = _callable_fingerprint(dependency)
+
+    config.header = "X-Changed-Workspace"
+    changed = _callable_fingerprint(dependency)
+    config.client_secret = "do-not-snapshot-b"
+
+    assert changed != frozen
+    assert _callable_fingerprint(dependency) == changed
+    assert changed is not None
+    assert "do-not-snapshot" not in changed
+
+
+def test_callable_fingerprint_freezes_limiter_config_but_not_runtime_state() -> None:
+    limiter = SlidingWindowRateLimiter(
+        limit=2,
+        window_seconds=60,
+        max_keys=8,
+        detail="Bounded test limiter",
+    )
+    frozen = _callable_fingerprint(limiter)
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/limited",
+            "raw_path": b"/limited",
+            "query_string": b"",
+            "headers": [],
+            "client": ("127.0.0.1", 50000),
+            "server": ("test", 80),
+            "scheme": "http",
+            "http_version": "1.1",
+        }
+    )
+
+    limiter(request)
+
+    assert _callable_fingerprint(limiter) == frozen
+    limiter._limit = 3
+    assert _callable_fingerprint(limiter) != frozen
+
+
 @pytest.mark.parametrize(
     ("field_key", "attribute", "replacement"),
     (
@@ -1157,6 +1355,20 @@ def test_compiled_parameter_inventory_rejects_field_info_metadata_only_drift() -
     assert _dependency_inventory(route.dependant) != frozen
 
 
+def test_compiled_parameter_inventory_rejects_path_location_only_drift() -> None:
+    candidate = FastAPI()
+    candidate.get("/items/{item_id}")(_path_parameter_endpoint)
+    route = next(
+        route for route in candidate.routes if route.path == "/items/{item_id}"
+    )
+    path_field = route.dependant.path_params[0]
+    frozen = _dependency_inventory(route.dependant)
+
+    path_field.field_info.in_ = Query().in_
+
+    assert _dependency_inventory(route.dependant) != frozen
+
+
 def test_compiled_parameter_inventory_redacts_secret_defaults() -> None:
     candidate = FastAPI()
     candidate.get("/secret")(_secret_header_endpoint)
@@ -1170,6 +1382,26 @@ def test_compiled_parameter_inventory_redacts_secret_defaults() -> None:
     updated = _dependency_inventory(route.dependant)
     assert updated == frozen
     assert "do-not-snapshot-b" not in repr(updated)
+
+
+def test_compiled_parameter_inventory_redacts_sensitive_alias_values() -> None:
+    candidate = FastAPI()
+    candidate.get("/sensitive-alias")(_sensitive_alias_header_endpoint)
+    route = next(
+        route for route in candidate.routes if route.path == "/sensitive-alias"
+    )
+    secret_field = route.dependant.dependencies[0].header_params[0]
+    frozen = _dependency_inventory(route.dependant)
+
+    assert "do-not-snapshot-alias-a" not in repr(frozen)
+    secret_field.field_info.default = "do-not-snapshot-alias-b"
+    secret_field.field_info.openapi_examples = {
+        "credential": {"value": "do-not-snapshot-alias-b"},
+    }
+
+    updated = _dependency_inventory(route.dependant)
+    assert updated == frozen
+    assert "do-not-snapshot-alias-b" not in repr(updated)
 
 
 def test_compiled_parameter_inventory_never_executes_default_factories() -> None:
@@ -1441,6 +1673,25 @@ def test_canonical_app_satisfies_shared_architecture_ratchets() -> None:
             "examples.canonical_app.app.contracts",
             "examples.canonical_app.app.domain",
             "examples.canonical_app.app.ports",
+        ),
+    )
+    assert_no_architecture_violations(
+        find_http_composition_violations(
+            EXAMPLE_APP,
+            policy=CANONICAL_HTTP_POLICY,
+        )
+    )
+    assert find_http_endpoint_definitions(
+        EXAMPLE_APP,
+        policy=CANONICAL_HTTP_POLICY,
+    ) == (
+        HttpEndpointDefinition(
+            "transport/http/notes.py",
+            14,
+            0,
+            "router",
+            "post",
+            "create_note",
         ),
     )
     assert_no_architecture_violations(

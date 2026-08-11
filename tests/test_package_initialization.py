@@ -12,10 +12,10 @@ import pytest
 
 PACKAGE_ROOT = Path(__file__).parents[1]
 PUBLIC_EXPORTS_SHA256 = (
-    "78a279cec83e22d6b482c4a66c2f5c02f67363c6c3f9326ac8b157c42a446a7e"
+    "a3472a4c4250fc63ed2cafe7b8f524cf6c47cc8c5fc790d4235d30e97ba300f5"
 )
 PUBLIC_EXPORT_MAP_SHA256 = (
-    "ad7ab0e17391b2a91acd1edf9a8512feb886878e5050dc044a897995bdc241a1"
+    "f430588956ff8e84e94c24f8a84431162c0c061896d8cf83af049192c976597c"
 )
 PURE_MODULE_EXPORTS = {
     "models": (
@@ -130,11 +130,15 @@ PURE_MODULE_EXPORTS = {
     ),
     "architecture_testing": (
         "ArchitectureViolation",
+        "HttpCompositionPolicy",
+        "HttpEndpointDefinition",
         "ImportBoundaryPolicy",
         "ImportCyclePolicy",
         "RouteAdapterPolicy",
         "TransactionBoundary",
         "assert_no_architecture_violations",
+        "find_http_composition_violations",
+        "find_http_endpoint_definitions",
         "find_import_boundary_violations",
         "find_import_cycle_violations",
         "find_route_adapter_violations",
@@ -412,8 +416,8 @@ def test_public_export_surface_and_defining_modules_are_frozen() -> None:
         sort_keys=True,
     ).encode()
 
-    assert len(inator_backend_kit.__all__) == 217
-    assert len(set(inator_backend_kit.__all__)) == 217
+    assert len(inator_backend_kit.__all__) == 221
+    assert len(set(inator_backend_kit.__all__)) == 221
     assert set(inator_backend_kit.__all__) == set(inator_backend_kit._EXPORTS)
     assert set(inator_backend_kit._EXPORTS).isdisjoint(
         inator_backend_kit._MODULE_EXPORTS

@@ -232,68 +232,88 @@ At minimum, tests must call:
 - `find_import_boundary_violations()` for `application/` and `domain/`;
 - `find_import_cycle_violations()` for internal application/domain/port cycles;
 - `find_route_adapter_violations()` for route modules;
+- `find_http_composition_violations()` with exact recursive HTTP-module and
+  endpoint-module inventories;
+- `find_http_endpoint_definitions()` with an exact source-addressable endpoint
+  inventory;
 - `find_transaction_boundary_violations()` with dedicated UoW modules and
   exact ``path.py:command_function`` owners allowed;
 - `find_transaction_boundaries()` with an exact frozen inventory of every
   allowed path, line, column, qualified caller, receiver and method;
 - `assert_no_architecture_violations()` on every result.
 
-Also freeze the HTTP namespace locally: require
-`transport/dependencies.py` and `transport/http/router.py`, scan the entire
-`transport/http` tree, inventory its feature modules, assert that `main.py`
-includes only the aggregator, and reject `routes.py`, `routes/` and
-`*_routes.py` anywhere outside the canonical namespace. This structural
-ratchet is app-owned because package roots and the small set of exceptional
-transport modules differ by application.
+Install `HttpCompositionPolicy(package="app", ...)` at the app root. Supply
+exact `expected_http_modules` and `expected_endpoint_modules`, both relative to
+`transport/http`, then pass `find_http_composition_violations()` to
+`assert_no_architecture_violations()`. Also freeze the exact tuple returned by
+`find_http_endpoint_definitions()`; it includes every nested feature
+decorator's source path, line, column, router, method and function.
 
-Make that inventory exact and recursive; a pair of `Path.exists()` checks is
-not a ratchet. Parse both composition modules with `ast`. The aggregator may
-contain only exact imports, one `router = APIRouter(...)`, and the reviewed
-ordered `router.include_router(feature.router, ...)` calls. `main.py` may have
-one canonical `router as api_router` import and one exact top-level
-`app.include_router(api_router)` call. Add adversarial fixtures for absolute
-and dynamic feature imports, aliases, nested/reflected registration,
-`add_api_route`, lambdas/endpoints in the aggregator, nested legacy route files
-and extra dependency factory modules.
+The shared ratchet requires `transport/dependencies.py` and
+`transport/http/router.py`, recursively scans the entire app tree, asserts
+that `main.py` includes only the imported canonical aggregator, and rejects
+`routes.py`, `routes/`, `*_routes.py`, router files outside `transport/http`,
+extra `deps.py`/dependency factory facades and imports of those obsolete
+namespaces.
 
-Freeze the reviewed AST of `transport/dependencies.py`, including its exact
-top-level statements, imports/exports and call shapes. Name-based checks alone
-are fail-open against reflective construction through `fastapi.__dict__` and
-computed exports through `globals()`.
+Make both inventories exact and recursive; a pair of `Path.exists()` checks is
+not a ratchet. The shared AST grammar allows the aggregator only static router
+composition: imports, module-scope `APIRouter`/`Depends` setup and direct
+top-level `local_router.include_router(...)` calls. `main.py` may have one
+canonical aggregator import and one exact top-level
+`app.include_router(<that import>)` call. The scanner rejects absolute/dynamic
+feature imports from `main`, aliases, nested/reflected registration,
+`add_api_route`, direct `.routes` access, lambdas/endpoints in aggregators,
+orphan endpoint modules, nested legacy route files and HTTP ownership in the
+dependency module. Keep app-owned adversarial fixtures for any additional
+local composition grammar.
 
-Freeze the reviewed top-level AST inventory/shape of every expected feature
-route module as well. The one-call scanner checks endpoint bodies, but an extra
-module-level `router.add_api_route(...)` is a separate composition mutation and
-must fail the app-owned ratchet. From the composed FastAPI app, also freeze the
+Freeze the reviewed AST of `transport/dependencies.py` too when the app needs
+an exact dependency-factory surface. The shared baseline already rejects
+`APIRouter`, router factories/exports and endpoint decorators there, including
+reflective construction through `fastapi.__dict__` and computed exports
+through `globals()`.
+
+Freeze the reviewed top-level AST inventory/shape of feature modules when a
+feature needs a stricter local grammar. The shared composition scanner rejects
+an extra module-level `router.add_api_route(...)`; the one-call scanner checks
+endpoint bodies. From the composed FastAPI app, also freeze the
 ordered effective routes: path and methods, route/operation identifiers,
 status, response class/media type, schema flags/tags, endpoint and response
 model. Recursively serialize the complete dependency graph with each
 dependency's index/name path, callable fingerprint, cache flag, execution
-scope, injection parameter names and OAuth scope metadata; direct children
-alone do not detect nested auth/workspace drift. Fingerprint factory-generated
-callables with their module/qualname plus secret-safe normalized defaults,
-keyword defaults and closure semantics. Fingerprint callable security objects
-with their class and public scheme configuration, and other callable instances
-with secret-safe public/dataclass configuration. Redact secret-bearing cells,
-defaults and instance fields before hashing; snapshots must never contain
-tokens, credentials or private keys. For every node, freeze the ordered
-path/query/header/cookie/body `ModelField` lists with field class, name, alias,
-required flag, mode, type/annotation and secret-safe default. Normalize
-`FieldInfo.asdict()` plus only the reviewed parameter-subclass properties
-`convert_underscores`, `embed`, `media_type`, `include_in_schema` and
-`deprecated`, plus the public OpenAPI properties `example` and
-`openapi_examples`; never use `dir()`, execute arbitrary properties or call a
-default factory merely to inventory its current result. Freeze factory
-identity and secret-safe configuration. For a large graph, an exact route/node count plus
-SHA-256 of the complete deterministic tuple is acceptable when the serializer
-itself has direct regressions, contains no secrets and produces the same digest
-in fresh processes. Add explicit
-failing fixtures for including the aggregator twice, appending a hidden
-feature route, swapping same-named factory closures, changing same-class
-security configuration, changing only nested OAuth scopes, changing a nested
-dependency while its direct parent remains unchanged, and direct-default plus
-`Annotated` Header, Query and Body contract-only drift. Prove separately that
-secret defaults are redacted before snapshotting and hashing.
+scope, injection parameter names and raw/own/parent OAuth scope metadata with
+order preserved, plus current-version computed scope, generator-callable and
+security-scheme flags; direct children alone do not detect nested
+auth/workspace drift. Fingerprint factory-generated callables with their module/qualname plus
+secret-safe normalized defaults, keyword defaults and closure semantics.
+Fingerprint callable security objects with their class and public scheme
+configuration. Other callable instances and captured configuration objects
+must include complete fixed dataclass/instance state, including private
+configuration; exclude only an exact reviewed set of mutable runtime buckets,
+locks and counters, then prove actual dependency use leaves the fingerprint
+unchanged. Redact secret-bearing cells, defaults and object fields before
+hashing; snapshots must never contain tokens, credentials or private keys.
+
+For every node, freeze the ordered path/query/header/cookie/body `ModelField`
+lists with field class, name, alias, required flag, mode, type/annotation and
+secret-safe default. Normalize `FieldInfo.asdict()` plus complete sorted
+`vars(field_info)` state; this catches `Path.in_`, Header/Body options, OpenAPI
+properties and future subclass attributes without executing arbitrary
+properties. Never call a default factory merely to inventory its current
+result; freeze factory identity and secret-safe configuration. Secret
+normalization must consider both the Python parameter name and its public
+alias. For a large graph, an exact route/node count plus SHA-256 of the
+complete deterministic tuple is acceptable when the serializer itself has direct regressions,
+contains no secrets and produces the same digest in fresh processes. Add
+explicit failing fixtures for including the aggregator twice, appending a
+hidden feature route, swapping same-named factory closures, mutating captured
+object configuration, changing same-class security configuration, changing
+raw or nested OAuth scope order, changing a nested dependency while its direct
+parent remains unchanged, `Path.in_` drift, and direct-default plus `Annotated`
+Header, Query and Body contract-only drift. Prove separately that secret
+defaults are redacted before snapshotting and hashing, default factories are
+never called, and real limiter/dependency use does not change the digest.
 
 Also test adversarial examples (aliased/dynamic imports and parameter
 shadowing) so a ratchet cannot be bypassed by a mechanical refactor. The

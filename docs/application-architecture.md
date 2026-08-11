@@ -363,11 +363,15 @@ The shared static helpers make boundaries part of the test suite:
 
 ```python
 from inator_backend_kit.architecture_testing import (
+    HttpCompositionPolicy,
+    HttpEndpointDefinition,
     ImportBoundaryPolicy,
     ImportCyclePolicy,
     RouteAdapterPolicy,
     TransactionBoundary,
     assert_no_architecture_violations,
+    find_http_composition_violations,
+    find_http_endpoint_definitions,
     find_import_boundary_violations,
     find_import_cycle_violations,
     find_route_adapter_violations,
@@ -401,28 +405,43 @@ assert_no_architecture_violations(
     )
 )
 
-# App-owned namespace ratchet: keep this exact and update deliberately when a
-# feature is added. Existence checks alone are fail-open.
-EXPECTED_TRANSPORT_MODULES = (
+# The shared scanner owns the canonical grammar; the app owns exact modules.
+HTTP_POLICY = HttpCompositionPolicy(
+    package="app",
+    expected_http_modules=(
+        "__init__.py",
+        "router.py",
+        "widgets.py",
+    ),
+    expected_endpoint_modules=("widgets.py",),
+)
+assert_no_architecture_violations(
+    find_http_composition_violations(APP_ROOT, policy=HTTP_POLICY)
+)
+assert find_http_endpoint_definitions(APP_ROOT, policy=HTTP_POLICY) == (
+    HttpEndpointDefinition(
+        "transport/http/widgets.py",
+        18,
+        0,
+        "router",
+        "post",
+        "create_widget",
+    ),
+)
+
+# Keep the rest of transport exact too; the HTTP subtree is already frozen by
+# HTTP_POLICY. Existence checks alone are fail-open.
+EXPECTED_NON_HTTP_TRANSPORT_MODULES = (
     "__init__.py",
     "dependencies.py",
-    "http/__init__.py",
-    "http/router.py",
-    "http/widgets.py",
 )
 assert (
     tuple(
         path.relative_to(APP_ROOT / "transport").as_posix()
         for path in sorted((APP_ROOT / "transport").rglob("*.py"))
+        if not path.is_relative_to(APP_ROOT / "transport/http")
     )
-    == EXPECTED_TRANSPORT_MODULES
-)
-assert not tuple(
-    path
-    for path in APP_ROOT.rglob("*")
-    if "routes" in path.relative_to(APP_ROOT).parts
-    or path.name in {"route.py", "routes.py"}
-    or path.name.endswith(("_route.py", "_routes.py"))
+    == EXPECTED_NON_HTTP_TRANSPORT_MODULES
 )
 
 assert_no_architecture_violations(
@@ -509,17 +528,36 @@ temporary compatibility modules. Ratchets are a backstop, not a replacement
 for code review; apps should also freeze route order/contracts and add
 feature-specific size or dependency assertions where valuable.
 
-The namespace ratchet must parse `main.py` and the top-level aggregator with
-`ast`, not search source text. Freeze the exact top-level statements in
-`transport/http/router.py`: reviewed imports, one `router = APIRouter(...)`,
-then the ordered `router.include_router(feature.router, ...)` calls. Reject
-every other executable statement, including endpoint decorators,
-`add_api_route`, aliases, lambdas and helper definitions. In `main.py`, allow
-one exact canonical import of `router as api_router` and one exact top-level
-`app.include_router(api_router)` expression. Reject absolute/dynamic feature
-imports, nested/aliased/reflective registration and any other route wiring.
-Keep the expected transport module inventory exact so a new dependency factory
-or compatibility facade cannot bypass a filename-only check.
+`find_http_composition_violations()` is the shared source grammar for the HTTP
+namespace. It recursively scans the entire app tree, requires the canonical
+`transport/dependencies.py` and `transport/http/router.py`, and requires
+`main.py` to import the aggregator and call
+`app.include_router(<that exact import>)` once at top level. No feature router,
+second aggregator or direct route registration is allowed in `main.py`.
+
+The scanner permits the top-level aggregator to perform static router
+composition only: imports, module-scope `APIRouter`/`Depends` setup and direct
+top-level `local_router.include_router(...)` calls. It rejects endpoint
+decorators, `add_api_route`, duplicate/nested registration, aliases, lambdas,
+helpers, dynamic imports, reflection and direct `.routes` access. Nested
+feature-group `router.py` modules use the same composition grammar. Every
+endpoint-bearing module must be transitively reachable from the top-level
+aggregator.
+
+Feature endpoints may exist only in recursively discovered
+`transport/http` feature modules, never in `router.py`, `__init__.py`,
+`main.py`, dependencies or a legacy facade. The policy's exact HTTP-module and
+endpoint-module inventories fail on both missing and newly added nested files;
+`find_http_endpoint_definitions()` freezes each decorator's path, line, column,
+router, method and function. Update these inventories deliberately whenever a
+public feature is added.
+
+The same scan rejects `routes.py`, `routes/`, `*_routes.py`, router files
+outside the canonical namespace, extra `deps.py`/dependency factory facades,
+legacy route imports and reflective route construction/exports. It recognizes
+constant concatenation, `getattr`, mapping access, `methodcaller`,
+`__import__` and `importlib.import_module` forms, so a dynamic alias is not a
+supported compatibility mechanism.
 
 Freeze the reviewed AST of `transport/dependencies.py` as well, including its
 top-level statement, import/export and call shapes. A denylist of names is not
@@ -527,11 +565,11 @@ sufficient: reflective access such as `fastapi.__dict__[...]` plus a computed
 `globals()[...]` export can otherwise construct and publish a router without
 spelling `APIRouter` or `*_router` as one token.
 
-Feature route modules are composition surfaces too. Freeze the reviewed
-top-level AST inventory/shape for every expected feature module and reject any
-extra executable statement. `RouteAdapterPolicy` validates endpoint bodies;
-by itself it cannot prove that a module did not append a hidden
-`router.add_api_route(...)` call after those endpoints.
+Feature route modules remain composition surfaces. The shared scanner rejects
+programmatic route mutation, while `RouteAdapterPolicy` validates endpoint
+bodies. Applications should additionally freeze a reviewed top-level AST
+inventory/shape when they need to prohibit feature-specific setup beyond the
+shared grammar.
 
 Finally, compose the real FastAPI app and freeze its ordered effective route
 inventory. Record, at minimum, path/path format, methods, route and operation
@@ -540,27 +578,37 @@ deprecation, endpoint and response-model symbols. Recursively inventory the
 complete `Dependant` graph—not only each route's direct children—with every
 dependency's index/name path, callable fingerprint, cache flag, execution
 scope, request/connection injection names, `security_scopes_param_name`,
-`own_oauth_scopes` and `parent_oauth_scopes`. A callable fingerprint is more
-than `module.qualname`: factory-generated auth/workspace dependencies often
-share that name. Include deterministic, secret-safe normalized positional and
-keyword defaults plus closure semantics. Callable instances include their
-class identity and secret-safe public/dataclass configuration; callable
+raw `oauth_scopes`, `own_oauth_scopes` and `parent_oauth_scopes`, preserving
+scope order, plus the installed FastAPI version's computed scope,
+generator-callable and security-scheme flags. A callable fingerprint is more
+than `module.qualname`:
+factory-generated auth/workspace dependencies often share that name. Include
+deterministic, secret-safe normalized positional and keyword defaults plus
+closure semantics. Callable instances and captured configuration objects
+include their class identity and complete fixed dataclass/instance state,
+including private configuration. Exclude only an exact reviewed inventory of
+mutable runtime-only state such as limiter buckets, locks and counters, and
+prove that invoking the dependency does not change its fingerprint. Callable
 security instances additionally include public scheme configuration, such as
 scheme/flow URLs, declared scopes and `auto_error`. Redact secret-bearing
-defaults and closure cells by semantic field name; never place credentials,
-tokens or private keys in a frozen test snapshot or fingerprint input. This
-inventory must also freeze FastAPI's compiled parameter contract for every
+defaults, closure cells and object fields by semantic field name; never place
+credentials, tokens or private keys in a frozen test snapshot or fingerprint
+input.
+
+The inventory must also freeze FastAPI's compiled parameter contract for every
 node in the dependency graph. Preserve the ordered path, query, header, cookie
 and body `ModelField` lists, including field class, name, alias, required flag,
 mode, type/annotation and secret-safe default. Normalize `FieldInfo.asdict()`
-and an exact whitelist of parameter-subclass state that affects transport
-semantics: `convert_underscores`, `embed`, `media_type`,
-`include_in_schema`, `deprecated`, `example` and `openapi_examples`. Do not use
-`dir()` or execute arbitrary properties or default factories while creating
-the snapshot. Freeze a default
-factory's callable identity and secret-safe configuration instead of its
-time-dependent result. Large applications may store the route/node counts and
-SHA-256 of the complete deterministic ordered semantic tuple instead of a
+and the complete sorted `vars(field_info)` instance/subclass state so fields
+such as `Path.in_`, `Header.convert_underscores`, `Body.embed`, media type,
+schema flags and OpenAPI examples cannot drift and future FastAPI subclass
+attributes fail closed. Unlike `dir()`, `vars()` does not execute arbitrary
+properties. Never execute a default factory while inventorying it; freeze its
+callable identity and secret-safe configuration instead of its time-dependent
+result. Treat either a sensitive Python parameter name or sensitive public
+alias as secret-bearing when normalizing defaults and examples. Large
+applications may store the route/node counts and SHA-256 of the
+complete deterministic ordered semantic tuple instead of a
 multi-hundred-kilobyte literal, provided the serializer has direct field-level
 regressions, secrets are proven absent and the digest is stable across fresh
 processes. This runtime ratchet detects
