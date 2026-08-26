@@ -4,14 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+import logging
 from types import MappingProxyType
 from typing import Any, TypeAlias
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import http_exception_handler
 from starlette.responses import Response
 
 from .errors import ApplicationError, ErrorKind, ServiceError, _validate_error_code
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 ErrorDetailRenderer: TypeAlias = Callable[[ApplicationError], Any]
@@ -128,7 +133,7 @@ async def _render_http_exception(
         request,
         HTTPException(
             status_code=status_code,
-            detail=detail,
+            detail=jsonable_encoder(detail),
             headers=dict(headers) if headers is not None else None,
         ),
     )
@@ -156,6 +161,7 @@ def make_application_error_handler(
                 detail=unknown_detail,
             )
         except Exception:
+            LOGGER.exception("Failed to render configured internal error response")
             return await _render_http_exception(
                 request,
                 status_code=500,
@@ -190,6 +196,11 @@ def make_application_error_handler(
                 headers=headers,
             )
         except Exception:
+            LOGGER.exception(
+                "Failed to render application error code=%s status=%s",
+                error.code,
+                spec.status_code,
+            )
             return await render_unknown_error(request)
 
     return application_error_handler

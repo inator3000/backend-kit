@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import UTC, datetime
+import logging
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -78,6 +81,41 @@ async def test_explicit_catalog_renders_canonical_and_overridden_contracts() -> 
 
 
 @pytest.mark.asyncio
+async def test_application_error_details_encode_uuid_and_datetime_values() -> None:
+    resource_id = UUID("019f4e5a-e7e4-7624-a526-bc64eea900db")
+    changed_at = datetime(2026, 8, 26, 0, 15, 30, tzinfo=UTC)
+    app = FastAPI()
+    install_application_error_handler(
+        app,
+        catalog={
+            "note.conflict": application_error_http_spec(
+                ErrorKind.CONFLICT,
+                detail_renderer=lambda _error: {
+                    "message": "Still referenced",
+                    "resource_id": resource_id,
+                    "changed_at": changed_at,
+                },
+            ),
+        },
+    )
+
+    @app.get("/conflict")
+    async def conflict() -> None:
+        raise ConflictError("note.conflict", "Conflict")
+
+    response = await _request(app, "/conflict")
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": {
+            "message": "Still referenced",
+            "resource_id": str(resource_id),
+            "changed_at": "2026-08-26T00:15:30+00:00",
+        }
+    }
+
+
+@pytest.mark.asyncio
 async def test_unknown_internal_and_renderer_failures_are_fail_closed() -> None:
     def broken_renderer(_error: ApplicationError) -> Any:
         raise RuntimeError("secret renderer failure")
@@ -132,6 +170,34 @@ async def test_unknown_internal_and_renderer_failures_are_fail_closed() -> None:
         response = await _request(app, path)
         assert response.status_code == 500
         assert response.json() == {"detail": "Internal server error"}
+
+
+@pytest.mark.asyncio
+async def test_unserializable_application_error_is_logged_and_fails_closed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    app = FastAPI()
+    install_application_error_handler(
+        app,
+        catalog={
+            "known.unserializable": application_error_http_spec(
+                ErrorKind.CONFLICT,
+                detail_renderer=lambda _error: object(),
+            ),
+        },
+    )
+
+    @app.get("/unserializable")
+    async def unserializable() -> None:
+        raise ConflictError("known.unserializable", "do not expose this")
+
+    with caplog.at_level(logging.ERROR, logger="inator_backend_kit.http_errors"):
+        response = await _request(app, "/unserializable")
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Internal server error"}
+    assert "known.unserializable" in caplog.text
+    assert "status=409" in caplog.text
 
 
 @pytest.mark.asyncio
