@@ -1,4 +1,4 @@
-name: Validate and publish Python package
+name: Validate and publish backend kit
 
 on:
   push:
@@ -11,66 +11,42 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-kit-${{ gitea.ref }}
+  cancel-in-progress: false
+
 jobs:
   package:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      # actions/checkout v4.4.0
+      - name: Checkout exact revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      # actions/setup-python v5.6.0
+      - name: Set up Python 3.14
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
-          python-version: "3.14"
+          python-version: "3.14.6"
 
-      - name: Prepare package version
-        id: package_version
-        shell: bash
-        env:
-          MAIN_PUSH: ${{ gitea.event_name == 'push' && gitea.ref == 'refs/heads/main' }}
-        run: |
-          set -euo pipefail
+      # astral-sh/setup-uv v7
+      - name: Set up pinned uv
+        uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9
+        with:
+          version: "0.11.32"
+          enable-cache: false
 
-          python - <<'PY'
-          import os
-          import re
-          import tomllib
-          from datetime import datetime, timezone
-          from pathlib import Path
-
-          path = Path("pyproject.toml")
-          source = path.read_text()
-          package_version = tomllib.loads(source)["project"]["version"]
-          publish_development = False
-
-          if os.environ["MAIN_PUSH"].lower() == "true":
-              match = re.fullmatch(r"(?P<release>\d+\.\d+\.\d+)\.dev0", package_version)
-              if match is not None:
-                  timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-                  package_version = f"{match.group('release')}.dev{timestamp}"
-                  source, replacements = re.subn(
-                      r'(?m)^version = "[^"]+"$',
-                      f'version = "{package_version}"',
-                      source,
-                      count=1,
-                  )
-                  if replacements != 1:
-                      raise SystemExit("Could not replace [project].version in pyproject.toml")
-                  path.write_text(source)
-                  publish_development = True
-
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
-              env_file.write(f"PACKAGE_VERSION={package_version}\n")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output_file:
-              output_file.write(f"publish_development={str(publish_development).lower()}\n")
-
-          print(f"Building inator-backend-kit {package_version}")
-          PY
+      - name: Verify immutable dependency graph
+        run: uv sync --locked --extra test --no-cache
 
       - name: Verify tag matches package version
-        if: ${{ gitea.event_name == 'push' && startsWith(gitea.ref, 'refs/tags/v') }}
+        if: ${{ startsWith(gitea.ref, 'refs/tags/v') }}
         shell: bash
         env:
           RELEASE_REF: ${{ gitea.ref }}
@@ -91,7 +67,7 @@ jobs:
               ;;
           esac
 
-          PACKAGE_VERSION="$(python - <<'PY'
+          PACKAGE_VERSION="$(uv run python - <<'PY'
           import tomllib
 
           with open("pyproject.toml", "rb") as file:
@@ -104,38 +80,40 @@ jobs:
             exit 1
           fi
 
-      - name: Install build tools
-        run: python -m pip install --upgrade build twine ".[test]"
-
       - name: Run tests
-        run: python -m pytest
+        run: uv run pytest
 
       - name: Run static checks
-        run: python -m ruff check src tests
+        run: uv run ruff check src tests
 
       - name: Validate source
-        run: python -m compileall -q src
+        run: |
+          set -euo pipefail
+          uv run python -m compileall -q src tests
+          git diff --check
 
-      - name: Build wheel and source distribution
+      - name: Build, validate, and inventory distributions
         run: |
           set -euo pipefail
           rm -rf build dist
-          python -m build
-
-      - name: Validate distributions
-        shell: bash
-        run: |
-          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          uv build
 
           test "$(find dist -maxdepth 1 -type f -name '*.whl' | wc -l)" -eq 1
           test "$(find dist -maxdepth 1 -type f -name '*.tar.gz' | wc -l)" -eq 1
-          python -m twine check dist/*
+          uv run twine check dist/*
 
-          SMOKE_VENV="${RUNNER_TEMP}/inator-backend-kit-smoke"
-          rm -rf "${SMOKE_VENV}"
-          python -m venv "${SMOKE_VENV}"
-          "${SMOKE_VENV}/bin/python" -m pip install --quiet dist/*.whl
-          "${SMOKE_VENV}/bin/python" - <<'PY'
+          smoke="$(mktemp -d "${RUNNER_TEMP:?}/backend-kit-smoke.XXXXXX")"
+          uv venv --seed "${smoke}"
+          uv pip install --python "${smoke}/bin/python" dist/*.whl
+          PACKAGE_VERSION="$(uv run python - <<'PY'
+          import tomllib
+          with open("pyproject.toml", "rb") as source:
+              print(tomllib.load(source)["project"]["version"])
+          PY
+          )"
+          export PACKAGE_VERSION
+          "${smoke}/bin/python" - <<'PY'
           import os
           from importlib.metadata import version
           from uuid import uuid7 as stdlib_uuid7
@@ -179,17 +157,33 @@ jobs:
           )
           PY
 
-      - name: Publish to Gitea PyPI registry
-        if: ${{ gitea.event_name == 'push' && (startsWith(gitea.ref, 'refs/tags/v') || (gitea.ref == 'refs/heads/main' && steps.package_version.outputs.publish_development == 'true')) }}
+          uv run cyclonedx-py environment "${smoke}/bin/python" \
+            --output-format JSON \
+            --output-file "dist/inator-backend-kit-${PACKAGE_VERSION}.cdx.json"
+          sha256sum dist/*.whl dist/*.tar.gz dist/*.cdx.json > dist/SHA256SUMS
+
+      # actions/upload-artifact v4.6.2; supported by Gitea Runner 3.3.0.
+      - name: Upload distributions and SBOM
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: inator-backend-kit-${{ gitea.sha }}
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/*.cdx.json
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+      - name: Publish immutable release
+        if: ${{ startsWith(gitea.ref, 'refs/tags/v') }}
         env:
-          TWINE_USERNAME: ${{ secrets.REGISTRY_USER }}
-          TWINE_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+          UV_PUBLISH_USERNAME: ${{ secrets.REGISTRY_USER }}
+          UV_PUBLISH_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$TWINE_USERNAME"
-          test -n "$TWINE_PASSWORD"
-          python -m twine upload \
-            --non-interactive \
-            --repository-url https://gitea.misaka.ai/api/packages/inator3000/pypi \
-            dist/*
+          test -n "${UV_PUBLISH_USERNAME}"
+          test -n "${UV_PUBLISH_PASSWORD}"
+          uv publish \
+            --publish-url https://gitea.misaka.ai/api/packages/inator3000/pypi \
+            dist/*.whl dist/*.tar.gz

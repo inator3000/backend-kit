@@ -1,6 +1,6 @@
 [project]
 name = "inator-backend-kit"
-version = "0.2.0.dev0"
+version = "0.2.0"
 description = "Shared FastAPI building blocks for the Inator3000 family"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -18,10 +18,12 @@ dependencies = [
 [project.optional-dependencies]
 test = [
     "aiosqlite>=0.20",
+    "cyclonedx-bom>=7.0,<8.0",
     "httpx>=0.27",
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "ruff>=0.12",
+    "twine>=6.2,<7.0",
 ]
 
 [tool.pytest.ini_options]
@@ -33,7 +35,7 @@ pythonpath = ["."]
 select = ["E4", "E7", "E9", "F"]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.27.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
