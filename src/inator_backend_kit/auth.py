@@ -53,7 +53,8 @@ from .security import (
 )
 from .api_models import AuthAccessTokenOut, AuthTokensOut
 from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for_model
-from .persistence import commit_or_409, is_unique_violation
+from .database_errors import is_unique_violation
+from .persistence import commit_or_409
 from .rate_limit import (
     ClientKeyResolver,
     SlidingWindowRateLimiter,

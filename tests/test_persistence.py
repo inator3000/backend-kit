@@ -27,6 +27,9 @@ from inator_backend_kit.persistence import (
     workspace_owned_row_or_404,
 )
 from inator_backend_kit import uuid7
+from inator_backend_kit.database_errors import (
+    is_unique_violation as pure_is_unique_violation,
+)
 
 
 class Base(DeclarativeBase):
@@ -197,6 +200,13 @@ def foreign_key_error() -> IntegrityError:
 def test_unique_violation_detection_does_not_mask_other_integrity_errors() -> None:
     assert is_unique_violation(duplicate_error()) is True
     assert is_unique_violation(foreign_key_error()) is False
+
+
+def test_unique_violation_legacy_import_is_the_pure_classifier() -> None:
+    from inator_backend_kit import is_unique_violation as facade_classifier
+
+    assert is_unique_violation is pure_is_unique_violation
+    assert facade_classifier is pure_is_unique_violation
 
 
 @pytest.mark.asyncio

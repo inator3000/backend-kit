@@ -67,6 +67,7 @@ if TYPE_CHECKING:
         EngineConfig,
         create_async_session_bundle,
     )
+    from .database_errors import is_unique_violation
     from .database_observability import (
         PoolPressureConfig,
         PoolPressureMonitor,
@@ -209,7 +210,6 @@ if TYPE_CHECKING:
         ensure_archived,
         ensure_unreferenced,
         flush_or_409,
-        is_unique_violation,
         owned_row_or_404,
         restore_row,
         stamp_created,
@@ -726,6 +726,7 @@ _MODULE_EXPORTS = {
         "EngineConfig",
         "create_async_session_bundle",
     ),
+    "database_errors": ("is_unique_violation",),
     "database_observability": (
         "PoolPressureConfig",
         "PoolPressureMonitor",
@@ -811,7 +812,6 @@ _MODULE_EXPORTS = {
         "workspace_owned_row_or_404",
         "stamp_created",
         "stamp_updated",
-        "is_unique_violation",
         "flush_or_409",
         "commit_or_409",
         "ensure_active",

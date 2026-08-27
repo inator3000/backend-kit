@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement
 
+from .database_errors import is_unique_violation
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 
 
@@ -117,23 +118,6 @@ def stamp_updated(row: Any, actor_id: Any) -> Any:
         )
     row.updated_by_id = actor_id
     return row
-
-
-def is_unique_violation(error: IntegrityError) -> bool:
-    """Recognize common PostgreSQL, SQLite and MySQL duplicate violations."""
-    original = error.orig
-    sqlstate = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
-    if sqlstate == "23505":
-        return True
-    args = getattr(original, "args", ())
-    if args and args[0] == 1062:  # MySQL duplicate entry
-        return True
-    message = str(original).lower()
-    return (
-        "unique constraint" in message
-        or "duplicate entry" in message
-        or "duplicate key value violates unique" in message
-    )
 
 
 async def flush_or_409(

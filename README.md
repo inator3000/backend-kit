@@ -162,6 +162,7 @@ schema; everything else lives here.
 | `CountedCursorPage` | opt-in cursor response with an endpoint-supplied filtered total |
 | `apply_keyset` / cursor page builders | safe SQL ordering/filtering and page projection |
 | `workspace_owned_row_or_404` | one-query workspace lookup without ID disclosure |
+| `database_errors.is_unique_violation` | transport-free duplicate-key classification |
 | `flush_or_409` / `commit_or_409` | duplicate-only IntegrityError translation |
 | `archive_row` / `restore_row` / guards | small lifecycle helpers without generic CRUD |
 
@@ -822,6 +823,16 @@ continuations, while the client retains the first-page value. Use the base
 its response shape remains `items`, `next_cursor` and `has_more`.
 
 ## Ownership, duplicate and lifecycle helpers
+
+Application code that needs only to classify an expected write conflict can
+remain transport-free:
+
+```python
+from inator_backend_kit.database_errors import is_unique_violation
+```
+
+The historical package-level and `persistence` imports remain compatible.
+HTTP translation helpers stay in `persistence`.
 
 ```python
 from inator_backend_kit import (

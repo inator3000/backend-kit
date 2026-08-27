@@ -15,7 +15,7 @@ PUBLIC_EXPORTS_SHA256 = (
     "b25a6e8616d8194022624ce97fce54f5d7550e38387141227686cc73285a0cf4"
 )
 PUBLIC_EXPORT_MAP_SHA256 = (
-    "4b48fbfd5062917b76a8955f4a2e13d838701fcebe55361b33e2b3b730b9aba5"
+    "49557de37ab2e672ac9eb2915e92199fb08237221f7084781306777779595ec9"
 )
 PURE_MODULE_EXPORTS = {
     "models": (
@@ -73,6 +73,7 @@ PURE_MODULE_EXPORTS = {
         "EngineConfig",
         "create_async_session_bundle",
     ),
+    "database_errors": ("is_unique_violation",),
     "database_observability": (
         "PoolPressureConfig",
         "PoolPressureMonitor",
@@ -274,6 +275,35 @@ assert kit_modules == {
                 )
             )!r
         }, kit_modules
+{_transport_import_assertion()}
+"""
+    )
+
+
+@pytest.mark.parametrize(
+    "import_statement",
+    (
+        "from inator_backend_kit.database_errors import is_unique_violation",
+        "from inator_backend_kit import is_unique_violation",
+    ),
+)
+def test_unique_violation_classifier_import_is_transport_free(
+    import_statement: str,
+) -> None:
+    _run_fresh_process(
+        f"""
+import sqlite3
+import sys
+
+from sqlalchemy.exc import IntegrityError
+
+{import_statement}
+error = IntegrityError(
+    "INSERT",
+    {{}},
+    sqlite3.IntegrityError("UNIQUE constraint failed: records.name"),
+)
+assert is_unique_violation(error) is True
 {_transport_import_assertion()}
 """
     )
