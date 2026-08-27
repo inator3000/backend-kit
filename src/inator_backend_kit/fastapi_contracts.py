@@ -1,14 +1,15 @@
 """Deterministic, secret-safe runtime contracts for composed FastAPI apps.
 
 The static scanners in :mod:`inator_backend_kit.architecture_testing` prove
-where HTTP adapters live and how they are composed.  This module complements
-them by freezing what FastAPI actually compiled: effective routes, response
-settings, parameter fields and the complete dependency graph.
+where HTTP adapters live and how they are composed. This module complements
+them by inventorying what FastAPI actually compiled: effective routes,
+response settings, parameter fields and the complete dependency graph.
 
-Inventories intentionally contain only JSON-compatible semantic values.  They
-can therefore be inspected when a ratchet moves, while
+Inventories intentionally contain only JSON-compatible semantic values. They
+can therefore be inspected while reviewing a deliberate contract change, while
 :func:`fastapi_contract_snapshot` provides compact route/node counts and a
-stable SHA-256 for normal application tests.
+SHA-256 digest for diagnostics. Consumer tests should assert public behavior or
+OpenAPI rather than freeze these implementation-derived values.
 """
 
 from __future__ import annotations
@@ -81,13 +82,11 @@ RouteInventory = tuple[tuple[SemanticValue, ...], ...]
 class FastAPIContractPolicy:
     """Controls route selection, secret detection and reviewed state ignores.
 
-    ``runtime_state_exclusions`` is deliberately exact: each entry names one
-    fully qualified type and the mutable attributes that must not participate
-    in a contract.  Fixed configuration, including private attributes, stays
-    frozen.  Applications should add an exclusion only with a regression that
-    proves real dependency use changes the excluded state but not the digest.
-    ``fixed_object_module_prefixes`` selects application-owned object state;
-    external framework objects remain opaque unless explicitly selected.
+    ``runtime_state_exclusions`` names mutable attributes that should not enter
+    the diagnostic inventory. ``fixed_object_module_prefixes`` selects
+    application-owned object state; external framework objects remain opaque
+    unless explicitly selected. Consumer tests should not pin these diagnostic
+    details or their digest.
     """
 
     include_path_prefixes: tuple[str, ...] = ()
@@ -126,7 +125,7 @@ class FastAPIContractPolicy:
 
 @dataclass(frozen=True, slots=True)
 class FastAPIContractSnapshot:
-    """A compact ratchet plus the inspectable semantic inventory behind it."""
+    """Compact diagnostic metadata plus its inspectable semantic inventory."""
 
     format: str
     route_count: int
@@ -340,7 +339,7 @@ def fastapi_contract_snapshot(
     *,
     policy: FastAPIContractPolicy = FastAPIContractPolicy(),
 ) -> FastAPIContractSnapshot:
-    """Build the exact route/node-count and SHA-256 ratchet for ``source``."""
+    """Build diagnostic route/node counts and an inventory digest for ``source``."""
 
     inventory = fastapi_contract_inventory(source, policy=policy)
     routes = inventory[-1]

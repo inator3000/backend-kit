@@ -231,135 +231,62 @@ Generate the frontend client from that schema; do not hand-maintain a second
 set of request/response interfaces. Include response models on every endpoint
 and test validation for extra fields, maximum sizes and invalid identifiers.
 
-## 12. Install architecture ratchets
+## 12. Install architecture boundary checks
 
-At minimum, tests must call:
+Architecture tests protect rules that are specified independently of the
+current implementation. At minimum, run:
 
 - `find_import_boundary_violations()` for `application/` and `domain/`;
 - `find_import_cycle_violations()` for internal application/domain/port cycles;
-- `find_route_adapter_violations()` for route modules;
-- `find_http_composition_violations()` with exact recursive HTTP-module and
-  endpoint-module inventories;
-- `find_http_endpoint_definitions()` with an exact source-addressable endpoint
-  inventory;
-- `find_transaction_boundary_violations()` with dedicated UoW modules and
-  exact ``path.py:command_function`` owners allowed;
-- `find_transaction_boundaries()` with an exact frozen inventory of every
-  allowed path, line, column, qualified caller, receiver and method;
+- `find_route_adapter_violations()` for the complete route tree;
+- `find_http_composition_violations()` with
+  `HttpCompositionPolicy(package="app")`;
+- `find_transaction_boundary_violations()` with dedicated UoW adapters and
+  top-level mutation-command ownership;
 - `assert_no_architecture_violations()` on every result.
 
-Install `HttpCompositionPolicy(package="app", ...)` at the app root. Supply
-exact `expected_http_modules` and `expected_endpoint_modules`, both relative to
-`transport/http`, then pass `find_http_composition_violations()` to
-`assert_no_architecture_violations()`. Also freeze the exact tuple returned by
-`find_http_endpoint_definitions()`; it includes every nested feature
-decorator's source path, line, column, router, method and function.
+The HTTP composition scanner requires `transport/dependencies.py` and
+`transport/http/router.py`, recursively discovers feature modules, and rejects
+legacy route namespaces, dynamic/reflected registration, orphan endpoints,
+route ownership in `main.py` and HTTP ownership in the dependency module. Add a
+trusted `non_http_router_prefixes` entry only for an actual non-FastAPI router
+framework used by the application.
 
-The shared ratchet requires `transport/dependencies.py` and
-`transport/http/router.py`, recursively scans the entire app tree, asserts
-that `main.py` includes only the imported canonical aggregator, and rejects
-`routes.py`, `routes/`, `*_routes.py`, router files outside `transport/http`,
-extra `deps.py`/dependency factory facades and imports of those obsolete
-namespaces.
+The transaction scanner protects ownership of `begin`, `commit` and
+`rollback`. Keep its default methods and receiver coverage. Allow dedicated UoW
+modules and the mutation-command namespace that the architecture document says
+owns a transaction; do not freeze the exact number, source line, column or
+private call order. Behavior tests must separately prove one successful commit,
+rollback on failure, projection before commit and no open transaction or lock
+across external I/O.
 
-Router and route-method classification follows constructor and import lineage,
-not method names alone. The default policy recognizes exact FastAPI
-`FastAPI`/`APIRouter`/`APIRoute` origins while excluding routers proven to come
-from `aiogram`. Add other trusted non-HTTP framework roots with
-`non_http_router_prefixes=("aiogram", "eventbus")`; unresolved FastAPI-shaped
-constructors and router-mutation owners remain fail-closed.
+Do not make the test suite a second copy of the source tree. In particular, do
+not assert exact private module/function/import inventories, AST shapes, LOC
+caps, source hashes, byte-identical templates, endpoint source coordinates or
+private step order. These are
+[change-detector tests](https://testing.googleblog.com/2015/01/testing-on-toilet-change-detector-tests.html):
+they fail after harmless refactors without showing that user-visible behavior
+changed.
 
-Make both inventories exact and recursive; a pair of `Path.exists()` checks is
-not a ratchet. The shared AST grammar allows the aggregator only static router
-composition: imports, module-scope `APIRouter`/`Depends` setup and direct
-top-level `local_router.include_router(...)` calls. `main.py` may have one
-canonical aggregator import and one exact top-level
-`app.include_router(<that import>)` call. The scanner rejects absolute/dynamic
-feature imports from `main`, aliases, nested/reflected registration,
-`add_api_route`, direct `.routes` access, lambdas/endpoints in aggregators,
-orphan endpoint modules, nested legacy route files and HTTP ownership in the
-dependency module. Keep app-owned adversarial fixtures for any additional
-local composition grammar.
+Likewise, do not freeze the real application's recursive FastAPI dependency
+count, callable identities or inventory digest.
+`find_http_endpoint_definitions()`, `find_transaction_boundaries()`,
+`fastapi_contract_inventory()` and `fastapi_contract_snapshot()` are diagnostic
+interfaces for explaining a violation or reviewing a deliberate contract
+change. Their own package tests use small synthetic apps to prove traversal,
+redaction and serialization behavior. Consumer apps should test:
 
-Freeze the reviewed AST of `transport/dependencies.py` too when the app needs
-an exact dependency-factory surface. The shared baseline already rejects
-`APIRouter`, router factories/exports and endpoint decorators there, including
-reflective construction through `fastapi.__dict__` and computed exports
-through `globals()`.
+- requests, responses, authorization and errors through ASGI;
+- normalized OpenAPI when it is the published client contract;
+- generated-client reproducibility;
+- independently documented import, composition and transaction boundaries;
+- public package exports, signed formats and security policy.
 
-Freeze the reviewed top-level AST inventory/shape of feature modules when a
-feature needs a stricter local grammar. The shared composition scanner rejects
-an extra module-level `router.add_api_route(...)`; the one-call scanner checks
-endpoint bodies. From the composed FastAPI app, also freeze the
-ordered effective routes: path and methods, route/operation identifiers,
-status, response class/media type, schema flags/tags, endpoint and response
-model. Recursively serialize the complete dependency graph with each
-dependency's index/name path, callable fingerprint, cache flag, execution
-scope, injection parameter names and ordered own/parent OAuth scopes.
-Recompute effective OAuth scopes, effective dependency scope,
-generator-callable kind, security-scheme status and transitive scope-use
-semantics from the declared callable/dependency graph; do not snapshot
-FastAPI's version-specific cached derived attributes. Direct children alone do not detect nested
-auth/workspace drift. Fingerprint factory-generated callables with their module/qualname plus
-secret-safe normalized defaults, keyword defaults and closure semantics.
-Fingerprint callable security objects with their class and public scheme
-configuration. Other callable instances and captured configuration objects
-must include complete fixed dataclass/instance state, including private
-configuration; exclude only an exact reviewed set of mutable runtime buckets,
-locks and counters, then prove actual dependency use leaves the fingerprint
-unchanged. Redact secret-bearing cells, defaults and object fields before
-hashing; snapshots must never contain tokens, credentials or private keys.
-
-For every node, freeze the ordered path/query/header/cookie/body `ModelField`
-lists with field class, name, alias, required flag, mode, type/annotation and
-secret-safe default. Normalize `FieldInfo.asdict()` plus complete sorted
-`vars(field_info)` state; this catches `Path.in_`, Header/Body options, OpenAPI
-properties and future subclass attributes without executing arbitrary
-properties. Never call a default factory merely to inventory its current
-result; freeze factory identity and secret-safe configuration. Secret
-normalization must consider both the Python parameter name and its public
-alias. For a large graph, an exact route/node count plus SHA-256 of the
-complete deterministic tuple is acceptable when the serializer itself has direct regressions,
-contains no secrets and produces the same digest in fresh processes. Add
-explicit failing fixtures for including the aggregator twice, appending a
-hidden feature route, swapping same-named factory closures, mutating captured
-object configuration, changing same-class security configuration, changing
-declared `own_oauth_scopes` or `parent_oauth_scopes` order, changing nested
-scope propagation or a nested dependency while its direct parent remains
-unchanged, `Path.in_` drift, and direct-default plus `Annotated`
-Header, Query and Body contract-only drift. Prove separately that secret
-defaults are redacted before snapshotting and hashing, default factories are
-never called, and real limiter/dependency use does not change the digest.
-
-Build this baseline with `fastapi_contract_snapshot()` and a narrowly scoped
-`FastAPIContractPolicy` from `inator_backend_kit.fastapi_contracts`; applications
-freeze its route count, dependency count and SHA-256 instead of maintaining a
-private serializer. Add app-owned adversarial fixtures only for stricter local
-composition or reviewed runtime-state exclusions.
-
-Also test adversarial examples (aliased/dynamic imports and parameter
-shadowing) so a ratchet cannot be bypassed by a mechanical refactor. The
-shared scanners already recognize common reflective import forms.
-
-Do not narrow the transaction scanner's default methods or receiver names in a
-new app. Freeze the exact `TransactionBoundary` inventory: an allowlisted
-function containing two commits is still wrong even when both calls share one
-source line and legitimate owner. Scan the entire transport tree so a newly
-added sibling route cannot evade the policy.
-
-Write transaction boundaries only as direct
-`receiver.begin/commit/rollback(...)` calls (or zero-argument
-`super().commit()` in a UoW subclass). The scanner is deliberately lexical: it
-inventories every direct call regardless of reachability or generator
-suspension. It rejects a protected method used indirectly as an alias,
-bound-method value, container/default/decorator value or reflective target as
-`transaction-indirect`. Neither an owner allowlist nor a module allowlist
-exempts indirect access or source parse errors.
-
-Run pure-import checks for `application`, `domain`, `ports`, contracts and the
-shared architecture-test module in a fresh subprocess with deployment env
-removed. Scan the full internal app graph for cycles; do not omit composition
-modules merely because the current graph is acyclic.
+Run pure-import checks for `application`, `domain`, `ports` and contracts in a
+fresh subprocess with deployment environment removed. Scan the full internal
+app graph and transport tree so a newly added sibling cannot evade a boundary
+rule. A test should state the contract it protects and remain green after a
+private file split or rename that preserves that contract.
 
 ## 13. Security and observability
 
@@ -382,7 +309,7 @@ or subprocess stderr.
 
 A new app is ready when:
 
-- dependency direction and transaction ratchets are green;
+- dependency direction and transaction boundary checks are green;
 - routes are one-call adapters;
 - every public body/response uses a semantic model base;
 - every expected failure has an explicit catalog entry and ASGI test;

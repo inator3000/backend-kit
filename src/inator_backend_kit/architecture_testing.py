@@ -1,8 +1,9 @@
-"""Reusable AST ratchets for application/transport architecture boundaries.
+"""Reusable static checks for application/transport architecture boundaries.
 
 The helpers in this module are deliberately static and dependency-free.  They
 are intended for tests and release gates: an application chooses its own
-module prefixes and allowlists, then freezes the desired dependency direction.
+module prefixes and allowlists to enforce independently documented dependency
+and ownership rules without freezing private source structure.
 """
 
 from __future__ import annotations
@@ -252,12 +253,7 @@ class RouteAdapterPolicy:
 
 @dataclass(frozen=True, slots=True, order=True)
 class HttpEndpointDefinition:
-    """One statically declared HTTP endpoint in an application tree.
-
-    The inventory is deliberately source-addressable and recursive.  A caller
-    can freeze the complete tuple so that adding a sibling or nested feature
-    endpoint requires an explicit architecture-review update.
-    """
+    """One statically declared HTTP endpoint in a diagnostic inventory."""
 
     path: str
     line: int
@@ -272,11 +268,12 @@ class HttpCompositionPolicy:
     """Canonical FastAPI source layout owned by one application.
 
     Paths are POSIX-style and relative to the supplied application package
-    root.  ``expected_http_modules`` and ``expected_endpoint_modules`` are
-    optional exact recursive inventories relative to ``http_directory``.
-    Applications should set both once migration is complete.  Router objects
-    proven to originate under ``non_http_router_prefixes`` are excluded from
-    HTTP-only naming rules; unresolved router-like objects remain violations.
+    root. ``expected_http_modules`` and ``expected_endpoint_modules`` are
+    compatibility options for an independently documented fixed layout, not a
+    recommendation to mirror the current private file tree in a test. Router
+    objects proven to originate under ``non_http_router_prefixes`` are excluded
+    from HTTP-only naming rules; unresolved router-like objects remain
+    violations.
     """
 
     package: str

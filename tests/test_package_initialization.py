@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import hashlib
 import json
 import subprocess
@@ -462,33 +461,6 @@ def test_public_export_surface_and_defining_modules_are_frozen() -> None:
     )
     assert hashlib.sha256(exports_payload).hexdigest() == PUBLIC_EXPORTS_SHA256
     assert hashlib.sha256(export_map_payload).hexdigest() == PUBLIC_EXPORT_MAP_SHA256
-
-
-def test_type_checking_exports_match_the_lazy_runtime_map_exactly() -> None:
-    import inator_backend_kit
-
-    source_path = PACKAGE_ROOT / "src/inator_backend_kit/__init__.py"
-    tree = ast.parse(source_path.read_text(encoding="utf-8"))
-    type_checking_blocks = [
-        node
-        for node in tree.body
-        if isinstance(node, ast.If)
-        and isinstance(node.test, ast.Name)
-        and node.test.id == "TYPE_CHECKING"
-    ]
-    assert len(type_checking_blocks) == 1
-
-    static_exports: dict[str, tuple[str, str]] = {}
-    for statement in type_checking_blocks[0].body:
-        assert isinstance(statement, ast.ImportFrom)
-        assert statement.level == 1
-        assert statement.module is not None
-        for alias in statement.names:
-            export_name = alias.asname or alias.name
-            assert export_name not in static_exports
-            static_exports[export_name] = (statement.module, alias.name)
-
-    assert static_exports == inator_backend_kit._EXPORTS
 
 
 def test_star_import_has_exact_historical_surface_and_identities() -> None:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 from collections import Counter
 import json
 from pathlib import Path
@@ -33,73 +32,6 @@ from inator_backend_kit.fastapi_contracts import (
     fastapi_contract_inventory,
     fastapi_contract_snapshot,
 )
-
-
-def test_fastapi_contract_scanner_internal_modules_are_bounded_and_exact() -> None:
-    package = Path(__import__("inator_backend_kit").__file__).parent
-    expected = {
-        "fastapi_contracts.py": (
-            400,
-            (
-                "FastAPIContractPolicy",
-                "FastAPIContractSnapshot",
-                "_PrefixedRouteContext",
-                "_route_sequence",
-                "_joined_route_path",
-                "_effective_api_route_contexts",
-                "_path_matches",
-                "_application_contract",
-                "callable_semantic_fingerprint",
-                "fastapi_contract_inventory",
-                "_route_dependency_count",
-                "fastapi_contract_snapshot",
-            ),
-            ("_fastapi_contract_serializer", "_fastapi_contract_support"),
-        ),
-        "_fastapi_contract_serializer.py": (
-            700,
-            ("_ContractSerializer",),
-            ("_fastapi_contract_support",),
-        ),
-        "_fastapi_contract_support.py": (
-            110,
-            (
-                "_symbol_name",
-                "_canonical_digest",
-                "_stable_text",
-                "_instance_state_items",
-                "_unwrap_partial",
-                "_callable_kinds",
-            ),
-            (),
-        ),
-    }
-
-    for relative_path, (line_budget, definitions, imports) in expected.items():
-        source = (package / relative_path).read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        assert len(source.splitlines()) <= line_budget
-        assert (
-            tuple(
-                node.name
-                for node in tree.body
-                if isinstance(
-                    node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
-                )
-            )
-            == definitions
-        )
-        assert (
-            tuple(
-                node.module
-                for node in tree.body
-                if isinstance(node, ast.ImportFrom)
-                and node.level == 1
-                and node.module is not None
-                and node.module.startswith("_fastapi_contract")
-            )
-            == imports
-        )
 
 
 def _api_route(app: FastAPI, path: str) -> APIRoute:

@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import ast
-from pathlib import Path
 from textwrap import dedent
 
 import pytest
 
-import inator_backend_kit.architecture_testing as architecture_testing
 from inator_backend_kit.architecture_testing import (
     ArchitectureViolation,
     HttpCompositionPolicy,
@@ -24,127 +21,6 @@ from inator_backend_kit.architecture_testing import (
     find_transaction_boundaries,
     find_transaction_boundary_violations,
 )
-
-
-def test_architecture_scanner_facade_stays_decomposed() -> None:
-    package = Path(architecture_testing.__file__).parent
-    line_budgets = {
-        "architecture_testing.py": 1_300,
-        "_architecture_http.py": 975,
-        "_architecture_http_inventory.py": 375,
-        "_architecture_http_rules.py": 425,
-        "_architecture_http_types.py": 925,
-        "_architecture_transactions.py": 950,
-        "_architecture_scopes.py": 200,
-    }
-
-    for relative_path, maximum in line_budgets.items():
-        line_count = len(
-            (package / relative_path).read_text(encoding="utf-8").splitlines()
-        )
-        assert line_count <= maximum, f"{relative_path}: {line_count} > {maximum}"
-
-    assert find_transaction_boundaries.__module__ == architecture_testing.__name__
-    assert (
-        find_transaction_boundary_violations.__module__ == architecture_testing.__name__
-    )
-
-
-def test_http_scanner_internal_module_inventory_and_imports_are_exact() -> None:
-    package = Path(architecture_testing.__file__).parent
-    expected_definitions = {
-        "_architecture_http.py": (
-            "find_http_endpoint_definitions",
-            "find_http_composition_violations",
-        ),
-        "_architecture_http_inventory.py": (
-            "_is_apirouter_call",
-            "_is_fastapi_call",
-            "_router_constructor_assignments",
-            "_constructor_can_inject_routes",
-            "_route_owner_name",
-            "_looks_like_router_owner",
-            "_direct_route_decorators",
-            "_contains_proven_fastapi_endpoint_owner",
-            "_http_endpoint_definitions_from_module",
-            "_load_http_source_modules",
-            "_legacy_route_path",
-            "_exports_non_http_router",
-            "_dependency_facade_path",
-            "_legacy_route_module",
-            "_is_legacy_route_import",
-        ),
-        "_architecture_http_rules.py": (
-            "_top_level_call_ids",
-            "_is_safe_composition_value",
-            "_reflective_route_wiring_violations",
-            "_dynamic_http_facade_violations",
-            "_router_export_violations",
-            "_included_http_module",
-            "_http_module_relative_path",
-        ),
-        "_architecture_http_types.py": (
-            "_HttpSourceModule",
-            "_relative_module_name",
-            "_is_relative_to_directory",
-            "_http_constant_string",
-            "_http_constants",
-            "_http_expression_name",
-            "_assignment_targets",
-            "_simple_assignment_name",
-            "_http_protocol_for_target",
-            "_merge_http_protocol",
-            "_http_instance_protocol",
-            "_ambiguous_http_protocol",
-            "_http_expression_protocol",
-            "_non_http_router_names",
-            "_http_router_candidate_names",
-            "_http_value_protocol",
-            "_http_assignment_names",
-            "_http_shadowed_name_ids",
-            "_http_final_top_level_assignments",
-            "_http_assignment_pairs",
-            "_http_route_decorator_owner_names",
-            "_http_candidate_owner_names",
-            "_http_unresolved_binding_names",
-            "_http_non_http_annotated_parameter_names",
-            "_http_import_bindings",
-            "_derived_http_protocol",
-            "_populate_http_protocol_lineage",
-            "_route_method_decorators",
-        ),
-    }
-    expected_internal_imports = {
-        "_architecture_http.py": (
-            "_architecture_http_inventory",
-            "_architecture_http_rules",
-            "_architecture_http_types",
-        ),
-        "_architecture_http_inventory.py": ("_architecture_http_types",),
-        "_architecture_http_rules.py": (
-            "_architecture_http_inventory",
-            "_architecture_http_types",
-        ),
-        "_architecture_http_types.py": (),
-    }
-
-    for relative_path, expected in expected_definitions.items():
-        tree = ast.parse((package / relative_path).read_text(encoding="utf-8"))
-        actual = tuple(
-            node.name
-            for node in tree.body
-            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-        )
-        assert actual == expected
-        internal_imports = tuple(
-            node.module
-            for node in tree.body
-            if isinstance(node, ast.ImportFrom)
-            and node.level == 1
-            and node.module is not None
-            and node.module.startswith("_architecture_http")
-        )
-        assert internal_imports == expected_internal_imports[relative_path]
 
 
 def _write(path, source: str) -> None:

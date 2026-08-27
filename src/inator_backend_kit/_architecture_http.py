@@ -77,8 +77,8 @@ def find_http_endpoint_definitions(
     """Recursively inventory direct FastAPI endpoint decorators.
 
     Parse errors are reported by :func:`find_http_composition_violations`.
-    This function returns the successfully parsed inventory so applications
-    can freeze the exact path, source location, router, method and endpoint.
+    This function returns the successfully parsed inventory for diagnosing a
+    composition violation or reviewing a deliberate public API change.
     """
 
     root_path = Path(root)
