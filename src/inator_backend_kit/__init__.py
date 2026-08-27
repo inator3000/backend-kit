@@ -106,6 +106,13 @@ if TYPE_CHECKING:
         ServiceError,
         UnavailableError,
     )
+    from .fastapi_contracts import (
+        FastAPIContractPolicy,
+        FastAPIContractSnapshot,
+        callable_semantic_fingerprint,
+        fastapi_contract_inventory,
+        fastapi_contract_snapshot,
+    )
     from .http_errors import (
         DEFAULT_HTTP_STATUS_BY_ERROR_KIND,
         ApplicationErrorHandler,
@@ -343,6 +350,11 @@ __all__ = [
     "find_route_adapter_violations",
     "find_transaction_boundaries",
     "find_transaction_boundary_violations",
+    "FastAPIContractPolicy",
+    "FastAPIContractSnapshot",
+    "callable_semantic_fingerprint",
+    "fastapi_contract_inventory",
+    "fastapi_contract_snapshot",
     "SecurityConfig",
     "PasswordWorkLimiter",
     "security_config_from_env",
@@ -598,6 +610,13 @@ _MODULE_EXPORTS = {
         "find_route_adapter_violations",
         "find_transaction_boundaries",
         "find_transaction_boundary_violations",
+    ),
+    "fastapi_contracts": (
+        "FastAPIContractPolicy",
+        "FastAPIContractSnapshot",
+        "callable_semantic_fingerprint",
+        "fastapi_contract_inventory",
+        "fastapi_contract_snapshot",
     ),
     "version": (
         "get_app_version",
