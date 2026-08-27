@@ -12,10 +12,10 @@ import pytest
 
 PACKAGE_ROOT = Path(__file__).parents[1]
 PUBLIC_EXPORTS_SHA256 = (
-    "a3472a4c4250fc63ed2cafe7b8f524cf6c47cc8c5fc790d4235d30e97ba300f5"
+    "297ad725bb6eeb81dc31c932fe9574cab878467722ba54e21290bc4a9bec7c38"
 )
 PUBLIC_EXPORT_MAP_SHA256 = (
-    "f430588956ff8e84e94c24f8a84431162c0c061896d8cf83af049192c976597c"
+    "880b67f53c038bfe3d8d838337d4388f48c6fa8b5008498841176ee9027fe01b"
 )
 PURE_MODULE_EXPORTS = {
     "models": (
@@ -73,6 +73,11 @@ PURE_MODULE_EXPORTS = {
         "EngineConfig",
         "create_async_session_bundle",
     ),
+    "database_observability": (
+        "PoolPressureConfig",
+        "PoolPressureMonitor",
+        "install_pool_pressure_logging",
+    ),
     "datetimes": (
         "IANA_TIMEZONE_ALIASES",
         "IanaTimezoneName",
@@ -127,6 +132,8 @@ PURE_MODULE_EXPORTS = {
     "uow": (
         "UnitOfWork",
         "SQLAlchemyUnitOfWork",
+        "SQLAlchemyUnitOfWorkFactory",
+        "close_clean_read_transaction",
     ),
     "architecture_testing": (
         "ArchitectureViolation",
@@ -151,6 +158,7 @@ PURE_MODULE_DEPENDENCIES = {
     "models": ("ids",),
     "application_models": ("api_models", "ids", "validation"),
     "context": ("ids",),
+    "database": ("database_observability",),
 }
 
 
@@ -416,8 +424,8 @@ def test_public_export_surface_and_defining_modules_are_frozen() -> None:
         sort_keys=True,
     ).encode()
 
-    assert len(inator_backend_kit.__all__) == 221
-    assert len(set(inator_backend_kit.__all__)) == 221
+    assert len(inator_backend_kit.__all__) == 229
+    assert len(set(inator_backend_kit.__all__)) == 229
     assert set(inator_backend_kit.__all__) == set(inator_backend_kit._EXPORTS)
     assert set(inator_backend_kit._EXPORTS).isdisjoint(
         inator_backend_kit._MODULE_EXPORTS

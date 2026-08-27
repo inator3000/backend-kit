@@ -1,11 +1,29 @@
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from inator_backend_kit.uow import SQLAlchemyUnitOfWork, UnitOfWork
+from inator_backend_kit.uow import (
+    SQLAlchemyUnitOfWork,
+    SQLAlchemyUnitOfWorkFactory,
+    UnitOfWork,
+    close_clean_read_transaction,
+)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Note(Base):
+    __tablename__ = "notes"
+
+    title: Mapped[str] = mapped_column(primary_key=True)
 
 
 @pytest_asyncio.fixture
@@ -116,3 +134,55 @@ async def test_post_commit_autobegin_work_is_rolled_back_on_exit(session) -> Non
 def test_sqlalchemy_uow_rejects_non_session_objects() -> None:
     with pytest.raises(TypeError, match="AsyncSession"):
         SQLAlchemyUnitOfWork(object())  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_existing_session_factory_returns_fresh_uows(session) -> None:
+    factory = SQLAlchemyUnitOfWorkFactory(session)
+
+    first = factory()
+    second = factory()
+
+    assert isinstance(first, SQLAlchemyUnitOfWork)
+    assert isinstance(second, SQLAlchemyUnitOfWork)
+    assert first is not second
+    assert first.session is session
+    assert second.session is session
+
+
+def test_existing_session_factory_rejects_non_session_objects() -> None:
+    with pytest.raises(TypeError, match="AsyncSession"):
+        SQLAlchemyUnitOfWorkFactory(object())  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_close_clean_read_transaction_releases_autobegin(session) -> None:
+    await session.scalar(text("SELECT COUNT(*) FROM notes"))
+    assert session.in_transaction() is True
+
+    await close_clean_read_transaction(session)
+
+    assert session.in_transaction() is False
+
+
+@pytest.mark.asyncio
+async def test_close_clean_read_transaction_refuses_pending_mutations(session) -> None:
+    session.add(Note(title="pending"))
+
+    with pytest.raises(RuntimeError, match="external provider boundary"):
+        await close_clean_read_transaction(
+            session,
+            pending_message="external provider boundary has pending mutations",
+        )
+
+    assert session.new
+
+
+@pytest.mark.asyncio
+async def test_close_clean_read_transaction_is_idle_safe(session, monkeypatch) -> None:
+    rollback = AsyncMock()
+    monkeypatch.setattr(session, "rollback", rollback)
+
+    await close_clean_read_transaction(session)
+
+    rollback.assert_not_awaited()

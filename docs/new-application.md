@@ -127,7 +127,9 @@ Authentication and planning queries may already have autobegun a transaction.
 Before a slow provider call, assert the session contains no pending mutations,
 close that read transaction, copy a scalar fingerprint, perform I/O with no
 connection or row lock held, then lock and revalidate before applying the
-result.
+result. Use `close_clean_read_transaction()` for this boundary and
+`SQLAlchemyUnitOfWorkFactory` when a port bundle needs a fresh UoW around the
+existing request session.
 
 ## 7. Build verified dependencies
 
@@ -135,6 +137,10 @@ Authentication/workspace dependencies construct `OperationContext` after
 verification. UoW/repository dependencies construct adapters around the
 request-scoped session. Put these factories in `transport/dependencies.py`,
 not in a route module and not in `application/`.
+
+Use `create_workspace_dependency_bundle()` to build the shared JWT/domain
+workspace dependencies without transferring router ownership to the kit, and
+`operation_context_from_workspace()` to snapshot the verified scalar context.
 
 The context contains scalar IDs/claims only. Never pass `Request`, raw tokens,
 secrets or ORM identity rows into application handlers.

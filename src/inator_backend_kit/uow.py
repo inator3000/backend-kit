@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import TracebackType
-from typing import Protocol, Self, runtime_checkable
+from typing import Protocol, Self, TypeVar, runtime_checkable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -93,4 +93,59 @@ class SQLAlchemyUnitOfWork:
             raise RuntimeError("Unit of work must be entered before completion")
 
 
-__all__ = ["SQLAlchemyUnitOfWork", "UnitOfWork"]
+UnitOfWorkT = TypeVar("UnitOfWorkT", bound=SQLAlchemyUnitOfWork)
+
+
+class SQLAlchemyUnitOfWorkFactory:
+    """Create one fresh UoW around an existing request-scoped session.
+
+    Application port bundles need a callable rather than a pre-entered UoW so
+    every top-level command owns a distinct transaction boundary.  The factory
+    deliberately does not construct or close the session.
+    """
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        unit_of_work_type: type[UnitOfWorkT] = SQLAlchemyUnitOfWork,
+    ) -> None:
+        if not isinstance(session, AsyncSession):
+            raise TypeError("session must be an AsyncSession")
+        if not issubclass(unit_of_work_type, SQLAlchemyUnitOfWork):
+            raise TypeError("unit_of_work_type must extend SQLAlchemyUnitOfWork")
+        self._session = session
+        self._unit_of_work_type = unit_of_work_type
+
+    def __call__(self) -> UnitOfWorkT:
+        return self._unit_of_work_type(self._session)
+
+
+async def close_clean_read_transaction(
+    session: AsyncSession,
+    *,
+    pending_message: str = "cannot close a read transaction with pending ORM mutations",
+) -> None:
+    """Release an autobegun read transaction before slow external I/O.
+
+    Authentication, workspace resolution and application planning queries can
+    autobegin a transaction on the request-scoped session.  Rolling it back is
+    safe only while SQLAlchemy has no pending ORM mutations; otherwise losing
+    those mutations is an architecture error.  No transaction is opened when
+    the session is currently idle.
+    """
+
+    if not isinstance(session, AsyncSession):
+        raise TypeError("session must be an AsyncSession")
+    if session.new or session.dirty or session.deleted:
+        raise RuntimeError(pending_message)
+    if session.in_transaction():
+        await session.rollback()
+
+
+__all__ = [
+    "SQLAlchemyUnitOfWork",
+    "SQLAlchemyUnitOfWorkFactory",
+    "UnitOfWork",
+    "close_clean_read_transaction",
+]

@@ -17,6 +17,7 @@ from inator_backend_kit import (
     make_get_current_workspace,
     make_personal_workspace_provisioner,
     make_require_workspace_roles,
+    operation_context_from_workspace,
     set_request_auth_context,
     uuid7,
     workspace_me_payload,
@@ -114,6 +115,40 @@ def config() -> WorkspaceConfig:
         get_db=unused_dependency,
         get_current_user=unused_dependency,
     )
+
+
+def test_workspace_context_projects_to_verified_application_scalars() -> None:
+    user, workspace, membership = entities(role="editor")
+    context = WorkspaceContext(
+        workspace,
+        membership,
+        user,
+        auth=SimpleNamespace(kind="api_token"),
+    )
+
+    operation = operation_context_from_workspace(
+        context,
+        request_id="request-1",
+    )
+
+    assert operation.actor_id == user.id
+    assert operation.workspace_id == workspace.id
+    assert operation.role == "editor"
+    assert operation.auth_kind == "api_token"
+    assert operation.request_id == "request-1"
+
+
+def test_workspace_context_projection_allows_bounded_role_and_auth_overrides() -> None:
+    user, workspace, membership = entities(role="owner")
+
+    operation = operation_context_from_workspace(
+        WorkspaceContext(workspace, membership, user),
+        role="admin",
+        auth_kind="jwt",
+    )
+
+    assert operation.role == "admin"
+    assert operation.auth_kind == "jwt"
 
 
 def test_workspace_header_is_part_of_openapi_contract() -> None:

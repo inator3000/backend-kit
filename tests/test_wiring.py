@@ -12,6 +12,7 @@ from inator_backend_kit.wiring import (
     _apply_profile_update,
     _create_update_me_schema,
     create_auth_bundle,
+    create_workspace_dependency_bundle,
 )
 
 
@@ -149,3 +150,64 @@ def test_auth_bundle_forwards_registration_rate_limit(
     assert captured["config"].browser_session is browser_session
     assert captured["config"].password_work_limiter is password_work_limiter
     assert bundle.password_work_limiter is password_work_limiter
+
+
+def test_workspace_bundle_builds_dependency_wiring_without_router_ownership(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, object]] = []
+
+    def current_workspace(config):
+        calls.append(("workspace", config))
+        return ("dependency", config.get_current_user)
+
+    def provisioner(workspace_model, membership_model, *, name_fn):
+        calls.append(("provisioner", (workspace_model, membership_model, name_fn)))
+        return "provision"
+
+    def me_extra(workspace_model, membership_model):
+        calls.append(("me-extra", (workspace_model, membership_model)))
+        return "me-extra"
+
+    monkeypatch.setattr(wiring_module, "make_get_current_workspace", current_workspace)
+    monkeypatch.setattr(
+        wiring_module,
+        "make_personal_workspace_provisioner",
+        provisioner,
+    )
+    monkeypatch.setattr(wiring_module, "make_workspace_me_extra", me_extra)
+
+    get_db = object()
+    get_jwt_user = object()
+    get_current_user = object()
+    dependencies = SimpleNamespace(
+        get_db=get_db,
+        get_jwt_user=get_jwt_user,
+        get_current_user=get_current_user,
+    )
+    def name_fn(_user):
+        return "Personal"
+
+    bundle = create_workspace_dependency_bundle(
+        workspace_model=UpdateMe,
+        membership_model=SimpleNamespace,
+        dependencies=dependencies,
+        personal_workspace_name=name_fn,
+        header="X-Test-Workspace",
+    )
+
+    assert bundle.jwt_config.get_db is get_db
+    assert bundle.jwt_config.get_current_user is get_jwt_user
+    assert bundle.domain_config.get_current_user is get_current_user
+    assert bundle.jwt_config.header == "X-Test-Workspace"
+    assert bundle.get_jwt_workspace == ("dependency", get_jwt_user)
+    assert bundle.get_current_workspace == ("dependency", get_current_user)
+    assert bundle.provision_personal_workspace == "provision"
+    assert bundle.workspace_me_extra == "me-extra"
+    assert [name for name, _value in calls] == [
+        "workspace",
+        "workspace",
+        "provisioner",
+        "me-extra",
+    ]
+    assert not hasattr(bundle, "router")

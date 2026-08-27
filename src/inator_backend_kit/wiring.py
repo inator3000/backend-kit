@@ -27,6 +27,12 @@ from .tokens import (
 )
 from .api_models import AuthMeCoreOut
 from .ids import EntityId
+from .workspaces import (
+    WorkspaceConfig,
+    make_get_current_workspace,
+    make_personal_workspace_provisioner,
+    make_workspace_me_extra,
+)
 
 
 @dataclass(frozen=True)
@@ -37,6 +43,68 @@ class BackendDependencies:
     get_current_user: Callable[..., Any]
     get_api_token_user: Callable[..., Any]
     user_id_parser: EntityIdParser = parse_entity_id
+
+
+@dataclass(frozen=True)
+class WorkspaceDependencyBundle:
+    """Canonical workspace dependencies without owning any HTTP router."""
+
+    jwt_config: WorkspaceConfig
+    domain_config: WorkspaceConfig
+    get_jwt_workspace: Callable[..., Any]
+    get_current_workspace: Callable[..., Any]
+    provision_personal_workspace: Callable[..., Any]
+    workspace_me_extra: Callable[..., Any]
+
+
+def create_workspace_dependency_bundle(
+    *,
+    workspace_model: type,
+    membership_model: type,
+    dependencies: BackendDependencies,
+    personal_workspace_name: Callable[[Any], str] | None = None,
+    header: str = "X-Workspace-ID",
+    workspace_id_parser: EntityIdParser | None = None,
+    response_model: type[BaseModel] | None = None,
+) -> WorkspaceDependencyBundle:
+    """Build the repeated JWT/domain workspace composition primitives.
+
+    The function intentionally does not construct an ``APIRouter``.  Each
+    application keeps workspace HTTP ownership in its canonical feature
+    adapter while sharing the dependency/config wiring.
+    """
+
+    common = {
+        "workspace_model": workspace_model,
+        "membership_model": membership_model,
+        "get_db": dependencies.get_db,
+        "header": header,
+        "workspace_id_parser": workspace_id_parser,
+        "response_model": response_model,
+    }
+    jwt_config = WorkspaceConfig(
+        **common,
+        get_current_user=dependencies.get_jwt_user,
+    )
+    domain_config = WorkspaceConfig(
+        **common,
+        get_current_user=dependencies.get_current_user,
+    )
+    return WorkspaceDependencyBundle(
+        jwt_config=jwt_config,
+        domain_config=domain_config,
+        get_jwt_workspace=make_get_current_workspace(jwt_config),
+        get_current_workspace=make_get_current_workspace(domain_config),
+        provision_personal_workspace=make_personal_workspace_provisioner(
+            workspace_model,
+            membership_model,
+            name_fn=personal_workspace_name,
+        ),
+        workspace_me_extra=make_workspace_me_extra(
+            workspace_model,
+            membership_model,
+        ),
+    )
 
 
 def create_backend_dependencies(

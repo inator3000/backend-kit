@@ -67,6 +67,11 @@ if TYPE_CHECKING:
         EngineConfig,
         create_async_session_bundle,
     )
+    from .database_observability import (
+        PoolPressureConfig,
+        PoolPressureMonitor,
+        install_pool_pressure_logging,
+    )
     from .datetimes import (
         IANA_TIMEZONE_ALIASES,
         IanaTimezoneName,
@@ -234,7 +239,12 @@ if TYPE_CHECKING:
         make_jwt_or_token_auth,
         parse_expires_in,
     )
-    from .uow import SQLAlchemyUnitOfWork, UnitOfWork
+    from .uow import (
+        SQLAlchemyUnitOfWork,
+        SQLAlchemyUnitOfWorkFactory,
+        UnitOfWork,
+        close_clean_read_transaction,
+    )
     from .validation import (
         DEFAULT_HTTP_URL_MAX_LENGTH,
         DEFAULT_JSON_MAX_BYTES,
@@ -256,8 +266,10 @@ if TYPE_CHECKING:
     from .wiring import (
         AuthBundle,
         BackendDependencies,
+        WorkspaceDependencyBundle,
         create_auth_bundle,
         create_backend_dependencies,
+        create_workspace_dependency_bundle,
     )
     from .workspaces import (
         WRITE_WORKSPACE_ROLES,
@@ -269,6 +281,7 @@ if TYPE_CHECKING:
         make_personal_workspace_provisioner,
         make_require_workspace_roles,
         make_workspace_me_extra,
+        operation_context_from_workspace,
         workspace_me_payload,
         workspace_out,
     )
@@ -313,6 +326,8 @@ __all__ = [
     "OperationContext",
     "UnitOfWork",
     "SQLAlchemyUnitOfWork",
+    "SQLAlchemyUnitOfWorkFactory",
+    "close_clean_read_transaction",
     "ArchitectureViolation",
     "HttpCompositionPolicy",
     "HttpEndpointDefinition",
@@ -423,6 +438,9 @@ __all__ = [
     "AsyncSessionBundle",
     "EngineConfig",
     "create_async_session_bundle",
+    "PoolPressureConfig",
+    "PoolPressureMonitor",
+    "install_pool_pressure_logging",
     "AlembicMigrationRuntime",
     "MigrationOperation",
     "MigrationPreflightContext",
@@ -460,10 +478,13 @@ __all__ = [
     "workspace_me_payload",
     "make_workspace_me_extra",
     "make_personal_workspace_provisioner",
+    "operation_context_from_workspace",
     "create_workspaces_router",
     "BackendDependencies",
+    "WorkspaceDependencyBundle",
     "AuthBundle",
     "create_backend_dependencies",
+    "create_workspace_dependency_bundle",
     "create_auth_bundle",
     "setup_inator_app",
     "CursorValue",
@@ -558,6 +579,8 @@ _MODULE_EXPORTS = {
     "uow": (
         "UnitOfWork",
         "SQLAlchemyUnitOfWork",
+        "SQLAlchemyUnitOfWorkFactory",
+        "close_clean_read_transaction",
     ),
     "architecture_testing": (
         "ArchitectureViolation",
@@ -684,6 +707,11 @@ _MODULE_EXPORTS = {
         "EngineConfig",
         "create_async_session_bundle",
     ),
+    "database_observability": (
+        "PoolPressureConfig",
+        "PoolPressureMonitor",
+        "install_pool_pressure_logging",
+    ),
     "migrations": (
         "AlembicMigrationRuntime",
         "MigrationOperation",
@@ -728,12 +756,15 @@ _MODULE_EXPORTS = {
         "workspace_me_payload",
         "make_workspace_me_extra",
         "make_personal_workspace_provisioner",
+        "operation_context_from_workspace",
         "create_workspaces_router",
     ),
     "wiring": (
         "BackendDependencies",
+        "WorkspaceDependencyBundle",
         "AuthBundle",
         "create_backend_dependencies",
+        "create_workspace_dependency_bundle",
         "create_auth_bundle",
     ),
     "app": ("setup_inator_app",),

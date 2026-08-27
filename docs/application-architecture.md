@@ -52,7 +52,10 @@ backend/
         router.py                   # aggregate feature routers, no endpoints
         notes.py                    # FastAPI routes: parse -> one call
     models/                         # SQLAlchemy mapped models, app-owned
-  migrations/                      # Alembic revisions and domain assertions
+  db/
+    migrations/
+      versions/                    # immutable Alembic revisions
+    migration_assertions.py        # app-owned domain/schema assertions
   tests/
 ```
 
@@ -353,6 +356,14 @@ Construct it after authentication and workspace membership checks. Do not put
 the raw token, `Request`, ORM user/workspace rows, secrets or a database session
 inside it. An app may wrap or extend the concept with another immutable
 dataclass if it needs additional verified scalar claims.
+
+Use `create_workspace_dependency_bundle()` for the repeated JWT/domain
+workspace configuration and `operation_context_from_workspace()` for the
+scalar projection. The bundle deliberately does not own an HTTP router; the
+application still creates its workspace feature adapter below
+`transport/http/`. Before provider or streaming work, call
+`close_clean_read_transaction()` after the scalar snapshot to release an
+autobegun authentication/read transaction without discarding pending writes.
 
 Background jobs use the same application handlers and a deliberately
 constructed system/actor context. They do not call HTTP route functions.

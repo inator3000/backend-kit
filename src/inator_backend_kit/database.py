@@ -13,6 +13,11 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from .database_observability import (
+    PoolPressureConfig,
+    install_pool_pressure_logging,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class EngineConfig:
@@ -26,6 +31,7 @@ class EngineConfig:
     echo: bool = False
     hide_parameters: bool = True
     sqlite_foreign_keys: bool = True
+    pool_pressure: PoolPressureConfig | None = None
 
     def __post_init__(self) -> None:
         if self.pool_size < 1:
@@ -101,6 +107,13 @@ def create_async_session_bundle(
             engine.sync_engine,
             "connect",
             _enable_sqlite_foreign_keys,
+        )
+    elif resolved.pool_pressure is not None:
+        install_pool_pressure_logging(
+            engine,
+            pool_size=resolved.pool_size,
+            max_overflow=resolved.max_overflow,
+            config=resolved.pool_pressure,
         )
 
     session_factory = async_sessionmaker(

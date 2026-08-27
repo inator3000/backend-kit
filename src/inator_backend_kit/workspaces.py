@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
+from .context import OperationAuthKind, OperationContext
 from .request_auth import RequestAuthContext, get_request_auth_context
 from .api_models import WorkspaceListOut
 
@@ -68,6 +69,38 @@ class WorkspaceConfig:
     header: str = "X-Workspace-ID"
     workspace_id_parser: EntityIdParser | None = None
     response_model: type[BaseModel] | None = None
+
+
+def operation_context_from_workspace(
+    context: WorkspaceContext,
+    *,
+    role: str | None = None,
+    auth_kind: OperationAuthKind | None = None,
+    request_id: str | None = None,
+) -> OperationContext:
+    """Snapshot verified ORM-backed workspace data into application scalars.
+
+    The returned value is safe to keep after the authentication/read
+    transaction is released.  Applications can override ``role`` for bounded
+    derived roles such as ``admin`` and ``auth_kind`` for JWT-only adapters.
+    """
+
+    if not isinstance(context, WorkspaceContext):
+        raise TypeError("context must be a WorkspaceContext")
+    resolved_auth_kind = (
+        auth_kind
+        if auth_kind is not None
+        else context.auth.kind
+        if context.auth is not None
+        else None
+    )
+    return OperationContext(
+        actor_id=context.actor_id,
+        workspace_id=context.id,
+        role=role if role is not None else context.role.value,
+        auth_kind=resolved_auth_kind,
+        request_id=request_id,
+    )
 
 
 def _workspace_error(status_code: int, code: str, message: str) -> HTTPException:

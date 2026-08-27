@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
+import inator_backend_kit.database as database_module
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from inator_backend_kit.database import (
     EngineConfig,
     create_async_session_bundle,
 )
+from inator_backend_kit.database_observability import PoolPressureConfig
 
 
 class _ContextSession(AsyncSession):
@@ -77,5 +81,34 @@ async def test_session_bundle_can_disable_sqlite_foreign_keys() -> None:
         async with bundle.engine.connect() as connection:
             enabled = await connection.scalar(text("PRAGMA foreign_keys"))
         assert enabled == 0
+    finally:
+        await bundle.dispose()
+
+
+@pytest.mark.asyncio
+async def test_session_bundle_can_enable_pool_pressure_observability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    install = MagicMock()
+    monkeypatch.setattr(database_module, "create_async_engine", lambda *_a, **_kw: engine)
+    monkeypatch.setattr(database_module, "install_pool_pressure_logging", install)
+    pressure = PoolPressureConfig(warning_ratio=0.75, recovery_ratio=0.25)
+
+    bundle = create_async_session_bundle(
+        "postgresql+asyncpg://database.invalid/app",
+        config=EngineConfig(
+            pool_size=8,
+            max_overflow=4,
+            pool_pressure=pressure,
+        ),
+    )
+    try:
+        install.assert_called_once_with(
+            engine,
+            pool_size=8,
+            max_overflow=4,
+            config=pressure,
+        )
     finally:
         await bundle.dispose()

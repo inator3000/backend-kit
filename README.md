@@ -132,6 +132,7 @@ schema; everything else lives here.
 | `DeliveryConfig` / `production_spa_delivery` | opt-in gzip, cache and browser headers |
 | `inator_spa_delivery` | canonical Inator CSP, Permissions-Policy, HSTS and delivery |
 | `EngineConfig` / `create_async_session_bundle` | bounded async DB pool and session factory |
+| `PoolPressureConfig` | optional low-noise high/exhausted/recovered pool logging |
 | `AlembicMigrationRuntime` | locked one-shot upgrade and read-only revision preflight |
 | `run_migration_entrypoint` | self-hosted auto-migrate plus managed deploy CLI |
 | `SlidingWindowRateLimiter` | bounded in-process FastAPI request limiter |
@@ -140,6 +141,7 @@ schema; everything else lives here.
 | semantic response models | strict computed/ORM projections plus explicit extensible responses |
 | `OperationContext` | verified scalar actor/workspace context for commands and queries |
 | `UnitOfWork` / `SQLAlchemyUnitOfWork` | top-level transaction contract and async-session adapter |
+| `SQLAlchemyUnitOfWorkFactory` / `close_clean_read_transaction` | existing-session UoWs and safe provider-I/O release |
 | architecture testing helpers | canonical HTTP composition, import, one-call route and transaction inventories/ratchets |
 | `IanaTimezoneName` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
 | workspace audit guard  | request actor stamping and immutable workspace ownership       |
@@ -151,6 +153,8 @@ schema; everything else lives here.
 | `WorkspaceOwnedMixin` | UUIDv7 workspace ownership for domain records |
 | actor audit / deleted-by mixins | integer- or UUID-user audit FKs |
 | `make_get_current_workspace` | header/token/fallback workspace resolver |
+| `create_workspace_dependency_bundle` | JWT/domain workspace wiring without router ownership |
+| `operation_context_from_workspace` | verified ORM-backed workspace to scalar context snapshot |
 | `make_personal_workspace_provisioner` | atomic one-personal-workspace registration hook |
 | shared response models | concrete OpenAPI contracts for auth, invites, tokens and workspaces |
 | `CursorCodec` / `CursorPage` | versioned, resource-bound keyset cursors |
@@ -593,32 +597,20 @@ and domain dependencies as follows:
 
 ```python
 from inator_backend_kit import (
-    WorkspaceConfig,
     WorkspaceRole,
     create_auth_bundle,
+    create_workspace_dependency_bundle,
     create_workspaces_router,
-    make_get_current_workspace,
-    make_personal_workspace_provisioner,
     make_require_workspace_roles,
-    make_workspace_me_extra,
 )
 
-jwt_workspace_config = WorkspaceConfig(
+workspaces = create_workspace_dependency_bundle(
     workspace_model=Workspace,
     membership_model=WorkspaceMembership,
-    get_db=deps.get_db,
-    get_current_user=deps.get_jwt_user,
+    dependencies=deps,
 )
-domain_workspace_config = WorkspaceConfig(
-    workspace_model=Workspace,
-    membership_model=WorkspaceMembership,
-    get_db=deps.get_db,
-    get_current_user=deps.get_current_user,  # JWT or API token
-)
-get_jwt_workspace = make_get_current_workspace(jwt_workspace_config)
-get_current_workspace = make_get_current_workspace(domain_workspace_config)
 get_writable_workspace = make_require_workspace_roles(
-    get_current_workspace,
+    workspaces.get_current_workspace,
     WorkspaceRole.OWNER,
     WorkspaceRole.EDITOR,
 )
@@ -629,13 +621,13 @@ auth = create_auth_bundle(
     token_model=ApiToken,
     dependencies=deps,
     token_prefix="health_",
-    after_register_fn=make_personal_workspace_provisioner(
-        Workspace, WorkspaceMembership
-    ),
-    me_extra_fn=make_workspace_me_extra(Workspace, WorkspaceMembership),
-    get_current_workspace=get_jwt_workspace,  # token CRUD stays JWT-only
+    after_register_fn=workspaces.provision_personal_workspace,
+    me_extra_fn=workspaces.workspace_me_extra,
+    get_current_workspace=workspaces.get_jwt_workspace,  # token CRUD stays JWT-only
 )
-app.include_router(create_workspaces_router(jwt_workspace_config), prefix="/api")
+workspace_router = create_workspaces_router(workspaces.jwt_config)
+# Include workspace_router from transport/http/workspaces.py through the
+# application's one canonical router aggregator.
 ```
 
 Profile PATCH fields are optional. By default only `avatar_url` and `email`
