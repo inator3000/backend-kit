@@ -166,6 +166,10 @@ schema; everything else lives here.
 | `flush_or_409` / `commit_or_409` | duplicate-only IntegrityError translation |
 | `archive_row` / `restore_row` / guards | small lifecycle helpers without generic CRUD |
 
+`inator_backend_kit.architecture_testing` remains the stable import facade.
+Its recursive HTTP composition, lexical transaction, and shared scope engines
+are isolated internally so each scanner can evolve under its own line budget.
+
 ### Application architecture primitives
 
 New application code imports pure errors, context, model bases and UoW

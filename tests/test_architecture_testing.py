@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from pathlib import Path
 from textwrap import dedent
 
 import pytest
 
+import inator_backend_kit.architecture_testing as architecture_testing
 from inator_backend_kit.architecture_testing import (
     ArchitectureViolation,
     HttpCompositionPolicy,
@@ -21,6 +23,27 @@ from inator_backend_kit.architecture_testing import (
     find_transaction_boundaries,
     find_transaction_boundary_violations,
 )
+
+
+def test_architecture_scanner_facade_stays_decomposed() -> None:
+    package = Path(architecture_testing.__file__).parent
+    line_budgets = {
+        "architecture_testing.py": 1_300,
+        "_architecture_http.py": 2_500,
+        "_architecture_transactions.py": 950,
+        "_architecture_scopes.py": 200,
+    }
+
+    for relative_path, maximum in line_budgets.items():
+        line_count = len(
+            (package / relative_path).read_text(encoding="utf-8").splitlines()
+        )
+        assert line_count <= maximum, f"{relative_path}: {line_count} > {maximum}"
+
+    assert find_transaction_boundaries.__module__ == architecture_testing.__name__
+    assert (
+        find_transaction_boundary_violations.__module__ == architecture_testing.__name__
+    )
 
 
 def _write(path, source: str) -> None:
