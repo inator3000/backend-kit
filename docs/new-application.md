@@ -325,6 +325,12 @@ Header, Query and Body contract-only drift. Prove separately that secret
 defaults are redacted before snapshotting and hashing, default factories are
 never called, and real limiter/dependency use does not change the digest.
 
+Build this baseline with `fastapi_contract_snapshot()` and a narrowly scoped
+`FastAPIContractPolicy` from `inator_backend_kit.fastapi_contracts`; applications
+freeze its route count, dependency count and SHA-256 instead of maintaining a
+private serializer. Add app-owned adversarial fixtures only for stricter local
+composition or reviewed runtime-state exclusions.
+
 Also test adversarial examples (aliased/dynamic imports and parameter
 shadowing) so a ratchet cannot be bypassed by a mechanical refactor. The
 shared scanners already recognize common reflective import forms.

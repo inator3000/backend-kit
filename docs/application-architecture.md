@@ -621,6 +621,14 @@ even if their source spelling evades a static rule. Update both the
 feature-module AST inventory and effective route inventory deliberately
 whenever the public API changes.
 
+Use `fastapi_contract_snapshot()` from
+`inator_backend_kit.fastapi_contracts` for this shared baseline. Its
+`FastAPIContractPolicy` can select reviewed path prefixes and declare exact
+runtime-only instance attributes; do not copy the serializer into an app test.
+Freeze `route_count`, `dependency_count` and `sha256`. Keep app-owned fixtures
+only for additional local invariants and use the returned semantic `inventory`
+to diagnose a deliberate digest change.
+
 ## Kit-owned versus app-owned
 
 The backend kit owns:

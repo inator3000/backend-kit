@@ -141,6 +141,7 @@ schema; everything else lives here.
 | `OperationContext` | verified scalar actor/workspace context for commands and queries |
 | `UnitOfWork` / `SQLAlchemyUnitOfWork` | top-level transaction contract and async-session adapter |
 | architecture testing helpers | canonical HTTP composition, import, one-call route and transaction inventories/ratchets |
+| `fastapi_contract_snapshot` | exact effective route/dependency runtime contract and SHA-256 ratchet |
 | `IanaTimezoneName` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
 | workspace audit guard  | request actor stamping and immutable workspace ownership       |
 | `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |
@@ -180,6 +181,41 @@ Every public application error code must appear in the app's explicit HTTP
 catalog. Unregistered/internal errors fail closed to a generic HTTP 500. Only a
 top-level command commits through its UoW; routes and leaf repositories never
 commit.
+
+Pair the static scanners with the real composed app's runtime contract. Keep
+the compact counts and digest in the application test; the complete inventory
+remains available for a field-level diff when it moves:
+
+```python
+from inator_backend_kit.fastapi_contracts import (
+    FastAPIContractPolicy,
+    fastapi_contract_snapshot,
+)
+
+
+def test_effective_api_contract() -> None:
+    from app.main import app
+
+    snapshot = fastapi_contract_snapshot(
+        app,
+        policy=FastAPIContractPolicy(include_path_prefixes=("/api",)),
+    )
+    assert snapshot.route_count == 42
+    assert snapshot.dependency_count == 137
+    assert snapshot.sha256 == "<reviewed SHA-256>"
+```
+
+The scanner walks mounted and otherwise effective `APIRoute` contexts,
+recursively freezes every dependency and compiled Path/Query/Header/Cookie/Body
+field, and includes response/OpenAPI/security settings. Callable defaults,
+closures and instance configuration participate in semantic fingerprints while
+secret-bearing values are redacted before the inventory or digest is built.
+Default factories are fingerprinted and never executed. If a dependency owns
+mutable counters, locks or buckets, add only its exact fully qualified type and
+reviewed attribute names to `runtime_state_exclusions`; fixed public and private
+configuration remains frozen. Fixed object state is inspected for the canonical
+`app.*` and `inator_backend_kit.*` packages by default; add an application's
+actual package prefix through `fixed_object_module_prefixes` when it differs.
 
 `ServiceError`, `install_service_error_handler()`, `commit_or_409()` and
 `CursorCodec.decode_or_422()` remain available to migrate existing consumers
