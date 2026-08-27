@@ -162,9 +162,9 @@ jobs:
             --output-file "dist/inator-backend-kit-${PACKAGE_VERSION}.cdx.json"
           sha256sum dist/*.whl dist/*.tar.gz dist/*.cdx.json > dist/SHA256SUMS
 
-      # actions/upload-artifact v4.6.2; supported by Gitea Runner 3.3.0.
+      # ChristopherHX/gitea-upload-artifact pinned Gitea v4 fork.
       - name: Upload distributions and SBOM
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: https://github.com/ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
         with:
           name: inator-backend-kit-${{ gitea.sha }}
           path: |
