@@ -20,20 +20,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
-import secrets
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from hashlib import sha256
-from math import ceil
+from datetime import datetime
 from time import monotonic
-from typing import Annotated, Any, Callable, Literal, Optional
+from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security
 from fastapi.security import APIKeyCookie
-from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
+from pydantic import BaseModel
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,7 +41,6 @@ from .security import (
     verify_password,
     make_access_token,
     make_refresh_token,
-    make_session_family_hint,
     decode_token,
 )
 from .api_models import AuthAccessTokenOut, AuthTokensOut
@@ -59,24 +54,27 @@ from .rate_limit import (
 )
 from ._auth_browser import (
     BrowserSessionConfig,
-    _normalize_browser_origin,
     browser_session_config_from_env as browser_session_config_from_env,
     cleanup_browser_sessions,
 )
+from ._auth_session_runtime import _BrowserAuthRuntime
+from ._auth_models import (
+    AUTH_PROFILE_FIELD_MAX_LENGTHS as AUTH_PROFILE_FIELD_MAX_LENGTHS,
+    BCRYPT_PASSWORD_MAX_BYTES as BCRYPT_PASSWORD_MAX_BYTES,
+    INVITE_CODE_MAX_LENGTH as INVITE_CODE_MAX_LENGTH,
+    PASSWORD_MIN_LENGTH as PASSWORD_MIN_LENGTH,
+    REFRESH_TOKEN_MAX_LENGTH as REFRESH_TOKEN_MAX_LENGTH,
+    USERNAME_MAX_LENGTH as USERNAME_MAX_LENGTH,
+    USERNAME_MIN_LENGTH as USERNAME_MIN_LENGTH,
+    USERNAME_PATTERN as USERNAME_PATTERN,
+    _build_register_schema,
+    _LoginIn,
+    _LogoutOut,
+    _normalize_username,
+    _RefreshIn,
+)
 
 
-USERNAME_MIN_LENGTH = 2
-USERNAME_MAX_LENGTH = 64
-USERNAME_PATTERN = r"^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])$"
-PASSWORD_MIN_LENGTH = 6
-BCRYPT_PASSWORD_MAX_BYTES = 72
-REFRESH_TOKEN_MAX_LENGTH = 4096
-INVITE_CODE_MAX_LENGTH = 64
-AUTH_PROFILE_FIELD_MAX_LENGTHS = {
-    "email": 255,
-    "avatar_url": 2048,
-    "locale": 16,
-}
 REGISTRATION_RATE_LIMIT_WINDOW_SECONDS = 60.0
 logger = logging.getLogger(__name__)
 
@@ -153,16 +151,8 @@ class AuthConfig:
     )
 
 
-class _RefreshIn(BaseModel):
-    refresh_token: str = Field(min_length=1, max_length=REFRESH_TOKEN_MAX_LENGTH)
-
-
 _AccessTokenOut = AuthAccessTokenOut
 _TokenOut = AuthTokensOut
-
-
-class _LogoutOut(BaseModel):
-    ok: Literal[True]
 
 
 class _RegistrationRateLimiter(SlidingWindowRateLimiter):
@@ -183,100 +173,6 @@ class _RegistrationRateLimiter(SlidingWindowRateLimiter):
             detail="Too many registration attempts",
             clock=lambda: monotonic(),
         )
-
-
-def _canonicalize_username_input(value: Any) -> Any:
-    """Canonicalize a registration username before Pydantic constraints."""
-
-    return value.strip().lower() if isinstance(value, str) else value
-
-
-def _validate_password_bytes(value: str) -> str:
-    """Reject passwords that bcrypt 5 cannot hash without truncation."""
-
-    if len(value.encode("utf-8")) > BCRYPT_PASSWORD_MAX_BYTES:
-        raise ValueError(
-            f"Password must be at most {BCRYPT_PASSWORD_MAX_BYTES} UTF-8 bytes"
-        )
-    return value
-
-
-_RegisterUsername = Annotated[
-    str,
-    Field(
-        min_length=USERNAME_MIN_LENGTH,
-        max_length=USERNAME_MAX_LENGTH,
-        pattern=USERNAME_PATTERN,
-    ),
-    BeforeValidator(_canonicalize_username_input),
-]
-_RegisterPassword = Annotated[
-    str,
-    Field(min_length=PASSWORD_MIN_LENGTH, max_length=BCRYPT_PASSWORD_MAX_BYTES),
-    AfterValidator(_validate_password_bytes),
-]
-_LoginUsername = Annotated[
-    str,
-    Field(min_length=USERNAME_MIN_LENGTH, max_length=USERNAME_MAX_LENGTH),
-    BeforeValidator(_canonicalize_username_input),
-]
-_LoginPassword = Annotated[
-    str,
-    Field(min_length=1, max_length=BCRYPT_PASSWORD_MAX_BYTES),
-    AfterValidator(_validate_password_bytes),
-]
-
-
-class _LoginIn(BaseModel):
-    username: _LoginUsername
-    password: _LoginPassword
-
-
-def _normalize_username(value: str, *, require_path_safe: bool = False) -> str:
-    """Return the canonical, case-insensitive username stored by new users."""
-
-    normalized = value.strip().lower()
-    if not USERNAME_MIN_LENGTH <= len(normalized) <= USERNAME_MAX_LENGTH:
-        raise HTTPException(
-            422,
-            f"Username must contain between {USERNAME_MIN_LENGTH} and "
-            f"{USERNAME_MAX_LENGTH} characters",
-        )
-    if require_path_safe and re.fullmatch(USERNAME_PATTERN, normalized) is None:
-        raise HTTPException(
-            422,
-            "Username may contain only letters, numbers, dots, underscores, "
-            "and hyphens, and must start and end with a letter or number",
-        )
-    return normalized
-
-
-def _build_register_schema(
-    extra_fields: list[str], invite_required: bool
-) -> type[BaseModel]:
-    """Synthesize a RegisterIn pydantic model with the project's optional
-    extra fields (e.g. email) tacked on, and `invite_code` only when invites
-    are enabled."""
-    field_map: dict[str, tuple[type, Any]] = {
-        "username": (_RegisterUsername, ...),
-        "password": (_RegisterPassword, ...),
-    }
-    if invite_required:
-        field_map["invite_code"] = (
-            str,
-            Field(..., min_length=1, max_length=INVITE_CODE_MAX_LENGTH),
-        )
-    for name in extra_fields:
-        max_length = AUTH_PROFILE_FIELD_MAX_LENGTHS.get(name)
-        field_map[name] = (
-            Optional[str],
-            Field(default=None, max_length=max_length),
-        )
-
-    # pydantic v2: build model dynamically
-    from pydantic import create_model
-
-    return create_model("RegisterIn", **{k: (t, d) for k, (t, d) in field_map.items()})
 
 
 def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
@@ -369,28 +265,30 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     if not isinstance(password_work_limiter, PasswordWorkLimiter):
         raise TypeError("password_work_limiter must be a PasswordWorkLimiter")
 
+    browser_runtime = (
+        _BrowserAuthRuntime(
+            config=browser_session,
+            security=cfg.security,
+            session_model=BrowserSession,
+            user_model=U,
+            parse_user_id=parse_user_id,
+            parse_session_id=parse_session_id,
+            get_db=cfg.get_db,
+            # Resolve this public compatibility seam at router construction so
+            # application tests can continue monkeypatching ``auth``.
+            cleanup_sessions=cleanup_browser_sessions,
+            refresh_token_max_length=REFRESH_TOKEN_MAX_LENGTH,
+        )
+        if browser_session is not None
+        and BrowserSession is not None
+        and parse_session_id is not None
+        else None
+    )
+
     async def _cleanup_browser_session_batch() -> None:
-        if browser_session is None or BrowserSession is None:
+        if browser_runtime is None:
             return
-        dependency = cfg.get_db()
-        close_dependency = getattr(dependency, "aclose", None)
-        try:
-            async for cleanup_db in dependency:
-                try:
-                    await cleanup_browser_sessions(
-                        BrowserSession,
-                        cleanup_db,
-                        retention=browser_session.cleanup_retention,
-                        batch_size=browser_session.cleanup_batch_size,
-                    )
-                    await cleanup_db.commit()
-                except BaseException:
-                    await cleanup_db.rollback()
-                    raise
-                break
-        finally:
-            if close_dependency is not None:
-                await close_dependency()
+        await browser_runtime.cleanup_batch()
 
     async def _browser_session_cleanup_loop() -> None:
         if browser_session is None or browser_session.cleanup_interval is None:
@@ -432,136 +330,9 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             refresh_token=make_refresh_token(cfg.security, user_id),
         )
 
-    def _request_origin(request: Request) -> str:
-        return f"{request.url.scheme}://{request.url.netloc}"
-
     def _validate_browser_request(request: Request) -> None:
-        if browser_session is None:
-            return
-        origin = request.headers.get("origin")
-        if not origin:
-            raise HTTPException(403, "Origin header required")
-        try:
-            normalized = _normalize_browser_origin(origin)
-        except TypeError, ValueError:
-            raise HTTPException(403, "Origin not allowed")
-        allowed = set(browser_session.allowed_origins)
-        if browser_session.public_origin is not None:
-            allowed.add(browser_session.public_origin)
-        else:
-            allowed.add(_normalize_browser_origin(_request_origin(request)))
-        if normalized not in allowed:
-            raise HTTPException(403, "Origin not allowed")
-
-    def _as_utc(value: datetime) -> datetime:
-        if value.tzinfo is None or value.utcoffset() is None:
-            # SQLite drops timezone information even for timezone-aware
-            # DateTime columns. Values written by the kit are always UTC.
-            return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
-
-    def _new_family_expiry() -> datetime:
-        expiry = datetime.now(timezone.utc) + cfg.security.refresh_ttl
-        # JWT NumericDate has second precision. Persist that same instant so
-        # the database family, signed token and browser cookie cannot drift.
-        return datetime.fromtimestamp(int(expiry.timestamp()), timezone.utc)
-
-    def _set_refresh_cookie(
-        response: Response,
-        token: str,
-        expires_at: datetime,
-    ) -> None:
-        if browser_session is None:
-            return
-        absolute_expiry = _as_utc(expires_at)
-        remaining_seconds = max(
-            0,
-            ceil((absolute_expiry - datetime.now(timezone.utc)).total_seconds()),
-        )
-        response.set_cookie(
-            key=browser_session.cookie_name,
-            value=token,
-            max_age=remaining_seconds,
-            expires=absolute_expiry,
-            path=browser_session.cookie_path,
-            secure=browser_session.secure,
-            httponly=True,
-            samesite=browser_session.same_site,
-        )
-        # Rotation can commit in the last fraction of the family lifetime.
-        # The just-issued token may cross its NumericDate boundary before the
-        # response cookie is assembled; signature/type claims remain safe to
-        # use for the revocation-only companion hint.
-        decoded = decode_token(cfg.security, token, verify_exp=False)
-        if (
-            not decoded
-            or decoded.get("type") != "refresh"
-            or not isinstance(decoded.get("sub"), str)
-            or not isinstance(decoded.get("sid"), str)
-        ):
-            raise RuntimeError(
-                "Cannot issue a family hint for an invalid refresh token"
-            )
-        family_expires_at = absolute_expiry + browser_session.family_cookie_grace
-        family_hint = make_session_family_hint(
-            cfg.security,
-            decoded["sub"],
-            decoded["sid"],
-            expires_at=family_expires_at,
-        )
-        response.set_cookie(
-            key=browser_session.family_cookie_name,
-            value=family_hint,
-            max_age=max(
-                0,
-                ceil((family_expires_at - datetime.now(timezone.utc)).total_seconds()),
-            ),
-            expires=family_expires_at,
-            path=browser_session.cookie_path,
-            secure=browser_session.secure,
-            httponly=True,
-            samesite=browser_session.same_site,
-        )
-
-    def _clear_refresh_cookie(
-        response: Response,
-        *,
-        clear_family: bool = False,
-    ) -> None:
-        if browser_session is None:
-            return
-        response.delete_cookie(
-            key=browser_session.cookie_name,
-            path=browser_session.cookie_path,
-            secure=browser_session.secure,
-            httponly=True,
-            samesite=browser_session.same_site,
-        )
-        if clear_family:
-            response.delete_cookie(
-                key=browser_session.family_cookie_name,
-                path=browser_session.cookie_path,
-                secure=browser_session.secure,
-                httponly=True,
-                samesite=browser_session.same_site,
-            )
-
-    def _set_private_response_headers(response: Response) -> None:
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["Pragma"] = "no-cache"
-
-    def _browser_refresh_rejection(detail: Any) -> HTTPException:
-        response = Response()
-        _set_private_response_headers(response)
-        _clear_refresh_cookie(response)
-        headers = {
-            "Cache-Control": response.headers["cache-control"],
-            "Pragma": response.headers["pragma"],
-        }
-        cookie_header = response.headers.get("set-cookie")
-        if cookie_header is not None:
-            headers["Set-Cookie"] = cookie_header
-        return HTTPException(401, detail, headers=headers)
+        if browser_runtime is not None:
+            browser_runtime.validate_request(request)
 
     def _issue_legacy_auth_response(
         user_id: EntityId,
@@ -574,24 +345,14 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         refresh_expires_at: datetime,
         response: Response | None,
     ) -> _AccessTokenOut | _TokenOut:
-        if response is None:
-            raise RuntimeError("FastAPI did not provide a response object")
-        _set_private_response_headers(response)
-        _set_refresh_cookie(response, refresh_token, refresh_expires_at)
-        access_token = make_access_token(cfg.security, user_id)
-        if browser_session is not None and browser_session.allow_legacy_body_refresh:
-            return _TokenOut(
-                access_token=access_token,
-                refresh_token=make_refresh_token(
-                    cfg.security,
-                    user_id,
-                    expires_at=refresh_expires_at,
-                ),
-            )
-        return _AccessTokenOut(access_token=access_token)
-
-    def _jti_hash(token_id: str) -> str:
-        return sha256(token_id.encode("utf-8")).hexdigest()
+        if browser_runtime is None:
+            raise RuntimeError("Browser session persistence is not configured")
+        return browser_runtime.issue_auth_response(
+            user_id,
+            refresh_token,
+            refresh_expires_at,
+            response,
+        )
 
     async def _new_browser_session(
         user_id: EntityId,
@@ -599,30 +360,9 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         *,
         expires_at: datetime | None = None,
     ) -> tuple[str, datetime]:
-        if BrowserSession is None:
+        if browser_runtime is None:
             raise RuntimeError("Browser session persistence is not configured")
-        family_expires_at = _as_utc(expires_at or _new_family_expiry())
-        if family_expires_at <= datetime.now(timezone.utc):
-            raise HTTPException(401, "Invalid refresh token")
-        token_id = secrets.token_urlsafe(32)
-        session = BrowserSession(
-            user_id=user_id,
-            current_jti_hash=_jti_hash(token_id),
-            expires_at=family_expires_at,
-            revoked_at=None,
-        )
-        db.add(session)
-        await db.flush()
-        return (
-            make_refresh_token(
-                cfg.security,
-                user_id,
-                token_id=token_id,
-                session_id=session.id,
-                expires_at=family_expires_at,
-            ),
-            family_expires_at,
-        )
+        return await browser_runtime.new_session(user_id, db, expires_at=expires_at)
 
     def _decode_refresh_claims(refresh_token: str) -> dict[str, Any]:
         if len(refresh_token) > REFRESH_TOKEN_MAX_LENGTH:
@@ -631,35 +371,6 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         if not decoded or decoded.get("type") != "refresh":
             raise HTTPException(401, "Invalid refresh token")
         return decoded
-
-    def _decode_browser_family_claims(token: str) -> dict[str, Any]:
-        """Verify a signed family reference without requiring a live JWT exp.
-
-        Logout is a revocation operation, not authentication. Accepting an
-        expired, correctly signed stale generation closes the boundary where a
-        refresh commits just before expiry and its Set-Cookie arrives after
-        logout. The subsequent database update remains bounded by signed
-        ``sid`` and ``sub``.
-        """
-
-        if len(token) > REFRESH_TOKEN_MAX_LENGTH:
-            raise HTTPException(401, "Invalid refresh token")
-        decoded = decode_token(cfg.security, token, verify_exp=False)
-        if not decoded or decoded.get("type") not in {
-            "refresh",
-            "browser_session_family",
-        }:
-            raise HTTPException(401, "Invalid refresh token")
-        return decoded
-
-    def _refresh_claim_expiry(decoded: dict[str, Any]) -> datetime:
-        raw_expiry = decoded.get("exp")
-        if isinstance(raw_expiry, bool) or not isinstance(raw_expiry, int | float):
-            raise HTTPException(401, "Invalid refresh token")
-        try:
-            return datetime.fromtimestamp(raw_expiry, timezone.utc)
-        except OverflowError, OSError, ValueError:
-            raise HTTPException(401, "Invalid refresh token")
 
     async def _user_from_refresh_claims(
         decoded: dict[str, Any],
@@ -678,147 +389,31 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         refresh_token: str,
         db: AsyncSession,
     ) -> tuple[Any, str, datetime]:
-        if BrowserSession is None or parse_session_id is None:
+        if browser_runtime is None:
             raise RuntimeError("Browser session persistence is not configured")
-        decoded = _decode_refresh_claims(refresh_token)
-        token_id = decoded.get("jti")
-        raw_session_id = decoded.get("sid")
-        if not isinstance(token_id, str) or not token_id:
-            raise HTTPException(401, "Invalid refresh token")
-        try:
-            user_id = parse_user_id(decoded["sub"])
-            session_id = parse_session_id(raw_session_id)
-        except KeyError, InvalidEntityId, ValueError, TypeError:
-            raise HTTPException(401, "Invalid refresh token")
-
-        next_token_id = secrets.token_urlsafe(32)
-        now = datetime.now(timezone.utc)
-        rotation_row = (
-            await db.execute(
-                update(BrowserSession)
-                .where(
-                    BrowserSession.id == session_id,
-                    BrowserSession.user_id == user_id,
-                    BrowserSession.current_jti_hash == _jti_hash(token_id),
-                    BrowserSession.revoked_at.is_(None),
-                    BrowserSession.expires_at > now,
-                )
-                .values(
-                    current_jti_hash=_jti_hash(next_token_id),
-                    updated_at=now,
-                )
-                .returning(
-                    BrowserSession.user_id,
-                    BrowserSession.expires_at,
-                )
-            )
-        ).one_or_none()
-        if rotation_row is None:
-            # A validly signed stale generation is refresh-token reuse. The
-            # failed CAS transaction must be ended before the revocation write,
-            # otherwise rollback would discard the family kill-switch.
-            await db.rollback()
-            await db.execute(
-                update(BrowserSession)
-                .where(
-                    BrowserSession.id == session_id,
-                    BrowserSession.user_id == user_id,
-                )
-                .values(
-                    revoked_at=func.coalesce(BrowserSession.revoked_at, now),
-                    updated_at=now,
-                )
-            )
-            await db.commit()
-            raise HTTPException(401, "Invalid refresh token")
-        rotated_user_id, raw_family_expiry = rotation_row
-        family_expires_at = _as_utc(raw_family_expiry)
-
-        user = (
-            await db.execute(select(U).where(U.id == rotated_user_id))
-        ).scalar_one_or_none()
-        if user is None:
-            await db.rollback()
-            raise HTTPException(401, "User not found")
-        await db.commit()
-        next_refresh_token = make_refresh_token(
-            cfg.security,
-            user.id,
-            token_id=next_token_id,
-            session_id=session_id,
-            expires_at=family_expires_at,
-        )
-        return user, next_refresh_token, family_expires_at
+        return await browser_runtime.rotate_session(refresh_token, db)
 
     async def _migrate_legacy_refresh(
         refresh_token: str,
         db: AsyncSession,
     ) -> tuple[Any, str, datetime]:
-        decoded = _decode_refresh_claims(refresh_token)
-        if decoded.get("jti") is not None or decoded.get("sid") is not None:
-            raise HTTPException(401, "Invalid refresh token")
-        user = await _user_from_refresh_claims(decoded, db)
-        next_refresh_token, family_expires_at = await _new_browser_session(
-            user.id,
-            db,
-            expires_at=_refresh_claim_expiry(decoded),
-        )
-        await db.commit()
-        return user, next_refresh_token, family_expires_at
+        if browser_runtime is None:
+            raise RuntimeError("Browser session persistence is not configured")
+        return await browser_runtime.migrate_legacy_refresh(refresh_token, db)
 
     async def _revoke_browser_session(
         refresh_token: str,
         db: AsyncSession,
     ) -> None:
-        """Revoke the signed family even when the presented JWT is stale.
-
-        Matching only the current JTI would let a refresh that committed just
-        before logout but delivered its Set-Cookie later resurrect the family.
-        The family ID and user ID are signed, so revoking by both is safe and
-        makes logout final for every in-flight generation of that family.
-        """
-
-        if BrowserSession is None or parse_session_id is None:
-            return
-        try:
-            decoded = _decode_browser_family_claims(refresh_token)
-            user_id = parse_user_id(decoded["sub"])
-            session_id = parse_session_id(decoded["sid"])
-        except (
-            HTTPException,
-            KeyError,
-            InvalidEntityId,
-            ValueError,
-            TypeError,
-        ):
-            return
-        await db.execute(
-            update(BrowserSession)
-            .where(
-                BrowserSession.id == session_id,
-                BrowserSession.user_id == user_id,
-                BrowserSession.revoked_at.is_(None),
-            )
-            .values(revoked_at=func.now(), updated_at=func.now())
-        )
-        await db.commit()
+        if browser_runtime is not None:
+            await browser_runtime.revoke_session(refresh_token, db)
 
     async def _revoke_all_browser_sessions(
         user_id: EntityId,
         db: AsyncSession,
     ) -> None:
-        if BrowserSession is None:
-            return
-        now = datetime.now(timezone.utc)
-        await db.execute(
-            update(BrowserSession)
-            .where(
-                BrowserSession.user_id == user_id,
-                BrowserSession.revoked_at.is_(None),
-            )
-            .values(revoked_at=now, updated_at=now)
-        )
-        await db.commit()
+        if browser_runtime is not None:
+            await browser_runtime.revoke_all_sessions(user_id, db)
 
     async def register(
         payload,
@@ -1045,7 +640,11 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
                     raise HTTPException(401, "Missing refresh token")
             except HTTPException as exc:
                 if exc.status_code == 401:
-                    raise _browser_refresh_rejection(exc.detail) from exc
+                    if browser_runtime is None:
+                        raise RuntimeError(
+                            "Browser session persistence is not configured"
+                        ) from exc
+                    raise browser_runtime.refresh_rejection(exc.detail) from exc
                 raise
             return _issue_browser_auth_response(
                 user.id,
@@ -1103,8 +702,10 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             )
             for family_reference in family_references:
                 await _revoke_browser_session(family_reference, db)
-            _set_private_response_headers(response)
-            _clear_refresh_cookie(response, clear_family=True)
+            if browser_runtime is None:
+                raise RuntimeError("Browser session persistence is not configured")
+            browser_runtime.set_private_response_headers(response)
+            browser_runtime.clear_refresh_cookie(response, clear_family=True)
             return _LogoutOut(ok=True)
 
         @router.post("/revoke-all", response_model=_LogoutOut)
@@ -1116,8 +717,10 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         ) -> _LogoutOut:
             _validate_browser_request(request)
             await _revoke_all_browser_sessions(user.id, db)
-            _set_private_response_headers(response)
-            _clear_refresh_cookie(response, clear_family=True)
+            if browser_runtime is None:
+                raise RuntimeError("Browser session persistence is not configured")
+            browser_runtime.set_private_response_headers(response)
+            browser_runtime.clear_refresh_cookie(response, clear_family=True)
             return _LogoutOut(ok=True)
 
     @router.get("/me", response_model=cfg.me_response_model)
