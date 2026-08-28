@@ -187,3 +187,14 @@ jobs:
           uv publish \
             --publish-url https://gitea.misaka.ai/api/packages/inator3000/pypi \
             dist/*.whl dist/*.tar.gz
+
+  release-ready:
+    name: release-ready
+    if: ${{ always() }}
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful package gate
+        env:
+          PACKAGE_RESULT: ${{ needs.package.result }}
+        run: test "${PACKAGE_RESULT}" = success
