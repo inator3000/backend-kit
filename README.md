@@ -423,6 +423,11 @@ upgrade/check/history/current/head commands. The synchronous DBAPI connection
 factory and subprocess runner are injected, so this package does not select a
 PostgreSQL driver or contact a database during configuration.
 
+Administrator URLs must be query-free so driver-specific connection arguments
+cannot override the validated authority. The default port boundary accepts an
+omitted port or PostgreSQL's standard `5432`; consumers using another trusted
+port declare it explicitly with `allowed_ports`.
+
 Applications continue to own migration fixtures, schema and data canaries,
 role/owner/locale setup, and product-specific rollback assertions. When a
 database needs custom creation options, pass app-owned `create_database` and
@@ -441,8 +446,9 @@ factory so product-facing paths and messages remain local.
 
 `drop_runtime_identity()` clears supplementary groups for root, changes GID
 before UID, enables `PR_SET_NO_NEW_PRIVS`, then verifies effective identity,
-all Linux capability sets, supplementary groups, and `NoNewPrivs` from
-`/proc/self/status`. `RuntimeFilesystemOperations` and
+the effective, permitted, inheritable, and ambient Linux capability sets,
+supplementary groups, and `NoNewPrivs` from `/proc/self/status`.
+`RuntimeFilesystemOperations` and
 `RuntimeIdentityOperations` make the operating-system boundary injectable for
 tests and constrained runtimes.
 
@@ -770,9 +776,11 @@ async def create_note(
 ```
 
 Pass a synchronous `project_operation(workspace) -> OperationContext` callback
-for a bounded derived role, or an `audit_binder(db, operation)` callback for an
-application-specific audit adapter. Projection always happens before the clean
-read transaction is released; audit binding always happens afterward.
+for a bounded derived role while preserving the verified actor and workspace
+identifiers, or an `audit_binder(db, operation)` callback for an
+application-specific audit adapter. Projection and identity validation always
+happen before the clean read transaction is released; audit binding always
+happens afterward.
 
 For applications that want a DB-level backstop around every ORM write, install
 the shared audit guard once in the application's DB/audit module:

@@ -12,6 +12,7 @@ from starlette.requests import Request
 from inator_backend_kit import (
     IntegerUserWorkspaceMixin,
     IntegerWorkspaceMembershipMixin,
+    OperationContext,
     WorkspaceConfig,
     WorkspaceContext,
     WorkspaceRole,
@@ -261,6 +262,57 @@ async def test_workspace_operation_dependency_rejects_non_scalar_projection() ->
             workspace=WorkspaceContext(workspace, membership, user),
             db=FakeSession(),
         )
+
+
+@pytest.mark.parametrize("mismatched_field", ("actor_id", "workspace_id"))
+@pytest.mark.asyncio
+async def test_workspace_operation_dependency_rejects_scope_reprojection_before_boundary(
+    mismatched_field: str,
+) -> None:
+    user, workspace, membership = entities(role="editor")
+    audit_calls: list[OperationContext] = []
+
+    def project(context: WorkspaceContext) -> OperationContext:
+        verified = operation_context_from_workspace(context)
+        return OperationContext(
+            actor_id=(
+                user.id + 1 if mismatched_field == "actor_id" else verified.actor_id
+            ),
+            workspace_id=(
+                uuid7() if mismatched_field == "workspace_id" else verified.workspace_id
+            ),
+            role=verified.role,
+            auth_kind=verified.auth_kind,
+        )
+
+    async def bind_audit(_db, operation: OperationContext) -> None:
+        audit_calls.append(operation)
+
+    dependency = make_workspace_operation_dependency(
+        unused_dependency,
+        unused_dependency,
+        project_operation=project,
+        close_authorization_transaction=True,
+        audit_binder=bind_audit,
+    )
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with sessions() as db:
+            await db.execute(select(1))
+            assert db.in_transaction() is True
+
+            with pytest.raises(ValueError, match=mismatched_field):
+                await dependency(
+                    make_request(method="POST"),
+                    workspace=WorkspaceContext(workspace, membership, user),
+                    db=db,
+                )
+
+            assert db.in_transaction() is True
+            assert audit_calls == []
+    finally:
+        await engine.dispose()
 
 
 def test_workspace_header_is_part_of_openapi_contract() -> None:

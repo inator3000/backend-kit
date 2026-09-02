@@ -7,6 +7,9 @@ import textwrap
 from typing import Any
 
 import pytest
+from sqlalchemy.dialects.postgresql.asyncpg import PGDialect_asyncpg
+from sqlalchemy.dialects.postgresql.psycopg2 import PGDialect_psycopg2
+from sqlalchemy.engine import make_url
 
 from inator_backend_kit import (
     PostgresReleaseCleanupError,
@@ -125,6 +128,7 @@ def _harness(
     ),
     connections: RecordingConnections | None = None,
     processes: RecordingProcesses | None = None,
+    allowed_ports: frozenset[int | None] = frozenset({None, 5432}),
 ) -> PostgresReleaseHarness:
     ini = _write_alembic_project(tmp_path)
     return PostgresReleaseHarness(
@@ -141,6 +145,7 @@ def _harness(
         connection_factory=connections or RecordingConnections(),
         process_runner=processes or RecordingProcesses(),
         base_environment={"RELEASE_MARKER": "1"},
+        allowed_ports=allowed_ports,
     )
 
 
@@ -205,6 +210,53 @@ def test_harness_rejects_unsafe_administrator_urls(
 ) -> None:
     with pytest.raises(RuntimeError, match=message):
         _harness(tmp_path, database_url=database_url)
+
+
+@pytest.mark.parametrize(
+    ("dialect_name", "query", "effective_key", "effective_value"),
+    (
+        ("asyncpg", "host=production", "host", "production"),
+        ("asyncpg", "database=production", "database", "production"),
+        ("psycopg2", "dbname=production", "dbname", "production"),
+        ("psycopg2", "user=other&password=other", "user", "other"),
+        ("psycopg2", "password=other", "password", "other"),
+    ),
+)
+def test_harness_rejects_query_parameters_used_as_driver_target_overrides(
+    tmp_path: Path,
+    dialect_name: str,
+    query: str,
+    effective_key: str,
+    effective_value: str,
+) -> None:
+    database_url = "postgresql://release:release-gate@postgres/postgres?" + query
+    dialect = PGDialect_asyncpg() if dialect_name == "asyncpg" else PGDialect_psycopg2()
+    _positional, effective = dialect.create_connect_args(make_url(database_url))
+    assert effective[effective_key] == effective_value
+
+    with pytest.raises(RuntimeError, match="query parameters"):
+        _harness(tmp_path, database_url=database_url)
+
+
+def test_harness_validates_the_administrator_port_with_compatible_defaults(
+    tmp_path: Path,
+) -> None:
+    explicit_default = _harness(
+        tmp_path / "default",
+        database_url=("postgresql://release:release-gate@postgres:5432/postgres"),
+    )
+    assert explicit_default.validated_admin_url().port == 5432
+
+    non_default_url = "postgresql://release:release-gate@postgres:6543/postgres"
+    with pytest.raises(RuntimeError, match="unapproved database port"):
+        _harness(tmp_path / "rejected", database_url=non_default_url)
+
+    explicitly_allowed = _harness(
+        tmp_path / "allowed",
+        database_url=non_default_url,
+        allowed_ports=frozenset({6543}),
+    )
+    assert explicitly_allowed.validated_admin_url().port == 6543
 
 
 def test_target_urls_and_environments_preserve_only_validated_authority(
@@ -318,7 +370,7 @@ def test_temporary_database_lifecycle_cleans_up_in_reverse_order(
     ]
 
 
-def test_creation_failure_removes_databases_that_were_already_created(
+def test_creation_failure_removes_every_possibly_created_database_once(
     tmp_path: Path,
 ) -> None:
     harness = _harness(tmp_path)
@@ -338,7 +390,12 @@ def test_creation_failure_removes_databases_that_were_already_created(
         ):
             pytest.fail("lifecycle yielded after a create failure")
 
-    assert events[-1] == ("drop", "test_release_fresh_0123456789ab")
+    assert events == [
+        ("create", "test_release_fresh_0123456789ab"),
+        ("create", "test_release_rollback_0123456789ab"),
+        ("drop", "test_release_rollback_0123456789ab"),
+        ("drop", "test_release_fresh_0123456789ab"),
+    ]
 
 
 def test_cleanup_failure_is_raised_without_masking_a_primary_failure(

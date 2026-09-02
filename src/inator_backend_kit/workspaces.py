@@ -143,8 +143,9 @@ def make_workspace_operation_dependency(
     boundary so the first domain statement starts a fresh transaction.
 
     ``project_operation`` receives only the verified workspace and must return
-    an ``OperationContext`` synchronously.  ``audit_binder`` receives only the
-    request session and scalar operation context and may be synchronous or
+    an ``OperationContext`` synchronously while preserving its verified actor
+    and workspace identifiers.  ``audit_binder`` receives only the request
+    session and scalar operation context and may be synchronous or
     asynchronous.  Applications can therefore retain bounded role projection
     or audit policy without importing app code into this package.  Pass
     ``audit_binder=None`` only for dependencies that deliberately do not expose
@@ -184,6 +185,12 @@ def make_workspace_operation_dependency(
         operation = project_operation(workspace)
         if not isinstance(operation, OperationContext):
             raise TypeError("project_operation must return an OperationContext")
+        if operation.actor_id != workspace.actor_id:
+            raise ValueError("project_operation must preserve the verified actor_id")
+        if operation.workspace_id != workspace.id:
+            raise ValueError(
+                "project_operation must preserve the verified workspace_id"
+            )
 
         if close_authorization_transaction:
             await close_clean_read_transaction(db)

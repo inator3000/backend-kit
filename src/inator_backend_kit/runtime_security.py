@@ -57,6 +57,7 @@ class RuntimeFilesystemOperations:
     fstat: Callable[[int], os.stat_result]
     fchown: Callable[[int, int, int], None]
     close: Callable[[int], None]
+    realpath: Callable[[str], str] = os.path.realpath
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +92,7 @@ def system_runtime_filesystem_operations() -> RuntimeFilesystemOperations:
         ) from exc
     return RuntimeFilesystemOperations(
         abspath=os.path.abspath,
+        realpath=os.path.realpath,
         lstat=os.lstat,
         listdir=os.listdir,
         stat=os.stat,
@@ -380,6 +382,44 @@ def _validated_mountinfo(
         _fail(error_factory, f"{storage_name} contains a nested mount")
 
 
+def _canonical_root_path(
+    absolute: Path,
+    *,
+    operations: RuntimeFilesystemOperations,
+    storage_name: str,
+    error_factory: RuntimeSecurityErrorFactory,
+) -> Path:
+    try:
+        canonical = Path(operations.realpath(os.fspath(absolute)))
+    except OSError as exc:
+        raise error_factory(f"{storage_name} root is unavailable") from exc
+    if canonical != absolute:
+        _fail(
+            error_factory,
+            f"{storage_name} root path contains a symlinked component",
+        )
+    return canonical
+
+
+def _canonical_root_path_from_fd(
+    root_fd: int,
+    *,
+    expected: Path,
+    operations: RuntimeFilesystemOperations,
+    storage_name: str,
+    error_factory: RuntimeSecurityErrorFactory,
+) -> Path:
+    try:
+        canonical = Path(operations.realpath(f"/proc/self/fd/{root_fd}"))
+    except OSError as exc:
+        raise error_factory(
+            f"{storage_name} root changed during ownership handoff"
+        ) from exc
+    if canonical != expected:
+        _changed(storage_name, error_factory)
+    return canonical
+
+
 def prepare_fd_pinned_ownership(
     root: str | os.PathLike[str],
     *,
@@ -410,9 +450,9 @@ def prepare_fd_pinned_ownership(
     operations = operations or system_runtime_filesystem_operations()
     mountinfo_reader = mountinfo_reader or _read_mountinfo
     absolute = Path(operations.abspath(os.fspath(root)))
-    _validated_mountinfo(
+    canonical_root = _canonical_root_path(
         absolute,
-        mountinfo_reader=mountinfo_reader,
+        operations=operations,
         storage_name=storage_name,
         error_factory=error_factory,
     )
@@ -455,6 +495,19 @@ def prepare_fd_pinned_ownership(
                 error_factory,
                 f"{storage_name} root changed during ownership handoff",
             )
+        pinned_root = _canonical_root_path_from_fd(
+            root_fd,
+            expected=canonical_root,
+            operations=operations,
+            storage_name=storage_name,
+            error_factory=error_factory,
+        )
+        _validated_mountinfo(
+            pinned_root,
+            mountinfo_reader=mountinfo_reader,
+            storage_name=storage_name,
+            error_factory=error_factory,
+        )
         counts = _prepare_directory(
             root_fd,
             root_device=opened.st_dev,
@@ -482,15 +535,21 @@ def prepare_fd_pinned_ownership(
                 error_factory,
                 f"{storage_name} root changed during ownership handoff",
             )
+        pinned_root = _canonical_root_path_from_fd(
+            root_fd,
+            expected=canonical_root,
+            operations=operations,
+            storage_name=storage_name,
+            error_factory=error_factory,
+        )
+        _validated_mountinfo(
+            pinned_root,
+            mountinfo_reader=mountinfo_reader,
+            storage_name=storage_name,
+            error_factory=error_factory,
+        )
     finally:
         operations.close(root_fd)
-
-    _validated_mountinfo(
-        absolute,
-        mountinfo_reader=mountinfo_reader,
-        storage_name=storage_name,
-        error_factory=error_factory,
-    )
     return counts
 
 

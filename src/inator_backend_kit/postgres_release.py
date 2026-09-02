@@ -136,6 +136,9 @@ class PostgresReleaseHarness:
     connection_factory: PostgresConnectionFactory = field(repr=False)
     process_runner: ProcessRunner = field(default=subprocess.run, repr=False)
     base_environment: Mapping[str, str] | None = field(default=None, repr=False)
+    allowed_ports: frozenset[int | None] = field(
+        default_factory=lambda: frozenset({None, 5432})
+    )
 
     def __post_init__(self) -> None:
         root = Path(self.backend_root).resolve()
@@ -148,10 +151,30 @@ class PostgresReleaseHarness:
             raise ValueError("admin_username must be a non-empty string")
         if not isinstance(self.admin_password, str) or not self.admin_password:
             raise ValueError("admin_password must be a non-empty string")
-        if not self.allowed_hosts or any(not host for host in self.allowed_hosts):
+        if isinstance(self.allowed_hosts, str):
+            raise ValueError("allowed_hosts must be a collection of host names")
+        allowed_hosts = frozenset(self.allowed_hosts)
+        if not allowed_hosts or any(
+            not isinstance(host, str) or not host for host in allowed_hosts
+        ):
             raise ValueError("allowed_hosts must contain only non-empty host names")
+        allowed_ports = frozenset(self.allowed_ports)
+        if not allowed_ports or any(
+            port is not None
+            and (
+                isinstance(port, bool)
+                or not isinstance(port, int)
+                or not 1 <= port <= 65535
+            )
+            for port in allowed_ports
+        ):
+            raise ValueError(
+                "allowed_ports must contain None or TCP ports from 1 through 65535"
+            )
         object.__setattr__(self, "backend_root", root)
         object.__setattr__(self, "alembic_ini", ini)
+        object.__setattr__(self, "allowed_hosts", allowed_hosts)
+        object.__setattr__(self, "allowed_ports", allowed_ports)
         self.validated_admin_url()
 
     def validated_admin_url(self) -> URL:
@@ -160,6 +183,11 @@ class PostgresReleaseHarness:
         url = make_url(self.database_url)
         if url.get_backend_name() != "postgresql":
             raise RuntimeError("PostgreSQL release gate requires a postgresql DATABASE_URL")
+        if url.query:
+            raise RuntimeError(
+                "Refusing PostgreSQL release DATABASE_URL query parameters because "
+                "drivers can override the validated connection target"
+            )
         if url.username != self.admin_username or url.password != self.admin_password:
             raise RuntimeError(
                 "Refusing release rehearsal without the dedicated release-gate credentials"
@@ -171,6 +199,10 @@ class PostgresReleaseHarness:
         if url.host not in self.allowed_hosts:
             raise RuntimeError(
                 f"Refusing release rehearsal against unapproved database host {url.host!r}"
+            )
+        if url.port not in self.allowed_ports:
+            raise RuntimeError(
+                f"Refusing release rehearsal against unapproved database port {url.port!r}"
             )
         return url
 
@@ -395,19 +427,23 @@ class PostgresReleaseHarness:
         }
         create = self.create_database if create_database is None else create_database
         drop = self.drop_database if drop_database is None else drop_database
-        created: list[str] = []
+        attempted: list[str] = []
         primary_error: BaseException | None = None
         try:
             for database in databases.values():
+                # CREATE DATABASE can take effect on the server before a driver
+                # reports a later transport or connection-close failure.  The
+                # policy-bound name is therefore cleanup-eligible as soon as
+                # creation is attempted, not only after the callback returns.
+                attempted.append(database)
                 create(database)
-                created.append(database)
             yield databases
         except BaseException as error:
             primary_error = error
             raise
         finally:
             failures: list[tuple[str, BaseException]] = []
-            for database in reversed(created):
+            for database in reversed(attempted):
                 try:
                     drop(database)
                 except BaseException as error:

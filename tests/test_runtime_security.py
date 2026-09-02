@@ -126,6 +126,31 @@ def test_fd_pinned_handoff_rejects_escaping_or_special_objects(
         )
 
 
+def test_fd_pinned_handoff_rejects_parent_symlink_hiding_nested_bind_mount(
+    tmp_path: Path,
+) -> None:
+    real_parent = tmp_path / "real-parent"
+    storage = real_parent / "storage"
+    nested = storage / "nested"
+    nested.mkdir(parents=True)
+    alias = tmp_path / "alias"
+    alias.symlink_to(real_parent, target_is_directory=True)
+    aliased_storage = alias / "storage"
+    mountinfo = _MOUNTINFO_WITHOUT_TEST_MOUNTS + (
+        f"\n2 1 0:1 / {nested} rw - ext4 /dev/root rw"
+    )
+
+    assert not mountinfo_has_nested_mount(aliased_storage, mountinfo)
+    assert mountinfo_has_nested_mount(storage, mountinfo)
+    with pytest.raises(RuntimeSecurityError, match="symlinked component"):
+        prepare_fd_pinned_ownership(
+            aliased_storage,
+            target_uid=os.getuid(),
+            target_gid=os.getgid(),
+            mountinfo_reader=lambda: mountinfo,
+        )
+
+
 def test_fd_pinned_handoff_rejects_device_crossing_from_injected_operations(
     tmp_path: Path,
 ) -> None:
@@ -149,6 +174,33 @@ def test_fd_pinned_handoff_rejects_device_crossing_from_injected_operations(
             mountinfo_reader=_mountinfo_reader,
             operations=replace(operations, stat=crossing_stat),
         )
+
+
+@pytest.mark.parametrize("changed_on_check", (1, 2))
+def test_fd_pinned_handoff_verifies_the_open_root_canonical_path_before_and_after_walk(
+    tmp_path: Path,
+    changed_on_check: int,
+) -> None:
+    operations = system_runtime_filesystem_operations()
+    fd_checks = 0
+
+    def changed_fd_target(path: str) -> str:
+        nonlocal fd_checks
+        if path.startswith("/proc/self/fd/"):
+            fd_checks += 1
+            if fd_checks == changed_on_check:
+                return os.fspath(tmp_path.parent / "replacement")
+        return operations.realpath(path)
+
+    with pytest.raises(RuntimeSecurityError, match="changed during ownership handoff"):
+        prepare_fd_pinned_ownership(
+            tmp_path,
+            target_uid=os.getuid(),
+            target_gid=os.getgid(),
+            mountinfo_reader=_mountinfo_reader,
+            operations=replace(operations, realpath=changed_fd_target),
+        )
+    assert fd_checks == changed_on_check
 
 
 def test_fd_pinned_handoff_rejects_inode_replacement(tmp_path: Path) -> None:
