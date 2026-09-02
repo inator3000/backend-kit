@@ -204,6 +204,14 @@ if TYPE_CHECKING:
         keyset_predicate,
         make_page_size_dependency,
     )
+    from .postgres_release import (
+        PostgresConnectionFactory,
+        PostgresReleaseCleanupError,
+        PostgresReleaseConnection,
+        PostgresReleaseCursor,
+        PostgresReleaseHarness,
+        PostgresTemporaryDatabasePolicy,
+    )
     from .persistence import (
         archive_row,
         commit_or_409,
@@ -469,6 +477,12 @@ __all__ = [
     "parse_auto_migrate",
     "resolve_sync_database_url",
     "run_migration_entrypoint",
+    "PostgresConnectionFactory",
+    "PostgresReleaseCleanupError",
+    "PostgresReleaseConnection",
+    "PostgresReleaseCursor",
+    "PostgresReleaseHarness",
+    "PostgresTemporaryDatabasePolicy",
     "ClientKeyResolver",
     "SlidingWindowRateLimiter",
     "request_client_host",
@@ -753,6 +767,14 @@ _MODULE_EXPORTS = {
         "parse_auto_migrate",
         "resolve_sync_database_url",
         "run_migration_entrypoint",
+    ),
+    "postgres_release": (
+        "PostgresConnectionFactory",
+        "PostgresReleaseCleanupError",
+        "PostgresReleaseConnection",
+        "PostgresReleaseCursor",
+        "PostgresReleaseHarness",
+        "PostgresTemporaryDatabasePolicy",
     ),
     "rate_limit": (
         "ClientKeyResolver",

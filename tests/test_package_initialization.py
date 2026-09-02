@@ -71,6 +71,14 @@ PURE_MODULE_EXPORTS = {
         "PoolPressureMonitor",
         "install_pool_pressure_logging",
     ),
+    "postgres_release": (
+        "PostgresConnectionFactory",
+        "PostgresReleaseCleanupError",
+        "PostgresReleaseConnection",
+        "PostgresReleaseCursor",
+        "PostgresReleaseHarness",
+        "PostgresTemporaryDatabasePolicy",
+    ),
     "datetimes": (
         "IANA_TIMEZONE_ALIASES",
         "IanaTimezoneName",

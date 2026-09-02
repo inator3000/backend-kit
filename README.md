@@ -135,6 +135,7 @@ schema; everything else lives here.
 | `PoolPressureConfig` | optional low-noise high/exhausted/recovered pool logging |
 | `AlembicMigrationRuntime` | locked one-shot upgrade and read-only revision preflight |
 | `run_migration_entrypoint` | self-hosted auto-migrate plus managed deploy CLI |
+| `PostgresReleaseHarness` | disposable PostgreSQL databases and Alembic release-rehearsal lifecycle |
 | `SlidingWindowRateLimiter` | bounded in-process FastAPI request limiter |
 | `StrictRequestModel` / bounded validators | reject extra fields and cap strings, collections, URLs and JSON |
 | application errors / HTTP adapters | transport-neutral failures with an explicit fail-closed app catalog |
@@ -409,6 +410,21 @@ Alembic is a kit runtime dependency. The synchronous DBAPI remains app-owned:
 PostgreSQL consumers install `psycopg2`/`psycopg2-binary`, while SQLite uses
 Python's built-in `pysqlite`. `resolve_sync_database_url()` converts the
 standard async URLs without string replacement or credential re-rendering.
+
+### PostgreSQL release rehearsals
+
+`PostgresReleaseHarness` owns the mechanics shared by application release
+gates: fail-closed administrator and database-name validation, disposable
+database creation and reverse-order cleanup, and injected Alembic
+upgrade/check/history/current/head commands. The synchronous DBAPI connection
+factory and subprocess runner are injected, so this package does not select a
+PostgreSQL driver or contact a database during configuration.
+
+Applications continue to own migration fixtures, schema and data canaries,
+role/owner/locale setup, and product-specific rollback assertions. When a
+database needs custom creation options, pass app-owned `create_database` and
+`drop_database` callbacks to `temporary_databases()`; generated names remain
+bound to the shared `PostgresTemporaryDatabasePolicy`.
 
 ### Public auth throttling
 
