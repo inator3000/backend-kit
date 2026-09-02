@@ -136,6 +136,8 @@ schema; everything else lives here.
 | `AlembicMigrationRuntime` | locked one-shot upgrade and read-only revision preflight |
 | `run_migration_entrypoint` | self-hosted auto-migrate plus managed deploy CLI |
 | `PostgresReleaseHarness` | disposable PostgreSQL databases and Alembic release-rehearsal lifecycle |
+| `MetadataSchemaContract` | runtime reflection check against app-owned SQLAlchemy metadata |
+| runtime security primitives | fd-pinned storage ownership and verified privilege drop |
 | `SlidingWindowRateLimiter` | bounded in-process FastAPI request limiter |
 | `StrictRequestModel` / bounded validators | reject extra fields and cap strings, collections, URLs and JSON |
 | application errors / HTTP adapters | transport-neutral failures with an explicit fail-closed app catalog |
@@ -426,6 +428,27 @@ role/owner/locale setup, and product-specific rollback assertions. When a
 database needs custom creation options, pass app-owned `create_database` and
 `drop_database` callbacks to `temporary_databases()`; generated names remain
 bound to the shared `PostgresTemporaryDatabasePolicy`.
+
+### Privileged runtime launchers
+
+`prepare_fd_pinned_ownership()` provides the common privileged storage
+handoff used before a container runtime drops to its application identity. It
+rejects nested mounts, symlinks, multiply-linked files, special files, device
+crossings, inode replacement, and directory-membership races. The walk opens
+every entry relative to a pinned directory descriptor and checks mountinfo at
+both ends of the operation. Applications supply their storage name and error
+factory so product-facing paths and messages remain local.
+
+`drop_runtime_identity()` clears supplementary groups for root, changes GID
+before UID, enables `PR_SET_NO_NEW_PRIVS`, then verifies effective identity,
+all Linux capability sets, supplementary groups, and `NoNewPrivs` from
+`/proc/self/status`. `RuntimeFilesystemOperations` and
+`RuntimeIdentityOperations` make the operating-system boundary injectable for
+tests and constrained runtimes.
+
+Command detection, fixed product paths, special directory preparation (for
+example Health's multipart spool), and application error classes remain in
+the consumer launcher.
 
 ### Public auth throttling
 

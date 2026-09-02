@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
+from inator_backend_kit import MetadataSchemaContract
 from inator_backend_kit.schema_validation import (
-    MetadataSchemaContract,
     _assert_check_constraint_contract,
 )
 
