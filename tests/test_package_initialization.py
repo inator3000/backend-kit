@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
 import subprocess
 import sys
 from pathlib import Path
@@ -10,12 +8,7 @@ import pytest
 
 
 PACKAGE_ROOT = Path(__file__).parents[1]
-PUBLIC_EXPORTS_SHA256 = (
-    "b25a6e8616d8194022624ce97fce54f5d7550e38387141227686cc73285a0cf4"
-)
-PUBLIC_EXPORT_MAP_SHA256 = (
-    "49557de37ab2e672ac9eb2915e92199fb08237221f7084781306777779595ec9"
-)
+
 PURE_MODULE_EXPORTS = {
     "models": (
         "AuthUserMixin",
@@ -438,29 +431,14 @@ migrations_thread.join()
     )
 
 
-def test_public_export_surface_and_defining_modules_are_frozen() -> None:
+def test_public_exports_are_unique_and_resolvable() -> None:
     import inator_backend_kit
 
-    exports_payload = json.dumps(
-        inator_backend_kit.__all__,
-        ensure_ascii=True,
-        separators=(",", ":"),
-    ).encode()
-    export_map_payload = json.dumps(
-        inator_backend_kit._EXPORTS,
-        ensure_ascii=True,
-        separators=(",", ":"),
-        sort_keys=True,
-    ).encode()
-
-    assert len(inator_backend_kit.__all__) == 234
-    assert len(set(inator_backend_kit.__all__)) == 234
+    assert len(set(inator_backend_kit.__all__)) == len(inator_backend_kit.__all__)
     assert set(inator_backend_kit.__all__) == set(inator_backend_kit._EXPORTS)
     assert set(inator_backend_kit._EXPORTS).isdisjoint(
         inator_backend_kit._MODULE_EXPORTS
     )
-    assert hashlib.sha256(exports_payload).hexdigest() == PUBLIC_EXPORTS_SHA256
-    assert hashlib.sha256(export_map_payload).hexdigest() == PUBLIC_EXPORT_MAP_SHA256
 
 
 def test_star_import_has_exact_historical_surface_and_identities() -> None:

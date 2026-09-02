@@ -63,6 +63,7 @@ if TYPE_CHECKING:
         create_auth_router,
     )
     from .database import (
+        AsyncDatabaseRegistry,
         AsyncSessionBundle,
         EngineConfig,
         create_async_session_bundle,
@@ -215,6 +216,11 @@ if TYPE_CHECKING:
         stamp_created,
         stamp_updated,
         workspace_owned_row_or_404,
+    )
+    from .persistence_core import (
+        flush_unique_or_error,
+        owned_row_or_error,
+        workspace_owned_row_or_error,
     )
     from .rate_limit import (
         ClientKeyResolver,
@@ -447,6 +453,7 @@ __all__ = [
     "inator_spa_delivery",
     "install_delivery_hardening",
     "production_spa_delivery",
+    "AsyncDatabaseRegistry",
     "AsyncSessionBundle",
     "EngineConfig",
     "create_async_session_bundle",
@@ -528,6 +535,9 @@ __all__ = [
     "archive_row",
     "restore_row",
     "ensure_unreferenced",
+    "owned_row_or_error",
+    "workspace_owned_row_or_error",
+    "flush_unique_or_error",
 ]
 
 _MODULE_EXPORTS = {
@@ -722,6 +732,7 @@ _MODULE_EXPORTS = {
         "production_spa_delivery",
     ),
     "database": (
+        "AsyncDatabaseRegistry",
         "AsyncSessionBundle",
         "EngineConfig",
         "create_async_session_bundle",
@@ -819,6 +830,11 @@ _MODULE_EXPORTS = {
         "archive_row",
         "restore_row",
         "ensure_unreferenced",
+    ),
+    "persistence_core": (
+        "owned_row_or_error",
+        "workspace_owned_row_or_error",
+        "flush_unique_or_error",
     ),
 }
 

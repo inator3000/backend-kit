@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Generic, TypeVar
 
 from sqlalchemy import event
 from sqlalchemy.engine import URL, make_url
@@ -17,6 +19,9 @@ from .database_observability import (
     PoolPressureConfig,
     install_pool_pressure_logging,
 )
+
+
+SessionT = TypeVar("SessionT", bound=AsyncSession)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +60,60 @@ class AsyncSessionBundle:
         """Release all pooled connections owned by the engine."""
 
         await self.engine.dispose()
+
+
+class AsyncDatabaseRegistry(Generic[SessionT]):
+    """Own lazy async database bundles keyed by their exact SQLAlchemy URL.
+
+    Applications keep their small ``get_engine``/``get_session`` facades while
+    sharing deterministic cache and shutdown behavior. The optional callback
+    supports bounded app-specific instrumentation without leaking it into the
+    registry lifecycle.
+    """
+
+    def __init__(
+        self,
+        *,
+        config: EngineConfig | None = None,
+        session_class: type[SessionT] = AsyncSession,
+        expire_on_commit: bool = False,
+        on_create: Callable[[AsyncSessionBundle], None] | None = None,
+    ) -> None:
+        self._config = config
+        self._session_class = session_class
+        self._expire_on_commit = expire_on_commit
+        self._on_create = on_create
+        self._databases: dict[str, AsyncSessionBundle] = {}
+
+    def get(self, database_url: str | URL) -> AsyncSessionBundle:
+        key = make_url(database_url).render_as_string(hide_password=False)
+        database = self._databases.get(key)
+        if database is None:
+            database = create_async_session_bundle(
+                database_url,
+                config=self._config,
+                session_class=self._session_class,
+                expire_on_commit=self._expire_on_commit,
+            )
+            if self._on_create is not None:
+                self._on_create(database)
+            self._databases[key] = database
+        return database
+
+    def get_engine(self, database_url: str | URL) -> AsyncEngine:
+        return self.get(database_url).engine
+
+    def get_session_factory(
+        self,
+        database_url: str | URL,
+    ) -> async_sessionmaker[SessionT]:
+        return self.get(database_url).session_factory  # type: ignore[return-value]
+
+    async def dispose(self) -> None:
+        databases = tuple(self._databases.values())
+        self._databases.clear()
+        for database in databases:
+            await database.dispose()
 
 
 def _enable_sqlite_foreign_keys(

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import inator_backend_kit.database as database_module
 import pytest
@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from inator_backend_kit.database import (
+    AsyncDatabaseRegistry,
     EngineConfig,
     create_async_session_bundle,
 )
@@ -28,6 +29,33 @@ def test_engine_config_rejects_invalid_pool_values() -> None:
         EngineConfig(pool_timeout_seconds=0)
     with pytest.raises(ValueError, match="pool_recycle_seconds"):
         EngineConfig(pool_recycle_seconds=-1)
+
+
+@pytest.mark.asyncio
+async def test_database_registry_reuses_urls_and_disposes_every_bundle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[MagicMock] = []
+
+    def create(*_args: object, **_kwargs: object) -> MagicMock:
+        bundle = MagicMock()
+        bundle.dispose = AsyncMock()
+        created.append(bundle)
+        return bundle
+
+    monkeypatch.setattr(database_module, "create_async_session_bundle", create)
+    observed: list[MagicMock] = []
+    registry = AsyncDatabaseRegistry(on_create=observed.append)
+
+    first = registry.get("sqlite+aiosqlite:///:memory:")
+    assert registry.get("sqlite+aiosqlite:///:memory:") is first
+    second = registry.get("sqlite+aiosqlite:///secondary.db")
+
+    assert created == [first, second]
+    assert observed == created
+    await registry.dispose()
+    first.dispose.assert_awaited_once()
+    second.dispose.assert_awaited_once()
 
 
 @pytest.mark.asyncio
