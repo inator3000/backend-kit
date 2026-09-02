@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import Depends, FastAPI, HTTPException
-from sqlalchemy import Integer
+from sqlalchemy import Integer, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from starlette.requests import Request
 
@@ -17,6 +18,7 @@ from inator_backend_kit import (
     make_get_current_workspace,
     make_personal_workspace_provisioner,
     make_require_workspace_roles,
+    make_workspace_operation_dependency,
     operation_context_from_workspace,
     set_request_auth_context,
     uuid7,
@@ -69,6 +71,7 @@ class FakeSession:
         self.statements = []
         self.added = []
         self.flush_calls = 0
+        self.info = {}
 
     async def execute(self, statement):
         self.statements.append(statement)
@@ -88,7 +91,11 @@ async def unused_dependency():
     raise AssertionError("FastAPI dependency should be passed explicitly in tests")
 
 
-def make_request(headers: dict[str, str] | None = None) -> Request:
+def make_request(
+    headers: dict[str, str] | None = None,
+    *,
+    method: str = "GET",
+) -> Request:
     raw_headers = [
         (key.lower().encode("latin-1"), value.encode("latin-1"))
         for key, value in (headers or {}).items()
@@ -96,7 +103,7 @@ def make_request(headers: dict[str, str] | None = None) -> Request:
     return Request(
         {
             "type": "http",
-            "method": "GET",
+            "method": method,
             "scheme": "https",
             "path": "/",
             "raw_path": b"/",
@@ -149,6 +156,111 @@ def test_workspace_context_projection_allows_bounded_role_and_auth_overrides() -
 
     assert operation.role == "admin"
     assert operation.auth_kind == "jwt"
+
+
+@pytest.mark.asyncio
+async def test_workspace_operation_dependency_enforces_write_roles_by_method() -> None:
+    user, workspace, viewer_membership = entities(role="viewer")
+    viewer = WorkspaceContext(workspace, viewer_membership, user)
+    dependency = make_workspace_operation_dependency(
+        unused_dependency,
+        unused_dependency,
+    )
+
+    read_db = FakeSession()
+    read_operation = await dependency(
+        make_request(method="GET"),
+        workspace=viewer,
+        db=read_db,
+    )
+
+    assert read_operation.actor_id == user.id
+    assert read_operation.workspace_id == workspace.id
+    assert read_operation.role == "viewer"
+    assert read_db.info["inator_actor_id"] == user.id
+    assert read_db.info["inator_workspace_id"] == workspace.id
+
+    denied_db = FakeSession()
+    with pytest.raises(HTTPException) as denied:
+        await dependency(
+            make_request(method="POST"),
+            workspace=viewer,
+            db=denied_db,
+        )
+    assert denied.value.status_code == 403
+    assert denied.value.detail["code"] == "workspace_read_only"
+    assert denied_db.info == {}
+
+    editor_membership = Membership(
+        workspace_id=workspace.id,
+        user_id=user.id,
+        role="editor",
+    )
+    editor_operation = await dependency(
+        make_request(method="PATCH"),
+        workspace=WorkspaceContext(workspace, editor_membership, user),
+        db=FakeSession(),
+    )
+    assert editor_operation.role == "editor"
+
+
+@pytest.mark.asyncio
+async def test_workspace_operation_dependency_closes_auth_read_before_audit() -> None:
+    user, workspace, membership = entities(role="editor")
+    state: dict[str, object] = {}
+
+    def project(context: WorkspaceContext):
+        state["projected"] = True
+        return operation_context_from_workspace(context, role="operator")
+
+    async def bind_after_boundary(db, operation) -> None:
+        assert state["projected"] is True
+        assert db.in_transaction() is False
+        state["bound"] = operation
+
+    dependency = make_workspace_operation_dependency(
+        unused_dependency,
+        unused_dependency,
+        project_operation=project,
+        close_authorization_transaction=True,
+        audit_binder=bind_after_boundary,
+    )
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with sessions() as db:
+            await db.execute(select(1))
+            assert db.in_transaction() is True
+
+            operation = await dependency(
+                make_request(method="POST"),
+                workspace=WorkspaceContext(workspace, membership, user),
+                db=db,
+            )
+
+            assert operation.role == "operator"
+            assert state["bound"] is operation
+            assert db.in_transaction() is False
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_workspace_operation_dependency_rejects_non_scalar_projection() -> None:
+    user, workspace, membership = entities()
+    dependency = make_workspace_operation_dependency(
+        unused_dependency,
+        unused_dependency,
+        project_operation=lambda context: context,
+        audit_binder=None,
+    )
+
+    with pytest.raises(TypeError, match="must return an OperationContext"):
+        await dependency(
+            make_request(method="GET"),
+            workspace=WorkspaceContext(workspace, membership, user),
+            db=FakeSession(),
+        )
 
 
 def test_workspace_header_is_part_of_openapi_contract() -> None:

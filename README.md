@@ -157,6 +157,7 @@ schema; everything else lives here.
 | `make_get_current_workspace` | header/token/fallback workspace resolver |
 | `create_workspace_dependency_bundle` | JWT/domain workspace wiring without router ownership |
 | `operation_context_from_workspace` | verified ORM-backed workspace to scalar context snapshot |
+| `make_workspace_operation_dependency` | method-aware write authorization, scalar projection and clean auth-transaction release |
 | `make_personal_workspace_provisioner` | atomic one-personal-workspace registration hook |
 | shared response models | concrete OpenAPI contracts for auth, invites, tokens and workspaces |
 | `CursorCodec` / `CursorPage` | versioned, resource-bound keyset cursors |
@@ -725,6 +726,30 @@ async def create_note(
     await db.commit()
     return note
 ```
+
+For scalar application handlers, compose the authorization, transaction and
+audit boundary once. Non-read methods require an owner or editor by default;
+the handler never receives the ORM-backed workspace objects:
+
+```python
+get_operation_context = make_workspace_operation_dependency(
+    get_current_workspace,
+    get_db,
+    close_authorization_transaction=True,
+)
+
+@router.post("/notes")
+async def create_note(
+    payload: NoteIn,
+    context: OperationContext = Depends(get_operation_context),
+):
+    return await create_note_command(payload, context=context)
+```
+
+Pass a synchronous `project_operation(workspace) -> OperationContext` callback
+for a bounded derived role, or an `audit_binder(db, operation)` callback for an
+application-specific audit adapter. Projection always happens before the clean
+read transaction is released; audit binding always happens afterward.
 
 For applications that want a DB-level backstop around every ORM write, install
 the shared audit guard once in the application's DB/audit module:

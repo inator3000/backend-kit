@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from enum import StrEnum
+from inspect import isawaitable
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -12,10 +13,12 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .audit import bind_audit_context
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .context import OperationAuthKind, OperationContext
 from .request_auth import RequestAuthContext, get_request_auth_context
 from .api_models import WorkspaceListOut
+from .uow import close_clean_read_transaction
 
 
 class WorkspaceRole(StrEnum):
@@ -25,6 +28,13 @@ class WorkspaceRole(StrEnum):
 
 
 WRITE_WORKSPACE_ROLES = frozenset({WorkspaceRole.OWNER, WorkspaceRole.EDITOR})
+READ_ONLY_WORKSPACE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+WorkspaceOperationProjector = Callable[["WorkspaceContext"], OperationContext]
+WorkspaceOperationAuditBinder = Callable[
+    [AsyncSession, OperationContext],
+    Awaitable[None] | None,
+]
 
 
 @dataclass(frozen=True)
@@ -101,6 +111,90 @@ def operation_context_from_workspace(
         auth_kind=resolved_auth_kind,
         request_id=request_id,
     )
+
+
+def _bind_workspace_operation_audit(
+    session: AsyncSession,
+    context: OperationContext,
+) -> None:
+    bind_audit_context(
+        session,
+        actor_id=context.actor_id,
+        workspace_id=context.workspace_id,
+    )
+
+
+def make_workspace_operation_dependency(
+    get_current_workspace: Callable[..., Any],
+    get_db: Callable[..., Any],
+    *,
+    read_methods: Collection[str] = READ_ONLY_WORKSPACE_METHODS,
+    write_roles: Collection[WorkspaceRole | str] = WRITE_WORKSPACE_ROLES,
+    project_operation: WorkspaceOperationProjector = operation_context_from_workspace,
+    close_authorization_transaction: bool = False,
+    audit_binder: WorkspaceOperationAuditBinder | None = _bind_workspace_operation_audit,
+):
+    """Build a request dependency that returns verified application scalars.
+
+    Methods outside ``read_methods`` require one of ``write_roles``.  The
+    verified ORM-backed workspace is projected before an optional clean-read
+    transaction rollback, and only the scalar :class:`OperationContext` is
+    returned to the handler.  Audit binding happens after that transaction
+    boundary so the first domain statement starts a fresh transaction.
+
+    ``project_operation`` receives only the verified workspace and must return
+    an ``OperationContext`` synchronously.  ``audit_binder`` receives only the
+    request session and scalar operation context and may be synchronous or
+    asynchronous.  Applications can therefore retain bounded role projection
+    or audit policy without importing app code into this package.  Pass
+    ``audit_binder=None`` only for dependencies that deliberately do not expose
+    the request session to domain writes, such as a separately managed stream.
+    """
+
+    if isinstance(read_methods, str):
+        raise TypeError("read_methods must be a collection of HTTP methods")
+    normalized_read_methods: set[str] = set()
+    for method in read_methods:
+        if not isinstance(method, str) or not method.strip():
+            raise ValueError("read_methods must contain non-empty HTTP method strings")
+        normalized_read_methods.add(method.strip().upper())
+
+    if isinstance(write_roles, str):
+        raise TypeError("write_roles must be a collection of workspace roles")
+    roles = frozenset(WorkspaceRole(role) for role in write_roles)
+    if not roles:
+        raise ValueError("At least one write workspace role is required")
+    if not callable(project_operation):
+        raise TypeError("project_operation must be callable")
+    if audit_binder is not None and not callable(audit_binder):
+        raise TypeError("audit_binder must be callable or None")
+
+    async def get_workspace_operation(
+        request: Request,
+        workspace: WorkspaceContext = Depends(get_current_workspace),
+        db: AsyncSession = Depends(get_db),
+    ) -> OperationContext:
+        if request.method.upper() not in normalized_read_methods and workspace.role not in roles:
+            raise _workspace_error(
+                403,
+                "workspace_read_only",
+                "Workspace role does not permit this operation",
+            )
+
+        operation = project_operation(workspace)
+        if not isinstance(operation, OperationContext):
+            raise TypeError("project_operation must return an OperationContext")
+
+        if close_authorization_transaction:
+            await close_clean_read_transaction(db)
+
+        if audit_binder is not None:
+            result = audit_binder(db, operation)
+            if isawaitable(result):
+                await result
+        return operation
+
+    return get_workspace_operation
 
 
 def _workspace_error(status_code: int, code: str, message: str) -> HTTPException:
