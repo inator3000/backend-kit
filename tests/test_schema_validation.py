@@ -74,6 +74,10 @@ def test_postgresql_jsonb_literal_matches_unquoted_json_default() -> None:
     assert _normalize_sql("'[]'::jsonb") == _normalize_sql("[]")
 
 
+def test_postgresql_quoted_text_literal_matches_runtime_default() -> None:
+    assert _normalize_sql("'static'::character varying") == _normalize_sql("static")
+
+
 def test_postgresql_float_matches_reflected_double_precision() -> None:
     dialect = postgresql.dialect()
     assert _type_signature(sa.Float(), dialect) == _type_signature(

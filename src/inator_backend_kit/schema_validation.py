@@ -45,13 +45,8 @@ def _normalize_sql(value: object | None) -> str | None:
         normalized = normalized[1:-1].strip()
     if normalized == "current_timestamp":
         return "now()"
-    if (
-        len(normalized) >= 2
-        and normalized.startswith("'")
-        and normalized.endswith("'")
-        and normalized[1] in "[{"
-    ):
-        return normalized[1:-1]
+    if len(normalized) >= 2 and normalized.startswith("'") and normalized.endswith("'"):
+        return normalized[1:-1].replace("''", "'")
     return normalized
 
 
