@@ -6,6 +6,7 @@ import sqlalchemy as sa
 from inator_backend_kit import MetadataSchemaContract
 from inator_backend_kit.schema_validation import (
     _assert_check_constraint_contract,
+    _normalize_sql,
 )
 
 
@@ -61,6 +62,10 @@ def test_metadata_schema_contract_accepts_matching_head() -> None:
             contract(connection, "head1")
     finally:
         engine.dispose()
+
+
+def test_postgresql_current_timestamp_matches_now_default() -> None:
+    assert _normalize_sql("CURRENT_TIMESTAMP") == _normalize_sql("now()")
 
 
 def test_metadata_schema_contract_rejects_revision_mismatch() -> None:

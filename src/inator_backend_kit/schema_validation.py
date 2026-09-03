@@ -43,6 +43,8 @@ def _normalize_sql(value: object | None) -> str | None:
         if not wraps_entire_expression or depth != 0:
             break
         normalized = normalized[1:-1].strip()
+    if normalized == "current_timestamp":
+        return "now()"
     return normalized
 
 
