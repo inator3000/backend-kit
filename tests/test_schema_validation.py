@@ -70,6 +70,10 @@ def test_postgresql_current_timestamp_matches_now_default() -> None:
     assert _normalize_sql("CURRENT_TIMESTAMP") == _normalize_sql("now()")
 
 
+def test_postgresql_jsonb_literal_matches_unquoted_json_default() -> None:
+    assert _normalize_sql("'[]'::jsonb") == _normalize_sql("[]")
+
+
 def test_postgresql_float_matches_reflected_double_precision() -> None:
     dialect = postgresql.dialect()
     assert _type_signature(sa.Float(), dialect) == _type_signature(
