@@ -56,6 +56,8 @@ def _type_signature(
     compiled = compiled.replace("character varying", "varchar")
     compiled = compiled.replace("timestamp without time zone", "timestamp")
     compiled = compiled.replace("timestamp with time zone", "timestamptz")
+    if dialect.name == "postgresql" and compiled == "double precision":
+        compiled = "float"
     return _SQL_WHITESPACE.sub(" ", compiled).strip()
 
 

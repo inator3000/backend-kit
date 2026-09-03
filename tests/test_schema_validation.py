@@ -7,7 +7,9 @@ from inator_backend_kit import MetadataSchemaContract
 from inator_backend_kit.schema_validation import (
     _assert_check_constraint_contract,
     _normalize_sql,
+    _type_signature,
 )
+from sqlalchemy.dialects import postgresql
 
 
 def _contract_fixture() -> tuple[sa.Engine, sa.MetaData, MetadataSchemaContract]:
@@ -66,6 +68,13 @@ def test_metadata_schema_contract_accepts_matching_head() -> None:
 
 def test_postgresql_current_timestamp_matches_now_default() -> None:
     assert _normalize_sql("CURRENT_TIMESTAMP") == _normalize_sql("now()")
+
+
+def test_postgresql_float_matches_reflected_double_precision() -> None:
+    dialect = postgresql.dialect()
+    assert _type_signature(sa.Float(), dialect) == _type_signature(
+        postgresql.DOUBLE_PRECISION(), dialect
+    )
 
 
 def test_metadata_schema_contract_rejects_revision_mismatch() -> None:
