@@ -112,6 +112,21 @@ def test_browser_session_env_rejects_public_http_allowed_origin() -> None:
         )
 
 
+def test_browser_session_env_requires_an_origin_without_a_code_default() -> None:
+    with pytest.raises(ValueError, match="BROWSER_SESSION_PUBLIC_ORIGIN is required"):
+        browser_session_config_from_env(environ={}, session_model=BrowserSession)
+
+
+def test_browser_session_env_reads_the_origin_without_a_code_default() -> None:
+    config = browser_session_config_from_env(
+        environ={"BROWSER_SESSION_PUBLIC_ORIGIN": "https://self-hosted.example"},
+        session_model=BrowserSession,
+    )
+
+    assert config.public_origin == "https://self-hosted.example"
+    assert config.secure is True
+
+
 def test_browser_session_env_owns_cookie_security_fields() -> None:
     with pytest.raises(TypeError, match="environment owns: secure"):
         browser_session_config_from_env(

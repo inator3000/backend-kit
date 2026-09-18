@@ -188,7 +188,7 @@ def _browser_session_bool_env(
 
 def browser_session_config_from_env(
     *,
-    default_public_origin: str,
+    default_public_origin: str | None = None,
     environ: Mapping[str, str] | None = None,
     **config: Any,
 ) -> BrowserSessionConfig:
@@ -198,6 +198,10 @@ def browser_session_config_from_env(
     ``BROWSER_SESSION_ALLOW_INSECURE=1`` accompanies an exact local/LAN
     ``BROWSER_SESSION_PUBLIC_ORIGIN``. Cookie security fields are owned by this
     loader so callers cannot accidentally override the environment contract.
+
+    The origin belongs to the deployment, not the code: without
+    ``default_public_origin`` the environment must name it, and a missing
+    value fails at startup instead of silently serving someone else's host.
     """
 
     reserved = {"public_origin", "secure", "allow_insecure_dev"} & config.keys()
@@ -210,6 +214,8 @@ def browser_session_config_from_env(
         "BROWSER_SESSION_PUBLIC_ORIGIN",
         default_public_origin,
     )
+    if public_origin is None:
+        raise ValueError("BROWSER_SESSION_PUBLIC_ORIGIN is required")
     normalized_origin = _normalize_browser_origin(public_origin)
     allow_insecure = _browser_session_bool_env(
         source,

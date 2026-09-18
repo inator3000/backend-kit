@@ -1078,7 +1078,7 @@ auth = create_auth_bundle(
     browser_session=BrowserSessionConfig(
         session_model=BrowserSession,
         # Explicit production origin remains correct behind TLS termination.
-        public_origin="https://healthinator3000.misaka.ai",
+        public_origin="https://app.example",
         # Default matches an auth router mounted below /api.
         cookie_path="/api/auth",
     ),
@@ -1147,11 +1147,15 @@ cookie wiring:
 from inator_backend_kit import browser_session_config_from_env
 
 browser_session_config_from_env(
-    default_public_origin="https://app.example",
     session_model=BrowserSession,
     cookie_path="/api/auth",
 )
 ```
+
+The public origin belongs to the deployment. Leave `default_public_origin`
+out and set `BROWSER_SESSION_PUBLIC_ORIGIN` in the environment; the loader then
+refuses to start without it. The argument remains only for callers that have
+not moved their origin into the environment yet.
 
 HTTPS remains the fail-closed default. Plain HTTP requires both an exact
 local/LAN origin and an explicit acknowledgement; neither value is inferred
