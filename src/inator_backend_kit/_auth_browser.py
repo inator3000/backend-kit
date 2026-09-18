@@ -214,7 +214,7 @@ def browser_session_config_from_env(
         "BROWSER_SESSION_PUBLIC_ORIGIN",
         default_public_origin,
     )
-    if public_origin is None:
+    if public_origin is None or not public_origin.strip():
         raise ValueError("BROWSER_SESSION_PUBLIC_ORIGIN is required")
     normalized_origin = _normalize_browser_origin(public_origin)
     allow_insecure = _browser_session_bool_env(

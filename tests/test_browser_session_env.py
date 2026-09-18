@@ -112,9 +112,28 @@ def test_browser_session_env_rejects_public_http_allowed_origin() -> None:
         )
 
 
-def test_browser_session_env_requires_an_origin_without_a_code_default() -> None:
+@pytest.mark.parametrize(
+    "environ",
+    (
+        {},
+        {"BROWSER_SESSION_PUBLIC_ORIGIN": ""},
+        {"BROWSER_SESSION_PUBLIC_ORIGIN": "   "},
+    ),
+)
+def test_browser_session_env_requires_an_origin_without_a_code_default(
+    environ: dict[str, str],
+) -> None:
     with pytest.raises(ValueError, match="BROWSER_SESSION_PUBLIC_ORIGIN is required"):
-        browser_session_config_from_env(environ={}, session_model=BrowserSession)
+        browser_session_config_from_env(environ=environ, session_model=BrowserSession)
+
+
+def test_browser_session_env_names_a_blank_origin_even_with_a_code_default() -> None:
+    with pytest.raises(ValueError, match="BROWSER_SESSION_PUBLIC_ORIGIN is required"):
+        browser_session_config_from_env(
+            default_public_origin="https://app.example",
+            environ={"BROWSER_SESSION_PUBLIC_ORIGIN": " "},
+            session_model=BrowserSession,
+        )
 
 
 def test_browser_session_env_reads_the_origin_without_a_code_default() -> None:
