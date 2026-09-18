@@ -146,6 +146,12 @@ def test_browser_session_env_reads_the_origin_without_a_code_default() -> None:
     assert config.secure is True
 
 
+@pytest.mark.parametrize("origin", (" https://app.example", "https://app.example\n"))
+def test_browser_session_env_names_a_padded_origin(origin: str) -> None:
+    with pytest.raises(ValueError, match="BROWSER_SESSION_PUBLIC_ORIGIN must not have"):
+        build({"BROWSER_SESSION_PUBLIC_ORIGIN": origin})
+
+
 def test_browser_session_env_owns_cookie_security_fields() -> None:
     with pytest.raises(TypeError, match="environment owns: secure"):
         browser_session_config_from_env(
