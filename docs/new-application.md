@@ -41,6 +41,11 @@ Parse environment/configuration there as well. Inject an immutable app-owned
 settings value into use cases; importing `application` must never require
 `DATABASE_URL`, API credentials, filesystem roots, or another deployment env.
 
+Deployment values are required environment variables, not code defaults:
+`DATABASE_URL` points at PostgreSQL, and the public origin comes from
+`BROWSER_SESSION_PUBLIC_ORIGIN`. Do not put any deployment domain in the
+repository. See [deployment configuration](deployment-configuration.md).
+
 ## 3. Define strict contracts
 
 Use semantic bases and bounded fields:

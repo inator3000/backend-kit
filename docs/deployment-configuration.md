@@ -1,0 +1,91 @@
+# Deployment configuration
+
+Inator3000 applications are open-source projects that anyone can install.
+The operator's installation is one deployment among many. The code, tests, CI
+and release workflows therefore cannot know which domain an instance serves or
+where its database lives. Anything specific to an installation comes from that
+installation's environment.
+
+This document covers the configuration contract. Code boundaries are covered
+in [application architecture](application-architecture.md).
+
+## No deployment domain in code
+
+An application does not contain the public address of any installation. That
+includes its own production host (`https://<name>inator3000.misaka.ai` and
+similar):
+
+- no hardcoded origin or base URL in `config.py`, settings defaults, FastAPI
+  wiring or frontend code;
+- no deployment domain as the default of `os.environ.get(...)`, of a
+  `default_public_origin=` argument or of a compose `${VAR:-...}` fallback;
+- no production URL in `.env.example`, README install commands, agent install
+  scripts or example agent configuration. Use a placeholder such as
+  `https://app.example` and say that the value is required;
+- tests and fixtures use reserved names (`example.test`, `app.example`,
+  `127.0.0.1`), never a real deployment.
+
+The browser-session origin comes from `BROWSER_SESSION_PUBLIC_ORIGIN`. Call
+`browser_session_config_from_env()` without `default_public_origin`; the loader
+then refuses to start when the variable is missing:
+
+```python
+browser_session_config_from_env(
+    session_model=BrowserSession,
+    cookie_path="/api/auth",
+)
+```
+
+An application that needs its public URL for another reason, such as generated
+install metadata or signed links, reads a required variable (for example
+`PUBLIC_BASE_URL`). It fails at startup when the value is missing or has
+surrounding whitespace, and it does not repair or guess the value.
+
+A missing value must stop the process with an error that names the variable.
+Silently falling back to someone else's domain is worse than not starting:
+cookies, origin checks and generated links would point at the wrong
+installation.
+
+CI follows the same rule. Deploy smoke checks run against the application on
+loopback only, so neither the workflows nor the repository variables need a
+public domain. The reverse proxy, DNS and TLS in front of an instance belong to
+its infrastructure, and CI does not test them or roll back because of them.
+
+## PostgreSQL is the default database
+
+PostgreSQL is the supported and tested database for every application.
+
+- `DATABASE_URL` is required and has no built-in default. When it is missing,
+  the application stops with an error that shows the expected shape, for
+  example `postgresql+asyncpg://user:password@db:5432/exampleinator3000`;
+- there is no silent SQLite fallback such as `sqlite+aiosqlite:///app.db`;
+- `.env.example`, README and compose files describe a PostgreSQL setup.
+  `docker-compose.yml` expects the server named in `DATABASE_URL`; a separate
+  `docker-compose.local.yml` starts a local PostgreSQL `db` service that
+  matches the `.env.example` URL:
+
+  ```bash
+  docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --wait db
+  ```
+
+- tests and release rehearsals run against PostgreSQL
+  (`PostgresReleaseHarness`).
+
+The kit still supports SQLite: the session bundle and the migration runtime
+work with a `sqlite+aiosqlite:///...` URL set explicitly. SQLite is not tested
+by default, however. Dialect differences in types, defaults, locking and
+constraints only show up when it is exercised. An application that promises
+SQLite support must run its own SQLite test job.
+
+Do not change the database URL of an existing installation in an application
+release. Moving data between databases is an operator action, not a migration.
+
+## Summary for a new application
+
+- `config.py` reads `DATABASE_URL` and `BROWSER_SESSION_PUBLIC_ORIGIN` (plus any
+  other installation value) from the environment and fails when they are
+  missing;
+- `.env.example` lists every required variable with a placeholder, not a real
+  value;
+- the repository contains no deployment domain;
+- local development uses PostgreSQL from `docker-compose.local.yml`.

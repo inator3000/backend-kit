@@ -108,6 +108,10 @@ settings dataclass, and inject that value through the application boundary. A
 pure import of every `application` and `domain` module must succeed in a fresh
 process with no deployment environment configured.
 
+Deployment values themselves (public origin, database URL) never have defaults
+in code: the application has no deployment domain and PostgreSQL is the default
+database. See [deployment configuration](deployment-configuration.md).
+
 ## Transport adapters
 
 Every application has one canonical HTTP namespace. Feature endpoints live

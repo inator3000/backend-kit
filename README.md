@@ -6,6 +6,7 @@ Requires Python 3.14 or newer.
 
 For application code, start with the normative
 [architecture contract](docs/application-architecture.md), the
+[deployment configuration contract](docs/deployment-configuration.md), the
 [new-application guide](docs/new-application.md) and the
 [tested canonical app](examples/canonical_app/README.md).
 
