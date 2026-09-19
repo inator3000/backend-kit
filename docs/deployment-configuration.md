@@ -36,6 +36,9 @@ browser_session_config_from_env(
 )
 ```
 
+This requires backend-kit 0.2.8 or newer; on 0.2.7 and older the
+`default_public_origin` argument is mandatory.
+
 An application that needs its public URL for another reason, such as generated
 install metadata or signed links, reads a required variable (for example
 `PUBLIC_BASE_URL`). It fails at startup when the value is missing or has
@@ -72,10 +75,10 @@ PostgreSQL is the supported and tested database for every application.
   (`PostgresReleaseHarness`).
 
 The kit still supports SQLite: the session bundle and the migration runtime
-work with a `sqlite+aiosqlite:///...` URL set explicitly. SQLite is not tested
-by default, however. Dialect differences in types, defaults, locking and
-constraints only show up when it is exercised. An application that promises
-SQLite support must run its own SQLite test job.
+work with a `sqlite+aiosqlite:///...` URL set explicitly, and the kit's own
+tests cover them on SQLite. An application's schema, defaults and constraints
+are only tested on SQLite if that application runs its own SQLite job, so an
+application that promises SQLite support must add one.
 
 Do not change the database URL of an existing installation in an application
 release. Moving data between databases is an operator action, not a migration.

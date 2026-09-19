@@ -109,7 +109,7 @@ pure import of every `application` and `domain` module must succeed in a fresh
 process with no deployment environment configured.
 
 Deployment values themselves (public origin, database URL) never have defaults
-in code: the application has no deployment domain and PostgreSQL is the default
+in code: the application has no deployment domain and PostgreSQL is the supported
 database. See [deployment configuration](deployment-configuration.md).
 
 ## Transport adapters
