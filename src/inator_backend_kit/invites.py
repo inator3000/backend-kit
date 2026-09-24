@@ -34,6 +34,7 @@ from .api_models import InviteOut, OperationOkOut
 _EXPIRY_RE = re.compile(r"^(\d+)([dy])$")
 
 DEFAULT_INVITE_EXPIRES_IN = "7d"
+DEFAULT_INVITE_MAX_EXPIRES_IN = "30d"
 
 
 def _expiry_duration(value: str | None) -> Optional[timedelta]:
@@ -94,6 +95,10 @@ class InvitesConfig:
                       7 days. Anything but "never" needs an `expires_at`
                       column on the invite model; the router refuses to build
                       without one.
+    max_expires_in:   longest lifetime a POST may ask for. A longer request,
+                      "never" included, is refused with 400, for admins too.
+                      Defaults to 30 days; None removes the limit. The
+                      default_expires_in must fit within it.
     """
     invite_model: type
     user_model: type
@@ -102,6 +107,7 @@ class InvitesConfig:
     admin_sees_all: bool = True
     response_model: type[BaseModel] | None = None
     default_expires_in: str = DEFAULT_INVITE_EXPIRES_IN
+    max_expires_in: str | None = DEFAULT_INVITE_MAX_EXPIRES_IN
 
 
 def _configured_expiry(name: str, value: object) -> Optional[timedelta]:
@@ -115,6 +121,13 @@ def _configured_expiry(name: str, value: object) -> Optional[timedelta]:
         f"InvitesConfig.{name}={value!r} is not a lifetime: use '<n>d', "
         "'<n>y' or 'never'"
     )
+
+
+def _lifetime_label(value: str) -> str:
+    """'30d' -> '30 days', '1y' -> '1 year'."""
+    count, unit = _EXPIRY_RE.match(value).groups()
+    noun = "day" if unit == "d" else "year"
+    return f"{int(count)} {noun}" + ("" if int(count) == 1 else "s")
 
 
 def _generate_code() -> str:
@@ -149,11 +162,27 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
     User = cfg.user_model
     response_model = cfg.response_model or InviteOut
     default_ttl = _configured_expiry("default_expires_in", cfg.default_expires_in)
+    max_ttl: Optional[timedelta] = None
+    too_long = ""
+    if cfg.max_expires_in is not None:
+        max_ttl = _configured_expiry("max_expires_in", cfg.max_expires_in)
+        if max_ttl is None:
+            raise ValueError(
+                "InvitesConfig.max_expires_in='never' is not a limit; use None "
+                "for no limit"
+            )
+        if default_ttl is None or default_ttl > max_ttl:
+            raise ValueError(
+                f"InvitesConfig.default_expires_in={cfg.default_expires_in!r} is "
+                f"longer than max_expires_in={cfg.max_expires_in!r}"
+            )
+        too_long = f"Invites can last at most {_lifetime_label(cfg.max_expires_in)}"
     if default_ttl is not None and not hasattr(Invite, "expires_at"):
         raise ValueError(
             f"InvitesConfig.default_expires_in={cfg.default_expires_in!r} needs "
             f"an expires_at column on {Invite.__name__}; add one, or set "
-            "default_expires_in='never' to keep invites that never expire"
+            "default_expires_in='never' and max_expires_in=None to keep invites "
+            "that never expire"
         )
 
     async def _to_dict(db: AsyncSession, inv: Any) -> dict:
@@ -193,6 +222,8 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
             ttl = default_ttl
         else:
             ttl = parse_expires_in(payload.expires_in)
+        if max_ttl is not None and (ttl is None or ttl > max_ttl):
+            raise HTTPException(400, too_long)
         kwargs: dict[str, Any] = {
             "code": _generate_code(),
             "created_by_user_id": user.id,
