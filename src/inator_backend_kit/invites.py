@@ -32,15 +32,26 @@ from .api_models import InviteOut, OperationOkOut
 _EXPIRY_RE = re.compile(r"^(\d+)([dy])$")
 
 
-def parse_expires_in(value: str | None) -> Optional[timedelta]:
-    """Parse '1d' / '7d' / '30d' / '1y' / 'never' / None → timedelta or None."""
+def _expiry_duration(value: str | None) -> Optional[timedelta]:
+    """Parse an expiry, raising ValueError for anything but N d, N y or never."""
     if value in (None, "", "never"):
         return None
     m = _EXPIRY_RE.match(value)
     if not m:
-        raise HTTPException(400, f"Invalid expires_in: {value}")
+        raise ValueError(value)
     n, unit = int(m.group(1)), m.group(2)
-    return timedelta(days=n * (365 if unit == "y" else 1))
+    try:
+        return timedelta(days=n * (365 if unit == "y" else 1))
+    except OverflowError:
+        raise ValueError(value) from None
+
+
+def parse_expires_in(value: str | None) -> Optional[timedelta]:
+    """Parse '1d' / '7d' / '30d' / '1y' / 'never' / None → timedelta or None."""
+    try:
+        return _expiry_duration(value)
+    except ValueError:
+        raise HTTPException(400, f"Invalid expires_in: {value}") from None
 
 
 async def ensure_first_invite(
@@ -155,7 +166,12 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
         if hasattr(Invite, "note") and payload.note:
             kwargs["note"] = payload.note.strip()
         if hasattr(Invite, "expires_at") and ttl is not None:
-            kwargs["expires_at"] = datetime.now(timezone.utc) + ttl
+            try:
+                kwargs["expires_at"] = datetime.now(timezone.utc) + ttl
+            except OverflowError:
+                raise HTTPException(
+                    400, f"Invalid expires_in: {payload.expires_in}"
+                ) from None
         inv = Invite(**kwargs)
         db.add(inv)
         await db.commit()
