@@ -1038,7 +1038,12 @@ async def _browser_test_app(
     security = SecurityConfig(
         secret="test-secret-that-is-at-least-32-bytes-long",
     )
-    get_current_user = make_get_current_user(User, get_db, security)
+    get_current_user = make_get_current_user(
+        User,
+        get_db,
+        security,
+        browser_session_model=BrowserSession,
+    )
     cfg = AuthConfig(
         user_model=User,
         get_db=get_db,

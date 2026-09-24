@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .datetimes import as_utc, is_expired
-from .deps import _access_token_user_loader
+from .deps import _access_token_user_loader, _register_access_token_dependency
 from .request_auth import set_request_auth_context
 from .api_models import ApiTokenCreatedOut, ApiTokenOut, OperationOkOut
 
@@ -356,4 +356,5 @@ def make_jwt_or_token_auth(
         )
         return user
 
+    _register_access_token_dependency(dep, browser_session_model)
     return dep

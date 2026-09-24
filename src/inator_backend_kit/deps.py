@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Awaitable
 from datetime import datetime, timezone
 from typing import Any, Callable, TypeVar
+from weakref import WeakKeyDictionary
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -26,10 +27,61 @@ U = TypeVar("U")
 
 _AccessTokenUserLoader = Callable[[str, AsyncSession], Awaitable[Any]]
 _BROWSER_SESSION_FIELDS = ("id", "user_id", "expires_at", "revoked_at")
+# Access-token dependencies built by the kit, and the browser-session model
+# each one checks tokens against (None: stateless). Dependencies an
+# application wrote itself are not listed; the kit cannot see what they check.
+_ACCESS_TOKEN_DEPENDENCIES: WeakKeyDictionary[Callable[..., Any], type | None] = (
+    WeakKeyDictionary()
+)
+_NOT_BUILT_BY_THE_KIT = object()
 
 
 def _unauthorized(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
+
+
+def _register_access_token_dependency(
+    dependency: Callable[..., Any],
+    browser_session_model: type | None,
+) -> None:
+    _ACCESS_TOKEN_DEPENDENCIES[dependency] = browser_session_model
+
+
+def _require_browser_session_binding(
+    dependency: Any,
+    browser_session_model: type | None,
+    *,
+    owner: str,
+    remedy: str,
+) -> None:
+    """Refuse a kit access-token dependency that checks another session model.
+
+    An auth router that runs browser sessions issues only session-bound access
+    tokens, so a dependency that ignores the session would keep accepting a
+    token after logout or revoke-all. The opposite mismatch would refuse every
+    token a stateless router issues. Both fail at startup instead.
+    """
+    try:
+        bound = _ACCESS_TOKEN_DEPENDENCIES.get(dependency, _NOT_BUILT_BY_THE_KIT)
+    except TypeError:
+        return
+    if bound is _NOT_BUILT_BY_THE_KIT or bound is browser_session_model:
+        return
+    if browser_session_model is None:
+        raise ValueError(
+            f"{owner} checks access tokens against {bound.__name__}, but no "
+            "browser session is configured, so it would refuse every access "
+            "token the stateless router issues"
+        )
+    checked = (
+        "does not check access tokens against the browser session"
+        if bound is None
+        else f"checks access tokens against {bound.__name__}"
+    )
+    raise ValueError(
+        f"{owner} {checked}, but the auth router issues access tokens bound to "
+        f"{browser_session_model.__name__} sessions; {remedy}"
+    )
 
 
 def _access_token_user_loader(
@@ -144,4 +196,5 @@ def make_get_current_user(
         set_request_auth_context(request, kind="jwt", user=user)
         return user
 
+    _register_access_token_dependency(get_current_user, browser_session_model)
     return get_current_user

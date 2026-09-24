@@ -44,6 +44,7 @@ from .security import (
     decode_token,
 )
 from .api_models import AuthAccessTokenOut, AuthTokensOut
+from .deps import _require_browser_session_binding
 from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .database_errors import is_unique_violation
 from .persistence import commit_or_409
@@ -260,6 +261,15 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     else:
         parse_session_id = None
         refresh_cookie_scheme = None
+    _require_browser_session_binding(
+        cfg.get_current_user,
+        BrowserSession,
+        owner="AuthConfig.get_current_user",
+        remedy=(
+            "build it with make_get_current_user(..., "
+            "browser_session_model=BrowserSessionConfig.session_model)"
+        ),
+    )
 
     password_work_limiter = cfg.password_work_limiter
     if not isinstance(password_work_limiter, PasswordWorkLimiter):

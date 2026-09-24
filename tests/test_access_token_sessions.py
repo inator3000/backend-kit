@@ -8,7 +8,7 @@ The application here is wired the way the Inator applications wire theirs:
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
@@ -18,6 +18,7 @@ import pytest
 import pytest_asyncio
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
+from pydantic import BaseModel
 from sqlalchemy import DateTime, String, event, select, update
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -27,6 +28,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from inator_backend_kit import (
+    AuthConfig,
     BrowserSessionConfig,
     CreatedAtMixin,
     SecurityConfig,
@@ -35,9 +37,11 @@ from inator_backend_kit import (
     UUIDv7InviteCodeMixin,
     UUIDv7PrimaryKeyMixin,
     create_auth_bundle,
+    create_auth_router,
     create_backend_dependencies,
     hash_token,
     make_access_token,
+    make_get_current_user,
     uuid7,
     uuid7_foreign_key,
 )
@@ -53,6 +57,10 @@ class User(UUIDv7AuthUserMixin, Base):
 
 class BrowserSession(UUIDv7BrowserSessionMixin, Base):
     __tablename__ = "browser_sessions"
+
+
+class OtherBrowserSession(UUIDv7BrowserSessionMixin, Base):
+    __tablename__ = "other_browser_sessions"
 
 
 class Invite(UUIDv7InviteCodeMixin, Base):
@@ -446,3 +454,88 @@ async def test_stateless_token_pairs_keep_accepting_session_less_tokens(
             ) == (200, 200)
     finally:
         await deployment.engine.dispose()
+
+
+def unbuilt_dependencies(browser_session_model: type | None):
+    """Dependencies for a wiring check; no request ever reaches the database."""
+    return create_backend_dependencies(
+        user_model=User,
+        token_model=ApiToken,
+        session_factory=async_sessionmaker(),
+        security=SecurityConfig(secret=SECRET),
+        browser_session_model=browser_session_model,
+    )
+
+
+def bundle_for(dependencies, browser_session_model: type | None):
+    return create_auth_bundle(
+        user_model=User,
+        invite_model=Invite,
+        token_model=ApiToken,
+        dependencies=dependencies,
+        token_prefix="test_",
+        browser_session=(
+            BrowserSessionConfig(
+                public_origin=ORIGIN,
+                session_model=browser_session_model,
+            )
+            if browser_session_model is not None
+            else None
+        ),
+    )
+
+
+def test_browser_sessions_refuse_dependencies_that_ignore_them() -> None:
+    with pytest.raises(ValueError, match="create_backend_dependencies"):
+        bundle_for(unbuilt_dependencies(None), BrowserSession)
+
+
+def test_browser_sessions_refuse_an_unbound_domain_dependency() -> None:
+    mixed = replace(
+        unbuilt_dependencies(BrowserSession),
+        get_current_user=unbuilt_dependencies(None).get_current_user,
+    )
+
+    with pytest.raises(ValueError, match="dependencies.get_current_user"):
+        bundle_for(mixed, BrowserSession)
+
+
+def test_browser_sessions_refuse_dependencies_bound_to_another_model() -> None:
+    with pytest.raises(ValueError, match="OtherBrowserSession"):
+        bundle_for(unbuilt_dependencies(OtherBrowserSession), BrowserSession)
+
+
+def test_stateless_token_pair_refuses_session_bound_dependencies() -> None:
+    with pytest.raises(ValueError, match="no browser session is configured"):
+        bundle_for(unbuilt_dependencies(BrowserSession), None)
+
+
+class UpdateMe(BaseModel):
+    email: str | None = None
+
+
+def test_auth_router_refuses_an_unbound_kit_dependency_for_browser_sessions() -> None:
+    security = SecurityConfig(secret=SECRET)
+
+    async def get_db():
+        raise AssertionError("wiring checks never open a database session")
+        yield
+
+    unbound = make_get_current_user(User, get_db, security)
+
+    with pytest.raises(ValueError, match="make_get_current_user"):
+        create_auth_router(
+            AuthConfig(
+                user_model=User,
+                get_db=get_db,
+                get_current_user=unbound,
+                security=security,
+                user_out_fn=lambda user: {"id": user.id},
+                update_me_schema=UpdateMe,
+                apply_update_fn=lambda _user, _payload: None,
+                browser_session=BrowserSessionConfig(
+                    public_origin=ORIGIN,
+                    session_model=BrowserSession,
+                ),
+            )
+        )

@@ -14,7 +14,7 @@ from .auth import (
     BrowserSessionConfig,
     create_auth_router,
 )
-from .deps import make_get_current_user
+from .deps import _require_browser_session_binding, make_get_current_user
 from .invites import InvitesConfig, create_invites_router
 from .ids import EntityIdParser, entity_id_parser_for_model, parse_entity_id
 from .security import PasswordWorkLimiter, SecurityConfig, security_config_from_env
@@ -302,6 +302,19 @@ def create_auth_bundle(
         )
 
     deps = dependencies
+    session_model = (
+        browser_session.session_model if browser_session is not None else None
+    )
+    for name in ("get_jwt_user", "get_current_user"):
+        _require_browser_session_binding(
+            getattr(deps, name, None),
+            session_model,
+            owner=f"dependencies.{name}",
+            remedy=(
+                "build the dependencies with create_backend_dependencies(..., "
+                "browser_session_model=BrowserSessionConfig.session_model)"
+            ),
+        )
     resolved_password_work_limiter = password_work_limiter or PasswordWorkLimiter()
     return AuthBundle(
         auth_router=create_auth_router(

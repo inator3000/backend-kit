@@ -1116,6 +1116,12 @@ Alembic migration for `browser_sessions` with these columns:
 
 Deploy that migration before enabling `BrowserSessionConfig`; the router fails
 fast when `session_model` is missing or does not expose the required fields.
+`create_auth_router()` and `create_auth_bundle()` also refuse to start when an
+access-token dependency built by the kit checks a different session model than
+`BrowserSessionConfig.session_model`, or none, so an application cannot keep
+accepting the access tokens of revoked sessions by leaving out
+`browser_session_model`. A dependency the application wrote itself is not
+inspected.
 The database stores only the SHA-256 digest of the current JWT ID. Refresh uses
 one atomic compare-and-swap `UPDATE`, so a refresh generation can be consumed
 only once. A validly signed replay of an already consumed generation revokes
