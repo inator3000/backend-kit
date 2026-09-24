@@ -13,7 +13,7 @@ from uuid import UUID
 import pytest
 from fastapi import Depends, FastAPI, Header
 from httpx import ASGITransport, AsyncClient, Response
-from sqlalchemy import DateTime, String, Uuid, func, select
+from sqlalchemy import DateTime, String, Uuid, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -55,6 +55,37 @@ class InviteWithoutExpiry(Base):
     )
     used_by_user_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class InviteWithoutRevokedAt(Base):
+    """An invite table without revoked_at: revoking deletes the row."""
+
+    __tablename__ = "invites_without_revoked_at"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid7)
+    code: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    created_by_user_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    used_by_user_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class InviteWithoutUsedAt(Base):
+    """Not a usable invite table: nothing records that a code was redeemed."""
+
+    __tablename__ = "invites_without_used_at"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid7)
+    code: Mapped[str] = mapped_column(String(64), unique=True)
+    created_by_user_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 
@@ -122,6 +153,42 @@ class InviteApi:
     async def rows(self) -> list[Any]:
         async with self.sessions() as db:
             return list((await db.execute(select(self.invite_model))).scalars())
+
+    async def fill(self, user_id: UUID, count: int, **body: Any) -> list[str]:
+        """Create `count` invites that must all succeed; return their codes."""
+        codes = []
+        for _ in range(count):
+            response = await self.create(user_id, **body)
+            assert response.status_code == 200, response.text
+            codes.append(response.json()["code"])
+        return codes
+
+    async def revoke(self, user_id: UUID, code: str) -> None:
+        response = await self.client.delete(
+            f"/invites/{code}",
+            headers={"X-Test-User": str(user_id)},
+        )
+        assert response.status_code == 200, response.text
+
+    async def set_columns(self, code: str, **values: Any) -> None:
+        """Change a stored invite the way redemption or time would."""
+        invite = self.invite_model
+        async with self.sessions() as db:
+            await db.execute(update(invite).where(invite.code == code).values(**values))
+            await db.commit()
+
+    async def add_legacy_invites(self, user_id: UUID, count: int) -> None:
+        """Rows an older kit left behind: unused and without any expiry."""
+        async with self.sessions() as db:
+            for index in range(count):
+                db.add(
+                    self.invite_model(
+                        code=f"WI-LEGACY-{index}",
+                        created_by_user_id=user_id,
+                        expires_at=None,
+                    )
+                )
+            await db.commit()
 
 
 @asynccontextmanager
@@ -396,3 +463,194 @@ def test_wiring_refuses_never_as_a_limit() -> None:
 def test_wiring_refuses_a_default_beyond_the_limit(default: str, limit: str) -> None:
     with pytest.raises(ValueError, match="is longer than max_expires_in"):
         build_router(default_expires_in=default, max_expires_in=limit)
+
+
+CAP_DETAIL = (
+    "You already have {count} unused {noun} (limit {cap}). "
+    "Revoke one or wait for one to expire."
+)
+
+
+def cap_detail(count: int, cap: int) -> dict[str, str]:
+    noun = "invite" if count == 1 else "invites"
+    return {"detail": CAP_DETAIL.format(count=count, noun=noun, cap=cap)}
+
+
+@pytest.mark.asyncio
+async def test_creator_at_the_cap_gets_409_and_nothing_is_stored(
+    tmp_path: Path,
+) -> None:
+    async with invite_api(tmp_path) as api:
+        asuka = await api.add_user("asuka")
+        await api.fill(asuka, 5)
+
+        response = await api.create(asuka)
+
+        assert response.status_code == 409
+        assert response.json() == cap_detail(5, 5)
+        assert len(await api.rows()) == 5
+
+
+@pytest.mark.asyncio
+async def test_a_redeemed_invite_frees_its_place(tmp_path: Path) -> None:
+    async with invite_api(tmp_path) as api:
+        asuka = await api.add_user("asuka")
+        misaka = await api.add_user("misaka")
+        codes = await api.fill(asuka, 5)
+        await api.set_columns(
+            codes[0],
+            used_at=datetime.now(timezone.utc),
+            used_by_user_id=misaka,
+        )
+
+        freed = await api.create(asuka)
+        over = await api.create(asuka)
+
+        assert freed.status_code == 200
+        assert over.status_code == 409
+        assert over.json() == cap_detail(5, 5)
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_invite_frees_its_place(tmp_path: Path) -> None:
+    async with invite_api(tmp_path) as api:
+        asuka = await api.add_user("asuka")
+        codes = await api.fill(asuka, 5)
+        await api.revoke(asuka, codes[0])
+
+        freed = await api.create(asuka)
+        over = await api.create(asuka)
+
+        assert freed.status_code == 200
+        assert over.status_code == 409
+        assert over.json() == cap_detail(5, 5)
+
+
+@pytest.mark.asyncio
+async def test_an_expired_invite_frees_its_place(tmp_path: Path) -> None:
+    async with invite_api(tmp_path) as api:
+        asuka = await api.add_user("asuka")
+        codes = await api.fill(asuka, 5)
+        await api.set_columns(
+            codes[0],
+            expires_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+        )
+
+        freed = await api.create(asuka)
+        over = await api.create(asuka)
+
+        assert freed.status_code == 200
+        assert over.status_code == 409
+        assert over.json() == cap_detail(5, 5)
+
+
+@pytest.mark.asyncio
+async def test_never_expiring_invites_from_before_the_cap_count(
+    tmp_path: Path,
+) -> None:
+    async with invite_api(tmp_path) as api:
+        asuka = await api.add_user("asuka")
+        await api.add_legacy_invites(asuka, 7)
+
+        response = await api.create(asuka)
+
+        assert response.status_code == 409
+        assert response.json() == cap_detail(7, 5)
+        assert len(await api.rows()) == 7
+
+
+@pytest.mark.asyncio
+async def test_the_cap_is_per_creator(tmp_path: Path) -> None:
+    async with invite_api(tmp_path) as api:
+        asuka = await api.add_user("asuka")
+        misaka = await api.add_user("misaka")
+        await api.fill(asuka, 5)
+
+        response = await api.create(misaka)
+
+        assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_the_cap_binds_admins_too(tmp_path: Path) -> None:
+    async with invite_api(tmp_path) as api:
+        admin = await api.add_user("misaka", is_admin=True)
+        await api.fill(admin, 5)
+
+        response = await api.create(admin)
+
+        assert response.status_code == 409
+        assert response.json() == cap_detail(5, 5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cap", [1, 2])
+async def test_the_cap_comes_from_the_config(tmp_path: Path, cap: int) -> None:
+    async with invite_api(tmp_path, max_unused_per_user=cap) as api:
+        asuka = await api.add_user("asuka")
+        await api.fill(asuka, cap)
+
+        response = await api.create(asuka)
+
+        assert response.status_code == 409
+        assert response.json() == cap_detail(cap, cap)
+
+
+@pytest.mark.asyncio
+async def test_no_cap_allows_more_unused_invites(tmp_path: Path) -> None:
+    async with invite_api(tmp_path, max_unused_per_user=None) as api:
+        asuka = await api.add_user("asuka")
+
+        await api.fill(asuka, 7)
+
+        assert len(await api.rows()) == 7
+
+
+@pytest.mark.asyncio
+async def test_the_cap_counts_without_a_revoked_at_column(tmp_path: Path) -> None:
+    async with invite_api(tmp_path, invite_model=InviteWithoutRevokedAt) as api:
+        asuka = await api.add_user("asuka")
+        codes = await api.fill(asuka, 5)
+
+        over = await api.create(asuka)
+        await api.revoke(asuka, codes[0])
+        freed = await api.create(asuka)
+
+        assert over.status_code == 409
+        assert over.json() == cap_detail(5, 5)
+        assert freed.status_code == 200
+        assert len(await api.rows()) == 5
+
+
+@pytest.mark.asyncio
+async def test_the_cap_counts_without_an_expires_at_column(tmp_path: Path) -> None:
+    async with invite_api(
+        tmp_path,
+        invite_model=InviteWithoutExpiry,
+        default_expires_in="never",
+        max_expires_in=None,
+    ) as api:
+        asuka = await api.add_user("asuka")
+        codes = await api.fill(asuka, 5)
+
+        over = await api.create(asuka)
+        await api.revoke(asuka, codes[0])
+        freed = await api.create(asuka)
+
+        assert over.status_code == 409
+        assert over.json() == cap_detail(5, 5)
+        assert freed.status_code == 200
+
+
+@pytest.mark.parametrize("cap", [0, -1, True, 2.5, "5"])
+def test_wiring_refuses_a_cap_that_is_not_a_positive_integer(cap: object) -> None:
+    with pytest.raises(ValueError, match="max_unused_per_user=.* must be a positive"):
+        build_router(max_unused_per_user=cap)
+
+
+def test_wiring_refuses_a_cap_the_model_cannot_count() -> None:
+    with pytest.raises(
+        ValueError,
+        match="counts unused invites by used_at, which InviteWithoutUsedAt",
+    ):
+        build_router(InviteWithoutUsedAt)

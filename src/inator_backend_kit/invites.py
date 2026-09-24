@@ -24,7 +24,7 @@ from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .datetimes import is_expired
@@ -35,6 +35,7 @@ _EXPIRY_RE = re.compile(r"^(\d+)([dy])$")
 
 DEFAULT_INVITE_EXPIRES_IN = "7d"
 DEFAULT_INVITE_MAX_EXPIRES_IN = "30d"
+DEFAULT_INVITE_MAX_UNUSED_PER_USER = 5
 
 
 def _expiry_duration(value: str | None) -> Optional[timedelta]:
@@ -99,6 +100,11 @@ class InvitesConfig:
                       "never" included, is refused with 400, for admins too.
                       Defaults to 30 days; None removes the limit. The
                       default_expires_in must fit within it.
+    max_unused_per_user:
+                      how many unused invites (not redeemed, not revoked, not
+                      expired) one creator may hold; the next POST gets 409
+                      until one of them is redeemed, revoked or expires.
+                      Defaults to 5, for admins too; None removes the cap.
     """
     invite_model: type
     user_model: type
@@ -108,6 +114,7 @@ class InvitesConfig:
     response_model: type[BaseModel] | None = None
     default_expires_in: str = DEFAULT_INVITE_EXPIRES_IN
     max_expires_in: str | None = DEFAULT_INVITE_MAX_EXPIRES_IN
+    max_unused_per_user: int | None = DEFAULT_INVITE_MAX_UNUSED_PER_USER
 
 
 def _configured_expiry(name: str, value: object) -> Optional[timedelta]:
@@ -184,6 +191,37 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
             "default_expires_in='never' and max_expires_in=None to keep invites "
             "that never expire"
         )
+    cap = cfg.max_unused_per_user
+    if cap is not None:
+        if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
+            raise ValueError(
+                f"InvitesConfig.max_unused_per_user={cap!r} must be a positive "
+                "integer or None"
+            )
+        missing = [
+            name
+            for name in ("created_by_user_id", "used_at")
+            if not hasattr(Invite, name)
+        ]
+        if missing:
+            raise ValueError(
+                "InvitesConfig.max_unused_per_user counts unused invites by "
+                f"{', '.join(missing)}, which {Invite.__name__} does not have"
+            )
+
+    def _unused_invites_of(creator_id: Any) -> list[Any]:
+        """Invites the creator could still hand out: the ones the cap counts."""
+        conditions = [
+            Invite.created_by_user_id == creator_id,
+            Invite.used_at.is_(None),
+        ]
+        if hasattr(Invite, "revoked_at"):
+            conditions.append(Invite.revoked_at.is_(None))
+        if hasattr(Invite, "expires_at"):
+            conditions.append(
+                or_(Invite.expires_at.is_(None), Invite.expires_at > func.now())
+            )
+        return conditions
 
     async def _to_dict(db: AsyncSession, inv: Any) -> dict:
         redeemed_as: Optional[str] = None
@@ -236,6 +274,28 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
                 raise HTTPException(
                     400, f"Invalid expires_in: {payload.expires_in}"
                 ) from None
+        if cap is not None:
+            # Serialise this creator's count-then-insert. On PostgreSQL the row
+            # lock makes a concurrent POST by the same user wait here until this
+            # transaction ends, so its count sees this insert. SQLite renders no
+            # FOR clause and does not serialise the two statements.
+            await db.execute(
+                select(User.id)
+                .where(User.id == user.id)
+                .with_for_update(key_share=True)
+            )
+            unused = await db.scalar(
+                select(func.count())
+                .select_from(Invite)
+                .where(*_unused_invites_of(user.id))
+            )
+            if unused >= cap:
+                noun = "invite" if unused == 1 else "invites"
+                raise HTTPException(
+                    409,
+                    f"You already have {unused} unused {noun} (limit {cap}). "
+                    "Revoke one or wait for one to expire.",
+                )
         kwargs: dict[str, Any] = {
             "code": _generate_code(),
             "created_by_user_id": user.id,
