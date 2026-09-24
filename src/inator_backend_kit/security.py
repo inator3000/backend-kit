@@ -53,6 +53,12 @@ def security_config_from_env() -> SecurityConfig:
         raise RuntimeError(
             "JWT_ACCESS_TTL_MIN and JWT_REFRESH_TTL_DAYS must be integers"
         ) from exc
+    for name, value in (
+        ("JWT_ACCESS_TTL_MIN", access_minutes),
+        ("JWT_REFRESH_TTL_DAYS", refresh_days),
+    ):
+        if value <= 0:
+            raise RuntimeError(f"{name} must be a positive integer, got {value}")
 
     return SecurityConfig(
         secret=secret,

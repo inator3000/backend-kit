@@ -52,3 +52,25 @@ def test_access_token_lifetime_must_be_an_integer(
 
     with pytest.raises(RuntimeError, match="JWT_ACCESS_TTL_MIN"):
         security_config_from_env()
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    (
+        ("JWT_ACCESS_TTL_MIN", "0"),
+        ("JWT_ACCESS_TTL_MIN", "-5"),
+        ("JWT_REFRESH_TTL_DAYS", "0"),
+        ("JWT_REFRESH_TTL_DAYS", "-1"),
+    ),
+)
+def test_token_lifetimes_must_be_positive(
+    jwt_environment: pytest.MonkeyPatch,
+    name: str,
+    value: str,
+) -> None:
+    # A zero or negative lifetime issues tokens that are expired on arrival,
+    # so every sign-in would look like a broken session instead of a bad setting.
+    jwt_environment.setenv(name, value)
+
+    with pytest.raises(RuntimeError, match=name):
+        security_config_from_env()
