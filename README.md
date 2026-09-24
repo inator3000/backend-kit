@@ -1074,6 +1074,7 @@ from inator_backend_kit import (
     BrowserSessionConfig,
     IntegerBrowserSessionMixin,
     create_auth_bundle,
+    create_backend_dependencies,
 )
 
 
@@ -1081,8 +1082,16 @@ class BrowserSession(IntegerBrowserSessionMixin, Base):
     __tablename__ = "browser_sessions"
 
 
+deps = create_backend_dependencies(
+    user_model=User,
+    token_model=ApiToken,
+    session_factory=async_session,
+    # Access tokens are accepted only while their browser session is live.
+    browser_session_model=BrowserSession,
+)
 auth = create_auth_bundle(
-    # existing models/dependencies/options...
+    # existing models/options...
+    dependencies=deps,
     browser_session=BrowserSessionConfig(
         session_model=BrowserSession,
         # Explicit production origin remains correct behind TLS termination.
@@ -1138,6 +1147,25 @@ In this mode:
   the family hint) and expires both cookies with matching path attributes;
 - authenticated `POST /auth/revoke-all` revokes every browser-session family
   for the bearer user and expires both cookies on the current browser;
+- every access token names the browser session it was issued for (`sid`).
+  Dependencies built with `browser_session_model` (`create_backend_dependencies`,
+  `make_get_current_user`, `make_jwt_or_token_auth`) accept it only while that
+  session exists, belongs to the token's user, is not revoked and has not
+  expired. Logout, revoke-all, refresh-reuse detection and session expiry
+  therefore end the session's access tokens on their next request instead of
+  at their own expiry. The user and the session are read together in one
+  statement by primary key. Refresh rotation keeps the session, so an access
+  token issued before a rotation stays valid until it expires;
+- those dependencies refuse an access token without `sid` with 401: one issued
+  before 0.2.8, or one minted by `make_access_token()` without `session_id`.
+  The `@inator/ui-kit`
+  client answers a 401 with one cookie refresh and a retry, so a browser that
+  still holds such a token receives a bound one without signing in again.
+  Tests mint a bound token with `make_access_token(security, user.id,
+  session_id=session.id)` for a live `BrowserSession` row, or sign in through
+  `/auth/login`. API tokens (`X-API-Token`) are opaque, carry no session and
+  are unaffected, and the legacy stateless token pair (no `browser_session`)
+  keeps accepting tokens without `sid`;
 - every cookie-session auth POST requires an exact trusted `Origin`. The
   explicit `public_origin` is preferred in production so an internal HTTP ASGI
   scheme cannot weaken or break the check behind TLS termination. Additional

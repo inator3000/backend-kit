@@ -163,8 +163,25 @@ def _make_token(
     return jwt.encode(payload, cfg.secret, algorithm=cfg.algorithm)
 
 
-def make_access_token(cfg: SecurityConfig, user_id: EntityId | str) -> str:
-    return _make_token(cfg, str(user_id), "access", cfg.access_ttl)
+def make_access_token(
+    cfg: SecurityConfig,
+    user_id: EntityId | str,
+    *,
+    session_id: EntityId | str | None = None,
+) -> str:
+    """Issue an access JWT, bound to a browser session when one is given.
+
+    A dependency built with a ``browser_session_model`` accepts the token only
+    while that session exists, belongs to ``user_id``, is not revoked and has
+    not expired.
+    """
+    return _make_token(
+        cfg,
+        str(user_id),
+        "access",
+        cfg.access_ttl,
+        session_id=session_id,
+    )
 
 
 def make_refresh_token(

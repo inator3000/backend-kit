@@ -300,14 +300,24 @@ def make_jwt_or_token_auth(
     header: str = "X-API-Token",
     touch_threshold_seconds: int = 60,
     user_id_parser: EntityIdParser | None = None,
+    browser_session_model: type | None = None,
 ):
     """Build a single dependency that accepts EITHER a Bearer JWT OR an
-    ``X-API-Token`` header. JWT wins when both are present."""
+    ``X-API-Token`` header. JWT wins when both are present.
+
+    With ``browser_session_model`` the JWT is accepted only while its browser
+    session is live, as in :func:`make_get_current_user`. API tokens are
+    opaque, carry no browser session and are unaffected."""
     from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
     bearer = HTTPBearer(auto_error=False)
     T, U = token_model, user_model
-    load_jwt_user = _access_token_user_loader(U, security, id_parser=user_id_parser)
+    load_jwt_user = _access_token_user_loader(
+        U,
+        security,
+        id_parser=user_id_parser,
+        browser_session_model=browser_session_model,
+    )
 
     async def dep(
         request: Request,

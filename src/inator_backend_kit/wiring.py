@@ -114,8 +114,14 @@ def create_backend_dependencies(
     session_factory: Callable[[], Any],
     security: SecurityConfig | None = None,
     user_id_parser: EntityIdParser | None = None,
+    browser_session_model: type | None = None,
 ) -> BackendDependencies:
-    """Build the standard DB and JWT/API-token FastAPI dependencies."""
+    """Build the standard DB and JWT/API-token FastAPI dependencies.
+
+    Applications that run browser sessions pass the ``browser_session_model``
+    of their ``BrowserSessionConfig``: both JWT dependencies then accept an
+    access token only while its browser session is live.
+    """
     resolved_security = security or security_config_from_env()
     resolved_id_parser = entity_id_parser_for_model(user_model, user_id_parser)
 
@@ -128,6 +134,7 @@ def create_backend_dependencies(
         get_db,
         resolved_security,
         id_parser=resolved_id_parser,
+        browser_session_model=browser_session_model,
     )
     get_api_token_user = make_api_token_auth(token_model, user_model, get_db)
     get_current_user = make_jwt_or_token_auth(
@@ -136,6 +143,7 @@ def create_backend_dependencies(
         get_db=get_db,
         security=resolved_security,
         user_id_parser=resolved_id_parser,
+        browser_session_model=browser_session_model,
     )
     return BackendDependencies(
         security=resolved_security,

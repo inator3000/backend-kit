@@ -103,7 +103,8 @@ class _BrowserAuthRuntime:
         response: Response,
         token: str,
         expires_at: datetime,
-    ) -> None:
+    ) -> str:
+        """Set the refresh and family-hint cookies; return the session ID."""
         absolute_expiry = self._as_utc(expires_at)
         remaining_seconds = max(
             0,
@@ -153,6 +154,7 @@ class _BrowserAuthRuntime:
             httponly=True,
             samesite=self.config.same_site,
         )
+        return decoded["sid"]
 
     def clear_refresh_cookie(
         self,
@@ -204,8 +206,18 @@ class _BrowserAuthRuntime:
         if response is None:
             raise RuntimeError("FastAPI did not provide a response object")
         self.set_private_response_headers(response)
-        self._set_refresh_cookie(response, refresh_token, refresh_expires_at)
-        access_token = make_access_token(self.security, user_id)
+        session_id = self._set_refresh_cookie(
+            response,
+            refresh_token,
+            refresh_expires_at,
+        )
+        # The access token belongs to the refresh family set in the cookie, so
+        # revoking or expiring that family also ends the access token.
+        access_token = make_access_token(
+            self.security,
+            user_id,
+            session_id=session_id,
+        )
         if self.config.allow_legacy_body_refresh:
             return AuthTokensOut(
                 access_token=access_token,
