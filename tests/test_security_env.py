@@ -1,0 +1,54 @@
+from __future__ import annotations
+
+import pytest
+
+from inator_backend_kit import (
+    SecurityConfig,
+    decode_token,
+    make_access_token,
+    security_config_from_env,
+    uuid7,
+)
+
+
+SECRET = "test-secret-that-is-at-least-32-bytes-long"
+
+
+def access_lifetime_seconds(config: SecurityConfig) -> int:
+    claims = decode_token(config, make_access_token(config, uuid7()))
+    assert claims is not None
+    return claims["exp"] - claims["iat"]
+
+
+@pytest.fixture
+def jwt_environment(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    monkeypatch.setenv("JWT_SECRET", SECRET)
+    for name in ("JWT_ACCESS_TTL_MIN", "JWT_REFRESH_TTL_DAYS", "JWT_ALGORITHM"):
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def test_access_tokens_live_ten_minutes_by_default(
+    jwt_environment: pytest.MonkeyPatch,
+) -> None:
+    assert access_lifetime_seconds(security_config_from_env()) == 10 * 60
+    assert access_lifetime_seconds(SecurityConfig(secret=SECRET)) == 10 * 60
+
+
+def test_access_token_lifetime_follows_the_environment(
+    jwt_environment: pytest.MonkeyPatch,
+) -> None:
+    jwt_environment.setenv("JWT_ACCESS_TTL_MIN", "25")
+
+    assert access_lifetime_seconds(security_config_from_env()) == 25 * 60
+
+
+@pytest.mark.parametrize("value", ("ten", "", "10.5"))
+def test_access_token_lifetime_must_be_an_integer(
+    jwt_environment: pytest.MonkeyPatch,
+    value: str,
+) -> None:
+    jwt_environment.setenv("JWT_ACCESS_TTL_MIN", value)
+
+    with pytest.raises(RuntimeError, match="JWT_ACCESS_TTL_MIN"):
+        security_config_from_env()

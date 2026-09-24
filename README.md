@@ -112,6 +112,13 @@ That's the whole auth surface. Project code only declares its
 `User`/`InviteCode` SQLAlchemy classes and the small `UpdateMeIn`
 schema; everything else lives here.
 
+`security_config_from_env()` requires `JWT_SECRET` and reads three optional
+variables: `JWT_ACCESS_TTL_MIN` (access-token lifetime in minutes, default 10),
+`JWT_REFRESH_TTL_DAYS` (default 30) and `JWT_ALGORITHM` (default `HS256`).
+Before 0.2.8 access tokens lived 60 minutes by default. A deployment that sets
+`JWT_ACCESS_TTL_MIN` keeps its own value, so an `.env` that still says
+`JWT_ACCESS_TTL_MIN=60` must drop that line to get the shorter default.
+
 ## What's in the kit
 
 | Symbol                  | Purpose                                                      |

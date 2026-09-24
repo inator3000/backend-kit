@@ -29,12 +29,17 @@ _PasswordResult = TypeVar("_PasswordResult")
 class SecurityConfig:
     secret: str
     algorithm: str = "HS256"
-    access_ttl: timedelta = timedelta(minutes=60)
+    access_ttl: timedelta = timedelta(minutes=10)
     refresh_ttl: timedelta = timedelta(days=30)
 
 
 def security_config_from_env() -> SecurityConfig:
-    """Build the standard JWT config or fail fast when its secret is absent."""
+    """Build the standard JWT config or fail fast when its secret is absent.
+
+    Access tokens live ten minutes unless ``JWT_ACCESS_TTL_MIN`` says
+    otherwise; refresh tokens live thirty days unless
+    ``JWT_REFRESH_TTL_DAYS`` says otherwise.
+    """
     secret = os.environ.get("JWT_SECRET")
     if not secret:
         raise RuntimeError(
@@ -42,7 +47,7 @@ def security_config_from_env() -> SecurityConfig:
         )
 
     try:
-        access_minutes = int(os.environ.get("JWT_ACCESS_TTL_MIN", "60"))
+        access_minutes = int(os.environ.get("JWT_ACCESS_TTL_MIN", "10"))
         refresh_days = int(os.environ.get("JWT_REFRESH_TTL_DAYS", "30"))
     except ValueError as exc:
         raise RuntimeError(
