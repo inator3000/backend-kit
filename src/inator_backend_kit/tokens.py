@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .datetimes import as_utc, is_expired
+from .deps import _access_token_user_loader
 from .request_auth import set_request_auth_context
 from .api_models import ApiTokenCreatedOut, ApiTokenOut, OperationOkOut
 
@@ -303,11 +304,10 @@ def make_jwt_or_token_auth(
     """Build a single dependency that accepts EITHER a Bearer JWT OR an
     ``X-API-Token`` header. JWT wins when both are present."""
     from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-    from .security import decode_token
 
     bearer = HTTPBearer(auto_error=False)
     T, U = token_model, user_model
-    parse_user_id = entity_id_parser_for_model(U, user_id_parser)
+    load_jwt_user = _access_token_user_loader(U, security, id_parser=user_id_parser)
 
     async def dep(
         request: Request,
@@ -316,16 +316,7 @@ def make_jwt_or_token_auth(
     ) -> Any:
         # 1. JWT
         if creds:
-            payload = decode_token(security, creds.credentials)
-            if not payload or payload.get("type") != "access":
-                raise HTTPException(401, "Invalid token")
-            try:
-                user_id = parse_user_id(payload["sub"])
-            except (KeyError, InvalidEntityId, ValueError, TypeError):
-                raise HTTPException(401, "Invalid token")
-            user = (await db.execute(select(U).where(U.id == user_id))).scalar_one_or_none()
-            if not user:
-                raise HTTPException(401, "User not found")
+            user = await load_jwt_user(creds.credentials, db)
             set_request_auth_context(request, kind="jwt", user=user)
             return user
 
