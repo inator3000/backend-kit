@@ -278,6 +278,19 @@ async def test_expiry_too_large_to_represent_is_a_client_error(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("expires_in", ["0d", "0y", "00d"])
+async def test_zero_lifetime_is_refused(tmp_path: Path, expires_in: str) -> None:
+    async with invite_api(tmp_path) as api:
+        asuka = await api.add_user("asuka")
+
+        response = await api.create(asuka, expiresIn=expires_in)
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": f"Invalid expires_in: {expires_in}"}
+        assert await api.rows() == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "body",
     [{}, {"expiresIn": ""}, {"expiresIn": None}],
@@ -327,7 +340,7 @@ async def test_requested_expiry_replaces_the_default(
         await api.assert_lifetime(asuka, timedelta(days=days), expiresIn=expires_in)
 
 
-@pytest.mark.parametrize("default", ["7x", "7 d", "d", "", None, 7])
+@pytest.mark.parametrize("default", ["7x", "7 d", "d", "0d", "", None, 7])
 def test_wiring_refuses_a_default_that_is_not_a_lifetime(default: object) -> None:
     with pytest.raises(ValueError, match="default_expires_in=.* is not a lifetime"):
         build_router(default_expires_in=default)
@@ -457,7 +470,7 @@ async def test_no_limit_allows_long_and_never_expiring_invites(
         await api.assert_lifetime(asuka, timedelta(days=1825), expiresIn="5y")
 
 
-@pytest.mark.parametrize("limit", ["30x", "", 30])
+@pytest.mark.parametrize("limit", ["30x", "0d", "", 30])
 def test_wiring_refuses_a_limit_that_is_not_a_lifetime(limit: object) -> None:
     with pytest.raises(ValueError, match="max_expires_in=.* is not a lifetime"):
         build_router(max_expires_in=limit)

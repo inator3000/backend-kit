@@ -39,13 +39,19 @@ DEFAULT_INVITE_MAX_UNUSED_PER_USER = 5
 
 
 def _expiry_duration(value: str | None) -> Optional[timedelta]:
-    """Parse an expiry, raising ValueError for anything but N d, N y or never."""
+    """Parse an expiry, raising ValueError for anything but N d, N y or never.
+
+    N must be positive: a zero lifetime would mint a code that is already
+    expired.
+    """
     if value in (None, "", "never"):
         return None
     m = _EXPIRY_RE.match(value)
     if not m:
         raise ValueError(value)
     n, unit = int(m.group(1)), m.group(2)
+    if n == 0:
+        raise ValueError(value)
     try:
         return timedelta(days=n * (365 if unit == "y" else 1))
     except OverflowError:

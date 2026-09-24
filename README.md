@@ -1026,8 +1026,9 @@ the invites router applies three limits to that request, admins included:
 `create_auth_bundle()` takes them as `invite_default_expires_in`,
 `invite_max_expires_in` and `invite_max_unused_per_user`; `InvitesConfig` as
 `default_expires_in`, `max_expires_in` and `max_unused_per_user`. Lifetimes
-are `"<n>d"` or `"<n>y"`. `None` removes the longest lifetime or the cap. An
-application that really wants invites that never expire passes
+are `"<n>d"` or `"<n>y"` with n at least 1. `None` removes the longest
+lifetime or the cap. An application that really wants invites that never
+expire passes
 `invite_max_expires_in=None`, and `invite_default_expires_in="never"` for a
 default that never expires either.
 
