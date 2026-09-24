@@ -1012,6 +1012,50 @@ from the verified JWT workspace context, and list/revoke queries filter both
 row on request-local state so `make_get_current_workspace` can enforce its
 scope without changing the route's current-user type.
 
+## Invites
+
+Any signed-in user may generate invites through `POST /invites`. Since 0.2.9
+the invites router applies three limits to that request, admins included:
+
+| Limit | Default | Effect |
+|-------|---------|--------|
+| default lifetime | `"7d"` | used when `expiresIn` is omitted, empty or null |
+| longest lifetime | `"30d"` | a longer `expiresIn`, `"never"` included, gets 400 `Invites can last at most 30 days` |
+| unused invites per creator | `5` | the next POST gets 409 `You already have 5 unused invites (limit 5). Revoke one or wait for one to expire.` |
+
+`create_auth_bundle()` takes them as `invite_default_expires_in`,
+`invite_max_expires_in` and `invite_max_unused_per_user`; `InvitesConfig` as
+`default_expires_in`, `max_expires_in` and `max_unused_per_user`. Lifetimes
+are `"<n>d"` or `"<n>y"`. `None` removes the longest lifetime or the cap. An
+application that really wants invites that never expire passes
+`invite_max_expires_in=None`, and `invite_default_expires_in="never"` for a
+default that never expires either.
+
+An invite counts toward its creator's cap while it could still be redeemed:
+not redeemed, not revoked and not expired. Revoking one frees its place.
+Codes created before 0.2.9 without an expiry keep working and count; nothing
+migrates them, so an application that wants them gone revokes them. The
+startup invite from `ensure_first_invite()` has no creator and counts for
+nobody.
+
+`create_invites_router()` refuses to build, with a `ValueError`, when:
+
+- `default_expires_in` or `max_expires_in` is not a lifetime (`"never"` is
+  accepted as a default, not as a limit);
+- the default is longer than the limit, or `"never"` under one;
+- an expiry is configured and the invite model has no `expires_at` column;
+- `max_unused_per_user` is not a positive integer, or the model has no
+  `created_by_user_id` or `used_at`.
+
+With expiry switched off on a model without `expires_at`, a POST that still
+asks for a lifetime gets 400 instead of a code that silently never expires.
+
+The cap is a count followed by an insert. On PostgreSQL the POST first takes
+`SELECT … FOR NO KEY UPDATE` on the creator's user row, so a parallel POST by
+the same user waits and then counts the new invite; the cap holds. SQLite has
+no row locks: there the cap is checked per request, and parallel POSTs by one
+user can pass it together.
+
 ## Requirements on your User / InviteCode models
 
 `User` must expose:
@@ -1238,3 +1282,9 @@ remains.
 - `code: str`
 - `used_at: datetime | None`
 - `used_by_user_id: int | UUID | None`
+- `created_by_user_id: int | UUID | None`
+- `expires_at: datetime | None` (timezone-aware) unless invite expiry is
+  switched off; see [Invites](#invites)
+- optional: `note`, `revoked_at` (without it, revoking deletes the row)
+
+`InviteCodeMixin` and `UUIDv7InviteCodeMixin` provide all of them.
