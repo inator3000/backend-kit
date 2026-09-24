@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import Integer, String, Uuid
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -259,6 +259,50 @@ async def test_token_crud_uses_workspace_context_not_payload() -> None:
     assert "api_tokens.user_id = 11" in revoke_sql
     assert workspace_id.hex in revoke_sql
     assert revoke_db.deleted == [existing]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "expires_in",
+    ["0d", "0y", "9999999999d", "9000y"],
+    ids=["zero-days", "zero-years", "beyond-timedelta", "beyond-datetime"],
+)
+async def test_token_lifetime_that_is_zero_or_unrepresentable_is_refused(
+    expires_in: str,
+) -> None:
+    user = User(id=11, username="misaka")
+    context = WorkspaceContext(
+        workspace=Workspace(id=uuid7()),
+        membership=type("Membership", (), {"role": "owner"})(),
+        user=user,
+    )
+
+    async def get_workspace():
+        return context
+
+    router = create_tokens_router(
+        TokensConfig(
+            token_model=ApiToken,
+            get_db=unused_dependency,
+            get_current_user=unused_dependency,
+            get_current_workspace=get_workspace,
+            prefix="health_",
+        )
+    )
+    create_token = route_endpoint(router, "/tokens", "POST")
+    db = FakeSession()
+
+    with pytest.raises(HTTPException) as refused:
+        await create_token(
+            token_module._CreateTokenIn(name="Fitness sync", expiresIn=expires_in),
+            user=user,
+            workspace=context,
+            db=db,
+        )
+
+    assert refused.value.status_code == 400
+    assert refused.value.detail == f"Invalid expires_in: {expires_in}"
+    assert db.added == []
 
 
 @pytest.mark.asyncio

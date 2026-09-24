@@ -1006,6 +1006,11 @@ app.include_router(
 `last_used_at` is updated at most once per 60s (configurable via
 `touch_threshold_seconds`) to keep the hot path cheap.
 
+`expiresIn` on create is `"<n>d"`, `"<n>y"` or `"never"`; empty or null means
+`"never"`. Since 0.2.9 a zero lifetime (`"0d"`, which used to mint a token that
+never expired) and one too large to represent get 400 `Invalid expires_in`
+instead of a token or a 500.
+
 Token create payloads never contain a workspace ID. The tokens router takes it
 from the verified JWT workspace context, and list/revoke queries filter both
 `user_id` and `workspace_id`. Domain API-token authentication stores the token

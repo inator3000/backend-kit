@@ -16,10 +16,9 @@ an expiry is configured for a model without it.
 """
 from __future__ import annotations
 
-import re
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -27,43 +26,19 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ._lifetimes import (
+    LIFETIME_RE,
+    expires_at_after,
+    lifetime_duration,
+    parse_expires_in,
+)
 from .datetimes import is_expired
 from .api_models import InviteOut, OperationOkOut
 
 
-_EXPIRY_RE = re.compile(r"^(\d+)([dy])$")
-
 DEFAULT_INVITE_EXPIRES_IN = "7d"
 DEFAULT_INVITE_MAX_EXPIRES_IN = "30d"
 DEFAULT_INVITE_MAX_UNUSED_PER_USER = 5
-
-
-def _expiry_duration(value: str | None) -> Optional[timedelta]:
-    """Parse an expiry, raising ValueError for anything but N d, N y or never.
-
-    N must be positive: a zero lifetime would mint a code that is already
-    expired.
-    """
-    if value in (None, "", "never"):
-        return None
-    m = _EXPIRY_RE.match(value)
-    if not m:
-        raise ValueError(value)
-    n, unit = int(m.group(1)), m.group(2)
-    if n == 0:
-        raise ValueError(value)
-    try:
-        return timedelta(days=n * (365 if unit == "y" else 1))
-    except OverflowError:
-        raise ValueError(value) from None
-
-
-def parse_expires_in(value: str | None) -> Optional[timedelta]:
-    """Parse '1d' / '7d' / '30d' / '1y' / 'never' / None → timedelta or None."""
-    try:
-        return _expiry_duration(value)
-    except ValueError:
-        raise HTTPException(400, f"Invalid expires_in: {value}") from None
 
 
 async def ensure_first_invite(
@@ -127,7 +102,7 @@ def _configured_expiry(name: str, value: object) -> Optional[timedelta]:
     """Parse an InvitesConfig expiry at wiring time, raising ValueError."""
     if isinstance(value, str) and value:
         try:
-            return _expiry_duration(value)
+            return lifetime_duration(value)
         except ValueError:
             pass
     raise ValueError(
@@ -138,7 +113,7 @@ def _configured_expiry(name: str, value: object) -> Optional[timedelta]:
 
 def _lifetime_label(value: str) -> str:
     """'30d' -> '30 days', '1y' -> '1 year'."""
-    count, unit = _EXPIRY_RE.match(value).groups()
+    count, unit = LIFETIME_RE.match(value).groups()
     noun = "day" if unit == "d" else "year"
     return f"{int(count)} {noun}" + ("" if int(count) == 1 else "s")
 
@@ -274,12 +249,7 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
                 raise HTTPException(
                     400, "Invites on this server cannot expire; use never"
                 )
-            try:
-                expires_at = datetime.now(timezone.utc) + ttl
-            except OverflowError:
-                raise HTTPException(
-                    400, f"Invalid expires_in: {payload.expires_in}"
-                ) from None
+            expires_at = expires_at_after(ttl, payload.expires_in)
         if cap is not None:
             # Serialise this creator's count-then-insert. On PostgreSQL the row
             # lock makes a concurrent POST by the same user wait here until this

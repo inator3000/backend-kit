@@ -19,10 +19,9 @@ Revocation is hard delete — no ``revoked_at`` column needed.
 from __future__ import annotations
 
 import hashlib
-import re
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 from uuid import UUID
 
@@ -31,6 +30,7 @@ from pydantic import BaseModel, Field, create_model
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ._lifetimes import expires_at_after, parse_expires_in
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .datetimes import as_utc, is_expired
 from .deps import _access_token_user_loader, _register_access_token_dependency
@@ -49,20 +49,6 @@ def hash_token(plaintext: str) -> str:
 def generate_token(prefix: str = "inator_") -> str:
     """Return ``<prefix><32 url-safe chars>``."""
     return f"{prefix}{secrets.token_urlsafe(24)}"
-
-
-_EXPIRY_RE = re.compile(r"^(\d+)([dy])$")
-
-
-def parse_expires_in(value: str | None) -> Optional[timedelta]:
-    """Parse ``7d``/``30d``/``90d``/``1y``/``never``/None → timedelta or None."""
-    if value in (None, "", "never"):
-        return None
-    m = _EXPIRY_RE.match(value)
-    if not m:
-        raise HTTPException(400, f"Invalid expires_in: {value}")
-    n, unit = int(m.group(1)), m.group(2)
-    return timedelta(days=n * (365 if unit == "y" else 1))
 
 
 @dataclass
@@ -201,7 +187,11 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
             prefix=cfg.prefix,
             last4=plaintext[-4:],
             token_hash=hash_token(plaintext),
-            expires_at=(datetime.now(timezone.utc) + ttl) if ttl else None,
+            expires_at=(
+                None
+                if ttl is None
+                else expires_at_after(ttl, payload.expires_in)
+            ),
         )
         if token_is_workspace_scoped:
             token_kwargs["workspace_id"] = workspace.id
