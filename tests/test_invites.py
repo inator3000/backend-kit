@@ -26,6 +26,7 @@ class Invite(Base):
     code: Mapped[str] = mapped_column(String)
     created_by_user_id: Mapped[int] = mapped_column(Integer)
     used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 

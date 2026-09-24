@@ -10,7 +10,9 @@ The project's `InviteCode` model must expose:
   code, created_at, used_at, used_by_user_id, created_by_user_id
 
 …and may optionally expose any of: note, expires_at, revoked_at.
-The kit uses them when present and falls back gracefully otherwise.
+The kit uses them when present and falls back gracefully otherwise, except
+that an invite lifetime needs `expires_at`: the router refuses to build when
+an expiry is configured for a model without it.
 """
 from __future__ import annotations
 
@@ -30,6 +32,8 @@ from .api_models import InviteOut, OperationOkOut
 
 
 _EXPIRY_RE = re.compile(r"^(\d+)([dy])$")
+
+DEFAULT_INVITE_EXPIRES_IN = "7d"
 
 
 def _expiry_duration(value: str | None) -> Optional[timedelta]:
@@ -84,6 +88,12 @@ class InvitesConfig:
     admin_sees_all:   if True, admins (User.is_admin == True) see every invite,
                       not just their own. Defaults to True.
     response_model:   optional replacement for the invite response contract.
+    default_expires_in:
+                      lifetime of an invite whose POST omits expiresIn or
+                      sends it empty: "<n>d", "<n>y" or "never". Defaults to
+                      7 days. Anything but "never" needs an `expires_at`
+                      column on the invite model; the router refuses to build
+                      without one.
     """
     invite_model: type
     user_model: type
@@ -91,6 +101,20 @@ class InvitesConfig:
     get_current_user: Callable[..., Any]
     admin_sees_all: bool = True
     response_model: type[BaseModel] | None = None
+    default_expires_in: str = DEFAULT_INVITE_EXPIRES_IN
+
+
+def _configured_expiry(name: str, value: object) -> Optional[timedelta]:
+    """Parse an InvitesConfig expiry at wiring time, raising ValueError."""
+    if isinstance(value, str) and value:
+        try:
+            return _expiry_duration(value)
+        except ValueError:
+            pass
+    raise ValueError(
+        f"InvitesConfig.{name}={value!r} is not a lifetime: use '<n>d', "
+        "'<n>y' or 'never'"
+    )
 
 
 def _generate_code() -> str:
@@ -124,6 +148,13 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
     Invite = cfg.invite_model
     User = cfg.user_model
     response_model = cfg.response_model or InviteOut
+    default_ttl = _configured_expiry("default_expires_in", cfg.default_expires_in)
+    if default_ttl is not None and not hasattr(Invite, "expires_at"):
+        raise ValueError(
+            f"InvitesConfig.default_expires_in={cfg.default_expires_in!r} needs "
+            f"an expires_at column on {Invite.__name__}; add one, or set "
+            "default_expires_in='never' to keep invites that never expire"
+        )
 
     async def _to_dict(db: AsyncSession, inv: Any) -> dict:
         redeemed_as: Optional[str] = None
@@ -158,7 +189,10 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
         user: Any = Depends(cfg.get_current_user),
         db: AsyncSession = Depends(cfg.get_db),
     ) -> dict:
-        ttl = parse_expires_in(payload.expires_in)
+        if payload.expires_in in (None, ""):
+            ttl = default_ttl
+        else:
+            ttl = parse_expires_in(payload.expires_in)
         kwargs: dict[str, Any] = {
             "code": _generate_code(),
             "created_by_user_id": user.id,
