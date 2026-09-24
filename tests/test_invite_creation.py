@@ -19,9 +19,13 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from inator_backend_kit import (
     InvitesConfig,
+    SecurityConfig,
     UUIDv7AuthUserMixin,
     UUIDv7InviteCodeMixin,
+    create_auth_bundle,
+    create_backend_dependencies,
     create_invites_router,
+    make_access_token,
     uuid7,
 )
 from inator_backend_kit.datetimes import as_utc
@@ -88,6 +92,14 @@ class InviteWithoutUsedAt(Base):
     expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+
+class BundleApiToken(Base):
+    """Only wired, never used: the bundle builds a tokens router beside invites."""
+
+    __tablename__ = "bundle_api_tokens"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid7)
+    user_id: Mapped[UUID] = mapped_column(Uuid)
 
 
 async def unused_dependency() -> None:
@@ -654,3 +666,109 @@ def test_wiring_refuses_a_cap_the_model_cannot_count() -> None:
         match="counts unused invites by used_at, which InviteWithoutUsedAt",
     ):
         build_router(InviteWithoutUsedAt)
+
+
+@asynccontextmanager
+async def bundle_invite_api(
+    tmp_path: Path, **bundle_options: Any
+) -> AsyncIterator[
+    tuple[AsyncClient, async_sessionmaker[AsyncSession], SecurityConfig]
+]:
+    """The invites router exactly as create_auth_bundle builds it, JWT auth included."""
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'bundle.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    security = SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long")
+    bundle = create_auth_bundle(
+        user_model=User,
+        invite_model=InviteCode,
+        token_model=BundleApiToken,
+        dependencies=create_backend_dependencies(
+            user_model=User,
+            token_model=BundleApiToken,
+            session_factory=sessions,
+            security=security,
+        ),
+        token_prefix="kit_",
+        **bundle_options,
+    )
+    app = FastAPI()
+    app.include_router(bundle.invites_router)
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="https://api.test",
+        ) as client:
+            yield client, sessions, security
+    finally:
+        await engine.dispose()
+
+
+async def bundle_user(
+    sessions: async_sessionmaker[AsyncSession],
+    security: SecurityConfig,
+    username: str,
+) -> dict[str, str]:
+    async with sessions() as db:
+        user = User(username=username, password_hash="unused")
+        db.add(user)
+        await db.commit()
+    return {"Authorization": f"Bearer {make_access_token(security, user.id)}"}
+
+
+@pytest.mark.asyncio
+async def test_auth_bundle_invites_expire_and_are_capped_by_default(
+    tmp_path: Path,
+) -> None:
+    async with bundle_invite_api(tmp_path) as (client, sessions, security):
+        asuka = await bundle_user(sessions, security, "asuka")
+
+        before = datetime.now(timezone.utc)
+        created = [
+            await client.post("/invites", json={}, headers=asuka) for _ in range(5)
+        ]
+        after = datetime.now(timezone.utc)
+        never = await client.post(
+            "/invites", json={"expiresIn": "never"}, headers=asuka
+        )
+        over = await client.post("/invites", json={}, headers=asuka)
+
+        assert [response.status_code for response in created] == [200] * 5
+        for response in created:
+            expires = expiry(response.json()["expires"])
+            assert expires is not None
+            assert before + timedelta(days=7) <= expires <= after + timedelta(days=7)
+        assert never.status_code == 400
+        assert never.json() == {"detail": "Invites can last at most 30 days"}
+        assert over.status_code == 409
+        assert over.json() == cap_detail(5, 5)
+
+
+@pytest.mark.asyncio
+async def test_auth_bundle_forwards_invite_limit_overrides(tmp_path: Path) -> None:
+    async with bundle_invite_api(
+        tmp_path,
+        invite_default_expires_in="1d",
+        invite_max_expires_in=None,
+        invite_max_unused_per_user=1,
+    ) as (client, sessions, security):
+        asuka = await bundle_user(sessions, security, "asuka")
+        misaka = await bundle_user(sessions, security, "misaka")
+
+        never = await client.post(
+            "/invites", json={"expiresIn": "never"}, headers=asuka
+        )
+        over = await client.post("/invites", json={}, headers=asuka)
+        before = datetime.now(timezone.utc)
+        defaulted = await client.post("/invites", json={}, headers=misaka)
+        after = datetime.now(timezone.utc)
+
+        assert never.status_code == 200
+        assert never.json()["expires"] is None
+        assert over.status_code == 409
+        assert over.json() == cap_detail(1, 1)
+        assert defaulted.status_code == 200
+        expires = expiry(defaulted.json()["expires"])
+        assert expires is not None
+        assert before + timedelta(days=1) <= expires <= after + timedelta(days=1)

@@ -15,7 +15,13 @@ from .auth import (
     create_auth_router,
 )
 from .deps import _require_browser_session_binding, make_get_current_user
-from .invites import InvitesConfig, create_invites_router
+from .invites import (
+    DEFAULT_INVITE_EXPIRES_IN,
+    DEFAULT_INVITE_MAX_EXPIRES_IN,
+    DEFAULT_INVITE_MAX_UNUSED_PER_USER,
+    InvitesConfig,
+    create_invites_router,
+)
 from .ids import EntityIdParser, entity_id_parser_for_model, parse_entity_id
 from .security import PasswordWorkLimiter, SecurityConfig, security_config_from_env
 from .rate_limit import ClientKeyResolver, request_client_host
@@ -255,12 +261,20 @@ def create_auth_bundle(
     browser_session: BrowserSessionConfig | None = None,
     rate_limit_client_key: ClientKeyResolver = request_client_host,
     password_work_limiter: PasswordWorkLimiter | None = None,
+    invite_default_expires_in: str = DEFAULT_INVITE_EXPIRES_IN,
+    invite_max_expires_in: str | None = DEFAULT_INVITE_MAX_EXPIRES_IN,
+    invite_max_unused_per_user: int | None = DEFAULT_INVITE_MAX_UNUSED_PER_USER,
 ) -> AuthBundle:
     """Create auth, API-token and invite routers with standard profile CRUD.
 
     Workspace-enabled applications pass an atomic ``after_register_fn`` that
     provisions the personal workspace, a ``me_extra_fn`` projection, and a
     JWT-only ``get_current_workspace`` dependency for token management.
+
+    ``invite_default_expires_in``, ``invite_max_expires_in`` and
+    ``invite_max_unused_per_user`` become the invites router's
+    ``InvitesConfig.default_expires_in``, ``max_expires_in`` and
+    ``max_unused_per_user``.
     """
     fields = tuple(profile_fields)
     nullable = frozenset(
@@ -362,6 +376,9 @@ def create_auth_bundle(
                 get_db=deps.get_db,
                 get_current_user=deps.get_jwt_user,
                 response_model=invite_response_model,
+                default_expires_in=invite_default_expires_in,
+                max_expires_in=invite_max_expires_in,
+                max_unused_per_user=invite_max_unused_per_user,
             )
         ),
         password_work_limiter=resolved_password_work_limiter,
