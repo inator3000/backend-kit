@@ -224,19 +224,26 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
             ttl = parse_expires_in(payload.expires_in)
         if max_ttl is not None and (ttl is None or ttl > max_ttl):
             raise HTTPException(400, too_long)
+        expires_at: Optional[datetime] = None
+        if ttl is not None:
+            if not hasattr(Invite, "expires_at"):
+                raise HTTPException(
+                    400, "Invites on this server cannot expire; use never"
+                )
+            try:
+                expires_at = datetime.now(timezone.utc) + ttl
+            except OverflowError:
+                raise HTTPException(
+                    400, f"Invalid expires_in: {payload.expires_in}"
+                ) from None
         kwargs: dict[str, Any] = {
             "code": _generate_code(),
             "created_by_user_id": user.id,
         }
         if hasattr(Invite, "note") and payload.note:
             kwargs["note"] = payload.note.strip()
-        if hasattr(Invite, "expires_at") and ttl is not None:
-            try:
-                kwargs["expires_at"] = datetime.now(timezone.utc) + ttl
-            except OverflowError:
-                raise HTTPException(
-                    400, f"Invalid expires_in: {payload.expires_in}"
-                ) from None
+        if expires_at is not None:
+            kwargs["expires_at"] = expires_at
         inv = Invite(**kwargs)
         db.add(inv)
         await db.commit()

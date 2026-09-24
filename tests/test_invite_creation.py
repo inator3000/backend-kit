@@ -274,11 +274,36 @@ async def test_model_without_expires_at_serves_invites_once_expiry_is_off(
     ) as api:
         asuka = await api.add_user("asuka")
 
-        response = await api.create(asuka)
+        omitted = await api.create(asuka)
+        never = await api.create(asuka, expiresIn="never")
 
-        assert response.status_code == 200
-        assert response.json()["expires"] is None
-        assert len(await api.rows()) == 1
+        assert (omitted.status_code, never.status_code) == (200, 200)
+        assert omitted.json()["expires"] is None
+        assert never.json()["expires"] is None
+        assert len(await api.rows()) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expires_in", ["1d", "30d"])
+async def test_expiry_the_model_cannot_store_is_refused(
+    tmp_path: Path,
+    expires_in: str,
+) -> None:
+    async with invite_api(
+        tmp_path,
+        invite_model=InviteWithoutExpiry,
+        default_expires_in="never",
+        max_expires_in=None,
+    ) as api:
+        asuka = await api.add_user("asuka")
+
+        response = await api.create(asuka, expiresIn=expires_in)
+
+        assert response.status_code == 400
+        assert response.json() == {
+            "detail": "Invites on this server cannot expire; use never"
+        }
+        assert await api.rows() == []
 
 
 @pytest.mark.asyncio
