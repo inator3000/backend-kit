@@ -2,10 +2,10 @@
 
 ``setup_inator_app`` answers ``/api/ready`` with 503 while the database or any
 registered check says the instance should not receive traffic.  A check that
-returns :class:`NotReady` also explains why, so a deploy smoke can tell "disk
-below reserve" from "database down" without shell access.  Liveness
-(``/api/health``) is deliberately not part of this: a not-ready instance keeps
-running and serving what it still can.
+returns :class:`NotReady` also explains why to whoever reads the ``/api/ready``
+body, so "disk below reserve" can be told from "database down" without shell
+access.  Liveness (``/api/health``) is deliberately not part of this: a
+not-ready instance keeps running and serving what it still can.
 
 This module has no transport dependency, so the checks an application builds
 around it can live below its HTTP layer.

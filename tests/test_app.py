@@ -221,9 +221,9 @@ async def test_readiness_fails_closed_when_contributor_is_false() -> None:
 async def test_readiness_reports_the_contributors_reason_while_liveness_stays_up() -> None:
     """A check that returns NotReady explains the 503; /api/health is untouched.
 
-    A deploy smoke reads the reason to tell "disk below reserve" from "database
-    down" without shell access, while the orchestrator must not restart the
-    process for it: the running instance still serves reads.
+    Whoever reads the /api/ready body can tell "disk below reserve" from
+    "database down" without shell access, while the orchestrator must not
+    restart the process for it: the running instance still serves reads.
     """
 
     class HealthySession:
