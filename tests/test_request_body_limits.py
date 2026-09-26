@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import anyio
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 import httpx
 import pytest
@@ -83,6 +83,11 @@ def _build(
     async def upload(request: Request) -> dict[str, int]:
         observed.handler_calls.append("upload")
         return {"bytes": len(await request.body())}
+
+    @app.post("/files")
+    @request_body_limit(8 * CAP)
+    async def files(upload: UploadFile) -> dict[str, int]:
+        return {"bytes": len(await upload.read())}
 
     imports = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -262,6 +267,106 @@ async def test_route_marker_inside_a_mounted_application_is_honoured() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"bytes": 3 * CAP}
+
+
+def _multipart(size: int, boundary: str = "kit-boundary") -> bytes:
+    return (
+        (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="upload"; filename="a.bin"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n"
+        ).encode()
+        + b"x" * size
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+
+
+class Chunks:
+    def __init__(self, body: bytes, *, chunk: int = CHUNK) -> None:
+        self.body = body
+        self.chunk = chunk
+        self.pulled = 0
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while self.pulled < len(self.body):
+            piece = self.body[self.pulled : self.pulled + self.chunk]
+            self.pulled += len(piece)
+            yield piece
+
+
+@pytest.mark.asyncio
+async def test_streamed_multipart_upload_is_capped_by_its_route_marker() -> None:
+    app, _observed = _build()
+    headers = {"Content-Type": "multipart/form-data; boundary=kit-boundary"}
+    oversized = Chunks(_multipart(100 * CAP))
+
+    async with _client(app) as client:
+        admitted = await client.post(
+            "/files", content=Chunks(_multipart(3 * CAP)), headers=headers
+        )
+        refused = await client.post("/files", content=oversized, headers=headers)
+
+    assert admitted.status_code == 200
+    assert admitted.json() == {"bytes": 3 * CAP}
+    # Starlette's form parser lets the rejection through instead of turning
+    # it into a 400.
+    assert refused.status_code == 413
+    assert refused.json() == _too_large(8 * CAP)
+    assert oversized.pulled <= 8 * CAP + CHUNK
+
+
+class BodyReadingMiddleware:
+    """Reads the whole body before the app sees it, like a request logger."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        body = b""
+        while True:
+            message = await receive()
+            body += message.get("body", b"")
+            if not message.get("more_body", False):
+                break
+
+        async def replay() -> Message:
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        await self.app(scope, replay, send)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", (False, True), ids=("declared", "chunked"))
+async def test_body_read_by_inner_middleware_is_refused_in_the_kit_shape(
+    chunked: bool,
+) -> None:
+    app = FastAPI()
+
+    @app.post("/echo")
+    async def echo(request: Request) -> dict[str, int]:
+        return {"bytes": len(await request.body())}
+
+    # Added first, so it runs inside the limit middleware and outside the
+    # application's exception handling.
+    app.add_middleware(BodyReadingMiddleware)
+    install_request_body_limits(
+        app, RequestBodyLimits(default_max_bytes=CAP, idle_timeout_seconds=None)
+    )
+    content: Any = Offered(total=100 * CAP) if chunked else b"x" * (CAP + 1)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        refused = await client.post("/echo", content=content)
+        admitted = await client.post("/echo", content=b"x" * CAP)
+
+    assert refused.status_code == 413
+    assert refused.json() == _too_large(CAP)
+    assert refused.headers["connection"] == "close"
+    assert admitted.json() == {"bytes": CAP}
 
 
 @pytest.mark.asyncio
