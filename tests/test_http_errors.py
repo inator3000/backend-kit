@@ -14,6 +14,7 @@ from inator_backend_kit.errors import (
     ApplicationError,
     ConflictError,
     ErrorKind,
+    InsufficientStorageError,
     NotFoundError,
     ServiceError,
 )
@@ -78,6 +79,42 @@ async def test_explicit_catalog_renders_canonical_and_overridden_contracts() -> 
     assert missing_response.status_code == 410
     assert missing_response.json() == {"detail": "Gone"}
     assert missing_response.headers["x-resource-state"] == "gone"
+
+
+@pytest.mark.asyncio
+async def test_insufficient_storage_renders_as_507_with_the_canonical_envelope() -> None:
+    """A write refused for lack of disk space is a 507, not a 503 or 500.
+
+    503 would tell a client the whole service is down; the read paths still
+    work. 507 (Insufficient Storage) is the status that says exactly this.
+    """
+
+    app = FastAPI()
+    install_application_error_handler(
+        app,
+        catalog={
+            "insufficient_storage": application_error_http_spec(
+                ErrorKind.INSUFFICIENT_STORAGE
+            ),
+        },
+    )
+
+    @app.get("/write")
+    async def write() -> None:
+        raise InsufficientStorageError(
+            "insufficient_storage",
+            "Not enough free disk space to store this write",
+        )
+
+    response = await _request(app, "/write")
+
+    assert response.status_code == 507
+    assert response.json() == {
+        "detail": {
+            "code": "insufficient_storage",
+            "message": "Not enough free disk space to store this write",
+        }
+    }
 
 
 @pytest.mark.asyncio

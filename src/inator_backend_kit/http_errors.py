@@ -34,6 +34,7 @@ DEFAULT_HTTP_STATUS_BY_ERROR_KIND: Mapping[ErrorKind, int] = MappingProxyType(
         ErrorKind.CONFLICT: 409,
         ErrorKind.FORBIDDEN: 403,
         ErrorKind.UNAVAILABLE: 503,
+        ErrorKind.INSUFFICIENT_STORAGE: 507,
         ErrorKind.INTERNAL: 500,
     }
 )

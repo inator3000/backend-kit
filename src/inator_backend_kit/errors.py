@@ -31,6 +31,7 @@ class ErrorKind(StrEnum):
     CONFLICT = "conflict"
     FORBIDDEN = "forbidden"
     UNAVAILABLE = "unavailable"
+    INSUFFICIENT_STORAGE = "insufficient_storage"
     INTERNAL = "internal"
 
 
@@ -135,6 +136,16 @@ class UnavailableError(ApplicationError):
     kind = ErrorKind.UNAVAILABLE
 
 
+class InsufficientStorageError(ApplicationError):
+    """A write is refused because the store's free disk space is below reserve.
+
+    Distinct from :class:`UnavailableError`: the application keeps serving
+    reads and every other capability; only writes to that store are refused.
+    """
+
+    kind = ErrorKind.INSUFFICIENT_STORAGE
+
+
 class ServiceError(Exception):
     """Deprecated HTTP-shaped compatibility error used during fleet migration.
 
@@ -162,6 +173,7 @@ __all__ = [
     "ErrorKind",
     "ErrorParam",
     "ForbiddenError",
+    "InsufficientStorageError",
     "InvalidInputError",
     "NotFoundError",
     "ServiceError",

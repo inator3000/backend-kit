@@ -117,6 +117,7 @@ PURE_MODULE_EXPORTS = {
         "ErrorKind",
         "ErrorParam",
         "ForbiddenError",
+        "InsufficientStorageError",
         "InvalidInputError",
         "NotFoundError",
         "ServiceError",
