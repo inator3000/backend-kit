@@ -126,7 +126,14 @@ reproduced its results.
      (or the downgrade and entrypoint variants), with `state=` for data;
    - `_expect_constraint_violation` → `ExpectRejected`;
    - `_verify_head_schema_rejected`-style canaries → `ExpectCheckFailure`;
-   - `_schema_signature` comparisons → `SameSchemaAs`.
+   - `_schema_signature` comparisons → `SameSchemaAs`. The kit signature
+     covers at least every object an app signature compared on 2026-09-26,
+     and it is stricter in places: column position, defaults and full
+     constraint definitions, which mailinator and todoinator do not all
+     compare. When `SameSchemaAs` reports a difference that the old
+     comparison ignored, treat it as a finding. Either fix the migration
+     path, or keep that one comparison as an app-owned `Step` and record
+     why.
 4. **Name the reason of every expected failure.** Old gates often accepted any
    non-zero exit. Take the reason from a real failing run, such as the
    PostgreSQL error or the preflight message, and keep it specific enough
