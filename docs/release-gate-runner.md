@@ -146,10 +146,13 @@ reproduced its results.
    Both gates must reject each break, and the runner should name the same
    scenario. Where the runner rejects and the old gate passes, the old gate
    had a gap. Record it in the pull request.
-7. **Switch CI to the new script** only after steps 5 and 6. Keep the old
-   script for one release, then delete it in a separate change. The step
-   that deletes it belongs to the plan from the start; it is not optional
-   follow-up.
+7. **Switch CI to the new script** only after steps 5 and 6, and only once
+   the kit's own CI runs `tests/test_postgres_release_gate_postgres.py`
+   against a PostgreSQL service. Until then the SQL behind the rollback check
+   (the version-table read and the schema signature) is exercised by no
+   pipeline. Keep the old script for one release, then delete it in a
+   separate change. The step that deletes it belongs to the plan from the
+   start; it is not optional follow-up.
 
 ## Running the kit's PostgreSQL tests
 
