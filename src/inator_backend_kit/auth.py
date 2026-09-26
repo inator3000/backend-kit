@@ -9,7 +9,8 @@ payload, and gets back a fully-wired APIRouter with:
   POST /auth/refresh     — refresh_token                       → tokens
   GET  /auth/me          — current user
   PATCH /auth/me         — update mutable fields
-  POST /auth/password    — current + new password (browser sessions only)
+  POST /auth/password    — current + new password (browser sessions only,
+                           not during the legacy body-refresh transition)
 
 Invites can be disabled by passing `invite_model=None` (open signup).
 Callers must explicitly choose either the legacy JSON bearer-refresh contract
@@ -789,7 +790,6 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
                 raise refused
             return session_id
 
-        @router.post("/password", status_code=204, response_class=Response)
         async def change_password(
             payload: _PasswordChangeIn,
             request: Request,
@@ -859,6 +859,18 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             response = Response(status_code=204)
             browser_runtime.set_private_response_headers(response)
             return response
+
+        # During the legacy body-refresh transition every login also hands out
+        # a session-less refresh token that /auth/refresh turns into a new
+        # session, so a change could not keep the other sessions signed out.
+        if not browser_session.allow_legacy_body_refresh:
+            router.add_api_route(
+                "/password",
+                change_password,
+                methods=["POST"],
+                status_code=204,
+                response_class=Response,
+            )
 
     @router.get("/me", response_model=cfg.me_response_model)
     async def me(

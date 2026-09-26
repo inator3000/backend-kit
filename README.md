@@ -1455,7 +1455,11 @@ remains.
 In browser-session mode the auth router also serves `POST /auth/password`.
 An application on `create_auth_bundle(..., browser_session=...)` mounts
 nothing extra; the route comes with `auth_router`. The legacy stateless token
-pair has no sessions to sign out, so it gets no such route.
+pair has no sessions to sign out, so it gets no such route. Neither does the
+transition window of `allow_legacy_body_refresh=True`: there every login also
+returns a session-less body refresh token, and `/auth/refresh` turns such a
+token into a new session, which would undo the sign-out. The route appears once
+the application restores the default.
 
 ```http
 POST /api/auth/password
@@ -1471,8 +1475,9 @@ transaction revokes every other browser session of the user: their access
 tokens and refresh cookies stop working on their next request. The session
 that made the request stays signed in and keeps refreshing. API tokens are not
 touched: they are separate credentials the user creates and revokes on the
-tokens page, and a leaked password does not leak them. Say so where the
-application offers the change.
+tokens page. Someone who held a stolen session could have created one, and it
+survives the change, so the application points the user to the tokens page
+after a change to revoke any they do not recognise.
 
 Refusals carry the kit's error shape, `{"detail": {"code", "message"}}`, with
 these codes, exported from `inator_backend_kit.auth`:
@@ -1502,7 +1507,9 @@ login does.
 
 To adopt it, an application:
 
-- adds `PasswordSettingsPanel` from `@inator/ui-kit` to its settings page;
+- adds `PasswordSettingsPanel` with `usePasswordChange({ api })` to its
+  settings page. They are in `@inator/ui-kit` from the release after 0.2.24
+  (ui-kit#27), not in 0.2.24 or earlier;
 - adds `"POST /api/auth/password"` to `api.tagged_operations.auth` in
   `.ci/smoke.json`. It is a bearer-protected POST like `/auth/revoke-all`: not
   public, no `operation_security_schemes` override, and not a required
