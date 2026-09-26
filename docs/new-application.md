@@ -32,8 +32,10 @@ Group code by feature inside each layer. Do not create a generic `helpers.py`,
 Pin an immutable backend-kit version through `uv.lock`. Use
 `create_async_session_bundle()` for the engine/session factory,
 `run_migration_entrypoint()` for self-hosted/managed migrations,
-`setup_inator_app()` for health/readiness/common routers and
-`inator_spa_delivery()` for the standard SPA policy.
+`setup_inator_app()` for health/readiness/common routers,
+`inator_spa_delivery()` for the standard SPA policy and
+`request_body_limits=RequestBodyLimits()` to cap request bodies, with
+`@request_body_limit(...)` on each upload endpoint (see the README).
 
 Keep `main.py` a composition root. It may import concrete infrastructure and
 FastAPI because its job is to connect adapters; use cases must not import it.

@@ -119,6 +119,80 @@ Before 0.2.8 access tokens lived 60 minutes by default. A deployment that sets
 `JWT_ACCESS_TTL_MIN` keeps its own value, so an `.env` that still says
 `JWT_ACCESS_TTL_MIN=60` must drop that line to get the shorter default.
 
+### Request-body limits
+
+FastAPI reads and parses a request body before any dependency runs,
+authentication included. Without a cap, an anonymous client can make the
+process buffer an arbitrarily large body before its 401. The kit caps bodies
+at the ASGI boundary:
+
+```python
+from inator_backend_kit import RequestBodyLimits, request_body_limit
+from inator_backend_kit.request_body_limits import MiB
+
+setup_inator_app(
+    app,
+    # ...
+    request_body_limits=RequestBodyLimits(),  # 1 MiB, 30 s idle timeout
+)
+
+
+@router.post("/accounts/bulk-import")
+@request_body_limit(64 * MiB)
+async def bulk_import(mafiles: UploadFile, ...): ...
+```
+
+`RequestBodyLimitMiddleware` is a pure ASGI middleware that wraps `receive`.
+No Starlette or multipart internals are patched.
+
+- **Cap.** It is decided on the first body read. By then the router has
+  chosen the endpoint (`scope["endpoint"]`), but nothing has been read from the
+  client and no dependency has run. A marked endpoint gets its own cap, which
+  may be larger or smaller than `default_max_bytes`. Everything else gets
+  `default_max_bytes`, including a body read by middleware before routing.
+  The marker works on routes in included routers and mounted FastAPI
+  applications. It must decorate the endpoint function itself.
+- **Declared size.** A `Content-Length` above the cap is refused with 413
+  before any byte is read. A malformed, negative or conflicting
+  `Content-Length` is refused with 400.
+- **Streamed size.** Otherwise the bytes are counted as they arrive, and a
+  chunked body is refused with 413 once it passes the cap. For multipart, the
+  cap is the whole encoded body: every part, boundary and header. Starlette's
+  own per-part limits still apply on top.
+- **Timeouts.** `idle_timeout_seconds` (default 30) bounds each wait for the
+  next chunk. `total_timeout_seconds` (default off) bounds the whole body
+  read, measured from the start of the request. A stalled body is refused
+  with 408. Neither timeout applies once the body is complete, so slow
+  handlers and streaming responses are unaffected. Pass `None` to disable one.
+- **Unread bodies.** Endpoints that never read the body are not affected.
+
+Refusals use the kit's error shape and close the connection
+(`Connection: close`), because the rest of the body is left unread:
+
+```json
+{"detail": {"code": "request_body_too_large",
+            "message": "Request body is too large",
+            "params": {"max_bytes": 1048576}}}
+```
+
+The 408 code is `request_body_timeout` and the 400 code is
+`invalid_content_length`. A refusal raised during a read is a
+`RequestBodyRejected` (`HTTPException`) and goes through the application's
+`HTTPException` handler; a malformed `Content-Length` is answered by the
+middleware itself.
+
+`setup_inator_app` installs the middleware inside CORS and delivery
+hardening, so refusals carry those headers. When calling
+`install_request_body_limits(app, limits)` directly, install it before any
+other middleware that reads the body: middleware added later runs first and
+would read the body uncapped.
+
+The limits are opt-in. Several applications accept legitimate bodies above
+1 MiB, so upgrading the kit alone never starts refusing them. Before enabling
+the limits, mark every endpoint that takes a larger body. Keep a body cap on
+the public reverse proxy as well (`client_max_body_size`) at or above the
+largest route cap.
+
 ## What's in the kit
 
 | Symbol                  | Purpose                                                      |
@@ -139,6 +213,7 @@ Before 0.2.8 access tokens lived 60 minutes by default. A deployment that sets
 | `setup_inator_app`      | shared middleware, auth/system routes, DB readiness and SPA   |
 | `DeliveryConfig` / `production_spa_delivery` | opt-in gzip, cache and browser headers |
 | `inator_spa_delivery` | canonical Inator CSP, Permissions-Policy, HSTS and delivery |
+| `RequestBodyLimits` / `request_body_limit` | opt-in 413/408 request-body caps enforced before parsing and auth |
 | `EngineConfig` / `create_async_session_bundle` | bounded async DB pool and session factory |
 | `PoolPressureConfig` | optional low-noise high/exhausted/recovered pool logging |
 | `AlembicMigrationRuntime` | locked one-shot upgrade and read-only revision preflight |
