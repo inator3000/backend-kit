@@ -1,0 +1,319 @@
+"""Request-body admission limits that run before the body is parsed.
+
+FastAPI reads and parses a request body before any route dependency runs, so
+without a cap an anonymous client can make the process buffer an arbitrarily
+large body before authentication gets the chance to refuse it.  This module
+caps every body at the ASGI boundary instead, with a pure ASGI middleware that
+wraps ``receive``:
+
+* a declared ``Content-Length`` above the cap is refused with 413 before a
+  single body byte is read;
+* otherwise streamed bytes are counted, so a chunked body is stopped as soon
+  as it passes the cap;
+* optionally, a body that stops arriving is refused with 408.
+
+The cap is decided on the first ``receive`` call.  By then the router has
+chosen the endpoint and recorded it in the standard ``scope["endpoint"]`` key,
+but FastAPI has not read the body or run a dependency yet.  Endpoints marked
+with :func:`request_body_limit` get their own cap; every other request,
+including one read by middleware before routing, gets
+:attr:`RequestBodyLimits.default_max_bytes`.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, TypeVar
+
+import anyio
+from fastapi import FastAPI, HTTPException
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+
+MiB = 1024 * 1024
+DEFAULT_REQUEST_BODY_MAX_BYTES = MiB
+DEFAULT_REQUEST_BODY_IDLE_TIMEOUT_SECONDS = 30.0
+
+REQUEST_BODY_TOO_LARGE = "request_body_too_large"
+REQUEST_BODY_TIMEOUT = "request_body_timeout"
+INVALID_CONTENT_LENGTH = "invalid_content_length"
+
+# The body is left unread, so the connection cannot be reused for the next
+# request on HTTP/1.1.
+_CLOSE_HEADERS = {"Connection": "close"}
+
+
+def _validate_max_bytes(value: object, *, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer number of bytes")
+    if value < 1:
+        raise ValueError(f"{name} must be positive")
+    return value
+
+
+def _validate_seconds(value: object, *, name: str) -> None:
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a number of seconds or None")
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be positive and finite")
+
+
+@dataclass(frozen=True, slots=True)
+class RequestBodyLimits:
+    """Application-wide request-body admission policy.
+
+    ``default_max_bytes`` applies to every route without a
+    :func:`request_body_limit` marker.  ``idle_timeout_seconds`` bounds each
+    wait for the next body chunk; ``total_timeout_seconds`` bounds the whole
+    body read, measured from the start of the request.  Either timeout can be
+    ``None`` to disable it.  Neither applies once the body is complete, so
+    slow handlers and streaming responses are unaffected.
+    """
+
+    default_max_bytes: int = DEFAULT_REQUEST_BODY_MAX_BYTES
+    idle_timeout_seconds: float | None = DEFAULT_REQUEST_BODY_IDLE_TIMEOUT_SECONDS
+    total_timeout_seconds: float | None = None
+
+    def __post_init__(self) -> None:
+        _validate_max_bytes(self.default_max_bytes, name="default_max_bytes")
+        _validate_seconds(self.idle_timeout_seconds, name="idle_timeout_seconds")
+        _validate_seconds(self.total_timeout_seconds, name="total_timeout_seconds")
+
+
+_Endpoint = TypeVar("_Endpoint", bound=Callable[..., Any])
+_ENDPOINT_LIMIT_ATTRIBUTE = "__inator_request_body_max_bytes__"
+
+
+def request_body_limit(max_bytes: int) -> Callable[[_Endpoint], _Endpoint]:
+    """Give one endpoint its own body cap, larger or smaller than the default.
+
+    Decorate the endpoint function; the order relative to ``@router.post``
+    does not matter because the function is returned unchanged::
+
+        @router.post("/bulk-import")
+        @request_body_limit(32 * MiB)
+        async def bulk_import(...): ...
+    """
+
+    validated = _validate_max_bytes(max_bytes, name="max_bytes")
+
+    def mark(endpoint: _Endpoint) -> _Endpoint:
+        setattr(endpoint, _ENDPOINT_LIMIT_ATTRIBUTE, validated)
+        return endpoint
+
+    return mark
+
+
+def _endpoint_limit(scope: Scope) -> int | None:
+    return getattr(scope.get("endpoint"), _ENDPOINT_LIMIT_ATTRIBUTE, None)
+
+
+def _declared_content_length(scope: Scope) -> int | None:
+    values = {
+        value.strip()
+        for name, value in scope.get("headers", ())
+        if name.lower() == b"content-length"
+    }
+    if not values:
+        return None
+    if len(values) != 1:
+        raise ValueError("Conflicting Content-Length headers")
+    (value,) = values
+    if not value.isdigit():
+        raise ValueError("Invalid Content-Length header")
+    return int(value)
+
+
+def _detail(code: str, message: str, **params: Any) -> dict[str, Any]:
+    detail: dict[str, Any] = {"code": code, "message": message}
+    if params:
+        detail["params"] = params
+    return detail
+
+
+def _too_large_detail(max_bytes: int) -> dict[str, Any]:
+    return _detail(
+        REQUEST_BODY_TOO_LARGE,
+        "Request body is too large",
+        max_bytes=max_bytes,
+    )
+
+
+class RequestBodyRejected(HTTPException):
+    """Raised from ``receive`` when a streamed body breaks its admission limit.
+
+    It is an ``HTTPException`` so FastAPI re-raises it from body parsing
+    instead of turning it into a generic 400, and the application's own
+    ``HTTPException`` handler renders it.
+    """
+
+    def __init__(self, status_code: int, detail: dict[str, Any]) -> None:
+        super().__init__(
+            status_code=status_code,
+            detail=detail,
+            headers=dict(_CLOSE_HEADERS),
+        )
+
+
+class _LimitedReceive:
+    def __init__(
+        self,
+        receive: Receive,
+        *,
+        scope: Scope,
+        default_max_bytes: int,
+        declared_length: int | None,
+        idle_timeout: float | None,
+        deadline: float | None,
+    ) -> None:
+        self._receive = receive
+        self._scope = scope
+        self._default_max_bytes = default_max_bytes
+        self._declared_length = declared_length
+        self._idle_timeout = idle_timeout
+        self._deadline = deadline
+        self._max_bytes: int | None = None
+        self._received = 0
+        self._body_complete = False
+
+    async def __call__(self) -> Message:
+        if self._body_complete:
+            # Later calls only wait for ``http.disconnect`` (for example a
+            # streaming response listening for the client going away).
+            return await self._receive()
+
+        max_bytes = self._max_bytes
+        if max_bytes is None:
+            # Decided once, on the first read: routing has recorded the
+            # endpoint by now, and nothing has been read from the client.
+            endpoint_limit = _endpoint_limit(self._scope)
+            max_bytes = self._max_bytes = (
+                self._default_max_bytes if endpoint_limit is None else endpoint_limit
+            )
+            if self._declared_length is not None and self._declared_length > max_bytes:
+                self._body_complete = True
+                raise RequestBodyRejected(413, _too_large_detail(max_bytes))
+
+        message = await self._receive_within_timeout()
+        if message["type"] != "http.request":
+            self._body_complete = True
+            return message
+        self._received += len(message.get("body", b""))
+        if self._received > max_bytes:
+            self._body_complete = True
+            raise RequestBodyRejected(413, _too_large_detail(max_bytes))
+        if not message.get("more_body", False):
+            self._body_complete = True
+        return message
+
+    async def _receive_within_timeout(self) -> Message:
+        timeout = self._idle_timeout
+        if self._deadline is not None:
+            remaining = self._deadline - anyio.current_time()
+            timeout = remaining if timeout is None else min(timeout, remaining)
+        if timeout is None:
+            return await self._receive()
+        message: Message | None = None
+        if timeout > 0:
+            with anyio.move_on_after(timeout):
+                message = await self._receive()
+        if message is None:
+            self._body_complete = True
+            raise RequestBodyRejected(
+                408,
+                _detail(REQUEST_BODY_TIMEOUT, "Request body was not received in time"),
+            )
+        return message
+
+
+class RequestBodyLimitMiddleware:
+    """Pure ASGI middleware enforcing :class:`RequestBodyLimits`."""
+
+    def __init__(self, app: ASGIApp, *, limits: RequestBodyLimits) -> None:
+        self.app = app
+        self.limits = limits
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        try:
+            declared_length = _declared_content_length(scope)
+        except ValueError as error:
+            await self._reject(
+                scope,
+                receive,
+                send,
+                400,
+                _detail(INVALID_CONTENT_LENGTH, str(error)),
+            )
+            return
+
+        total = self.limits.total_timeout_seconds
+        limited_receive = _LimitedReceive(
+            receive,
+            scope=scope,
+            default_max_bytes=self.limits.default_max_bytes,
+            declared_length=declared_length,
+            idle_timeout=self.limits.idle_timeout_seconds,
+            deadline=None if total is None else anyio.current_time() + total,
+        )
+        response_started = False
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except RequestBodyRejected as rejection:
+            # Normally the application's exception middleware renders the
+            # rejection.  This covers reads outside it, such as a body read
+            # by middleware installed inside this one.
+            if response_started:
+                raise
+            await self._reject(
+                scope, receive, send, rejection.status_code, rejection.detail
+            )
+
+    @staticmethod
+    async def _reject(
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+        status_code: int,
+        detail: Any,
+    ) -> None:
+        response = JSONResponse(
+            {"detail": detail},
+            status_code=status_code,
+            headers=_CLOSE_HEADERS,
+        )
+        await response(scope, receive, send)
+
+
+def install_request_body_limits(
+    app: FastAPI,
+    limits: RequestBodyLimits | None = None,
+) -> RequestBodyLimits:
+    """Cap every request body of ``app`` before it is parsed.
+
+    Middleware added later runs first, so install this before any middleware
+    that reads the body.  ``setup_inator_app(request_body_limits=...)``
+    installs it inside CORS and delivery hardening, so refusals still carry
+    their headers.
+    """
+
+    resolved = RequestBodyLimits() if limits is None else limits
+    if not isinstance(resolved, RequestBodyLimits):
+        raise TypeError("limits must be a RequestBodyLimits instance")
+    app.add_middleware(RequestBodyLimitMiddleware, limits=resolved)
+    return resolved

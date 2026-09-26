@@ -1,0 +1,430 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any
+
+import anyio
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
+import httpx
+import pytest
+
+from inator_backend_kit.request_body_limits import (
+    RequestBodyLimits,
+    install_request_body_limits,
+    request_body_limit,
+)
+from starlette.types import Message, Receive, Scope, Send
+
+
+CAP = 1024
+CHUNK = 256
+
+
+@dataclass
+class Observed:
+    """What reached the application behind the middleware."""
+
+    received_messages: int = 0
+    received_bytes: int = 0
+    auth_calls: int = 0
+    handler_calls: list[str] = field(default_factory=list)
+
+
+class CountingApp:
+    """Outermost wrapper counting what the server hands to the stack."""
+
+    def __init__(self, app: FastAPI, observed: Observed) -> None:
+        self.app = app
+        self.observed = observed
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def counting_receive() -> Message:
+            message = await receive()
+            if message["type"] == "http.request":
+                self.observed.received_messages += 1
+                self.observed.received_bytes += len(message.get("body", b""))
+            return message
+
+        await self.app(scope, counting_receive, send)
+
+
+def _build(
+    limits: RequestBodyLimits | None = None,
+) -> tuple[CountingApp, Observed]:
+    observed = Observed()
+    app = FastAPI()
+
+    async def require_auth(request: Request) -> None:
+        observed.auth_calls += 1
+        if request.headers.get("authorization") != "Bearer ok":
+            raise HTTPException(status_code=401, detail="Not authenticated")
+
+    @app.post("/echo")
+    async def echo(request: Request) -> dict[str, int]:
+        observed.handler_calls.append("echo")
+        return {"bytes": len(await request.body())}
+
+    @app.post("/json")
+    async def parse_json(payload: list[int]) -> dict[str, int]:
+        observed.handler_calls.append("json")
+        return {"items": len(payload)}
+
+    @app.post("/private", dependencies=[Depends(require_auth)])
+    async def private(payload: dict[str, Any]) -> dict[str, int]:
+        observed.handler_calls.append("private")
+        return {"keys": len(payload)}
+
+    @app.post("/upload")
+    @request_body_limit(8 * CAP)
+    async def upload(request: Request) -> dict[str, int]:
+        observed.handler_calls.append("upload")
+        return {"bytes": len(await request.body())}
+
+    imports = APIRouter(dependencies=[Depends(require_auth)])
+
+    # The marker may also sit above the route decorator.
+    @request_body_limit(4 * CAP)
+    @imports.post("/archive")
+    async def import_archive(request: Request) -> dict[str, int]:
+        return {"bytes": len(await request.body())}
+
+    @imports.post("/manifest")
+    @request_body_limit(CAP // 2)
+    async def import_manifest(request: Request) -> dict[str, int]:
+        return {"bytes": len(await request.body())}
+
+    app.include_router(imports, prefix="/imports")
+
+    sub = FastAPI()
+
+    @sub.post("/upload")
+    @request_body_limit(8 * CAP)
+    async def sub_upload(request: Request) -> dict[str, int]:
+        return {"bytes": len(await request.body())}
+
+    app.mount("/sub", sub)
+
+    @app.post("/stream")
+    async def stream(request: Request) -> StreamingResponse:
+        await request.body()
+
+        async def chunks() -> AsyncIterator[bytes]:
+            for index in range(3):
+                await asyncio.sleep(0.1)
+                yield f"part-{index};".encode()
+
+        return StreamingResponse(chunks(), media_type="text/plain")
+
+    install_request_body_limits(
+        app,
+        limits or RequestBodyLimits(default_max_bytes=CAP, idle_timeout_seconds=None),
+    )
+    return CountingApp(app, observed), observed
+
+
+def _client(app: CountingApp) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    )
+
+
+class Offered:
+    """A chunked request body that records how much of it was pulled."""
+
+    def __init__(self, total: int, *, chunk: int = CHUNK) -> None:
+        self.total = total
+        self.chunk = chunk
+        self.pulled = 0
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while self.pulled < self.total:
+            size = min(self.chunk, self.total - self.pulled)
+            self.pulled += size
+            yield b"x" * size
+
+
+def _too_large(max_bytes: int) -> dict[str, Any]:
+    return {
+        "detail": {
+            "code": "request_body_too_large",
+            "message": "Request body is too large",
+            "params": {"max_bytes": max_bytes},
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_declared_oversized_body_is_refused_before_the_app_reads_it() -> None:
+    app, observed = _build()
+    body = b"[" + b"1," * (CAP // 2) + b"1]"
+    assert len(body) > CAP
+
+    async with _client(app) as client:
+        response = await client.post(
+            "/json", content=body, headers={"Content-Type": "application/json"}
+        )
+
+    assert response.status_code == 413
+    assert response.json() == _too_large(CAP)
+    assert response.headers["connection"] == "close"
+    assert observed.received_messages == 0
+    assert observed.handler_calls == []
+
+
+@pytest.mark.asyncio
+async def test_chunked_oversized_body_is_stopped_at_the_cap() -> None:
+    app, observed = _build()
+    body = Offered(total=100 * CAP)
+
+    async with _client(app) as client:
+        response = await client.post("/echo", content=body)
+
+    assert response.status_code == 413
+    assert response.json() == _too_large(CAP)
+    assert response.headers["connection"] == "close"
+    assert body.pulled <= CAP + CHUNK
+    assert observed.received_bytes <= CAP + CHUNK
+    assert observed.handler_calls == ["echo"]
+
+
+@pytest.mark.asyncio
+async def test_bodies_up_to_the_cap_are_admitted_declared_or_chunked() -> None:
+    app, _observed = _build()
+
+    async with _client(app) as client:
+        declared = await client.post("/echo", content=b"x" * CAP)
+        chunked = await client.post("/echo", content=Offered(total=CAP))
+        empty = await client.post("/echo")
+        parsed = await client.post(
+            "/json",
+            content=b"[" + b"1," * (CAP // 2 - 2) + b"1]",
+            headers={"Content-Type": "application/json"},
+        )
+
+    assert declared.status_code == 200
+    assert declared.json() == {"bytes": CAP}
+    assert chunked.status_code == 200
+    assert chunked.json() == {"bytes": CAP}
+    assert empty.json() == {"bytes": 0}
+    assert parsed.status_code == 200
+    assert parsed.json() == {"items": CAP // 2 - 1}
+
+
+@pytest.mark.asyncio
+async def test_route_marker_raises_the_cap_on_that_route_only() -> None:
+    app, _observed = _build()
+    upload = b"x" * (3 * CAP)
+
+    async with _client(app) as client:
+        marked = await client.post("/upload", content=upload)
+        marked_chunked = await client.post("/upload", content=Offered(total=3 * CAP))
+        unmarked = await client.post("/echo", content=upload)
+        over_route_cap = await client.post("/upload", content=b"x" * (8 * CAP + 1))
+
+    assert marked.status_code == 200
+    assert marked.json() == {"bytes": 3 * CAP}
+    assert marked_chunked.json() == {"bytes": 3 * CAP}
+    assert unmarked.status_code == 413
+    assert over_route_cap.status_code == 413
+    assert over_route_cap.json() == _too_large(8 * CAP)
+
+
+@pytest.mark.asyncio
+async def test_markers_on_included_router_routes_raise_or_lower_the_cap() -> None:
+    app, _observed = _build()
+    auth = {"Authorization": "Bearer ok"}
+
+    async with _client(app) as client:
+        archive = await client.post(
+            "/imports/archive", content=b"x" * (3 * CAP), headers=auth
+        )
+        manifest = await client.post(
+            "/imports/manifest", content=b"x" * CAP, headers=auth
+        )
+
+    assert archive.status_code == 200
+    assert archive.json() == {"bytes": 3 * CAP}
+    assert manifest.status_code == 413
+    assert manifest.json() == _too_large(CAP // 2)
+
+
+@pytest.mark.asyncio
+async def test_route_marker_inside_a_mounted_application_is_honoured() -> None:
+    app, _observed = _build()
+
+    async with _client(app) as client:
+        response = await client.post("/sub/upload", content=b"x" * (3 * CAP))
+
+    assert response.status_code == 200
+    assert response.json() == {"bytes": 3 * CAP}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", (False, True), ids=("declared", "chunked"))
+async def test_anonymous_oversized_body_is_refused_before_authentication(
+    chunked: bool,
+) -> None:
+    app, observed = _build()
+    content: Any = Offered(total=100 * CAP) if chunked else b"[" + b"1," * CAP + b"1]"
+
+    async with _client(app) as client:
+        oversized = await client.post(
+            "/private",
+            content=content,
+            headers={"Content-Type": "application/json"},
+        )
+        small = await client.post("/private", json={"a": 1})
+
+    assert oversized.status_code == 413
+    assert oversized.json() == _too_large(CAP)
+    # The small anonymous request proves the auth dependency is live: it
+    # runs once, for that request only.
+    assert small.status_code == 401
+    assert observed.auth_calls == 1
+    assert observed.handler_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_body_is_refused_after_the_idle_timeout() -> None:
+    app, observed = _build(
+        RequestBodyLimits(default_max_bytes=CAP, idle_timeout_seconds=0.05)
+    )
+
+    async def stalls() -> AsyncIterator[bytes]:
+        yield b"x" * 10
+        await asyncio.sleep(30)
+        yield b"x"
+
+    with anyio.fail_after(5):
+        async with _client(app) as client:
+            response = await client.post("/echo", content=stalls())
+
+    assert response.status_code == 408
+    assert response.json() == {
+        "detail": {
+            "code": "request_body_timeout",
+            "message": "Request body was not received in time",
+        }
+    }
+    assert response.headers["connection"] == "close"
+    assert observed.received_bytes == 10
+
+
+@pytest.mark.asyncio
+async def test_a_trickling_body_is_refused_after_the_total_timeout() -> None:
+    app, _observed = _build(
+        RequestBodyLimits(
+            default_max_bytes=CAP,
+            idle_timeout_seconds=None,
+            total_timeout_seconds=0.2,
+        )
+    )
+
+    async def trickles() -> AsyncIterator[bytes]:
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            yield b"x"
+
+    with anyio.fail_after(5):
+        async with _client(app) as client:
+            response = await client.post("/echo", content=trickles())
+
+    assert response.status_code == 408
+    assert response.json()["detail"]["code"] == "request_body_timeout"
+
+
+@pytest.mark.asyncio
+async def test_timeouts_stop_once_the_body_is_complete() -> None:
+    app, _observed = _build(
+        RequestBodyLimits(
+            default_max_bytes=CAP,
+            idle_timeout_seconds=0.02,
+            total_timeout_seconds=0.05,
+        )
+    )
+
+    with anyio.fail_after(5):
+        async with _client(app) as client:
+            response = await client.post("/stream", content=b"small")
+
+    assert response.status_code == 200
+    assert response.text == "part-0;part-1;part-2;"
+
+
+async def _raw_request(
+    app: CountingApp, headers: list[tuple[bytes, bytes]]
+) -> tuple[int, bytes]:
+    messages: list[Message] = []
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    async def send(message: Message) -> None:
+        messages.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/echo",
+        "raw_path": b"/echo",
+        "root_path": "",
+        "query_string": b"",
+        "headers": headers,
+        "server": ("test", 80),
+        "client": ("client", 1234),
+    }
+    await app(scope, receive, send)
+    status = next(m["status"] for m in messages if m["type"] == "http.response.start")
+    body = b"".join(
+        m.get("body", b"") for m in messages if m["type"] == "http.response.body"
+    )
+    return status, body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("headers", "message"),
+    (
+        ([(b"content-length", b"abc")], "Invalid Content-Length header"),
+        ([(b"content-length", b"-1")], "Invalid Content-Length header"),
+        (
+            [(b"content-length", b"2"), (b"content-length", b"5000")],
+            "Conflicting Content-Length headers",
+        ),
+    ),
+    ids=("not-a-number", "negative", "conflicting"),
+)
+async def test_malformed_content_length_is_refused(
+    headers: list[tuple[bytes, bytes]],
+    message: str,
+) -> None:
+    app, observed = _build()
+
+    status, body = await _raw_request(app, headers)
+
+    assert status == 400
+    assert json.loads(body) == {
+        "detail": {"code": "invalid_content_length", "message": message}
+    }
+    assert observed.received_messages == 0
+
+
+def test_limits_reject_values_that_would_disable_the_cap() -> None:
+    for invalid in (0, -1, True, 1.5):
+        with pytest.raises((TypeError, ValueError)):
+            RequestBodyLimits(default_max_bytes=invalid)  # type: ignore[arg-type]
+        with pytest.raises((TypeError, ValueError)):
+            request_body_limit(invalid)  # type: ignore[arg-type]
+    for invalid_seconds in (0, -1.0, float("inf"), float("nan"), True):
+        with pytest.raises((TypeError, ValueError)):
+            RequestBodyLimits(idle_timeout_seconds=invalid_seconds)  # type: ignore[arg-type]
+        with pytest.raises((TypeError, ValueError)):
+            RequestBodyLimits(total_timeout_seconds=invalid_seconds)  # type: ignore[arg-type]
