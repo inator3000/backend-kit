@@ -232,6 +232,14 @@ path.write_bytes(chunk)
   to store this write`, no params. Each refusal logs one warning with the
   directory and both numbers. A store that must not share the code can pass
   `error_code="replay.insufficient_storage"` and register that instead.
+- **HTTP routes only.** The catalog is the FastAPI adapter: it renders the
+  507 for an error raised while handling an HTTP request. A write that
+  happens on a WebSocket, in a background task or in a recorder fed by a
+  socket never reaches the catalog. Such a writer catches
+  `InsufficientStorageError` itself and turns it into its own transport
+  signal (for a WebSocket, a dedicated close code the client treats as
+  back-off, not as a reconnect). Letting it fall into a generic
+  `except Exception` recreates the retry loop the guard exists to stop.
 - **Readiness.** `readiness_check` is a readiness contributor (see below):
   `/api/ready` answers 503 with
   `{"ok": false, "reason": "insufficient_storage: free disk space is below the configured reserve"}`,

@@ -119,6 +119,12 @@ full instead of dying with `ENOSPC`. Wire the kit's guard in three places:
    raises `InsufficientStorageError`; the adapter does not catch it, and the
    application handler lets it propagate like any other application error.
    Do not call it at startup: the process starts regardless of free space.
+   The catalog only renders the 507 for writes made while handling an HTTP
+   request. A writer on a WebSocket, in a background task or in a recorder
+   fed by a socket catches `InsufficientStorageError` itself and turns it
+   into its own transport signal, such as a dedicated close code the client
+   treats as back-off rather than reconnect; a generic `except Exception`
+   around that write recreates the retry loop the guard exists to stop.
 3. **Catalog and readiness.** Register the code with
    `ErrorKind.INSUFFICIENT_STORAGE` (HTTP 507) and add the guard's readiness
    contributor, so `/api/ready` answers 503 with a reason while the store is
