@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
@@ -34,6 +34,7 @@ from inator_backend_kit import (
     UUIDv7BrowserSessionMixin,
     UUIDv7InviteCodeMixin,
     UUIDv7PrimaryKeyMixin,
+    UpdatedAtMixin,
     create_auth_bundle,
     create_auth_router,
     create_backend_dependencies,
@@ -46,14 +47,14 @@ from inator_backend_kit.auth import (
     PASSWORD_CHANGE_REQUIRES_BROWSER_SESSION,
     PASSWORD_POLICY_VIOLATION,
 )
-from inator_backend_kit.security import hash_password
+from inator_backend_kit.security import hash_password, verify_password
 
 
 class Base(DeclarativeBase):
     pass
 
 
-class User(UUIDv7AuthUserMixin, Base):
+class User(UUIDv7AuthUserMixin, UpdatedAtMixin, Base):
     __tablename__ = "users"
 
 
@@ -548,3 +549,68 @@ async def test_no_password_change_during_the_legacy_body_refresh_transition(
         assert await stored_hash(deployment, user_id) == before
     finally:
         await deployment.engine.dispose()
+
+
+class ChangeAfterVerifying(PasswordWorkLimiter):
+    """Runs ``change`` once, right after the next password verification."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.change = None
+
+    async def run(self, operation, /, *args):
+        result = await super().run(operation, *args)
+        if operation is verify_password and self.change is not None:
+            change, self.change = self.change, None
+            await change()
+        return result
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_verified_before_a_change_commits_gets_no_session(
+    tmp_path: Path,
+) -> None:
+    """Someone looping sign-ins with the leaked password cannot outlast it."""
+    limiter = ChangeAfterVerifying()
+    deployment = await deploy(tmp_path, password_work_limiter=limiter)
+    try:
+        await add_user(deployment)
+        async with (
+            browser(deployment.app) as owner,
+            browser(deployment.app) as intruder,
+        ):
+            owner_token = await sign_in(owner)
+            changes = []
+
+            async def owner_changes_the_password() -> None:
+                changes.append(await change_password(owner, owner_token))
+
+            limiter.change = owner_changes_the_password
+            late_sign_in = await login(intruder, PASSWORD)
+
+            assert [change.status_code for change in changes] == [204]
+            assert late_sign_in.status_code == 401
+            assert (await intruder.post("/auth/refresh")).status_code == 401
+            assert await me_status(owner, owner_token) == 200
+    finally:
+        await deployment.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_signing_in_leaves_the_users_update_stamp_alone(
+    deployment: Deployment,
+) -> None:
+    user_id = await add_user(deployment)
+    stamp = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    async with deployment.sessions() as db:
+        await db.execute(update(User).where(User.id == user_id).values(updated_at=stamp))
+        await db.commit()
+
+    async with browser(deployment.app) as tab:
+        await sign_in(tab)
+
+    async with deployment.sessions() as db:
+        updated_at = (
+            await db.execute(select(User.updated_at).where(User.id == user_id))
+        ).scalar_one()
+    assert updated_at.replace(tzinfo=timezone.utc) == stamp

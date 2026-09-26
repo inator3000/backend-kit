@@ -1473,7 +1473,11 @@ Content-Type: application/json
 On success it answers `204 No Content`, stores the new hash, and in the same
 transaction revokes every other browser session of the user: their access
 tokens and refresh cookies stop working on their next request. The session
-that made the request stays signed in and keeps refreshing. API tokens are not
+that made the request stays signed in and keeps refreshing. A sign-in with the
+old password that was still checking it when the change committed gets 401:
+login locks the user row while the verified hash is still current before it
+creates a session, so it either finishes before the change, whose revocation
+then ends it, or sees the new hash. API tokens are not
 touched: they are separate credentials the user creates and revokes on the
 tokens page. Someone who held a stolen session could have created one, and it
 survives the change, so the application points the user to the tokens page

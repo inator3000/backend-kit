@@ -33,6 +33,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, Securi
 from fastapi.security import APIKeyCookie, HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select, update
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -435,6 +436,32 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         if browser_runtime is not None:
             await browser_runtime.revoke_all_sessions(user_id, db)
 
+    # Columns an UPDATE would otherwise stamp; a sign-in must not touch them.
+    unchanged_on_lock = {
+        attribute.key: getattr(U, attribute.key)
+        for attribute in sa_inspect(U).column_attrs
+        if any(column.onupdate is not None for column in attribute.columns)
+    }
+
+    async def _lock_verified_password(
+        user_id: EntityId,
+        verified_hash: str,
+        db: AsyncSession,
+    ) -> bool:
+        """Lock the user row while it still holds ``verified_hash``.
+
+        The lock is held until the caller commits, so a password change either
+        commits first, and this returns False, or waits and then revokes the
+        session the caller creates.
+        """
+        locked = await db.execute(
+            update(U)
+            .where(U.id == user_id, U.password_hash == verified_hash)
+            .values(password_hash=U.password_hash, **unchanged_on_lock)
+            .execution_options(synchronize_session=False)
+        )
+        return locked.rowcount == 1
+
     async def register(
         payload,
         request: Request,
@@ -588,6 +615,11 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         user_id = credentials[0]
         if browser_session is None:
             return _issue_legacy_auth_response(user_id)
+        if not await _lock_verified_password(user_id, credentials[1], db):
+            # A password change committed while bcrypt ran. Its revocation
+            # only reaches sessions that already existed, so none may start.
+            await db.rollback()
+            raise HTTPException(401, "Invalid credentials")
         (
             browser_refresh_token,
             browser_refresh_expires_at,
