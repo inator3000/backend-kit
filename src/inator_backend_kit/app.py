@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable, Literal, Sequence
@@ -18,12 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .delivery import DeliveryConfig, install_delivery_hardening
 from .invites import ensure_first_invite
+from .readiness import NotReady, ReadinessCheck
 from .request_body_limits import RequestBodyLimits, install_request_body_limits
 from .version import DEFAULT_VERSION_FILE, get_app_version, make_version_router
 from .wiring import AuthBundle
-
-
-ReadinessCheck = Callable[[AsyncSession], Awaitable[bool | None]]
 
 
 class HealthResponse(BaseModel):
@@ -157,8 +155,14 @@ def setup_inator_app(
         try:
             await db.execute(text("SELECT 1"))
             for check in readiness_checks:
-                if await check(db) is False:
+                outcome = await check(db)
+                if outcome is False:
                     return JSONResponse(status_code=503, content={"ok": False})
+                if isinstance(outcome, NotReady):
+                    return JSONResponse(
+                        status_code=503,
+                        content={"ok": False, "reason": outcome.reason},
+                    )
         except Exception:
             return JSONResponse(status_code=503, content={"ok": False})
         return {"ok": True}

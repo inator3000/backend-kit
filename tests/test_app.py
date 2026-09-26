@@ -17,6 +17,7 @@ from inator_backend_kit.app import (
 )
 from inator_backend_kit import app as app_module
 from inator_backend_kit.delivery import DeliveryConfig
+from inator_backend_kit.readiness import NotReady
 from inator_backend_kit.request_body_limits import RequestBodyLimits
 from inator_backend_kit.wiring import AuthBundle
 
@@ -214,6 +215,53 @@ async def test_readiness_fails_closed_when_contributor_is_false() -> None:
 
     assert response.status_code == 503
     assert response.json() == {"ok": False}
+
+
+@pytest.mark.asyncio
+async def test_readiness_reports_the_contributors_reason_while_liveness_stays_up() -> None:
+    """A check that returns NotReady explains the 503; /api/health is untouched.
+
+    A deploy smoke reads the reason to tell "disk below reserve" from "database
+    down" without shell access, while the orchestrator must not restart the
+    process for it: the running instance still serves reads.
+    """
+
+    class HealthySession:
+        async def execute(self, _statement) -> None:
+            return None
+
+    async def get_db():
+        yield HealthySession()
+
+    async def store_has_room(_db) -> NotReady | None:
+        return NotReady("insufficient_storage: free disk space is below the reserve")
+
+    transport = httpx.ASGITransport(
+        app=_app_with_db(get_db, readiness_checks=(store_has_room,))
+    )
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as client:
+        ready = await client.get("/api/ready")
+        health = await client.get("/api/health")
+
+    assert ready.status_code == 503
+    assert ready.json() == {
+        "ok": False,
+        "reason": "insufficient_storage: free disk space is below the reserve",
+    }
+    assert health.status_code == 200
+    assert health.json() == {"ok": True}
+
+
+def test_not_ready_requires_a_reason() -> None:
+    with pytest.raises(ValueError):
+        NotReady("")
+    with pytest.raises(ValueError):
+        NotReady(" padded ")
+    with pytest.raises(TypeError):
+        NotReady(None)  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
