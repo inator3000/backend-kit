@@ -1449,3 +1449,61 @@ remains.
 - optional: `note`, `revoked_at` (without it, revoking deletes the row)
 
 `InviteCodeMixin` and `UUIDv7InviteCodeMixin` provide all of them.
+
+### Password change
+
+In browser-session mode the auth router also serves `POST /auth/password`.
+An application on `create_auth_bundle(..., browser_session=...)` mounts
+nothing extra; the route comes with `auth_router`. The legacy stateless token
+pair has no sessions to sign out, so it gets no such route.
+
+```http
+POST /api/auth/password
+Authorization: Bearer <access token>
+Origin: https://app.example
+Content-Type: application/json
+
+{"current_password": "...", "new_password": "..."}
+```
+
+On success it answers `204 No Content`, stores the new hash, and in the same
+transaction revokes every other browser session of the user: their access
+tokens and refresh cookies stop working on their next request. The session
+that made the request stays signed in and keeps refreshing. API tokens are not
+touched: they are separate credentials the user creates and revokes on the
+tokens page, and a leaked password does not leak them. Say so where the
+application offers the change.
+
+Refusals carry the kit's error shape, `{"detail": {"code", "message"}}`, with
+these codes, exported from `inator_backend_kit.auth`:
+
+| Status | `detail.code` | When |
+| --- | --- | --- |
+| 400 | `current_password_invalid` (`CURRENT_PASSWORD_INVALID`) | the current password is wrong, or it was changed by another request meanwhile |
+| 403 | `password_change_requires_browser_session` (`PASSWORD_CHANGE_REQUIRES_BROWSER_SESSION`) | the request did not authenticate with a browser session's access token, e.g. an `X-API-Token`, when the router's user dependency admits one |
+| 422 | `password_policy_violation` (`PASSWORD_POLICY_VIOLATION`) | registration would refuse the new password; `params` carries `min_length` and `max_bytes` |
+| 429 | `password_change_rate_limited` (`PASSWORD_CHANGE_RATE_LIMITED`) | the client is over its login limit; `Retry-After` says for how long |
+
+A wrong current password is a 400, not a 401, so the UI kit's client does not
+mistake it for an expired session. A request without a valid access token
+still gets the plain 401 of every protected route, an untrusted `Origin` the
+403 of every cookie-session POST, and a malformed body FastAPI's 422
+validation list. The session revoked while the new hash is computed, for
+instance by revoke-all on another device, also answers 401 and changes
+nothing.
+
+Every attempt spends one request of the client's login budget
+(`login_rate_limit_per_minute`, 30 per rolling minute by default), the same
+bucket `/auth/login` draws on, so a stolen session cannot guess the current
+password faster than the sign-in form allows. With the login limit disabled
+the route is not limited either. bcrypt runs through the bundle's
+`PasswordWorkLimiter`, after the request's read transaction is released, as
+login does.
+
+To adopt it, an application:
+
+- adds `PasswordSettingsPanel` from `@inator/ui-kit` to its settings page;
+- adds `"POST /api/auth/password"` to `api.tagged_operations.auth` in
+  `.ci/smoke.json`. It is a bearer-protected POST like `/auth/revoke-all`: not
+  public, no `operation_security_schemes` override, and not a required
+  operation, since smoke only calls GET routes.
