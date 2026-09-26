@@ -612,8 +612,8 @@ class PostgresReleaseGate:
 
         Covers table and view columns (with position, type, nullability,
         default, identity and generation), constraints, indexes, triggers,
-        views, functions and enum types; enough to tell two migration paths
-        apart.
+        views, functions, enum types and sequences; enough to tell two
+        migration paths apart.
         """
 
         rows: list[tuple[str, ...]] = []
@@ -1083,6 +1083,12 @@ _SCHEMA_QUERIES = (
     JOIN pg_enum e ON e.enumtypid = t.oid
     WHERE t.typnamespace = current_schema()::regnamespace
     GROUP BY t.typname
+    """,
+    """
+    SELECT 'sequence', sequencename, data_type::text, start_value::text,
+           increment_by::text, min_value::text, max_value::text, cycle::text
+    FROM pg_sequences
+    WHERE schemaname = current_schema()
     """,
 )
 

@@ -104,7 +104,7 @@ def upgrade():
 """
 
 LEAK = """with op.get_context().autocommit_block():
-        op.execute("CREATE TABLE leaked_outside_the_transaction (id integer)")"""
+        op.execute("{statement}")"""
 
 ENTRYPOINT = """
 import os
@@ -119,13 +119,15 @@ print(f"entrypoint ran against {database}")
 """
 
 
-def _project(root: Path, *, leak: bool = False) -> Path:
+def _project(root: Path, *, leak: str | None = None) -> Path:
     versions = root / "migrations" / "versions"
     versions.mkdir(parents=True)
     (root / "migrations" / "env.py").write_text(ENV, encoding="utf-8")
     (root / "migrations" / "script.py.mako").write_text("", encoding="utf-8")
     (versions / "0001_items.py").write_text(BASE, encoding="utf-8")
-    head = HEAD.replace("{leak}", LEAK if leak else "pass")
+    head = HEAD.replace(
+        "{leak}", "pass" if leak is None else LEAK.replace("{statement}", leak)
+    )
     (versions / "0002_unique_names.py").write_text(
         textwrap.dedent(head), encoding="utf-8"
     )
@@ -249,10 +251,20 @@ def test_a_sound_gate_passes_every_expectation_and_leaves_no_database(
     assert _leftover_databases() == []
 
 
+@pytest.mark.parametrize(
+    ("leak", "leaked"),
+    [
+        ("CREATE TABLE leaked_outside_the_transaction (id integer)", "leaked_outside"),
+        # A sequence appears in no column default, so only its own row shows it.
+        ("CREATE SEQUENCE leaked_sequence", "('sequence', 'leaked_sequence'"),
+    ],
+)
 def test_a_failed_upgrade_that_commits_outside_its_transaction_fails_the_gate(
     tmp_path: Path,
+    leak: str,
+    leaked: str,
 ) -> None:
-    gate = _gate(_project(tmp_path, leak=True))
+    gate = _gate(_project(tmp_path, leak=leak))
 
     with pytest.raises(ReleaseGateError, match="left schema changes") as failure:
         gate.run(
@@ -273,7 +285,7 @@ def test_a_failed_upgrade_that_commits_outside_its_transaction_fails_the_gate(
             )
         )
 
-    assert "leaked_outside_the_transaction" in str(failure.value)
+    assert leaked in str(failure.value)
     assert _leftover_databases() == []
 
 
