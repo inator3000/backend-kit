@@ -83,11 +83,37 @@ application that promises SQLite support must add one.
 Do not change the database URL of an existing installation in an application
 release. Moving data between databases is an operator action, not a migration.
 
+## Disk reserve for file-backed stores
+
+An application that stores files on disk keeps a reserve of free space on
+that filesystem. Below the reserve, writes to the store are refused with
+HTTP 507 (`insufficient_storage`) and `/api/ready` answers 503 with the same
+reason, so a deploy fails its smoke instead of going live on a full disk.
+Reads, liveness and startup do not depend on free space.
+
+- `DISK_RESERVE_BYTES` is the reserve as a plain, non-negative integer number
+  of bytes. It is optional and defaults to 512 MiB (`536870912`). Unit
+  suffixes (`512MiB`), whitespace and an empty value stop the process with an
+  error that names the variable; `0` disables the reserve;
+- the application reads it once at the composition root with
+  `disk_reserve_bytes_from_env()` and builds one `DiskSpaceGuard` per store
+  directory. An application with several stores on different filesystems may
+  read one variable per store (`disk_reserve_bytes_from_env(name=...)`), and
+  its `.env.example` lists each;
+- size the reserve for the deployment: it must cover the largest single write
+  plus whatever else shares the filesystem (the database volume, logs).
+  The reserve is per filesystem and is not a per-workspace quota;
+- `.env.example` lists the variable with the default; compose files pass it
+  through without a different fallback.
+
 ## Summary for a new application
 
 - `config.py` reads `DATABASE_URL` and `BROWSER_SESSION_PUBLIC_ORIGIN` (plus any
   other installation value) from the environment and fails when they are
   missing;
+- an application with a file store reads `DISK_RESERVE_BYTES` through
+  `disk_reserve_bytes_from_env()` and wires a `DiskSpaceGuard` into its writes
+  and readiness;
 - `.env.example` lists every required variable with a placeholder, not a real
   value;
 - the repository contains no deployment domain;

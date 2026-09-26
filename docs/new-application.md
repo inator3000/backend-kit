@@ -35,7 +35,8 @@ Pin an immutable backend-kit version through `uv.lock`. Use
 `setup_inator_app()` for health/readiness/common routers,
 `inator_spa_delivery()` for the standard SPA policy and
 `request_body_limits=RequestBodyLimits()` to cap request bodies, with
-`@request_body_limit(...)` on each upload endpoint (see the README).
+`@request_body_limit(...)` on each upload endpoint (see the README). An
+application that writes files also wires a `DiskSpaceGuard` (step 5).
 
 Keep `main.py` a composition root. It may import concrete infrastructure and
 FastAPI because its job is to connect adapters; use cases must not import it.
@@ -99,6 +100,45 @@ narrowest layer that understands their meaning; do not leak driver messages.
 Construct `SQLAlchemyUnitOfWork` with the request-scoped session when the
 generic adapter is sufficient. If the app UoW exposes repositories, wrap or
 subclass by composition and keep the same lifecycle contract.
+
+### File-backed stores
+
+A store that writes files (uploads, replay chunks) is an infrastructure
+adapter behind a port, and it must refuse cleanly when the disk is nearly
+full instead of dying with `ENOSPC`. Wire the kit's guard in three places:
+
+1. **Composition root.** Read the reserve and build one guard per store
+   directory; inject the guard into the adapter like any other dependency:
+
+   ```python
+   reserve = disk_reserve_bytes_from_env()  # DISK_RESERVE_BYTES, 512 MiB default
+   document_guard = DiskSpaceGuard(settings.documents_dir, reserve)
+   ```
+
+2. **The adapter.** Call `guard.check()` immediately before each write. It
+   raises `InsufficientStorageError`; the adapter does not catch it, and the
+   application handler lets it propagate like any other application error.
+   Do not call it at startup: the process starts regardless of free space.
+3. **Catalog and readiness.** Register the code with
+   `ErrorKind.INSUFFICIENT_STORAGE` (HTTP 507) and add the guard's readiness
+   contributor, so `/api/ready` answers 503 with a reason while the store is
+   below the reserve and a deploy fails its smoke:
+
+   ```python
+   ERROR_CATALOG = {
+       # ...
+       INSUFFICIENT_STORAGE: application_error_http_spec(
+           ErrorKind.INSUFFICIENT_STORAGE
+       ),
+   }
+   setup_inator_app(app, ..., readiness_checks=(document_guard.readiness_check,))
+   ```
+
+Test the adapter with `statvfs=` a fake that returns `f_bavail`/`f_frsize`
+rather than by patching `os`, and add one ASGI test per store that proves the
+507 envelope and the 503 readiness body below the reserve. `.env.example`
+lists `DISK_RESERVE_BYTES`; see
+[deployment configuration](deployment-configuration.md).
 
 ## 6. Write one top-level handler
 

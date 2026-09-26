@@ -193,6 +193,67 @@ the limits, mark every endpoint that takes a larger body. Keep a body cap on
 the public reverse proxy as well (`client_max_body_size`) at or above the
 largest route cap.
 
+### Disk-space guard for file stores
+
+An application that writes files (replay chunks, uploaded documents) gets no
+warning before its disk is full: the write dies with `ENOSPC`, the client
+retries in a loop, and `/api/ready` stays green because the database still
+answers. `DiskSpaceGuard` puts a reserve in front of such a store:
+
+```python
+from inator_backend_kit import DiskSpaceGuard, disk_reserve_bytes_from_env
+from inator_backend_kit.disk_space import INSUFFICIENT_STORAGE
+
+# composition root
+replay_guard = DiskSpaceGuard(settings.replay_dir, disk_reserve_bytes_from_env())
+
+install_application_error_handler(
+    app,
+    catalog={
+        # ...
+        INSUFFICIENT_STORAGE: application_error_http_spec(
+            ErrorKind.INSUFFICIENT_STORAGE
+        ),
+    },
+)
+setup_inator_app(app, ..., readiness_checks=(replay_guard.readiness_check,))
+
+# the file-store adapter, immediately before each write
+replay_guard.check()
+path.write_bytes(chunk)
+```
+
+- **Free space** is `f_bavail * f_frsize` from `statvfs` on the store
+  directory: what an unprivileged writer can actually use. It is measured on
+  every call; freeing space is enough to recover, nothing is cached.
+- **Writes.** `check()` raises `InsufficientStorageError` while free space is
+  below the reserve. Through the catalog that is HTTP 507 with the canonical
+  envelope, code `insufficient_storage`, message `Not enough free disk space
+  to store this write`, no params. Each refusal logs one warning with the
+  directory and both numbers. A store that must not share the code can pass
+  `error_code="replay.insufficient_storage"` and register that instead.
+- **Readiness.** `readiness_check` is a readiness contributor (see below):
+  `/api/ready` answers 503 with
+  `{"ok": false, "reason": "insufficient_storage: free disk space is below the configured reserve"}`,
+  so a deploy fails its smoke instead of going live on a full disk. Liveness
+  stays 200 and reads keep working; the orchestrator must not restart the
+  process for this.
+- **Startup** does not depend on free space. Refusing to start would take the
+  reads down too and would not free a byte.
+- **Reserve.** `disk_reserve_bytes_from_env()` reads `DISK_RESERVE_BYTES` as
+  plain bytes, 512 MiB (`536870912`) when unset, and stops the process on
+  anything else (a unit suffix, whitespace, an empty value). Pass `name=` for
+  a per-store variable. See
+  [deployment configuration](docs/deployment-configuration.md).
+- **Tests** pass `statvfs=` a fake returning `f_bavail`/`f_frsize`; production
+  code passes nothing and gets `os.statvfs`. A directory that cannot be
+  inspected raises `OSError` from `free_bytes()`, which readiness turns into
+  the opaque 503 and a write into a 500: that is a deployment fault, not a
+  full disk.
+
+The guard is a reserve, not a quota: it does not count what one workspace or
+user has stored.
+
 ## What's in the kit
 
 | Symbol                  | Purpose                                                      |
@@ -214,6 +275,8 @@ largest route cap.
 | `DeliveryConfig` / `production_spa_delivery` | opt-in gzip, cache and browser headers |
 | `inator_spa_delivery` | canonical Inator CSP, Permissions-Policy, HSTS and delivery |
 | `RequestBodyLimits` / `request_body_limit` | opt-in 413/408 request-body caps enforced before parsing and auth |
+| `DiskSpaceGuard` / `disk_reserve_bytes_from_env` | 507 on writes and 503 readiness while a file store's disk is below `DISK_RESERVE_BYTES` |
+| `NotReady` | readiness contributor result that puts a public reason in the 503 body |
 | `EngineConfig` / `create_async_session_bundle` | bounded async DB pool and session factory |
 | `PoolPressureConfig` | optional low-noise high/exhausted/recovered pool logging |
 | `AlembicMigrationRuntime` | locked one-shot upgrade and read-only revision preflight |
@@ -327,6 +390,15 @@ database-aware readiness endpoint at `/api/ready`. Readiness executes
 `SELECT 1` through the supplied `get_db` dependency and returns HTTP 503 with
 `{"ok": false}` while SQLAlchemy reports the database unavailable. Both paths
 follow a custom `api_prefix`.
+
+`readiness_checks=(...)` adds application contributors. Each is an async
+callable that receives the request-scoped session and returns `None` or
+`True` (ready), `False` (not ready, opaque `{"ok": false}`), or
+`NotReady(reason)` from `inator_backend_kit.readiness`, which answers
+`{"ok": false, "reason": "..."}`. A contributor that raises also yields the
+opaque 503. The reason is public, so keep it to a stable code and a short
+operator-facing sentence without paths or hostnames. Liveness never runs the
+contributors: a not-ready instance keeps running and serving what it can.
 
 ### CORS and browser delivery
 
