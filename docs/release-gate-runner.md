@@ -1,0 +1,157 @@
+# PostgreSQL release-gate runner
+
+Every application has a `backend/scripts/postgres_release_gate.py`. It
+rehearses the release migrations against disposable PostgreSQL databases
+before an image ships. `PostgresReleaseHarness` already owns the database
+boundary: which server, which credentials, which disposable names, and
+cleanup. The runner in `inator_backend_kit.postgres_release_gate` owns what
+each gate used to copy on top of it:
+
+| concern | runner |
+|---|---|
+| harness from `DATABASE_URL` with the release credentials and hosts | `release_gate_harness(...)` |
+| head, previous head, revisions anchored by migration file name, their order | `ReleaseRevisions` (`gate.revisions()`) |
+| `alembic upgrade`/`downgrade`/`check` with the output kept on failure | `Upgrade`, `Downgrade`, `CheckMigrations` |
+| `python -m scripts.entrypoint ...` bound to the scenario database | `RunEntrypoint` |
+| "the database is at revision X" | `AssertRevision` |
+| a migration, downgrade or entrypoint that must fail | `ExpectUpgradeFailure`, `ExpectDowngradeFailure`, `ExpectEntrypointFailure` |
+| transactional-rollback verification after that failure | built into the three steps above |
+| a statement a constraint must reject | `ExpectRejected` |
+| an application check that must notice a corrupted database | `ExpectCheckFailure` |
+| fresh install and upgraded install end with the same schema | `SameSchemaAs` |
+
+Fixtures and domain assertions stay in the application. They become `Step`s.
+
+## What the runner guarantees
+
+Every expectation fails closed:
+
+- An expected failure needs a non-empty `reason`, a substring of the process
+  output. A step that should fail but succeeds fails the gate, and so does a
+  failure whose output lacks the reason, such as an import error or a typo in
+  the fixture.
+- After an expected failure, the database must be exactly as it was before the
+  attempt: the same Alembic revision and the same schema signature. The
+  signature covers columns, constraints, indexes, triggers, views, functions
+  and enums. A migration that commits part of its work outside the
+  transaction fails the gate, and the error lists the leaked objects. Pass
+  `state=` to compare application data as well. Use `revision_after=` only
+  when a partial advance is the documented outcome (for example
+  `transaction_per_migration`); the schema is then not compared.
+- `ExpectRejected` needs the rejecting constraint or a reason. The statement
+  runs in a transaction that is always rolled back, even when it succeeds.
+- `DATABASE_URL` for subprocesses always names the scenario's validated
+  disposable database; `RunEntrypoint(environment=...)` cannot override it.
+- The plan is checked before any database is created: unique purposes, every
+  purpose known to the harness policy, and `SameSchemaAs` naming an earlier
+  scenario.
+- The first failing step stops the gate. Its exception carries a note
+  `Release gate step failed: [<purpose>] <step>`. The scenario databases are
+  dropped in every case.
+
+## Example
+
+```python
+import psycopg2
+from inator_backend_kit import (
+    AssertRevision, CheckMigrations, ExpectUpgradeFailure, PostgresReleaseGate,
+    ReleaseScenario, SameSchemaAs, Step, Upgrade, release_gate_harness,
+)
+
+harness = release_gate_harness(
+    backend_root=BACKEND_ROOT,
+    namespace="fitness",
+    purposes=("fresh", "previous", "rollback"),
+    connection_factory=psycopg2.connect,
+)
+gate = PostgresReleaseGate(harness)
+previous = gate.revisions().ancestor("0004_workout_integrity")
+
+report = gate.run((
+    ReleaseScenario("fresh", (
+        Upgrade("head"), CheckMigrations(), AssertRevision("head"),
+        Step("head schema and postflight", verify_head_schema),
+    )),
+    ReleaseScenario("previous", (
+        Upgrade(previous), Upgrade("head"), Upgrade("head"),
+        Step("head schema and postflight", verify_head_schema),
+        SameSchemaAs("fresh"),
+    )),
+    ReleaseScenario("rollback", (
+        Upgrade(previous),
+        Step("take the head index name", install_conflicting_index),
+        ExpectUpgradeFailure(
+            reason='relation "ix_browser_sessions_current_jti_hash" already exists',
+        ),
+    )),
+))
+print(f"PostgreSQL release gate passed at {report.head}")
+```
+
+A `Step` action receives the database name. Build URLs through the harness
+(`harness.database_url_for(database, drivername=...)`, `harness.dsn(database)`)
+so that every connection stays inside the validated boundary.
+
+The gate object also exposes each operation as a method, for example
+`gate.upgrade(database, revision)`, `gate.expect_upgrade_failure(...)`,
+`gate.assert_revision(...)`, `gate.schema_signature(...)` and
+`gate.expect_rejected(...)`. A gate with a special lifecycle can use them
+imperatively inside `harness.temporary_databases(...)`, for example one that
+creates a migration role or builtin-locale databases through
+`create_database=`. A custom step is any object with a `description` and
+`run(gate, database, databases)`.
+
+## Moving an application gate onto the runner
+
+Do this one application at a time. The old script stays until the new one has
+reproduced its results.
+
+1. **Pin a kit that ships the runner.** Keep `postgres_release_gate.py`
+   untouched and add `postgres_release_gate_runner.py` beside it.
+2. **Keep the fixtures and assertions.** Move the app-owned functions (seeds,
+   domain schema checks, lock-order and ASGI contracts) unchanged, or import
+   them from the old script. Change only their signature to take the database
+   name.
+3. **Replace the scaffolding.** Map each copied helper to the runner:
+   - harness construction, `_default_release_database_url`, `_sync_url`,
+     `_dsn`, `_admin_dsn` → `release_gate_harness(...)` and the harness URL
+     methods;
+   - `_script`, `_linear_parent`, `_revision_for_filename_suffix`, the head
+     and previous-head lookup, ordering checks → `ReleaseRevisions`;
+   - `_run_alembic`, `_run_alembic_check`, `_run_entrypoint` → `Upgrade`,
+     `Downgrade`, `CheckMigrations`, `RunEntrypoint`;
+   - `_assert_head` → `AssertRevision`;
+   - `_run_expected_*_failure` together with the "revision did not move,
+     table is gone, fixture is still there" checks → `ExpectUpgradeFailure`
+     (or the downgrade and entrypoint variants), with `state=` for data;
+   - `_expect_constraint_violation` → `ExpectRejected`;
+   - `_verify_head_schema_rejected`-style canaries → `ExpectCheckFailure`;
+   - `_schema_signature` comparisons → `SameSchemaAs`.
+4. **Name the reason of every expected failure.** Old gates often accepted any
+   non-zero exit. Take the reason from a real failing run, such as the
+   PostgreSQL error or the preflight message, and keep it specific enough
+   that an unrelated failure cannot match it.
+5. **Run both gates against the same server**
+   (`DATABASE_URL=postgresql+asyncpg://postgres:release-gate@127.0.0.1:5432/postgres`).
+   Both must pass on the current head.
+6. **Break the head migration on purpose and run both gates again.** Try a
+   missing index, a failing statement, and a fixture that no longer collides.
+   Both gates must reject each break, and the runner should name the same
+   scenario. Where the runner rejects and the old gate passes, the old gate
+   had a gap. Record it in the pull request.
+7. **Switch CI to the new script** only after steps 5 and 6. Keep the old
+   script for one release, then delete it in a separate change. The step
+   that deletes it belongs to the plan from the start; it is not optional
+   follow-up.
+
+## Running the kit's PostgreSQL tests
+
+The kit's CI has no PostgreSQL, so `tests/test_postgres_release_gate.py`
+drives the runner through its injected seams, and
+`tests/test_postgres_release_gate_postgres.py` is skipped there. To run the
+real-server tests locally:
+
+```bash
+INATOR_KIT_RELEASE_GATE_DATABASE_URL=postgresql://postgres:release-gate@127.0.0.1:5432/postgres \
+  uv run --with psycopg2-binary pytest tests/test_postgres_release_gate_postgres.py
+```

@@ -290,6 +290,7 @@ user has stored.
 | `AlembicMigrationRuntime` | locked one-shot upgrade and read-only revision preflight |
 | `run_migration_entrypoint` | self-hosted auto-migrate plus managed deploy CLI |
 | `PostgresReleaseHarness` | disposable PostgreSQL databases and Alembic release-rehearsal lifecycle |
+| `PostgresReleaseGate` / `release_gate_harness` | declarative release-gate scenarios: Alembic/entrypoint drivers, revision plan, fail-closed expected failures |
 | `MetadataSchemaContract` | runtime reflection check against app-owned SQLAlchemy metadata |
 | runtime security primitives | fd-pinned storage ownership and verified privilege drop |
 | `SlidingWindowRateLimiter` | bounded in-process FastAPI request limiter |
@@ -596,6 +597,14 @@ role/owner/locale setup, and product-specific rollback assertions. When a
 database needs custom creation options, pass app-owned `create_database` and
 `drop_database` callbacks to `temporary_databases()`; generated names remain
 bound to the shared `PostgresTemporaryDatabasePolicy`.
+
+`PostgresReleaseGate` runs a gate built on the harness from declared
+scenarios. Each scenario is one disposable database and its steps: Alembic
+and entrypoint drivers, revision assertions, and expected failures that must
+fail for a stated reason and roll back completely. Application fixtures and
+assertions stay in the app as `Step`s. See
+[docs/release-gate-runner.md](docs/release-gate-runner.md) for the API and
+for how an application moves its gate onto the runner.
 
 ### Privileged runtime launchers
 

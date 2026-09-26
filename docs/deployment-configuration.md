@@ -72,7 +72,7 @@ PostgreSQL is the supported and tested database for every application.
   ```
 
 - tests and release rehearsals run against PostgreSQL
-  (`PostgresReleaseHarness`).
+  (`PostgresReleaseHarness`, with gates declared on `PostgresReleaseGate`).
 
 The kit still supports SQLite: the session bundle and the migration runtime
 work with a `sqlite+aiosqlite:///...` URL set explicitly, and the kit's own
