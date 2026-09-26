@@ -9,6 +9,7 @@ payload, and gets back a fully-wired APIRouter with:
   POST /auth/refresh     — refresh_token                       → tokens
   GET  /auth/me          — current user
   PATCH /auth/me         — update mutable fields
+  POST /auth/password    — current + new password (browser sessions only)
 
 Invites can be disabled by passing `invite_model=None` (open signup).
 Callers must explicitly choose either the legacy JSON bearer-refresh contract
@@ -28,7 +29,7 @@ from time import monotonic
 from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security
-from fastapi.security import APIKeyCookie
+from fastapi.security import APIKeyCookie, HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -48,6 +49,7 @@ from .deps import _require_browser_session_binding
 from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .database_errors import is_unique_violation
 from .persistence import commit_or_409
+from .request_auth import get_request_auth_context
 from .rate_limit import (
     ClientKeyResolver,
     SlidingWindowRateLimiter,
@@ -71,12 +73,19 @@ from ._auth_models import (
     _build_register_schema,
     _LoginIn,
     _LogoutOut,
+    _meets_password_policy,
     _normalize_username,
+    _PasswordChangeIn,
     _RefreshIn,
 )
 
 
 REGISTRATION_RATE_LIMIT_WINDOW_SECONDS = 60.0
+# Stable ``detail.code`` values of ``POST /auth/password`` refusals.
+CURRENT_PASSWORD_INVALID = "current_password_invalid"
+PASSWORD_POLICY_VIOLATION = "password_policy_violation"
+PASSWORD_CHANGE_RATE_LIMITED = "password_change_rate_limited"
+PASSWORD_CHANGE_REQUIRES_BROWSER_SESSION = "password_change_requires_browser_session"
 logger = logging.getLogger(__name__)
 
 
@@ -732,6 +741,124 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             browser_runtime.set_private_response_headers(response)
             browser_runtime.clear_refresh_cookie(response, clear_family=True)
             return _LogoutOut(ok=True)
+
+        password_change_bearer = HTTPBearer(auto_error=False)
+
+        def _password_change_error(
+            status_code: int,
+            code: str,
+            message: str,
+            *,
+            params: dict[str, Any] | None = None,
+            headers: dict[str, str] | None = None,
+        ) -> HTTPException:
+            detail: dict[str, Any] = {"code": code, "message": message}
+            if params:
+                detail["params"] = params
+            return HTTPException(status_code, detail, headers=headers)
+
+        def _calling_browser_session(
+            request: Request,
+            user_id: EntityId,
+            credentials: HTTPAuthorizationCredentials | None,
+        ) -> EntityId:
+            """Return the browser session of the access token that authenticated.
+
+            An API token has none, so a script can never change the account
+            password, whichever user dependency the application configured.
+            """
+            refused = _password_change_error(
+                403,
+                PASSWORD_CHANGE_REQUIRES_BROWSER_SESSION,
+                "Only a signed-in browser session can change the password",
+            )
+            context = get_request_auth_context(request)
+            if (context is not None and context.kind != "jwt") or credentials is None:
+                raise refused
+            claims = decode_token(cfg.security, credentials.credentials)
+            if not claims or claims.get("type") != "access":
+                raise refused
+            if parse_session_id is None:
+                raise RuntimeError("Browser session persistence is not configured")
+            try:
+                token_user_id = parse_user_id(claims["sub"])
+                session_id = parse_session_id(claims["sid"])
+            except KeyError, InvalidEntityId, ValueError, TypeError:
+                raise refused
+            if token_user_id != user_id:
+                raise refused
+            return session_id
+
+        @router.post("/password", status_code=204, response_class=Response)
+        async def change_password(
+            payload: _PasswordChangeIn,
+            request: Request,
+            user: Any = Depends(cfg.get_current_user),
+            credentials: HTTPAuthorizationCredentials | None = Security(
+                password_change_bearer
+            ),
+            db: AsyncSession = Depends(cfg.get_db),
+        ) -> Response:
+            _validate_browser_request(request)
+            if browser_runtime is None:
+                raise RuntimeError("Browser session persistence is not configured")
+            session_id = _calling_browser_session(request, user.id, credentials)
+            if login_limiter is not None:
+                # Every attempt spends the client's login budget, so a stolen
+                # session cannot guess the password faster than a sign-in form.
+                try:
+                    login_limiter.check(request)
+                except HTTPException as exc:
+                    raise _password_change_error(
+                        429,
+                        PASSWORD_CHANGE_RATE_LIMITED,
+                        "Too many password attempts",
+                        headers=exc.headers,
+                    ) from exc
+            if not _meets_password_policy(payload.new_password):
+                raise _password_change_error(
+                    422,
+                    PASSWORD_POLICY_VIOLATION,
+                    f"The new password must be at least {PASSWORD_MIN_LENGTH} "
+                    f"characters and at most {BCRYPT_PASSWORD_MAX_BYTES} UTF-8 bytes",
+                    params={
+                        "min_length": PASSWORD_MIN_LENGTH,
+                        "max_bytes": BCRYPT_PASSWORD_MAX_BYTES,
+                    },
+                )
+            user_id, verified_hash = user.id, user.password_hash
+            # Release the connection before bcrypt, as login does; ``user`` is
+            # expired from here on and is not read again.
+            await db.rollback()
+            wrong_password = _password_change_error(
+                400,
+                CURRENT_PASSWORD_INVALID,
+                "The current password is incorrect",
+            )
+            if not await password_work_limiter.run(
+                verify_password,
+                payload.current_password,
+                verified_hash,
+            ):
+                raise wrong_password
+            new_hash = await password_work_limiter.run(
+                hash_password,
+                payload.new_password,
+            )
+            if not await browser_runtime.change_password(
+                user_id,
+                session_id,
+                verified_hash=verified_hash,
+                new_hash=new_hash,
+                db=db,
+            ):
+                if not await browser_runtime.session_is_live(user_id, session_id, db):
+                    raise HTTPException(401, "Browser session expired or revoked")
+                # Another request replaced the password after it was verified.
+                raise wrong_password
+            response = Response(status_code=204)
+            browser_runtime.set_private_response_headers(response)
+            return response
 
     @router.get("/me", response_model=cfg.me_response_model)
     async def me(

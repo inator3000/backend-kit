@@ -6,7 +6,15 @@ import re
 from typing import Annotated, Any, Literal, Optional
 
 from fastapi import HTTPException
-from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, create_model
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    create_model,
+)
 
 
 USERNAME_MIN_LENGTH = 2
@@ -76,6 +84,26 @@ _LoginPassword = Annotated[
 class _LoginIn(BaseModel):
     username: _LoginUsername
     password: _LoginPassword
+
+
+class _PasswordChangeIn(BaseModel):
+    current_password: _LoginPassword
+    # Checked against the registration policy in the route, so a refusal
+    # carries the kit's stable error code instead of a validation list.
+    new_password: str
+
+
+_REGISTER_PASSWORD_POLICY: TypeAdapter[str] = TypeAdapter(_RegisterPassword)
+
+
+def _meets_password_policy(value: str) -> bool:
+    """True when registration would accept ``value`` as a password."""
+
+    try:
+        _REGISTER_PASSWORD_POLICY.validate_python(value)
+    except ValidationError:
+        return False
+    return True
 
 
 def _normalize_username(value: str, *, require_path_safe: bool = False) -> str:

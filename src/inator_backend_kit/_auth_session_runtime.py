@@ -429,6 +429,84 @@ class _BrowserAuthRuntime:
         )
         await db.commit()
 
+    async def change_password(
+        self,
+        user_id: EntityId,
+        session_id: EntityId,
+        *,
+        verified_hash: str,
+        new_hash: str,
+        db: AsyncSession,
+    ) -> bool:
+        """Store ``new_hash`` and revoke the user's other sessions atomically.
+
+        The password is replaced only while it still is ``verified_hash`` and
+        the calling session is still live, both checked by the ``UPDATE``
+        itself: a session revoked, or a password changed, while the new hash
+        was being computed makes this return False with nothing written.
+        """
+
+        now = datetime.now(timezone.utc)
+        users, sessions = self.user_model, self.session_model
+        calling_session_live = (
+            select(sessions.id)
+            .where(
+                sessions.id == session_id,
+                sessions.user_id == user_id,
+                sessions.revoked_at.is_(None),
+                sessions.expires_at > now,
+            )
+            .exists()
+        )
+        try:
+            changed = await db.execute(
+                update(users)
+                .where(
+                    users.id == user_id,
+                    users.password_hash == verified_hash,
+                    calling_session_live,
+                )
+                .values(password_hash=new_hash)
+                .execution_options(synchronize_session=False)
+            )
+            if changed.rowcount != 1:
+                await db.rollback()
+                return False
+            await db.execute(
+                update(sessions)
+                .where(
+                    sessions.user_id == user_id,
+                    sessions.id != session_id,
+                    sessions.revoked_at.is_(None),
+                )
+                .values(revoked_at=now, updated_at=now)
+            )
+            await db.commit()
+        except BaseException:
+            await db.rollback()
+            raise
+        return True
+
+    async def session_is_live(
+        self,
+        user_id: EntityId,
+        session_id: EntityId,
+        db: AsyncSession,
+    ) -> bool:
+        now = datetime.now(timezone.utc)
+        live = (
+            await db.execute(
+                select(self.session_model.id).where(
+                    self.session_model.id == session_id,
+                    self.session_model.user_id == user_id,
+                    self.session_model.revoked_at.is_(None),
+                    self.session_model.expires_at > now,
+                )
+            )
+        ).scalar_one_or_none()
+        await db.rollback()
+        return live is not None
+
     async def revoke_all_sessions(
         self,
         user_id: EntityId,
