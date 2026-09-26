@@ -135,6 +135,14 @@ PURE_MODULE_EXPORTS = {
         "NotReady",
         "ReadinessCheck",
     ),
+    "disk_space": (
+        "DEFAULT_DISK_RESERVE_BYTES",
+        "DISK_RESERVE_BYTES_ENV",
+        "INSUFFICIENT_STORAGE",
+        "DiskSpaceGuard",
+        "FilesystemStats",
+        "disk_reserve_bytes_from_env",
+    ),
     "uow": (
         "UnitOfWork",
         "SQLAlchemyUnitOfWork",
@@ -164,6 +172,7 @@ PURE_MODULE_DEPENDENCIES = {
     "models": ("ids",),
     "application_models": ("api_models", "ids", "validation"),
     "context": ("ids",),
+    "disk_space": ("errors", "readiness"),
     "database": ("database_observability",),
 }
 

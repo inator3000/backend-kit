@@ -88,6 +88,14 @@ if TYPE_CHECKING:
         local_year_utc_bounds,
     )
     from .context import OperationAuthKind, OperationContext
+    from .disk_space import (
+        DEFAULT_DISK_RESERVE_BYTES,
+        DISK_RESERVE_BYTES_ENV,
+        INSUFFICIENT_STORAGE,
+        DiskSpaceGuard,
+        FilesystemStats,
+        disk_reserve_bytes_from_env,
+    )
     from .readiness import NotReady, ReadinessCheck
     from .delivery import (
         DEFAULT_INATOR_SPA_CONTENT_SECURITY_POLICY,
@@ -583,6 +591,12 @@ __all__ = [
     "setup_inator_app",
     "NotReady",
     "ReadinessCheck",
+    "DEFAULT_DISK_RESERVE_BYTES",
+    "DISK_RESERVE_BYTES_ENV",
+    "INSUFFICIENT_STORAGE",
+    "DiskSpaceGuard",
+    "FilesystemStats",
+    "disk_reserve_bytes_from_env",
     "CursorValue",
     "CursorValueType",
     "SortDirection",
@@ -679,6 +693,14 @@ _MODULE_EXPORTS = {
     "readiness": (
         "NotReady",
         "ReadinessCheck",
+    ),
+    "disk_space": (
+        "DEFAULT_DISK_RESERVE_BYTES",
+        "DISK_RESERVE_BYTES_ENV",
+        "INSUFFICIENT_STORAGE",
+        "DiskSpaceGuard",
+        "FilesystemStats",
+        "disk_reserve_bytes_from_env",
     ),
     "uow": (
         "UnitOfWork",
