@@ -17,6 +17,7 @@ from inator_backend_kit.app import (
 )
 from inator_backend_kit import app as app_module
 from inator_backend_kit.delivery import DeliveryConfig
+from inator_backend_kit.request_body_limits import RequestBodyLimits
 from inator_backend_kit.wiring import AuthBundle
 
 
@@ -26,9 +27,14 @@ def _app_with_db(
     cors_origins: tuple[str, ...] = (),
     delivery: DeliveryConfig | None = None,
     readiness_checks: tuple[Callable[..., Any], ...] = (),
+    request_body_limits: RequestBodyLimits | None = None,
 ) -> FastAPI:
     empty_router = APIRouter()
     app = FastAPI()
+
+    @app.post("/api/echo")
+    async def echo(payload: list[int]) -> dict[str, int]:
+        return {"items": len(payload)}
     setup_inator_app(
         app,
         auth=AuthBundle(empty_router, empty_router, empty_router),
@@ -38,6 +44,7 @@ def _app_with_db(
         cors_origins=cors_origins,
         delivery=delivery,
         readiness_checks=readiness_checks,
+        request_body_limits=request_body_limits,
     )
     return app
 
@@ -338,6 +345,91 @@ async def test_app_setup_can_enable_delivery_hardening() -> None:
 
     assert response.headers["content-encoding"] == "gzip"
     assert response.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.asyncio
+async def test_request_body_limits_are_opt_in() -> None:
+    async def get_db():
+        if False:
+            yield None
+
+    # 2 MiB: over the kit default cap, which a kit upgrade alone must not
+    # start enforcing on an application's existing routes.
+    body = b"[" + b"1," * (1024 * 1024) + b"1]"
+    transport = httpx.ASGITransport(app=_app_with_db(get_db))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/api/echo", content=body, headers={"Content-Type": "application/json"}
+        )
+
+    assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_app_setup_body_limit_refusals_keep_cors_and_security_headers() -> None:
+    async def get_db():
+        if False:
+            yield None
+
+    transport = httpx.ASGITransport(
+        app=_app_with_db(
+            get_db,
+            cors_origins=("https://money.example",),
+            delivery=DeliveryConfig(),
+            request_body_limits=RequestBodyLimits(default_max_bytes=64),
+        )
+    )
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/api/echo",
+            content=b"[" + b"1," * 64 + b"1]",
+            headers={
+                "Content-Type": "application/json",
+                "Origin": "https://money.example",
+            },
+        )
+
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == "request_body_too_large"
+    assert response.headers["access-control-allow-origin"] == "https://money.example"
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+    # A malformed Content-Length is refused by the middleware itself, before
+    # the application runs; it must still sit inside CORS and delivery.
+    messages: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"[]", "more_body": False}
+
+    async def send(message: dict[str, Any]) -> None:
+        messages.append(message)
+
+    await transport.app(
+        {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/echo",
+            "raw_path": b"/api/echo",
+            "root_path": "",
+            "query_string": b"",
+            "headers": [
+                (b"content-length", b"abc"),
+                (b"origin", b"https://money.example"),
+            ],
+            "server": ("test", 80),
+            "client": ("client", 1234),
+        },
+        receive,
+        send,
+    )
+    start = next(m for m in messages if m["type"] == "http.response.start")
+    raw_headers = dict(start["headers"])
+    assert start["status"] == 400
+    assert raw_headers[b"access-control-allow-origin"] == b"https://money.example"
+    assert raw_headers[b"x-content-type-options"] == b"nosniff"
 
 
 def test_static_file_resolution_stays_inside_spa_root(tmp_path: Path) -> None:

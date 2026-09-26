@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .delivery import DeliveryConfig, install_delivery_hardening
 from .invites import ensure_first_invite
+from .request_body_limits import RequestBodyLimits, install_request_body_limits
 from .version import DEFAULT_VERSION_FILE, get_app_version, make_version_router
 from .wiring import AuthBundle
 
@@ -125,11 +126,16 @@ def setup_inator_app(
     cors_origins: Sequence[str] = (),
     delivery: DeliveryConfig | None = None,
     readiness_checks: Sequence[ReadinessCheck] = (),
+    request_body_limits: RequestBodyLimits | None = None,
 ) -> None:
     """Install shared middleware, system/auth routes, invite seed and SPA."""
     app.version = get_app_version(version_file)
     app.openapi_schema = None
 
+    # Added first so it sits inside CORS and delivery hardening: its 413/408
+    # refusals still get their CORS and security headers.
+    if request_body_limits is not None:
+        install_request_body_limits(app, request_body_limits)
     allowed_origins = _normalize_cors_origins(cors_origins)
     if allowed_origins:
         app.add_middleware(
