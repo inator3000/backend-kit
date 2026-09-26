@@ -8,7 +8,7 @@ authors = [{ name = "Inator3000" }]
 dependencies = [
     "alembic>=1.18",
     "fastapi>=0.115",
-    "sqlalchemy>=2.0",
+    "sqlalchemy[asyncio]>=2.0",
     "pydantic>=2.0",
     "bcrypt>=4.0",
     "pyjwt>=2.8",
