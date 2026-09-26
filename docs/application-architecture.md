@@ -287,6 +287,7 @@ Application/domain code raises semantic errors from
 - `ConflictError`
 - `ForbiddenError`
 - `UnavailableError`
+- `InsufficientStorageError`
 
 Each instance has a stable lowercase `code`, a public `message`, optional
 scalar public `params`, and a semantic `kind`. It never contains an HTTP status
@@ -322,7 +323,11 @@ fail-closed behavior prevents a new internal message from becoming public by
 accident.
 
 App-specific codes and messages stay in the app. The kit owns semantic kinds,
-validation and the FastAPI adapter, not a global fleet error catalog.
+validation and the FastAPI adapter, not a global fleet error catalog. A kit
+helper such as `DiskSpaceGuard` may raise a default code
+(`insufficient_storage`); the app still registers that code, or the
+namespaced one it passes to the helper, in its own catalog, and the catalog
+renders it for HTTP requests only.
 
 `ServiceError(status_code, detail, headers)` and
 `install_service_error_handler()` are migration-only compatibility. They
