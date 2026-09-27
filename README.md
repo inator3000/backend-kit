@@ -1358,7 +1358,10 @@ In this mode:
   `{"access_token": "..."}` and set the refresh JWT as a
   `Secure; HttpOnly; SameSite=Strict` cookie;
 - `POST /auth/refresh` reads and atomically rotates that cookie and returns
-  only a new access token. OpenAPI documents it as an `APIKeyCookie`;
+  only a new access token. OpenAPI documents it as an `APIKeyCookie`. It takes
+  no request body: without the cookie it answers 401 `Missing refresh token`,
+  even when the body carries a validly signed refresh token, so no token
+  issued before a logout, revoke-all or password change can start a session;
 - the server also sets a signed, credential-free HttpOnly family-hint cookie.
   Its default name is `<cookie_name>_family`; it outlives the refresh cookie by
   `family_cookie_grace` (five minutes by default) so logout can still identify
@@ -1435,19 +1438,6 @@ still use the lower-level `secure=False, allow_insecure_dev=True` pair.
 When an application changes `api_prefix`, it must set `cookie_path` to the
 matching auth prefix.
 
-`allow_legacy_body_refresh=True` explicitly enables the temporary rollout
-window. During it, register, login, and refresh retain the legacy JSON
-token-pair response for cached clients while also setting/rotating the
-stateful cookie. If no cookie is present, `/auth/refresh` accepts an old body
-refresh token, validates that it is a legacy token without browser-session
-claims, and upgrades the browser to the cookie contract. New clients should
-ignore the transitional body refresh token and delete their previously
-persisted refresh token only after that exchange succeeds. After the old
-refresh-token TTL and cached-client window have elapsed, restore the secure
-default `allow_legacy_body_refresh=False`; responses become access-only, the
-request body disappears from OpenAPI, and only the stateful cookie contract
-remains.
-
 `InviteCode` must expose:
 - `code: str`
 - `used_at: datetime | None`
@@ -1464,11 +1454,7 @@ remains.
 In browser-session mode the auth router also serves `POST /auth/password`.
 An application on `create_auth_bundle(..., browser_session=...)` mounts
 nothing extra; the route comes with `auth_router`. The legacy stateless token
-pair has no sessions to sign out, so it gets no such route. Neither does the
-transition window of `allow_legacy_body_refresh=True`: there every login also
-returns a session-less body refresh token, and `/auth/refresh` turns such a
-token into a new session, which would undo the sign-out. The route appears once
-the application restores the default.
+pair has no sessions to sign out, so it gets no such route.
 
 ```http
 POST /api/auth/password
