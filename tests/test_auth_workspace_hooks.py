@@ -962,7 +962,6 @@ def test_browser_session_config_requires_explicit_insecure_dev_override() -> Non
     assert config.allowed_origins == ("http://localhost:5173",)
     assert config.family_cookie_name == "inator_refresh_token_family"
     assert config.family_cookie_grace == timedelta(minutes=5)
-    assert BrowserSessionConfig().allow_legacy_body_refresh is False
 
 
 def test_legacy_auth_contract_remains_json_token_pair_without_logout() -> None:
@@ -1093,7 +1092,6 @@ async def test_browser_session_register_refresh_rotation_and_logout(
             cookie_path="/auth",
             allowed_origins=("https://spa.test",),
             session_model=BrowserSession,
-            allow_legacy_body_refresh=False,
         ),
     )
     app = FastAPI()
@@ -1495,137 +1493,6 @@ async def test_browser_session_public_https_origin_survives_internal_http_scheme
 
 
 @pytest.mark.asyncio
-async def test_browser_session_transitionally_migrates_legacy_body_but_rejects_it_as_cookie(
-    tmp_path: Path,
-) -> None:
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'migration.db'}")
-    async with engine.begin() as connection:
-        await connection.run_sync(Base.metadata.create_all)
-    sessions = async_sessionmaker(engine, expire_on_commit=False)
-
-    async def get_db():
-        async with sessions() as db:
-            yield db
-
-    security = SecurityConfig(
-        secret="test-secret-that-is-at-least-32-bytes-long",
-    )
-    async with sessions() as db:
-        user = User(
-            username="legacy-user",
-            password_hash=hash_password("correct horse"),
-            email=None,
-        )
-        db.add(user)
-        await db.commit()
-        await db.refresh(user)
-        legacy_refresh = auth_module.make_refresh_token(security, user.id)
-
-    cfg = AuthConfig(
-        user_model=User,
-        get_db=get_db,
-        get_current_user=unused_dependency,
-        security=security,
-        user_out_fn=lambda current: {"id": current.id},
-        update_me_schema=UpdateMe,
-        apply_update_fn=lambda current, payload: None,
-        invite_model=None,
-        browser_session=BrowserSessionConfig(
-            cookie_path="/auth",
-            public_origin="https://spa.test",
-            session_model=BrowserSession,
-            allow_legacy_body_refresh=True,
-        ),
-    )
-    app = FastAPI()
-    app.include_router(create_auth_router(cfg))
-
-    try:
-        async with AsyncClient(
-            transport=ASGITransport(app=app),
-            base_url="https://api.test",
-            headers={"Origin": "https://spa.test"},
-        ) as client:
-            old_client_login = await client.post(
-                "/auth/login",
-                json={"username": "legacy-user", "password": "correct horse"},
-            )
-            assert old_client_login.status_code == 200
-            assert set(old_client_login.json()) == {
-                "access_token",
-                "refresh_token",
-            }
-            client.cookies.clear()
-            old_client_register = await client.post(
-                "/auth/register",
-                json={
-                    "username": "legacy-register",
-                    "password": "correct horse",
-                    "email": None,
-                },
-            )
-            assert old_client_register.status_code == 200
-            assert set(old_client_register.json()) == {
-                "access_token",
-                "refresh_token",
-            }
-            client.cookies.clear()
-            client.cookies.set(
-                "inator_refresh_token",
-                legacy_refresh,
-                domain="api.test",
-                path="/auth",
-            )
-            cookie_attempt = await client.post("/auth/refresh")
-            assert cookie_attempt.status_code == 401
-
-            client.cookies.clear()
-            migrated = await client.post(
-                "/auth/refresh",
-                json={"refresh_token": legacy_refresh},
-            )
-            assert migrated.status_code == 200
-            assert set(migrated.json()) == {"access_token", "refresh_token"}
-            next_legacy_refresh = migrated.json()["refresh_token"]
-            migrated_cookie = client.cookies.get("inator_refresh_token")
-            assert migrated_cookie
-            migrated_claims = decode_token(security, migrated_cookie)
-            assert migrated_claims is not None
-            assert migrated_claims["sid"]
-            assert migrated_claims["jti"]
-
-            cookie_refresh = await client.post("/auth/refresh")
-            assert cookie_refresh.status_code == 200
-            assert set(cookie_refresh.json()) == {
-                "access_token",
-                "refresh_token",
-            }
-
-            # A cached old client that does not send cookies can continue its
-            # body-token contract throughout the transitional window.
-            client.cookies.clear()
-            old_client_refresh = await client.post(
-                "/auth/refresh",
-                json={"refresh_token": next_legacy_refresh},
-            )
-            assert old_client_refresh.status_code == 200
-            assert set(old_client_refresh.json()) == {
-                "access_token",
-                "refresh_token",
-            }
-
-        operation = app.openapi()["paths"]["/auth/refresh"]["post"]
-        assert "requestBody" in operation
-        assert {"BrowserRefreshCookie": []} in operation["security"]
-        transition_schema = operation["responses"]["200"]["content"][
-            "application/json"
-        ]["schema"]
-        assert transition_schema["$ref"].endswith("/AuthTokensOut")
-    finally:
-        await engine.dispose()
-
-
-@pytest.mark.asyncio
 async def test_concurrent_refresh_reuse_revokes_the_winning_family(
     tmp_path: Path,
 ) -> None:
@@ -1654,7 +1521,6 @@ async def test_concurrent_refresh_reuse_revokes_the_winning_family(
             cookie_path="/auth",
             public_origin="https://spa.test",
             session_model=BrowserSession,
-            allow_legacy_body_refresh=False,
         ),
     )
     app = FastAPI()

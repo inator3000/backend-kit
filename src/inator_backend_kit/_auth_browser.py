@@ -110,7 +110,6 @@ class BrowserSessionConfig:
     allowed_origins: tuple[str, ...] = ()
     public_origin: str | None = None
     session_model: type | None = None
-    allow_legacy_body_refresh: bool = False
     family_cookie_name: str | None = None
     family_cookie_grace: timedelta = timedelta(minutes=5)
     cleanup_interval: timedelta | None = timedelta(minutes=15)

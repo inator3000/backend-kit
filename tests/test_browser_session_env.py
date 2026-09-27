@@ -159,3 +159,14 @@ def test_browser_session_env_owns_cookie_security_fields() -> None:
             environ={},
             secure=False,
         )
+
+
+def test_an_app_asking_for_the_removed_body_refresh_mode_does_not_start() -> None:
+    # Its cached clients would lose their body refresh silently otherwise.
+    with pytest.raises(TypeError, match="allow_legacy_body_refresh"):
+        browser_session_config_from_env(
+            default_public_origin="https://app.example",
+            environ={},
+            session_model=BrowserSession,
+            allow_legacy_body_refresh=True,
+        )

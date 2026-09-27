@@ -9,8 +9,7 @@ payload, and gets back a fully-wired APIRouter with:
   POST /auth/refresh     — refresh_token                       → tokens
   GET  /auth/me          — current user
   PATCH /auth/me         — update mutable fields
-  POST /auth/password    — current + new password (browser sessions only,
-                           not during the legacy body-refresh transition)
+  POST /auth/password    — current + new password (browser sessions only)
 
 Invites can be disabled by passing `invite_model=None` (open signup).
 Callers must explicitly choose either the legacy JSON bearer-refresh contract
@@ -365,7 +364,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         refresh_token: str,
         refresh_expires_at: datetime,
         response: Response | None,
-    ) -> _AccessTokenOut | _TokenOut:
+    ) -> _AccessTokenOut:
         if browser_runtime is None:
             raise RuntimeError("Browser session persistence is not configured")
         return browser_runtime.issue_auth_response(
@@ -378,12 +377,10 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     async def _new_browser_session(
         user_id: EntityId,
         db: AsyncSession,
-        *,
-        expires_at: datetime | None = None,
     ) -> tuple[str, datetime]:
         if browser_runtime is None:
             raise RuntimeError("Browser session persistence is not configured")
-        return await browser_runtime.new_session(user_id, db, expires_at=expires_at)
+        return await browser_runtime.new_session(user_id, db)
 
     def _decode_refresh_claims(refresh_token: str) -> dict[str, Any]:
         if len(refresh_token) > REFRESH_TOKEN_MAX_LENGTH:
@@ -413,14 +410,6 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         if browser_runtime is None:
             raise RuntimeError("Browser session persistence is not configured")
         return await browser_runtime.rotate_session(refresh_token, db)
-
-    async def _migrate_legacy_refresh(
-        refresh_token: str,
-        db: AsyncSession,
-    ) -> tuple[Any, str, datetime]:
-        if browser_runtime is None:
-            raise RuntimeError("Browser session persistence is not configured")
-        return await browser_runtime.migrate_legacy_refresh(refresh_token, db)
 
     async def _revoke_browser_session(
         refresh_token: str,
@@ -573,11 +562,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
 
     @router.post(
         "/login",
-        response_model=(
-            _TokenOut
-            if browser_session is None or browser_session.allow_legacy_body_refresh
-            else _AccessTokenOut
-        ),
+        response_model=(_TokenOut if browser_session is None else _AccessTokenOut),
     )
     async def login(
         payload: _LoginIn,
@@ -659,37 +644,24 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         if refresh_cookie_scheme is None:
             raise RuntimeError("Browser refresh cookie scheme was not configured")
 
-        async def _refresh_browser_session(
+        @router.post("/refresh", response_model=_AccessTokenOut)
+        async def refresh_browser_session(
             request: Request,
             response: Response,
-            refresh_cookie: str | None,
-            payload: _RefreshIn | None,
-            db: AsyncSession,
-        ) -> _AccessTokenOut | _TokenOut:
+            refresh_cookie: str | None = Security(refresh_cookie_scheme),
+            db: AsyncSession = Depends(cfg.get_db),
+        ) -> _AccessTokenOut:
             _validate_browser_request(request)
             if refresh_limiter is not None:
                 refresh_limiter.check(request)
             try:
-                if refresh_cookie:
-                    (
-                        user,
-                        next_refresh_token,
-                        family_expires_at,
-                    ) = await _rotate_browser_session(
-                        refresh_cookie,
-                        db,
-                    )
-                elif payload is not None and browser_session.allow_legacy_body_refresh:
-                    (
-                        user,
-                        next_refresh_token,
-                        family_expires_at,
-                    ) = await _migrate_legacy_refresh(
-                        payload.refresh_token,
-                        db,
-                    )
-                else:
+                if not refresh_cookie:
                     raise HTTPException(401, "Missing refresh token")
+                (
+                    user,
+                    next_refresh_token,
+                    family_expires_at,
+                ) = await _rotate_browser_session(refresh_cookie, db)
             except HTTPException as exc:
                 if exc.status_code == 401:
                     if browser_runtime is None:
@@ -704,41 +676,6 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
                 family_expires_at,
                 response,
             )
-
-        if browser_session.allow_legacy_body_refresh:
-
-            @router.post("/refresh", response_model=_TokenOut)
-            async def refresh_browser_session_transition(
-                request: Request,
-                response: Response,
-                payload: _RefreshIn | None = None,
-                refresh_cookie: str | None = Security(refresh_cookie_scheme),
-                db: AsyncSession = Depends(cfg.get_db),
-            ) -> _TokenOut:
-                return await _refresh_browser_session(
-                    request,
-                    response,
-                    refresh_cookie,
-                    payload,
-                    db,
-                )
-
-        else:
-
-            @router.post("/refresh", response_model=_AccessTokenOut)
-            async def refresh_browser_session(
-                request: Request,
-                response: Response,
-                refresh_cookie: str | None = Security(refresh_cookie_scheme),
-                db: AsyncSession = Depends(cfg.get_db),
-            ) -> _AccessTokenOut:
-                return await _refresh_browser_session(
-                    request,
-                    response,
-                    refresh_cookie,
-                    None,
-                    db,
-                )
 
         @router.post("/logout", response_model=_LogoutOut)
         async def logout_browser_session(
@@ -892,17 +829,13 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             browser_runtime.set_private_response_headers(response)
             return response
 
-        # During the legacy body-refresh transition every login also hands out
-        # a session-less refresh token that /auth/refresh turns into a new
-        # session, so a change could not keep the other sessions signed out.
-        if not browser_session.allow_legacy_body_refresh:
-            router.add_api_route(
-                "/password",
-                change_password,
-                methods=["POST"],
-                status_code=204,
-                response_class=Response,
-            )
+        router.add_api_route(
+            "/password",
+            change_password,
+            methods=["POST"],
+            status_code=204,
+            response_class=Response,
+        )
 
     @router.get("/me", response_model=cfg.me_response_model)
     async def me(
@@ -942,11 +875,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         "/register",
         register,
         methods=["POST"],
-        response_model=(
-            _TokenOut
-            if browser_session is None or browser_session.allow_legacy_body_refresh
-            else _AccessTokenOut
-        ),
+        response_model=(_TokenOut if browser_session is None else _AccessTokenOut),
     )
     router.add_api_route(
         "/me",

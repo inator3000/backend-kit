@@ -105,8 +105,6 @@ class Deployment:
 
 async def deploy(
     tmp_path: Path,
-    *,
-    legacy_body_refresh: bool = False,
     **bundle_options,
 ) -> Deployment:
     engine = create_async_engine(
@@ -129,9 +127,7 @@ async def deploy(
         token_model=ApiToken,
         dependencies=dependencies,
         token_prefix="test_",
-        browser_session=browser_session_config(
-            allow_legacy_body_refresh=legacy_body_refresh,
-        ),
+        browser_session=browser_session_config(),
         **bundle_options,
     )
     app = FastAPI()
@@ -527,26 +523,6 @@ async def test_a_password_replaced_while_hashing_is_not_overwritten(
         assert refused.status_code == 400
         assert error_code(refused) == CURRENT_PASSWORD_INVALID
         assert await stored_hash(deployment, user_id) == replaced
-    finally:
-        await deployment.engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_no_password_change_during_the_legacy_body_refresh_transition(
-    tmp_path: Path,
-) -> None:
-    """A body refresh token from any earlier login would mint a new session."""
-    deployment = await deploy(tmp_path, legacy_body_refresh=True)
-    try:
-        user_id = await add_user(deployment)
-        before = await stored_hash(deployment, user_id)
-        async with browser(deployment.app) as tab:
-            token = await sign_in(tab)
-
-            refused = await change_password(tab, token)
-
-        assert refused.status_code == 404
-        assert await stored_hash(deployment, user_id) == before
     finally:
         await deployment.engine.dispose()
 

@@ -42,6 +42,7 @@ from inator_backend_kit import (
     hash_token,
     make_access_token,
     make_get_current_user,
+    make_refresh_token,
     uuid7,
     uuid7_foreign_key,
 )
@@ -248,6 +249,50 @@ async def test_revoke_all_ends_every_access_token_of_that_user_only(
         assert await statuses(api, laptop_token) == (401, 401)
         assert await statuses(api, phone_token) == (401, 401)
         assert await statuses(api, other_token) == (200, 200)
+
+
+@pytest.mark.asyncio
+async def test_a_body_refresh_token_cannot_undo_a_sign_out_everywhere(
+    deployment: Deployment,
+) -> None:
+    user_id = await add_user(deployment, "asuka")
+    async with (
+        browser(deployment) as laptop,
+        browser(deployment) as phone,
+        browser(deployment) as thief,
+    ):
+        laptop_token = await sign_in(laptop, "asuka")
+        await sign_in(phone, "asuka")
+        # Signed before the revoke and sent in the body, the way clients of
+        # the token-pair contract refresh: no cookie, no session claims.
+        pre_revoke = make_refresh_token(deployment.security, user_id)
+
+        revoked = await laptop.post(
+            "/auth/revoke-all",
+            headers={"Authorization": f"Bearer {laptop_token}"},
+        )
+        assert revoked.status_code == 200
+
+        refused = await thief.post(
+            "/auth/refresh",
+            json={"refresh_token": pre_revoke},
+        )
+        assert refused.status_code == 401
+        assert refused.json()["detail"] == "Missing refresh token"
+        assert "access_token" not in refused.json()
+        assert not thief.cookies.get("inator_refresh_token")
+        assert (await phone.post("/auth/refresh")).status_code == 401
+
+    async with deployment.sessions() as db:
+        live = (
+            await db.execute(
+                select(BrowserSession.id).where(
+                    BrowserSession.user_id == user_id,
+                    BrowserSession.revoked_at.is_(None),
+                )
+            )
+        ).all()
+    assert live == []
 
 
 @pytest.mark.asyncio

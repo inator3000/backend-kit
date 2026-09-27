@@ -21,7 +21,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ._auth_browser import BrowserSessionConfig, _normalize_browser_origin
-from .api_models import AuthAccessTokenOut, AuthTokensOut
+from .api_models import AuthAccessTokenOut
 from .ids import EntityId, EntityIdParser, InvalidEntityId
 from .security import (
     SecurityConfig,
@@ -202,7 +202,7 @@ class _BrowserAuthRuntime:
         refresh_token: str,
         refresh_expires_at: datetime,
         response: Response | None,
-    ) -> AuthAccessTokenOut | AuthTokensOut:
+    ) -> AuthAccessTokenOut:
         if response is None:
             raise RuntimeError("FastAPI did not provide a response object")
         self.set_private_response_headers(response)
@@ -218,15 +218,6 @@ class _BrowserAuthRuntime:
             user_id,
             session_id=session_id,
         )
-        if self.config.allow_legacy_body_refresh:
-            return AuthTokensOut(
-                access_token=access_token,
-                refresh_token=make_refresh_token(
-                    self.security,
-                    user_id,
-                    expires_at=refresh_expires_at,
-                ),
-            )
         return AuthAccessTokenOut(access_token=access_token)
 
     @staticmethod
@@ -237,12 +228,8 @@ class _BrowserAuthRuntime:
         self,
         user_id: EntityId,
         db: AsyncSession,
-        *,
-        expires_at: datetime | None = None,
     ) -> tuple[str, datetime]:
-        family_expires_at = self._as_utc(expires_at or self._new_family_expiry())
-        if family_expires_at <= datetime.now(timezone.utc):
-            raise HTTPException(401, "Invalid refresh token")
+        family_expires_at = self._new_family_expiry()
         token_id = secrets.token_urlsafe(32)
         session = self.session_model(
             user_id=user_id,
@@ -283,34 +270,6 @@ class _BrowserAuthRuntime:
         }:
             raise HTTPException(401, "Invalid refresh token")
         return decoded
-
-    @staticmethod
-    def _refresh_claim_expiry(decoded: dict[str, Any]) -> datetime:
-        raw_expiry = decoded.get("exp")
-        if isinstance(raw_expiry, bool) or not isinstance(raw_expiry, int | float):
-            raise HTTPException(401, "Invalid refresh token")
-        try:
-            return datetime.fromtimestamp(raw_expiry, timezone.utc)
-        except OverflowError, OSError, ValueError:
-            raise HTTPException(401, "Invalid refresh token")
-
-    async def _user_from_refresh_claims(
-        self,
-        decoded: dict[str, Any],
-        db: AsyncSession,
-    ) -> Any:
-        try:
-            user_id = self.parse_user_id(decoded["sub"])
-        except KeyError, InvalidEntityId, ValueError, TypeError:
-            raise HTTPException(401, "Invalid refresh token")
-        user = (
-            await db.execute(
-                select(self.user_model).where(self.user_model.id == user_id)
-            )
-        ).scalar_one_or_none()
-        if not user:
-            raise HTTPException(401, "User not found")
-        return user
 
     async def rotate_session(
         self,
@@ -386,23 +345,6 @@ class _BrowserAuthRuntime:
             session_id=session_id,
             expires_at=family_expires_at,
         )
-        return user, next_refresh_token, family_expires_at
-
-    async def migrate_legacy_refresh(
-        self,
-        refresh_token: str,
-        db: AsyncSession,
-    ) -> tuple[Any, str, datetime]:
-        decoded = self._decode_refresh_claims(refresh_token)
-        if decoded.get("jti") is not None or decoded.get("sid") is not None:
-            raise HTTPException(401, "Invalid refresh token")
-        user = await self._user_from_refresh_claims(decoded, db)
-        next_refresh_token, family_expires_at = await self.new_session(
-            user.id,
-            db,
-            expires_at=self._refresh_claim_expiry(decoded),
-        )
-        await db.commit()
         return user, next_refresh_token, family_expires_at
 
     async def revoke_session(
