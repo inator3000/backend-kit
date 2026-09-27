@@ -1,9 +1,9 @@
 """Release-gate runner decisions, without a PostgreSQL server.
 
-These tests drive the runner through its injected seams: a scripted process runner plays Alembic, and a gate subclass
-reads revisions and schema from an in-memory world instead of a server.  The
-same behaviour against real PostgreSQL is in
-``test_postgres_release_gate_postgres.py``.
+These tests drive the runner through its injected seams: a scripted process
+runner plays Alembic, and a gate subclass reads revisions and schema from an
+in-memory world instead of a server.  The same behaviour against real
+PostgreSQL is in ``test_postgres_release_gate_postgres.py``.
 """
 
 from __future__ import annotations
