@@ -14,6 +14,7 @@ from pathlib import Path
 from uuid import UUID
 
 import bcrypt
+import jwt
 import pytest
 import pytest_asyncio
 from fastapi import Depends, FastAPI
@@ -293,6 +294,59 @@ async def test_a_body_refresh_token_cannot_undo_a_sign_out_everywhere(
             )
         ).all()
     assert live == []
+
+
+def refresh_token_without_a_token_id(
+    deployment: Deployment, user_id: UUID, session_id: UUID | None
+) -> str:
+    """A validly signed refresh token that no cookie rotation ever issued."""
+    if session_id is None:
+        return make_refresh_token(deployment.security, user_id)
+    # make_refresh_token refuses a session claim without a token ID, so the
+    # claims are signed here directly.
+    now = datetime.now(timezone.utc)
+    return jwt.encode(
+        {
+            "sub": str(user_id),
+            "type": "refresh",
+            "sid": str(session_id),
+            "iat": int(now.timestamp()),
+            "exp": int((now + timedelta(days=1)).timestamp()),
+        },
+        deployment.security.secret,
+        algorithm=deployment.security.algorithm,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "names_a_live_session",
+    [False, True],
+    ids=["no-session-claims", "live-session-no-token-id"],
+)
+async def test_a_refresh_cookie_without_a_token_id_is_refused(
+    deployment: Deployment,
+    names_a_live_session: bool,
+) -> None:
+    user_id = await add_user(deployment, "asuka")
+    async with browser(deployment) as laptop, browser(deployment) as thief:
+        await sign_in(laptop, "asuka")
+        live_session = await session_of(deployment, user_id)
+        forged = refresh_token_without_a_token_id(
+            deployment,
+            user_id,
+            live_session if names_a_live_session else None,
+        )
+        thief.cookies.set(REFRESH_COOKIE, forged, domain="api.test", path="/auth")
+
+        refused = await thief.post("/auth/refresh")
+        assert refused.status_code == 401
+        assert refused.json()["detail"] == "Invalid refresh token"
+        assert not thief.cookies.get(REFRESH_COOKIE)
+
+        # The laptop's session was neither replaced nor rotated away.
+        assert await session_of(deployment, user_id) == live_session
+        assert (await laptop.post("/auth/refresh")).status_code == 200
 
 
 @pytest.mark.asyncio
