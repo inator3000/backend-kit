@@ -3,10 +3,61 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.3.0 — 2026-09-27
+
+A minor release on 0.x: it removes the legacy body-refresh mode (see
+Removed), which breaks the four applications that still name its argument.
+
+### Upgrading from 0.2.x
+
+- **Required** for dashinator, fitnessinator, movieinator and todoinator:
+  delete `allow_legacy_body_refresh=False` from the
+  `browser_session_config_from_env(...)` call. Left in, startup fails with
+  `TypeError: ... unexpected keyword argument 'allow_legacy_body_refresh'`.
+  No other application passes it.
+- **Comes with the upgrade:** every browser-session application serves
+  `POST /api/auth/password` through `auth_router`, with nothing to mount.
+  An application whose `.ci/smoke.json` declares `api.tagged_operations`
+  (moneyinator today) must add `"POST /api/auth/password"` to its `auth`
+  list, or deploy smoke fails on an unlisted operation. It is a
+  bearer-protected POST like `/auth/revoke-all`: not public, no
+  `operation_security_schemes` override, not a required operation. The
+  frontend adds `PasswordSettingsPanel` with `usePasswordChange({ api })`
+  from `@inator/ui-kit` 0.3.0 to its settings page.
+- **Opt-in, from 0.2.10 and 0.2.11** (an application that wires nothing
+  behaves as before): request-body caps through
+  `setup_inator_app(..., request_body_limits=RequestBodyLimits())` — 1 MiB
+  default, per-route `@request_body_limit`, 413 past the cap, 400 on a
+  malformed `Content-Length`, 408 when the client stalls; and
+  `DiskSpaceGuard(directory, disk_reserve_bytes_from_env())` in front of a
+  file store — writes answer 507 `insufficient_storage` (register
+  `INSUFFICIENT_STORAGE` in the error catalog) and its `readiness_check`
+  makes `/api/ready` answer 503 with a reason while free space is below
+  `DISK_RESERVE_BYTES` (plain bytes, 512 MiB by default). The 507 covers
+  HTTP routes only; socket and background writers catch
+  `InsufficientStorageError` themselves.
 
 ### Added
 
+- Password change (D14): in browser-session mode `auth_router` serves
+  `POST /auth/password` with `{"current_password", "new_password"}`, a
+  bearer access token and a trusted `Origin`. It verifies the current
+  password, applies the registration policy, and on success (204) stores the
+  new hash and, in the same transaction, revokes every other browser session
+  of the user; the calling session keeps working and API tokens stay.
+  Refusals use the kit's `{"detail": {"code", "message"}}` shape, with codes
+  exported from `inator_backend_kit.auth`: 400 `current_password_invalid`
+  (wrong current password, or replaced meanwhile — a 400, not a 401, so the
+  ui-kit client does not take it for an expired session), 403
+  `password_change_requires_browser_session` (e.g. an `X-API-Token`), 422
+  `password_policy_violation` (`params: {min_length, max_bytes}`), 429
+  `password_change_rate_limited` with `Retry-After` (every attempt spends
+  the client's login rate-limit budget). A session revoked while bcrypt runs
+  gets 401 and nothing is written. Login now re-checks the verified hash in
+  the transaction that creates the session, so a sign-in that verified the
+  old password while a change committed gets 401; it does not bump
+  `updated_at`. The stateless token pair gets no such route. See README
+  "Password change".
 - PostgreSQL release-gate runner (`inator_backend_kit.postgres_release_gate`,
   also exported from the package). `PostgresReleaseGate` runs declared
   `ReleaseScenario`s, one disposable database each, built on
