@@ -146,22 +146,28 @@ reproduced its results.
    Both gates must reject each break, and the runner should name the same
    scenario. Where the runner rejects and the old gate passes, the old gate
    had a gap. Record it in the pull request.
-7. **Switch CI to the new script** only after steps 5 and 6, and only once
-   the kit's own CI runs `tests/test_postgres_release_gate_postgres.py`
-   against a PostgreSQL service. Until then the SQL behind the rollback check
-   (the version-table read and the schema signature) is exercised by no
-   pipeline. Keep the old script for one release, then delete it in a
+7. **Switch CI to the new script** only after steps 5 and 6, and only on a
+   kit release whose own CI ran `tests/test_postgres_release_gate_postgres.py`
+   against a PostgreSQL service. It does: the `postgres-release-gate` job in
+   `.gitea/workflows/publish.yml` runs that module against PostgreSQL 17 and
+   18, fails when any of its tests is skipped, and gates the required
+   `release-ready` check. Kit releases before that job lack this proof of the
+   SQL behind the rollback check (the version-table read and the schema
+   signature). Keep the old script for one release, then delete it in a
    separate change. The step that deletes it belongs to the plan from the
    start; it is not optional follow-up.
 
 ## Running the kit's PostgreSQL tests
 
-The kit's CI has no PostgreSQL, so `tests/test_postgres_release_gate.py`
-drives the runner through its injected seams, and
-`tests/test_postgres_release_gate_postgres.py` is skipped there. To run the
-real-server tests locally:
+`tests/test_postgres_release_gate.py` drives the runner through its injected
+seams and needs no server. `tests/test_postgres_release_gate_postgres.py` runs
+against a real server named by `INATOR_KIT_RELEASE_GATE_DATABASE_URL` and is
+skipped without it; so the `package` job skips it, and the
+`postgres-release-gate` job runs it against a PostgreSQL 17 and a PostgreSQL 18
+service container (the images the apps pin), failing when any test is skipped.
+psycopg2 is in the locked `test` extra. To run the real-server tests locally:
 
 ```bash
 INATOR_KIT_RELEASE_GATE_DATABASE_URL=postgresql://postgres:release-gate@127.0.0.1:5432/postgres \
-  uv run --with psycopg2-binary pytest tests/test_postgres_release_gate_postgres.py
+  uv run --extra test pytest tests/test_postgres_release_gate_postgres.py
 ```

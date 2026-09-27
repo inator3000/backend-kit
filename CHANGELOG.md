@@ -22,6 +22,11 @@ Releases before this file existed are described in their
   name, including `PostgresReleaseHarness`, is unchanged. Apps move one at a
   time with the old script kept beside the new one; see
   `docs/release-gate-runner.md`.
+- CI job `postgres-release-gate` runs the runner's real-server tests
+  (`tests/test_postgres_release_gate_postgres.py`) against PostgreSQL 17 and
+  18 service containers and fails if any test is skipped; the required
+  `release-ready` check depends on it. `psycopg2-binary` joins the `test`
+  extra. No change to the installed package.
 
 ### Removed
 
