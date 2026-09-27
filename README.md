@@ -1507,9 +1507,9 @@ login does.
 To adopt it, an application:
 
 - adds `PasswordSettingsPanel` with `usePasswordChange({ api })` to its
-  settings page. They are in `@inator/ui-kit` from the release after 0.2.24
-  (ui-kit#27), not in 0.2.24 or earlier;
-- adds `"POST /api/auth/password"` to `api.tagged_operations.auth` in
-  `.ci/smoke.json`. It is a bearer-protected POST like `/auth/revoke-all`: not
-  public, no `operation_security_schemes` override, and not a required
-  operation, since smoke only calls GET routes.
+  settings page. They are in `@inator/ui-kit` from 0.3.0 (ui-kit#27);
+- when its `.ci/smoke.json` declares `api.tagged_operations`, adds
+  `"POST /api/auth/password"` to the `auth` list there; smoke then fails on
+  the unlisted operation until it does. It is a bearer-protected POST like
+  `/auth/revoke-all`: not public, no `operation_security_schemes` override,
+  and not a required operation, since smoke only calls GET routes.
