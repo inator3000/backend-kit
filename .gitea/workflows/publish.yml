@@ -188,9 +188,11 @@ jobs:
             --publish-url https://gitea.misaka.ai/api/packages/inator3000/pypi \
             dist/*.whl dist/*.tar.gz
 
-  # The release-gate runner's rollback check reads the Alembic version table
-  # and a catalog schema signature; only a real server exercises that SQL.
-  # One job per PostgreSQL major the fleet runs, same images as the apps.
+  # The kit's PostgreSQL-only tests. The release-gate runner's rollback check
+  # reads the Alembic version table and a catalog schema signature, and the
+  # unused-invite cap relies on row locks SQLite does not have; only a real
+  # server exercises either. One job per PostgreSQL major the fleet runs,
+  # same images as the apps.
   postgres-release-gate:
     name: postgres-release-gate (PostgreSQL ${{ matrix.postgres.major }})
     runs-on: ubuntu-latest
@@ -212,6 +214,11 @@ jobs:
           POSTGRES_PASSWORD: release-gate
     env:
       INATOR_KIT_RELEASE_GATE_DATABASE_URL: postgresql://postgres:release-gate@postgres:5432/postgres
+      INATOR_BACKEND_KIT_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:release-gate@postgres:5432/postgres
+      # Each module skips itself without its URL; each must run here.
+      POSTGRES_TEST_MODULES: >-
+        tests/test_postgres_release_gate_postgres.py
+        tests/test_invite_creation_postgres.py
     steps:
       # actions/checkout v4.4.0
       - name: Checkout exact revision
@@ -267,17 +274,20 @@ jobs:
               )
           PY
 
-      - name: Run the real-PostgreSQL release-gate suite
+      - name: Run the real-PostgreSQL suites
         run: |
-          uv run pytest tests/test_postgres_release_gate_postgres.py \
+          # Word splitting of the module list is intended.
+          uv run pytest ${POSTGRES_TEST_MODULES} \
             -rs -p no:cacheprovider \
             --junitxml="${RUNNER_TEMP:?}/postgres-release-gate.xml"
 
       # A skipped suite passes pytest; that is the failure this job exists
-      # to catch, so a skip here is a failure.
+      # to catch, so a skip here is a failure, and so is a module that
+      # contributed no test at all.
       - name: Require that every test ran and none was skipped
         run: |
           uv run python - "${RUNNER_TEMP:?}/postgres-release-gate.xml" <<'PY'
+          import os
           import sys
           import xml.etree.ElementTree as ElementTree
 
@@ -288,10 +298,23 @@ jobs:
               for key in ("tests", "skipped", "failures", "errors")
           }
           print(totals)
+          modules = {
+              path.removesuffix(".py").replace("/", "."): 0
+              for path in os.environ["POSTGRES_TEST_MODULES"].split()
+          }
+          for case in root.iter("testcase"):
+              name = case.get("classname", "")
+              for module in modules:
+                  if name == module or name.startswith(f"{module}."):
+                      modules[module] += 1
+          print(modules)
           if totals["tests"] == 0:
-              raise SystemExit("the PostgreSQL suite collected no tests")
+              raise SystemExit("the PostgreSQL suites collected no tests")
           if totals["skipped"] or totals["failures"] or totals["errors"]:
-              raise SystemExit("every PostgreSQL release-gate test must run and pass")
+              raise SystemExit("every PostgreSQL test must run and pass")
+          empty = [module for module, count in modules.items() if count == 0]
+          if empty:
+              raise SystemExit(f"no test ran from {', '.join(empty)}")
           PY
 
   release-ready:
