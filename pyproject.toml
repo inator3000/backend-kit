@@ -18,6 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 test = [
     "aiosqlite>=0.20",
+    "asyncpg>=0.31",
     "cyclonedx-bom>=7.0,<8.0",
     "httpx>=0.27",
     "psycopg2-binary>=2.9.11",
