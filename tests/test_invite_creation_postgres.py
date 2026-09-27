@@ -1,15 +1,16 @@
 """PostgreSQL proof that the unused-invite cap holds under parallel POSTs.
 
 SQLite cannot show this: it has no row locks, so the count-then-insert the
-cap relies on is only serialised on PostgreSQL. The test is opt-in. Point
-INATOR_BACKEND_KIT_TEST_POSTGRES_URL at a postgresql+asyncpg URL whose role
-may CREATE DATABASE and run with asyncpg installed, for example::
+cap relies on is only serialised on PostgreSQL. The test is skipped unless
+INATOR_BACKEND_KIT_TEST_POSTGRES_URL names a postgresql+asyncpg URL whose
+role may CREATE DATABASE; asyncpg is in the locked ``test`` extra. For
+example::
 
     INATOR_BACKEND_KIT_TEST_POSTGRES_URL=postgresql+asyncpg://postgres:release-gate@127.0.0.1:5432/postgres \\
-        uv run --with asyncpg pytest tests/test_invite_creation_postgres.py
+        uv run --extra test pytest tests/test_invite_creation_postgres.py
 
-It works in a scratch database that it creates and drops. CI sets no URL, so
-there the test is skipped.
+It works in a scratch database that it creates and drops. In CI the
+``postgres-release-gate`` job sets the URL and fails if the test is skipped.
 """
 
 from __future__ import annotations

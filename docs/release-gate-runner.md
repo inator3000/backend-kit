@@ -162,12 +162,18 @@ reproduced its results.
 `tests/test_postgres_release_gate.py` drives the runner through its injected
 seams and needs no server. `tests/test_postgres_release_gate_postgres.py` runs
 against a real server named by `INATOR_KIT_RELEASE_GATE_DATABASE_URL` and is
-skipped without it; so the `package` job skips it, and the
-`postgres-release-gate` job runs it against a PostgreSQL 17 and a PostgreSQL 18
-service container (the images the apps pin), failing when any test is skipped.
-psycopg2 is in the locked `test` extra. To run the real-server tests locally:
+skipped without it. The kit has one other PostgreSQL-only module,
+`tests/test_invite_creation_postgres.py` (the unused-invite cap under parallel
+POSTs, which needs row locks), skipped without
+`INATOR_BACKEND_KIT_TEST_POSTGRES_URL`. The `package` job skips both, and the
+`postgres-release-gate` job runs both against a PostgreSQL 17 and a
+PostgreSQL 18 service container (the images the apps pin), failing when any
+test is skipped or either module runs no test. psycopg2 and asyncpg are in the
+locked `test` extra. To run them locally:
 
 ```bash
 INATOR_KIT_RELEASE_GATE_DATABASE_URL=postgresql://postgres:release-gate@127.0.0.1:5432/postgres \
-  uv run --extra test pytest tests/test_postgres_release_gate_postgres.py
+INATOR_BACKEND_KIT_TEST_POSTGRES_URL=postgresql+asyncpg://postgres:release-gate@127.0.0.1:5432/postgres \
+  uv run --extra test pytest tests/test_postgres_release_gate_postgres.py \
+    tests/test_invite_creation_postgres.py
 ```
