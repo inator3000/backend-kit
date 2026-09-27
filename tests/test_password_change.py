@@ -579,7 +579,9 @@ async def test_signing_in_leaves_the_users_update_stamp_alone(
     user_id = await add_user(deployment)
     stamp = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
     async with deployment.sessions() as db:
-        await db.execute(update(User).where(User.id == user_id).values(updated_at=stamp))
+        await db.execute(
+            update(User).where(User.id == user_id).values(updated_at=stamp)
+        )
         await db.commit()
 
     async with browser(deployment.app) as tab:
