@@ -7,8 +7,12 @@ Releases before this file existed are described in their
 
 A minor release on 0.x: it removes the legacy body-refresh mode (see
 Removed), which breaks the four applications that still name its argument.
+Applications on 0.2.7 or earlier also cross the 0.2.8 and 0.2.9 changes
+below; earlier releases are described in their commit messages.
 
-### Upgrading from 0.2.x
+### Upgrading
+
+Every application, from any 0.2.x:
 
 - **Required** for dashinator, fitnessinator, movieinator and todoinator:
   delete `allow_legacy_body_refresh=False` from the
@@ -24,13 +28,45 @@ Removed), which breaks the four applications that still name its argument.
   `operation_security_schemes` override, not a required operation. The
   frontend adds `PasswordSettingsPanel` with `usePasswordChange({ api })`
   from `@inator/ui-kit` 0.3.0 to its settings page.
-- **Opt-in, from 0.2.10 and 0.2.11** (an application that wires nothing
-  behaves as before): request-body caps through
-  `setup_inator_app(..., request_body_limits=RequestBodyLimits())` — 1 MiB
+
+From 0.2.7 or earlier (dashinator 0.2.5, fitnessinator 0.2.6, mailinator,
+movieinator, netruninator and todoinator 0.2.3):
+
+- **Required** (0.2.8): pass `browser_session_model=` the model named by
+  `BrowserSessionConfig.session_model` to `create_backend_dependencies(...)`.
+  Browser-session access tokens are bound to their session, and
+  `create_auth_bundle` refuses at startup a JWT dependency that does not
+  check it: `ValueError: dependencies.get_jwt_user does not check access
+  tokens against the browser session ...`.
+- **Required** (0.2.8): the browser-session public origin comes from the
+  deployment. An application that passes no `default_public_origin` fails
+  at startup without `BROWSER_SESSION_PUBLIC_ORIGIN`. The six applications
+  above pass one.
+- 0.2.8: access tokens default to ten minutes (`SecurityConfig` and
+  `JWT_ACCESS_TTL_MIN`). A deployment that sets `JWT_ACCESS_TTL_MIN` keeps
+  its value; the six applications' `.env.example` sets 60. A tab holding a
+  token issued before the upgrade gets one 401, one cookie refresh and a
+  retry, without signing in again.
+- 0.2.9: invites default to a seven-day expiry, may last at most 30 days
+  (`"never"` included is refused with 400 `Invites can last at most 30
+  days`), and a creator holds at most five unused codes (the sixth POST gets
+  409). Adjust through `create_auth_bundle(invite_default_expires_in=...,
+  invite_max_expires_in=..., invite_max_unused_per_user=...)`; `None` lifts
+  a limit. Wiring refuses at startup an invite model without `expires_at`,
+  `created_by_user_id` or `used_at`; `InviteCodeMixin` has them. The six
+  applications pin ui-kit 0.2.9 or 0.2.21, whose `GenerateInviteModal`
+  still offers `never`: move to ui-kit 0.2.23 or later (0.3.0 for the
+  password panel), or pass `invite_max_expires_in=None`.
+
+Opt-in, from 0.2.10 and 0.2.11 (an application that wires nothing behaves
+as before):
+
+- Request-body caps through
+  `setup_inator_app(..., request_body_limits=RequestBodyLimits())`: 1 MiB
   default, per-route `@request_body_limit`, 413 past the cap, 400 on a
-  malformed `Content-Length`, 408 when the client stalls; and
-  `DiskSpaceGuard(directory, disk_reserve_bytes_from_env())` in front of a
-  file store — writes answer 507 `insufficient_storage` (register
+  malformed `Content-Length`, 408 when the client stalls.
+- `DiskSpaceGuard(directory, disk_reserve_bytes_from_env())` in front of a
+  file store: writes answer 507 `insufficient_storage` (register
   `INSUFFICIENT_STORAGE` in the error catalog) and its `readiness_check`
   makes `/api/ready` answer 503 with a reason while free space is below
   `DISK_RESERVE_BYTES` (plain bytes, 512 MiB by default). The 507 covers
@@ -99,5 +135,5 @@ Removed), which breaks the four applications that still name its argument.
   movieinator and todoinator pass `allow_legacy_body_refresh=False` to
   `browser_session_config_from_env`; with the argument left in, startup fails
   with `TypeError: ... unexpected keyword argument 'allow_legacy_body_refresh'`.
-  Nothing else changes for them. The stateless token pair
+  The stateless token pair
   (`browser_session=None`) keeps its JSON refresh token.
