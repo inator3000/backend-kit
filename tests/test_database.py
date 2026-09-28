@@ -35,13 +35,22 @@ def test_engine_config_rejects_invalid_pool_values() -> None:
     "field",
     ["statement_timeout_seconds", "idle_in_transaction_session_timeout_seconds"],
 )
-@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), True, "60"])
+@pytest.mark.parametrize(
+    "value", [0, -1, float("nan"), float("inf"), True, "60", 2_147_484]
+)
 def test_engine_config_rejects_invalid_session_timeouts(
     field: str, value: object
 ) -> None:
     # 0 means "no timeout" to PostgreSQL; None is the way to say that.
     with pytest.raises(ValueError, match=field):
         EngineConfig(**{field: value})
+
+
+def test_engine_config_accepts_the_largest_postgresql_session_timeout() -> None:
+    EngineConfig(
+        statement_timeout_seconds=2_147_483,
+        idle_in_transaction_session_timeout_seconds=2_147_483.647,
+    )
 
 
 @pytest.mark.asyncio

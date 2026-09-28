@@ -24,6 +24,10 @@ from .database_observability import (
 
 SessionT = TypeVar("SessionT", bound=AsyncSession)
 
+# The largest statement_timeout or idle_in_transaction_session_timeout
+# PostgreSQL accepts, in milliseconds.
+_POSTGRESQL_MAX_TIMEOUT_MS = 2_147_483_647
+
 
 @dataclass(frozen=True, slots=True)
 class EngineConfig:
@@ -72,6 +76,11 @@ class EngineConfig:
                 or value <= 0
             ):
                 raise ValueError(f"{name} must be a positive number of seconds or None")
+            if _milliseconds(value) > _POSTGRESQL_MAX_TIMEOUT_MS:
+                # PostgreSQL would refuse the SET on every new connection.
+                raise ValueError(
+                    f"{name} must be at most {_POSTGRESQL_MAX_TIMEOUT_MS // 1000} seconds"
+                )
 
 
 def _postgresql_session_settings(config: EngineConfig) -> dict[str, int]:
