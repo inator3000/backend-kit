@@ -123,7 +123,12 @@ reproduced its results.
    - `_assert_head` → `AssertRevision`;
    - `_run_expected_*_failure` together with the "revision did not move,
      table is gone, fixture is still there" checks → `ExpectUpgradeFailure`
-     (or the downgrade and entrypoint variants), with `state=` for data;
+     (or the downgrade and entrypoint variants), with `state=` for data.
+     Pass `state=` on every expected failure whose migration rewrites rows
+     before it refuses, not only on the rollback fixture: the runner compares
+     revision and schema by itself, so a data change committed from an
+     `autocommit_block` before the failure passes without it. Moneyinator
+     snapshots the rewritten tables with `row_to_json`;
    - `_expect_constraint_violation` → `ExpectRejected`;
    - `_verify_head_schema_rejected`-style canaries → `ExpectCheckFailure`;
    - trigger checks such as Steaminator's `_workspace_guards` →
@@ -144,7 +149,15 @@ reproduced its results.
 4. **Name the reason of every expected failure.** Old gates often accepted any
    non-zero exit. Take the reason from a real failing run, such as the
    PostgreSQL error or the preflight message, and keep it specific enough
-   that an unrelated failure cannot match it.
+   that an unrelated failure cannot match it. The reason is matched against
+   the whole process output, and SQLAlchemy echoes the failed statement into
+   it. For a preflight written as one `DO $$ … RAISE EXCEPTION … $$` block,
+   the echo contains every message template in that block, so a template's
+   bare text matches whichever of its checks failed. Use the message as
+   PostgreSQL rendered it, with the placeholders filled in (moneyinator:
+   `money invariant preflight: 1 wallet envelope(s) lack currency`). To prove
+   a reason is specific, swap two messages in the migration: the gate must
+   go red.
 5. **Run both gates against the same server**
    (`DATABASE_URL=postgresql+asyncpg://postgres:release-gate@127.0.0.1:5432/postgres`).
    Both must pass on the current head.
@@ -162,7 +175,13 @@ reproduced its results.
    SQL behind the rollback check (the version-table read and the schema
    signature). Keep the old script for one release, then delete it in a
    separate change. The step that deletes it belongs to the plan from the
-   start; it is not optional follow-up.
+   start; it is not optional follow-up. In that change the runner script
+   takes the old path, `backend/scripts/postgres_release_gate.py`, and the
+   compose command goes back to `scripts.postgres_release_gate`. ci-kit's
+   fleet inventory (`projects.yml`, `contracts.release_gate`) names that path
+   for every application, and the nightly fleet audit reads it for the
+   rollback-fixture marker, so deleting the path turns the audit red.
+   Moneyinator did this in its #83.
 
 ## Running the kit's PostgreSQL tests
 

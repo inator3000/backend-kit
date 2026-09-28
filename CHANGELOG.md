@@ -3,6 +3,18 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+### Changed
+
+- `docs/release-gate-runner.md` records three traps found while moving
+  moneyinator's gate onto the runner. An expected failure's reason must be
+  the rendered message, because SQLAlchemy echoes a failed `DO` block with
+  every message template in it. `state=` belongs on every expected failure
+  whose migration rewrites rows before it refuses. The change that deletes
+  the old script keeps `backend/scripts/postgres_release_gate.py`, the path
+  ci-kit's fleet inventory and nightly audit read.
+
 ## 0.4.0 — 2026-09-28
 
 It adds API and tightens one existing check. The check can now fail a
