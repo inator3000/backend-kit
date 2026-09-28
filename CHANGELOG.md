@@ -3,7 +3,7 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.4.0 — 2026-09-28
 
 It adds API and tightens one existing check. The check can now fail a
 startup that passed before, so by this file's convention the release is a
