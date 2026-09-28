@@ -193,7 +193,7 @@ def workspace_guard_triggers(
     metadata: sa.MetaData,
     *,
     immutable_call: str,
-    reference_call: str,
+    reference_call: str | None,
     exclude: Iterable[str] = (),
     immutable_name: str = "trg_{table}_workspace_immutable",
     reference_name: str = "trg_{table}_{column}_workspace",
@@ -208,6 +208,11 @@ def workspace_guard_triggers(
     keeps the reference inside the row's workspace, fired ``BEFORE INSERT OR
     UPDATE OF <column>, workspace_id`` and calling ``reference_call``. Both
     are row-level triggers without a condition.
+
+    Pass ``reference_call=None`` when the application keeps references inside
+    the workspace another way, for example with composite ``(id,
+    workspace_id)`` foreign keys; only the immutable guards are derived then.
+    ``exclude`` removes a table both as an owner and as a reference target.
 
     ``reference_call``, ``immutable_name`` and ``reference_name`` are format
     strings over ``{table}``, ``{column}`` and ``{target}`` (the referenced
@@ -229,6 +234,8 @@ def workspace_guard_triggers(
             event="BEFORE UPDATE OF workspace_id",
             call=immutable_call.format(table=table),
         )
+        if reference_call is None:
+            continue
         for foreign_key in tables[table].foreign_keys:
             column = foreign_key.parent.name
             target = foreign_key.column.table.name

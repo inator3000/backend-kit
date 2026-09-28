@@ -129,6 +129,27 @@ def test_an_unexcluded_membership_table_is_guarded_and_referenced() -> None:
     )
 
 
+def test_without_a_reference_call_only_immutable_guards_are_derived() -> None:
+    # For applications that keep references in the workspace with composite
+    # (id, workspace_id) foreign keys instead of reference triggers.
+    guards = workspace_guard_triggers(
+        _steam_shaped_metadata(),
+        immutable_call="steaminator_reject_workspace_move()",
+        reference_call=None,
+        exclude=("workspace_memberships",),
+    )
+
+    assert guards == dict(
+        [
+            _immutable("proxies"),
+            _immutable("steam_accounts"),
+            _immutable("cs_farm_servers"),
+            _immutable("cs_farm_agent_credentials"),
+            _immutable("cs_farm_week_accounts"),
+        ]
+    )
+
+
 def test_trigger_names_and_calls_follow_the_applications_templates() -> None:
     guards = workspace_guard_triggers(
         _steam_shaped_metadata(),
