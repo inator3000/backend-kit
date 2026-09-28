@@ -3,7 +3,20 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.3.1 — 2026-09-28
+
+A patch release on 0.x: it only adds API. An application that upgrades and
+changes nothing behaves exactly as on 0.3.0.
+
+### Upgrading
+
+Nothing is required. Optional, for the applications that carry a local copy:
+
+- Steaminator and Cheatinator can replace `security/tokens.py` with
+  `hash_secret`, `generate_secret`, `require_pepper` and `pepper_from_env`.
+  The stored hashes stay valid, so no credential is re-issued.
+- Steaminator can drop its `connect` hook in `db/session.py` and pass its
+  timeouts to `EngineConfig` instead.
 
 ### Added
 
