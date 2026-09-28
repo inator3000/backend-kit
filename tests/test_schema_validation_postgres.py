@@ -263,3 +263,60 @@ def test_a_missing_trigger_is_rejected_as_missing(engine: Engine) -> None:
             engine,
             "DROP TRIGGER trg_credentials_workspace_immutable ON credentials",
         )
+
+
+def test_a_statement_level_guard_is_rejected(engine: Engine) -> None:
+    # NEW and OLD are NULL in a statement-level trigger, so the guard is inert.
+    change = """
+        DROP TRIGGER trg_servers_workspace_immutable ON servers;
+        CREATE TRIGGER trg_servers_workspace_immutable
+            BEFORE UPDATE OF workspace_id ON servers
+            FOR EACH STATEMENT EXECUTE FUNCTION app_reject_workspace_move();
+    """
+    with pytest.raises(RuntimeError) as raised:
+        _validate(engine, change)
+    message = str(raised.value)
+    assert (
+        "wrong level or condition (table, trigger, expected, found): [('servers', "
+        "'trg_servers_workspace_immutable', 'FOR EACH ROW', 'FOR EACH STATEMENT')]"
+    ) in message
+    assert "wrong event" not in message
+    assert "wrong function" not in message
+
+
+def test_a_guard_with_a_condition_that_never_holds_is_rejected(
+    engine: Engine,
+) -> None:
+    change = """
+        DROP TRIGGER trg_credentials_server_id_workspace ON credentials;
+        CREATE TRIGGER trg_credentials_server_id_workspace
+            BEFORE INSERT OR UPDATE OF server_id, workspace_id ON credentials
+            FOR EACH ROW WHEN (false) EXECUTE FUNCTION
+            app_guard_workspace_reference('server_id', 'servers');
+    """
+    with pytest.raises(RuntimeError) as raised:
+        _validate(engine, change)
+    assert (
+        "wrong level or condition (table, trigger, expected, found): "
+        "[('credentials', 'trg_credentials_server_id_workspace', "
+        "'FOR EACH ROW', 'FOR EACH ROW WHEN (false)')]"
+    ) in str(raised.value)
+
+
+def test_a_declared_statement_level_trigger_passes(engine: Engine) -> None:
+    contract = MetadataSchemaContract.build(
+        metadata,
+        required_postgresql_triggers={
+            ("servers", "trg_servers_audit"): (
+                "AFTER INSERT",
+                "app_other_function()",
+                "FOR EACH STATEMENT",
+            )
+        },
+    )
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TRIGGER trg_servers_audit AFTER INSERT ON servers "
+            "FOR EACH STATEMENT EXECUTE FUNCTION app_other_function()"
+        )
+        contract(connection, HEAD)

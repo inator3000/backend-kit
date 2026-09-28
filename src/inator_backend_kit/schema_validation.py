@@ -149,30 +149,44 @@ def _assert_check_constraint_contract(
 class PostgresTriggerDefinition(NamedTuple):
     """What a required PostgreSQL trigger must do.
 
-    ``event`` is the timing and event list exactly as ``pg_get_triggerdef``
-    prints it, for example ``"BEFORE INSERT OR UPDATE OF server_id,
-    workspace_id"``. ``call`` is the function call after ``EXECUTE FUNCTION``,
-    for example ``"app_reject_workspace_move()"``. PostgreSQL prints a
-    function in the current schema unqualified, whatever the migration wrote.
+    Each field is compared exactly with the matching part of
+    ``pg_get_triggerdef``, which prints ``CREATE TRIGGER <name> <event> ON
+    <table> <options> EXECUTE FUNCTION <call>``:
+
+    - ``event``: timing and events, for example ``"BEFORE INSERT OR UPDATE OF
+      server_id, workspace_id"``;
+    - ``call``: the function call, for example ``"app_reject_workspace_move()"``.
+      PostgreSQL prints a function in the current schema unqualified, whatever
+      the migration wrote;
+    - ``options``: everything between the table and ``EXECUTE``, that is the
+      row or statement level and any ``WHEN``, ``REFERENCING``, ``FROM`` or
+      deferrable clause. The default is a row-level trigger without a
+      condition; a statement-level or conditional trigger must say so.
     """
 
     event: str
     call: str
+    options: str = "FOR EACH ROW"
 
 
-_TRIGGER_EVENT_AND_CALL = re.compile(
+_TRIGGER_DEFINITION = re.compile(
     r"^CREATE (?:CONSTRAINT )?TRIGGER .+? "
-    r"(?P<event>(?:BEFORE|AFTER|INSTEAD OF) .+?) ON .+ "
-    r"EXECUTE (?:FUNCTION|PROCEDURE) (?P<call>.+)$",
+    r"(?P<event>(?:BEFORE|AFTER|INSTEAD OF) .+?) "
+    r'ON (?:[^\s"]|"(?:[^"]|"")*")+ '
+    r"(?P<options>.+) EXECUTE (?:FUNCTION|PROCEDURE) (?P<call>.+)$",
     re.DOTALL,
 )
 
 
-def _trigger_event_and_call(definition: str) -> tuple[str | None, str | None]:
-    match = _TRIGGER_EVENT_AND_CALL.match(_SQL_WHITESPACE.sub(" ", definition.strip()))
+def _parse_trigger_definition(definition: str) -> PostgresTriggerDefinition | None:
+    match = _TRIGGER_DEFINITION.match(_SQL_WHITESPACE.sub(" ", definition.strip()))
     if match is None:
-        return None, None
-    return match.group("event"), match.group("call")
+        return None
+    return PostgresTriggerDefinition(
+        event=match.group("event"),
+        call=match.group("call"),
+        options=match.group("options"),
+    )
 
 
 def workspace_guard_triggers(
@@ -192,13 +206,14 @@ def workspace_guard_triggers(
     ``immutable_call``. Each foreign key from an owned table to another owned
     table (other than the ``workspace_id`` key itself) needs a guard that
     keeps the reference inside the row's workspace, fired ``BEFORE INSERT OR
-    UPDATE OF <column>, workspace_id`` and calling ``reference_call``.
+    UPDATE OF <column>, workspace_id`` and calling ``reference_call``. Both
+    are row-level triggers without a condition.
 
     ``reference_call``, ``immutable_name`` and ``reference_name`` are format
     strings over ``{table}``, ``{column}`` and ``{target}`` (the referenced
     table); ``immutable_call`` and ``immutable_name`` see only ``{table}``.
-    Double any literal brace. Pass the result as ``required_postgresql_triggers`` to
-    ``MetadataSchemaContract.build``.
+    Double any literal brace. Pass the result as
+    ``required_postgresql_triggers`` to ``MetadataSchemaContract.build``.
     """
 
     excluded = frozenset(exclude)
@@ -580,8 +595,10 @@ class MetadataSchemaContract:
 
         missing: list[tuple[str, str]] = []
         disabled: list[tuple[str, str]] = []
-        wrong_event: list[tuple[str, str, str, str | None]] = []
-        wrong_call: list[tuple[str, str, str, str | None]] = []
+        wrong_event: list[tuple[str, str, str, str]] = []
+        wrong_options: list[tuple[str, str, str, str]] = []
+        wrong_call: list[tuple[str, str, str, str]] = []
+        unreadable: list[tuple[str, str, str]] = []
         for key in sorted(required):
             if key not in actual_triggers:
                 missing.append(key)
@@ -592,11 +609,16 @@ class MetadataSchemaContract:
             expected = self.postgresql_trigger_definitions.get(key)
             if expected is None:
                 continue
-            event, call = _trigger_event_and_call(definition)
-            if event != expected.event:
-                wrong_event.append((*key, expected.event, event))
-            if call != expected.call:
-                wrong_call.append((*key, expected.call, call))
+            actual = _parse_trigger_definition(definition)
+            if actual is None:
+                unreadable.append((*key, definition))
+                continue
+            if actual.event != expected.event:
+                wrong_event.append((*key, expected.event, actual.event))
+            if actual.options != expected.options:
+                wrong_options.append((*key, expected.options, actual.options))
+            if actual.call != expected.call:
+                wrong_call.append((*key, expected.call, actual.call))
 
         problems = [
             f"{label}: {items!r}"
@@ -604,7 +626,12 @@ class MetadataSchemaContract:
                 ("missing", missing),
                 ("disabled", disabled),
                 ("wrong event (table, trigger, expected, found)", wrong_event),
+                (
+                    "wrong level or condition (table, trigger, expected, found)",
+                    wrong_options,
+                ),
                 ("wrong function (table, trigger, expected, found)", wrong_call),
+                ("unreadable definition (table, trigger, definition)", unreadable),
             )
             if items
         ]
