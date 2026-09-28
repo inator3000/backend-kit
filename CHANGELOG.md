@@ -5,7 +5,9 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
-A patch release on 0.x. It adds API and tightens one existing check.
+It adds API and tightens one existing check. The check can now fail a
+startup that passed before, so by this file's convention the release is a
+minor on 0.x, not a patch.
 
 ### Upgrading
 
@@ -26,25 +28,33 @@ A trigger listed there that the application requires has to be enabled again
 plain list of `(table, trigger)` pairs.
 
 Optional: Steaminator can pass `workspace_guard_triggers(...)` into its
-contract, so production checks the guards its CI gate checks today. Dash,
-money and health can replace their hand-built trigger lists with it.
+contract, so production checks the guards its CI gate checks today. Apps
+that keep references inside the workspace with composite `(id,
+workspace_id)` foreign keys instead of reference triggers (dash, money,
+health) can derive only their immutable guards with `reference_call=None`
+and their own `immutable_name`/`immutable_call`; compare the derived map
+with their migrations before switching.
 
 ### Added
 
 - `required_postgresql_triggers` also accepts a mapping from `(table, trigger)`
-  to `(event, call)` (`PostgresTriggerDefinition`). The event and call are
-  compared exactly with `pg_get_triggerdef`; `None` requires the trigger
+  to `(event, call[, options])` (`PostgresTriggerDefinition`). All three are
+  compared exactly with `pg_get_triggerdef`; `options` is the level and any
+  `WHEN` or other clause and defaults to `FOR EACH ROW`, so a statement-level
+  or `WHEN (false)` copy of a row guard fails. `None` requires the trigger
   without checking its definition.
 - `workspace_guard_triggers(metadata, *, immutable_call, reference_call,
   exclude=())`: the workspace-guard trigger map derived from metadata. Every
   table with `workspace_id` gets the immutable-workspace guard, and every
   foreign key to another such table gets the reference guard. On Steaminator's
   metadata it matches its release gate's `_workspace_guards` exactly.
+  `reference_call=None` derives only the immutable guards.
 
 ### Changed
 
 - A required PostgreSQL trigger must be enabled (`tgenabled` `O` or `A`). The
-  error names each miss as missing, disabled, wrong event or wrong function,
+  error names each miss as missing, disabled, wrong event, wrong level or
+  condition, or wrong function,
   and its text changed from "Head schema is missing required PostgreSQL
   triggers" to "Head schema has invalid required PostgreSQL triggers".
 

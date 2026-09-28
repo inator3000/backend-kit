@@ -600,9 +600,13 @@ keys, indexes and constraints. On PostgreSQL it also checks the triggers in
 `required_postgresql_triggers`. Each one must exist and be enabled; a trigger
 disabled with `ALTER TABLE … DISABLE TRIGGER` or made replica-only fails.
 Pass a mapping instead of a list of `(table, trigger)` pairs to also fix what
-each trigger does: its value is `(event, call)` and is compared exactly with
-`pg_get_triggerdef`. The error names every miss as missing, disabled, wrong
-event or wrong function.
+each trigger does: its value is a `PostgresTriggerDefinition` or a plain
+`(event, call[, options])` tuple, and each part is compared exactly with
+`pg_get_triggerdef`. `options` is everything between the table and `EXECUTE`
+(`FOR EACH ROW|STATEMENT`, `WHEN (…)`, …) and defaults to `FOR EACH ROW`, so a
+statement-level or conditional copy of a row guard fails. The error names
+every miss as missing, disabled, wrong event, wrong level or condition, or
+wrong function.
 
 `workspace_guard_triggers` derives that mapping for the workspace guards.
 Every table with `workspace_id` gets the immutable-workspace guard, and every
@@ -631,7 +635,11 @@ This expects `trg_<table>_workspace_immutable` fired `BEFORE UPDATE OF
 workspace_id`, and `trg_<table>_<column>_workspace` fired `BEFORE INSERT OR
 UPDATE OF <column>, workspace_id`. `immutable_name` and `reference_name`
 change the names; the names and calls are format strings over `{table}`,
-`{column}` and `{target}`. Merge in any other trigger the application needs:
+`{column}` and `{target}`. An application that keeps references inside the
+workspace with composite `(id, workspace_id)` foreign keys instead of
+reference triggers passes `reference_call=None` and gets only the immutable
+guards. `exclude` removes a table both as an owner and as a reference target.
+Merge in any other trigger the application needs:
 `{**guards, ("events", "trg_events_audit"): None}` requires it without
 checking its definition.
 
