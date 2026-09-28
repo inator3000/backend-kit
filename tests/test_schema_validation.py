@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from inator_backend_kit import MetadataSchemaContract
+from inator_backend_kit import MetadataSchemaContract, PostgresTriggerDefinition
 from inator_backend_kit.schema_validation import (
     _assert_check_constraint_contract,
     _normalize_sql,
@@ -180,3 +180,29 @@ def test_metadata_schema_contract_copies_extension_inputs() -> None:
     assert contract.required_postgresql_triggers == frozenset(
         {("events", "tr_events_guard")}
     )
+
+
+def test_metadata_schema_contract_splits_a_trigger_map_into_presence_and_definition() -> (
+    None
+):
+    guards = {
+        ("proxies", "trg_proxies_workspace_immutable"): ("BEFORE UPDATE", "f()"),
+        ("proxies", "trg_proxies_audit"): None,
+    }
+
+    contract = MetadataSchemaContract.build(
+        sa.MetaData(), required_postgresql_triggers=guards
+    )
+    guards[("proxies", "late")] = ("BEFORE INSERT", "g()")
+
+    assert contract.required_postgresql_triggers == frozenset(
+        {
+            ("proxies", "trg_proxies_workspace_immutable"),
+            ("proxies", "trg_proxies_audit"),
+        }
+    )
+    assert dict(contract.postgresql_trigger_definitions) == {
+        ("proxies", "trg_proxies_workspace_immutable"): PostgresTriggerDefinition(
+            "BEFORE UPDATE", "f()"
+        )
+    }

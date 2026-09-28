@@ -7,10 +7,11 @@ previously duplicated in individual release entrypoints.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 import re
-from typing import Any
+from types import MappingProxyType
+from typing import Any, NamedTuple
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
@@ -145,9 +146,44 @@ def _assert_check_constraint_contract(
         )
 
 
+class PostgresTriggerDefinition(NamedTuple):
+    """What a required PostgreSQL trigger must do.
+
+    ``event`` is the timing and event list exactly as ``pg_get_triggerdef``
+    prints it, for example ``"BEFORE INSERT OR UPDATE OF server_id,
+    workspace_id"``. ``call`` is the function call after ``EXECUTE FUNCTION``,
+    for example ``"app_reject_workspace_move()"``. PostgreSQL prints a
+    function in the current schema unqualified, whatever the migration wrote.
+    """
+
+    event: str
+    call: str
+
+
+_TRIGGER_EVENT_AND_CALL = re.compile(
+    r"^CREATE (?:CONSTRAINT )?TRIGGER .+? "
+    r"(?P<event>(?:BEFORE|AFTER|INSTEAD OF) .+?) ON .+ "
+    r"EXECUTE (?:FUNCTION|PROCEDURE) (?P<call>.+)$",
+    re.DOTALL,
+)
+
+
+def _trigger_event_and_call(definition: str) -> tuple[str | None, str | None]:
+    match = _TRIGGER_EVENT_AND_CALL.match(_SQL_WHITESPACE.sub(" ", definition.strip()))
+    if match is None:
+        return None, None
+    return match.group("event"), match.group("call")
+
+
 @dataclass(frozen=True, slots=True)
 class MetadataSchemaContract:
-    """Validate an Alembic head against an application's SQLAlchemy metadata."""
+    """Validate an Alembic head against an application's SQLAlchemy metadata.
+
+    On PostgreSQL every trigger in ``required_postgresql_triggers`` must exist
+    and fire in an ordinary session (enabled, not disabled or replica-only).
+    A trigger listed in ``postgresql_trigger_definitions`` must also have that
+    exact event and function call.
+    """
 
     metadata: sa.MetaData
     allowed_extra_tables: frozenset[str] = field(
@@ -156,6 +192,9 @@ class MetadataSchemaContract:
     required_postgresql_triggers: frozenset[tuple[str, str]] = field(
         default_factory=frozenset
     )
+    postgresql_trigger_definitions: Mapping[
+        tuple[str, str], PostgresTriggerDefinition
+    ] = field(default_factory=lambda: MappingProxyType({}), hash=False)
 
     @classmethod
     def build(
@@ -163,14 +202,27 @@ class MetadataSchemaContract:
         metadata: sa.MetaData,
         *,
         allowed_extra_tables: Iterable[str] = ("alembic_version",),
-        required_postgresql_triggers: Iterable[tuple[str, str]] = (),
+        required_postgresql_triggers: (
+            Iterable[tuple[str, str]] | Mapping[tuple[str, str], tuple[str, str] | None]
+        ) = (),
     ) -> MetadataSchemaContract:
-        """Build an immutable, reusable validation contract."""
+        """Build an immutable, reusable validation contract.
 
+        ``required_postgresql_triggers`` is either ``(table, trigger)`` pairs
+        or a mapping from such a pair to its expected ``(event, call)``; a
+        ``None`` value requires the trigger without checking what it does.
+        """
+
+        definitions: dict[tuple[str, str], PostgresTriggerDefinition] = {}
+        if isinstance(required_postgresql_triggers, Mapping):
+            for key, expected in required_postgresql_triggers.items():
+                if expected is not None:
+                    definitions[key] = PostgresTriggerDefinition(*expected)
         return cls(
             metadata=metadata,
             allowed_extra_tables=frozenset(allowed_extra_tables),
             required_postgresql_triggers=frozenset(required_postgresql_triggers),
+            postgresql_trigger_definitions=MappingProxyType(definitions),
         )
 
     def __call__(self, connection: Connection, expected_head: str) -> None:
@@ -446,26 +498,66 @@ class MetadataSchemaContract:
                 f"{invalid_constraints!r}"
             )
 
-        if not self.required_postgresql_triggers:
+        required = self.required_postgresql_triggers | set(
+            self.postgresql_trigger_definitions
+        )
+        if not required:
             return
-        actual_triggers = {
-            (str(table_name), str(trigger_name))
-            for table_name, trigger_name in connection.execute(
-                sa.text(
-                    """
-                    SELECT c.relname, t.tgname
+        actual_triggers: dict[tuple[str, str], tuple[bool, str]] = {}
+        for table_name, trigger_name, enabled, definition in connection.execute(
+            sa.text(
+                """
+                    SELECT c.relname, t.tgname,
+                           -- Fires in an ordinary session: 'O' (origin/local)
+                           -- or 'A' (always); not 'D' (disabled) or 'R'
+                           -- (replica only).
+                           t.tgenabled IN ('O', 'A'),
+                           pg_get_triggerdef(t.oid)
                     FROM pg_trigger t
                     JOIN pg_class c ON c.oid = t.tgrelid
                     JOIN pg_namespace n ON n.oid = c.relnamespace
                     WHERE n.nspname = current_schema()
                       AND NOT t.tgisinternal
                     """
-                )
             )
-        }
-        missing_triggers = self.required_postgresql_triggers - actual_triggers
-        if missing_triggers:
+        ):
+            actual_triggers[(str(table_name), str(trigger_name))] = (
+                bool(enabled),
+                str(definition),
+            )
+
+        missing: list[tuple[str, str]] = []
+        disabled: list[tuple[str, str]] = []
+        wrong_event: list[tuple[str, str, str, str | None]] = []
+        wrong_call: list[tuple[str, str, str, str | None]] = []
+        for key in sorted(required):
+            if key not in actual_triggers:
+                missing.append(key)
+                continue
+            enabled, definition = actual_triggers[key]
+            if not enabled:
+                disabled.append(key)
+            expected = self.postgresql_trigger_definitions.get(key)
+            if expected is None:
+                continue
+            event, call = _trigger_event_and_call(definition)
+            if event != expected.event:
+                wrong_event.append((*key, expected.event, event))
+            if call != expected.call:
+                wrong_call.append((*key, expected.call, call))
+
+        problems = [
+            f"{label}: {items!r}"
+            for label, items in (
+                ("missing", missing),
+                ("disabled", disabled),
+                ("wrong event (table, trigger, expected, found)", wrong_event),
+                ("wrong function (table, trigger, expected, found)", wrong_call),
+            )
+            if items
+        ]
+        if problems:
             raise RuntimeError(
-                "Head schema is missing required PostgreSQL triggers: "
-                f"{sorted(missing_triggers)!r}"
+                "Head schema has invalid required PostgreSQL triggers: "
+                + "; ".join(problems)
             )

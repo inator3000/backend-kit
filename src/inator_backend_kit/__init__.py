@@ -286,7 +286,10 @@ if TYPE_CHECKING:
         get_request_auth_context,
         set_request_auth_context,
     )
-    from .schema_validation import MetadataSchemaContract
+    from .schema_validation import (
+        MetadataSchemaContract,
+        PostgresTriggerDefinition,
+    )
     from .runtime_security import (
         RuntimeFilesystemOperations,
         RuntimeIdentityOperations,
@@ -512,6 +515,7 @@ __all__ = [
     "get_request_auth_context",
     "set_request_auth_context",
     "MetadataSchemaContract",
+    "PostgresTriggerDefinition",
     "RuntimeFilesystemOperations",
     "RuntimeIdentityOperations",
     "RuntimeSecurityError",
@@ -866,7 +870,10 @@ _MODULE_EXPORTS = {
         "get_request_auth_context",
         "set_request_auth_context",
     ),
-    "schema_validation": ("MetadataSchemaContract",),
+    "schema_validation": (
+        "MetadataSchemaContract",
+        "PostgresTriggerDefinition",
+    ),
     "runtime_security": (
         "RuntimeFilesystemOperations",
         "RuntimeIdentityOperations",
