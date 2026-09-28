@@ -1211,11 +1211,10 @@ stored = hash_secret(
 - `require_pepper` refuses a pepper shorter than `MIN_PEPPER_LENGTH` (32)
   characters. `hash_secret` and `pepper_from_env` both apply it, so a weak
   pepper fails at startup instead of on the first request.
-- `pepper_from_env(name, *, fallback=None)` reads `name`. An application whose
-  hashes were keyed by another variable (often `JWT_SECRET`) passes it as
-  `fallback`; it is read only while `name` is unset and logs one warning per
-  process, because rotating it would invalidate every stored hash. Copy its
-  current value into `name`, then drop the fallback.
+- `pepper_from_env(name)` reads `name` and applies `require_pepper`. It has no
+  fallback to another variable: keying these hashes with `JWT_SECRET` meant
+  rotating the session secret silently invalidated every agent credential,
+  which is why Steaminator and Cheatinator dropped that fallback.
 - Changing a pepper invalidates every secret hashed with it.
 
 ## Invites

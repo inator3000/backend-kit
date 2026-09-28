@@ -19,7 +19,6 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 import hashlib
 import hmac
-import logging
 import os
 import secrets
 from typing import Any, TypeVar
@@ -32,10 +31,7 @@ from .ids import EntityId
 
 _PasswordResult = TypeVar("_PasswordResult")
 
-LOGGER = logging.getLogger(__name__)
-
 MIN_PEPPER_LENGTH = 32
-_warned_pepper_fallbacks: set[tuple[str, str]] = set()
 
 
 @dataclass(frozen=True)
@@ -290,43 +286,19 @@ def require_pepper(value: str, *, name: str) -> bytes:
 def pepper_from_env(
     name: str,
     *,
-    fallback: str | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> str:
-    """Read the pepper named ``name`` and fail startup when it is weak or absent.
+    """Read the pepper named ``name``; fail startup when it is weak or absent.
 
-    ``fallback`` names an older variable that keyed the same hashes before
-    ``name`` existed (often ``JWT_SECRET``). It is read only while ``name`` is
-    unset, and using it logs one warning per process: rotating that variable
-    would silently invalidate every hash keyed by it. Copy its current value
-    into ``name`` to stop depending on it.
+    There is deliberately no fallback to another variable such as
+    ``JWT_SECRET``: rotating that secret would silently invalidate every hash
+    keyed by it. Changing the pepper itself has the same effect.
     """
 
     values = os.environ if environ is None else environ
     value = values.get(name, "")
-    if value or fallback is None:
-        require_pepper(value, name=name)
-        return value
-
-    value = values.get(fallback, "")
-    require_pepper(value, name=f"{name} (or its fallback {fallback})")
-    _warn_pepper_fallback(name, fallback)
+    require_pepper(value, name=name)
     return value
-
-
-def _warn_pepper_fallback(name: str, fallback: str) -> None:
-    key = (name, fallback)
-    if key in _warned_pepper_fallbacks:
-        return
-    _warned_pepper_fallbacks.add(key)
-    LOGGER.warning(
-        "%s is not set; hashing secrets with %s instead. Rotating %s will "
-        "invalidate every secret hashed with it: set %s to its current value.",
-        name,
-        fallback,
-        fallback,
-        name,
-    )
 
 
 def generate_secret(prefix: str) -> str:

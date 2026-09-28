@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import logging
-
 import pytest
 
 from inator_backend_kit import (
@@ -12,14 +10,8 @@ from inator_backend_kit import (
     pepper_from_env,
     require_pepper,
 )
-from inator_backend_kit import security
 
 PEPPER = "golden-vector-pepper-0123456789abcdef"
-
-
-@pytest.fixture(autouse=True)
-def _fresh_fallback_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(security, "_warned_pepper_fallbacks", set())
 
 
 @pytest.mark.parametrize(
@@ -82,22 +74,11 @@ def test_a_pepper_of_exactly_the_minimum_length_is_accepted() -> None:
     assert require_pepper("x" * 32, name="AGENT_PEPPER") == b"x" * 32
 
 
-def test_pepper_from_env_reads_the_named_variable_without_warning(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    caplog.set_level(logging.WARNING, logger=security.__name__)
-
-    pepper = pepper_from_env(
-        "AGENT_PEPPER",
-        fallback="JWT_SECRET",
-        environ={"AGENT_PEPPER": PEPPER, "JWT_SECRET": "j" * 40},
-    )
-
-    assert pepper == PEPPER
-    assert caplog.records == []
+def test_pepper_from_env_reads_the_named_variable() -> None:
+    assert pepper_from_env("AGENT_PEPPER", environ={"AGENT_PEPPER": PEPPER}) == PEPPER
 
 
-def test_pepper_from_env_without_a_fallback_requires_the_variable(
+def test_pepper_from_env_never_falls_back_to_the_session_secret(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("AGENT_PEPPER", raising=False)
@@ -105,26 +86,3 @@ def test_pepper_from_env_without_a_fallback_requires_the_variable(
 
     with pytest.raises(RuntimeError, match="AGENT_PEPPER must be configured"):
         pepper_from_env("AGENT_PEPPER")
-
-
-def test_the_fallback_is_used_and_warns_once(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    caplog.set_level(logging.WARNING, logger=security.__name__)
-    environ = {"JWT_SECRET": "j" * 40}
-
-    first = pepper_from_env("AGENT_PEPPER", fallback="JWT_SECRET", environ=environ)
-    second = pepper_from_env("AGENT_PEPPER", fallback="JWT_SECRET", environ=environ)
-
-    assert first == second == "j" * 40
-    assert len(caplog.records) == 1
-    message = caplog.records[0].getMessage()
-    assert "AGENT_PEPPER is not set" in message
-    assert "Rotating JWT_SECRET" in message
-
-
-def test_a_short_fallback_is_refused_and_names_both_variables() -> None:
-    with pytest.raises(RuntimeError, match="AGENT_PEPPER .*JWT_SECRET"):
-        pepper_from_env(
-            "AGENT_PEPPER", fallback="JWT_SECRET", environ={"JWT_SECRET": "short"}
-        )
