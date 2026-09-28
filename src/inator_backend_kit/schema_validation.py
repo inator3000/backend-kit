@@ -175,6 +175,58 @@ def _trigger_event_and_call(definition: str) -> tuple[str | None, str | None]:
     return match.group("event"), match.group("call")
 
 
+def workspace_guard_triggers(
+    metadata: sa.MetaData,
+    *,
+    immutable_call: str,
+    reference_call: str,
+    exclude: Iterable[str] = (),
+    immutable_name: str = "trg_{table}_workspace_immutable",
+    reference_name: str = "trg_{table}_{column}_workspace",
+) -> dict[tuple[str, str], PostgresTriggerDefinition]:
+    """Derive the workspace guard triggers an application's metadata needs.
+
+    Every table with a ``workspace_id`` column, except those in ``exclude``,
+    is workspace-owned. Each owned table needs a guard that stops a row from
+    changing workspace, fired ``BEFORE UPDATE OF workspace_id`` and calling
+    ``immutable_call``. Each foreign key from an owned table to another owned
+    table (other than the ``workspace_id`` key itself) needs a guard that
+    keeps the reference inside the row's workspace, fired ``BEFORE INSERT OR
+    UPDATE OF <column>, workspace_id`` and calling ``reference_call``.
+
+    ``reference_call``, ``immutable_name`` and ``reference_name`` are format
+    strings over ``{table}``, ``{column}`` and ``{target}`` (the referenced
+    table); ``immutable_call`` and ``immutable_name`` see only ``{table}``.
+    Double any literal brace. Pass the result as ``required_postgresql_triggers`` to
+    ``MetadataSchemaContract.build``.
+    """
+
+    excluded = frozenset(exclude)
+    tables = {table.name: table for table in metadata.tables.values()}
+    owned = {
+        name
+        for name, table in tables.items()
+        if "workspace_id" in table.c and name not in excluded
+    }
+    guards: dict[tuple[str, str], PostgresTriggerDefinition] = {}
+    for table in sorted(owned):
+        guards[(table, immutable_name.format(table=table))] = PostgresTriggerDefinition(
+            event="BEFORE UPDATE OF workspace_id",
+            call=immutable_call.format(table=table),
+        )
+        for foreign_key in tables[table].foreign_keys:
+            column = foreign_key.parent.name
+            target = foreign_key.column.table.name
+            if column == "workspace_id" or target not in owned:
+                continue
+            names = {"table": table, "column": column, "target": target}
+            guards[(table, reference_name.format(**names))] = PostgresTriggerDefinition(
+                event=f"BEFORE INSERT OR UPDATE OF {column}, workspace_id",
+                call=reference_call.format(**names),
+            )
+    return guards
+
+
 @dataclass(frozen=True, slots=True)
 class MetadataSchemaContract:
     """Validate an Alembic head against an application's SQLAlchemy metadata.

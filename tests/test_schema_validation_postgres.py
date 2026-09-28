@@ -24,7 +24,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-from inator_backend_kit import MetadataSchemaContract
+from inator_backend_kit import MetadataSchemaContract, workspace_guard_triggers
 
 POSTGRES_URL = os.environ.get("INATOR_BACKEND_KIT_TEST_POSTGRES_URL", "")
 HEAD = "head0001"
@@ -69,20 +69,11 @@ sa.Table(
     ),
 )
 
-GUARDS = {
-    ("servers", "trg_servers_workspace_immutable"): (
-        "BEFORE UPDATE OF workspace_id",
-        "app_reject_workspace_move()",
-    ),
-    ("credentials", "trg_credentials_workspace_immutable"): (
-        "BEFORE UPDATE OF workspace_id",
-        "app_reject_workspace_move()",
-    ),
-    ("credentials", "trg_credentials_server_id_workspace"): (
-        "BEFORE INSERT OR UPDATE OF server_id, workspace_id",
-        "app_guard_workspace_reference('server_id', 'servers')",
-    ),
-}
+GUARDS = workspace_guard_triggers(
+    metadata,
+    immutable_call="app_reject_workspace_move()",
+    reference_call="app_guard_workspace_reference('{column}', '{target}')",
+)
 CONTRACT = MetadataSchemaContract.build(
     metadata,
     required_postgresql_triggers=GUARDS,

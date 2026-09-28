@@ -289,6 +289,7 @@ if TYPE_CHECKING:
     from .schema_validation import (
         MetadataSchemaContract,
         PostgresTriggerDefinition,
+        workspace_guard_triggers,
     )
     from .runtime_security import (
         RuntimeFilesystemOperations,
@@ -516,6 +517,7 @@ __all__ = [
     "set_request_auth_context",
     "MetadataSchemaContract",
     "PostgresTriggerDefinition",
+    "workspace_guard_triggers",
     "RuntimeFilesystemOperations",
     "RuntimeIdentityOperations",
     "RuntimeSecurityError",
@@ -873,6 +875,7 @@ _MODULE_EXPORTS = {
     "schema_validation": (
         "MetadataSchemaContract",
         "PostgresTriggerDefinition",
+        "workspace_guard_triggers",
     ),
     "runtime_security": (
         "RuntimeFilesystemOperations",
