@@ -3,6 +3,51 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+A patch release on 0.x. It adds API and tightens one existing check.
+
+### Upgrading
+
+Check one thing: every trigger an application passes in
+`required_postgresql_triggers` must be enabled on the production database.
+`MetadataSchemaContract` now rejects a disabled or replica-only required
+trigger, so migration preflight and startup fail where they used to pass. Look
+before upgrading:
+
+```sql
+SELECT c.relname, t.tgname, t.tgenabled
+FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+WHERE NOT t.tgisinternal AND t.tgenabled NOT IN ('O', 'A');
+```
+
+A trigger listed there that the application requires has to be enabled again
+(`ALTER TABLE … ENABLE TRIGGER …`) in a migration. Nothing else changes for a
+plain list of `(table, trigger)` pairs.
+
+Optional: Steaminator can pass `workspace_guard_triggers(...)` into its
+contract, so production checks the guards its CI gate checks today. Dash,
+money and health can replace their hand-built trigger lists with it.
+
+### Added
+
+- `required_postgresql_triggers` also accepts a mapping from `(table, trigger)`
+  to `(event, call)` (`PostgresTriggerDefinition`). The event and call are
+  compared exactly with `pg_get_triggerdef`; `None` requires the trigger
+  without checking its definition.
+- `workspace_guard_triggers(metadata, *, immutable_call, reference_call,
+  exclude=())`: the workspace-guard trigger map derived from metadata. Every
+  table with `workspace_id` gets the immutable-workspace guard, and every
+  foreign key to another such table gets the reference guard. On Steaminator's
+  metadata it matches its release gate's `_workspace_guards` exactly.
+
+### Changed
+
+- A required PostgreSQL trigger must be enabled (`tgenabled` `O` or `A`). The
+  error names each miss as missing, disabled, wrong event or wrong function,
+  and its text changed from "Head schema is missing required PostgreSQL
+  triggers" to "Head schema has invalid required PostgreSQL triggers".
+
 ## 0.3.1 — 2026-09-28
 
 A patch release on 0.x: it only adds API. An application that upgrades and

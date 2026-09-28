@@ -291,7 +291,8 @@ user has stored.
 | `run_migration_entrypoint` | self-hosted auto-migrate plus managed deploy CLI |
 | `PostgresReleaseHarness` | disposable PostgreSQL databases and Alembic release-rehearsal lifecycle |
 | `PostgresReleaseGate` / `release_gate_harness` | declarative release-gate scenarios: Alembic/entrypoint drivers, revision plan, fail-closed expected failures |
-| `MetadataSchemaContract` | runtime reflection check against app-owned SQLAlchemy metadata |
+| `MetadataSchemaContract` | runtime reflection check against app-owned SQLAlchemy metadata, including enabled PostgreSQL triggers with their event and call |
+| `workspace_guard_triggers` | derives the workspace-guard trigger map from metadata for `MetadataSchemaContract` |
 | runtime security primitives | fd-pinned storage ownership and verified privilege drop |
 | `SlidingWindowRateLimiter` | bounded in-process FastAPI request limiter |
 | `StrictRequestModel` / bounded validators | reject extra fields and cap strings, collections, URLs and JSON |
@@ -590,6 +591,49 @@ Alembic is a kit runtime dependency. The synchronous DBAPI remains app-owned:
 PostgreSQL consumers install `psycopg2`/`psycopg2-binary`, while SQLite uses
 Python's built-in `pysqlite`. `resolve_sync_database_url()` converts the
 standard async URLs without string replacement or credential re-rendering.
+
+### Head schema contract
+
+`MetadataSchemaContract` is the usual head validator. It compares the database
+with the application's SQLAlchemy metadata: tables, columns, types, defaults,
+keys, indexes and constraints. On PostgreSQL it also checks the triggers in
+`required_postgresql_triggers`. Each one must exist and be enabled; a trigger
+disabled with `ALTER TABLE … DISABLE TRIGGER` or made replica-only fails.
+Pass a mapping instead of a list of `(table, trigger)` pairs to also fix what
+each trigger does: its value is `(event, call)` and is compared exactly with
+`pg_get_triggerdef`. The error names every miss as missing, disabled, wrong
+event or wrong function.
+
+`workspace_guard_triggers` derives that mapping for the workspace guards.
+Every table with `workspace_id` gets the immutable-workspace guard, and every
+foreign key from such a table to another such table gets the reference guard:
+
+```python
+# backend/scripts/schema_validation.py
+from inator_backend_kit import MetadataSchemaContract, workspace_guard_triggers
+
+from app.db.models import Base
+
+validate_head_schema = MetadataSchemaContract.build(
+    Base.metadata,
+    required_postgresql_triggers=workspace_guard_triggers(
+        Base.metadata,
+        immutable_call="exampleinator_reject_workspace_move()",
+        reference_call=(
+            "exampleinator_guard_workspace_reference('{column}', '{target}')"
+        ),
+        exclude=("workspace_memberships",),
+    ),
+)
+```
+
+This expects `trg_<table>_workspace_immutable` fired `BEFORE UPDATE OF
+workspace_id`, and `trg_<table>_<column>_workspace` fired `BEFORE INSERT OR
+UPDATE OF <column>, workspace_id`. `immutable_name` and `reference_name`
+change the names; the names and calls are format strings over `{table}`,
+`{column}` and `{target}`. Merge in any other trigger the application needs:
+`{**guards, ("events", "trg_events_audit"): None}` requires it without
+checking its definition.
 
 ### PostgreSQL release rehearsals
 

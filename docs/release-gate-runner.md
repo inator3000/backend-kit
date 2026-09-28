@@ -126,6 +126,12 @@ reproduced its results.
      (or the downgrade and entrypoint variants), with `state=` for data;
    - `_expect_constraint_violation` → `ExpectRejected`;
    - `_verify_head_schema_rejected`-style canaries → `ExpectCheckFailure`;
+   - trigger checks such as Steaminator's `_workspace_guards` or a hand list
+     of guard triggers → `workspace_guard_triggers(...)` passed to
+     `MetadataSchemaContract.build(required_postgresql_triggers=...)`. That
+     contract is also the head validator, so the same triggers are then
+     checked at every production preflight and startup, not only in the gate
+     (README, "Head schema contract");
    - `_schema_signature` comparisons → `SameSchemaAs`. The kit signature
      covers at least every object an app signature compared on 2026-09-26,
      and it is stricter in places: column position, defaults and full
