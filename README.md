@@ -305,6 +305,7 @@ user has stored.
 | `IanaTimezoneName` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
 | workspace audit guard  | request actor stamping and immutable workspace ownership       |
 | `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |
+| `hash_secret` / `generate_secret` / `pepper_from_env` | peppered HMAC-SHA256 for stored bearer secrets |
 | `parse_entity_id` / `entity_id_parser_for_model` | integer-or-UUID boundary parsing |
 | `uuid7` / `UUIDv7PrimaryKeyMixin` | RFC 9562 UUIDv7 IDs without a DB extension |
 | `CreatedAtMixin` / `UpdatedAtMixin` / `SoftDeleteMixin` | shared lifecycle columns |
@@ -1180,6 +1181,42 @@ from the verified JWT workspace context, and list/revoke queries filter both
 `user_id` and `workspace_id`. Domain API-token authentication stores the token
 row on request-local state so `make_get_current_workspace` can enforce its
 scope without changing the route's current-user type.
+
+## Keyed secret hashing
+
+For bearer secrets whose hash should be useless without a key the database
+never sees (agent credentials, live tickets), hash with a pepper instead of
+`hash_token`. `hash_token` stays bare SHA-256: the API tokens every
+application has already stored depend on it.
+
+```python
+from inator_backend_kit import generate_secret, hash_secret, pepper_from_env
+
+AGENT_PEPPER = pepper_from_env("AGENT_CREDENTIAL_PEPPER")  # at startup
+
+plaintext = generate_secret("sfa_")  # shown once
+stored = hash_secret(
+    plaintext,
+    AGENT_PEPPER,
+    pepper_name="AGENT_CREDENTIAL_PEPPER",
+    domain="farm-agent-credential-v1",
+)
+```
+
+- `hash_secret` is HMAC-SHA256 over `domain`, a NUL byte and the secret, keyed
+  by the pepper, as lowercase hex. The format is fixed: it matches the
+  Steaminator and Cheatinator copies byte for byte, so their stored hashes keep
+  verifying. The domain keeps one kind of secret from passing as another under
+  the same pepper; it must be ASCII without a NUL byte.
+- `require_pepper` refuses a pepper shorter than `MIN_PEPPER_LENGTH` (32)
+  characters. `hash_secret` and `pepper_from_env` both apply it, so a weak
+  pepper fails at startup instead of on the first request.
+- `pepper_from_env(name, *, fallback=None)` reads `name`. An application whose
+  hashes were keyed by another variable (often `JWT_SECRET`) passes it as
+  `fallback`; it is read only while `name` is unset and logs one warning per
+  process, because rotating it would invalidate every stored hash. Copy its
+  current value into `name`, then drop the fallback.
+- Changing a pepper invalidates every secret hashed with it.
 
 ## Invites
 

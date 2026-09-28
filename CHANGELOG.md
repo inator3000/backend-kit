@@ -3,6 +3,19 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+### Added
+
+- `hash_secret`, `generate_secret`, `require_pepper`, `MIN_PEPPER_LENGTH` and
+  `pepper_from_env(name, *, fallback=None)`: peppered HMAC-SHA256 for stored
+  bearer secrets. The hashes match Steaminator's and Cheatinator's local
+  `security/tokens.py` byte for byte, so both can delete their copy without
+  re-issuing a credential. `pepper_from_env` refuses a pepper under 32
+  characters and warns once when it has to use the fallback variable.
+  `hash_token` is unchanged. Nothing changes for an application that does
+  not call them.
+
 ## 0.3.0 — 2026-09-27
 
 A minor release on 0.x: it removes the legacy body-refresh mode (see

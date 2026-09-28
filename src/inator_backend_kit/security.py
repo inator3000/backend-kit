@@ -1,17 +1,25 @@
-"""Password hashing + JWT tokens.
+"""Password hashing, JWT tokens and keyed secret hashing.
 
 Caller passes a `SecurityConfig` (built once at app startup) into the
 token-issuing functions. Apps using the standard environment contract can
 build it with `security_config_from_env()`.
+
+`hash_secret` keys a hash of a bearer secret (an agent credential, a live
+ticket) with a pepper that never reaches the database, so a leaked table
+cannot be checked offline. `hash_token` in `tokens` stays a bare SHA-256:
+every application's stored API-token hashes depend on it.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import partial
+import hashlib
+import hmac
+import logging
 import os
 import secrets
 from typing import Any, TypeVar
@@ -23,6 +31,11 @@ from .ids import EntityId
 
 
 _PasswordResult = TypeVar("_PasswordResult")
+
+LOGGER = logging.getLogger(__name__)
+
+MIN_PEPPER_LENGTH = 32
+_warned_pepper_fallbacks: set[tuple[str, str]] = set()
 
 
 @dataclass(frozen=True)
@@ -258,3 +271,81 @@ def decode_token(
         )
     except jwt.PyJWTError:
         return None
+
+
+def require_pepper(value: str, *, name: str) -> bytes:
+    """Validate and encode a configured secret-hashing pepper.
+
+    ``name`` is the setting's name, used only in the error.
+    """
+
+    if len(value) < MIN_PEPPER_LENGTH:
+        raise RuntimeError(
+            f"{name} must be configured with at least {MIN_PEPPER_LENGTH} "
+            "characters; generate one with: openssl rand -hex 32"
+        )
+    return value.encode("utf-8")
+
+
+def pepper_from_env(
+    name: str,
+    *,
+    fallback: str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> str:
+    """Read the pepper named ``name`` and fail startup when it is weak or absent.
+
+    ``fallback`` names an older variable that keyed the same hashes before
+    ``name`` existed (often ``JWT_SECRET``). It is read only while ``name`` is
+    unset, and using it logs one warning per process: rotating that variable
+    would silently invalidate every hash keyed by it. Copy its current value
+    into ``name`` to stop depending on it.
+    """
+
+    values = os.environ if environ is None else environ
+    value = values.get(name, "")
+    if value or fallback is None:
+        require_pepper(value, name=name)
+        return value
+
+    value = values.get(fallback, "")
+    require_pepper(value, name=f"{name} (or its fallback {fallback})")
+    _warn_pepper_fallback(name, fallback)
+    return value
+
+
+def _warn_pepper_fallback(name: str, fallback: str) -> None:
+    key = (name, fallback)
+    if key in _warned_pepper_fallbacks:
+        return
+    _warned_pepper_fallbacks.add(key)
+    LOGGER.warning(
+        "%s is not set; hashing secrets with %s instead. Rotating %s will "
+        "invalidate every secret hashed with it: set %s to its current value.",
+        name,
+        fallback,
+        fallback,
+        name,
+    )
+
+
+def generate_secret(prefix: str) -> str:
+    """Generate a URL-safe bearer secret: ``prefix`` plus 32 random bytes."""
+
+    return f"{prefix}{secrets.token_urlsafe(32)}"
+
+
+def hash_secret(secret: str, pepper: str, *, pepper_name: str, domain: str) -> str:
+    """HMAC-SHA256 of ``domain``, a NUL byte and ``secret``, keyed by ``pepper``.
+
+    The domain keeps one kind of secret from verifying as another under the
+    same pepper. The hex digest is what applications store, so this format
+    never changes: it matches the Steaminator and Cheatinator copies byte
+    for byte.
+    """
+
+    if "\0" in domain:
+        raise ValueError("A secret-hashing domain must not contain a NUL byte")
+    key = require_pepper(pepper, name=pepper_name)
+    message = domain.encode("ascii") + b"\0" + secret.encode("utf-8")
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
