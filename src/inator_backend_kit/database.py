@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import math
 from typing import Generic, TypeVar
 
 from sqlalchemy import event
@@ -26,7 +27,14 @@ SessionT = TypeVar("SessionT", bound=AsyncSession)
 
 @dataclass(frozen=True, slots=True)
 class EngineConfig:
-    """Conservative defaults for Inator application database pools."""
+    """Conservative defaults for Inator application database pools.
+
+    ``statement_timeout_seconds`` and
+    ``idle_in_transaction_session_timeout_seconds`` bound, on PostgreSQL, how
+    long one pooled connection may run a query or sit idle inside an open
+    transaction. ``None`` (the default) leaves the server's own setting; other
+    databases ignore both.
+    """
 
     pool_size: int = 20
     max_overflow: int = 10
@@ -37,6 +45,8 @@ class EngineConfig:
     hide_parameters: bool = True
     sqlite_foreign_keys: bool = True
     pool_pressure: PoolPressureConfig | None = None
+    statement_timeout_seconds: float | None = None
+    idle_in_transaction_session_timeout_seconds: float | None = None
 
     def __post_init__(self) -> None:
         if self.pool_size < 1:
@@ -47,6 +57,38 @@ class EngineConfig:
             raise ValueError("pool_timeout_seconds must be positive")
         if self.pool_recycle_seconds is not None and self.pool_recycle_seconds < 0:
             raise ValueError("pool_recycle_seconds must be non-negative or None")
+        for name in (
+            "statement_timeout_seconds",
+            "idle_in_transaction_session_timeout_seconds",
+        ):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            # PostgreSQL reads 0 as "no timeout"; None already says that.
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int | float)
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"{name} must be a positive number of seconds or None")
+
+
+def _postgresql_session_settings(config: EngineConfig) -> dict[str, int]:
+    """The ``SET`` values, in milliseconds, for each configured timeout."""
+
+    settings: dict[str, int] = {}
+    if config.statement_timeout_seconds is not None:
+        settings["statement_timeout"] = _milliseconds(config.statement_timeout_seconds)
+    if config.idle_in_transaction_session_timeout_seconds is not None:
+        settings["idle_in_transaction_session_timeout"] = _milliseconds(
+            config.idle_in_transaction_session_timeout_seconds
+        )
+    return settings
+
+
+def _milliseconds(seconds: float) -> int:
+    return max(1, math.ceil(seconds * 1000))
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +169,35 @@ def _enable_sqlite_foreign_keys(
         cursor.close()
 
 
+def _session_settings_listener(
+    settings: dict[str, int],
+) -> Callable[[object, object], None]:
+    statements = tuple(f"SET {name} = {value}" for name, value in settings.items())
+
+    def apply_session_settings(
+        dbapi_connection: object,
+        _connection_record: object,
+    ) -> None:
+        # Outside autocommit the driver would run the SETs inside the
+        # connection's first transaction, and a rollback of that transaction
+        # (a read-only request, a failed one) would silently undo them for
+        # the life of the pooled connection.
+        connection = dbapi_connection
+        autocommit = connection.autocommit  # type: ignore[attr-defined]
+        connection.autocommit = True  # type: ignore[attr-defined]
+        try:
+            cursor = connection.cursor()  # type: ignore[attr-defined]
+            try:
+                for statement in statements:
+                    cursor.execute(statement)
+            finally:
+                cursor.close()
+        finally:
+            connection.autocommit = autocommit  # type: ignore[attr-defined]
+
+    return apply_session_settings
+
+
 def create_async_session_bundle(
     database_url: str | URL,
     *,
@@ -137,9 +208,11 @@ def create_async_session_bundle(
     """Create one configured async engine/session pair.
 
     PostgreSQL and other server databases receive a bounded, pre-pinged pool.
-    SQLite keeps its dialect-selected pool and can enable foreign-key
-    enforcement on every connection. Applications own the bundle lifetime and
-    should call :meth:`AsyncSessionBundle.dispose` during shutdown.
+    PostgreSQL connections also get the configured session timeouts, set once
+    per new connection. SQLite keeps its dialect-selected pool and can enable
+    foreign-key enforcement on every connection. Applications own the bundle
+    lifetime and should call :meth:`AsyncSessionBundle.dispose` during
+    shutdown.
     """
 
     resolved = config or EngineConfig()
@@ -161,6 +234,13 @@ def create_async_session_bundle(
             engine_options["pool_recycle"] = resolved.pool_recycle_seconds
 
     engine = create_async_engine(url, **engine_options)
+    session_settings = _postgresql_session_settings(resolved)
+    if url.get_backend_name() == "postgresql" and session_settings:
+        event.listen(
+            engine.sync_engine,
+            "connect",
+            _session_settings_listener(session_settings),
+        )
     if is_sqlite and resolved.sqlite_foreign_keys:
         event.listen(
             engine.sync_engine,

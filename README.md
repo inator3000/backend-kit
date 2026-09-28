@@ -285,7 +285,7 @@ user has stored.
 | `RequestBodyLimits` / `request_body_limit` | opt-in 413/408 request-body caps enforced before parsing and auth |
 | `DiskSpaceGuard` / `disk_reserve_bytes_from_env` | 507 on writes and 503 readiness while a file store's disk is below `DISK_RESERVE_BYTES` |
 | `NotReady` | readiness contributor result that puts a public reason in the 503 body |
-| `EngineConfig` / `create_async_session_bundle` | bounded async DB pool and session factory |
+| `EngineConfig` / `create_async_session_bundle` | bounded async DB pool, session factory and optional PostgreSQL session timeouts |
 | `PoolPressureConfig` | optional low-noise high/exhausted/recovered pool logging |
 | `AlembicMigrationRuntime` | locked one-shot upgrade and read-only revision preflight |
 | `run_migration_entrypoint` | self-hosted auto-migrate plus managed deploy CLI |
@@ -496,6 +496,18 @@ settings. SQLite keeps its dialect-selected pool and enables foreign keys on
 every connection. SQL parameter values are hidden from engine logs by default.
 Pass `session_class=...` when an application needs an `AsyncSession` subclass,
 and call `await database.dispose()` during application shutdown.
+
+A query nobody waits for any more, or a transaction left open across a slow
+external call, holds a pooled connection and its locks. Bound both on
+PostgreSQL with `EngineConfig(statement_timeout_seconds=60,
+idle_in_transaction_session_timeout_seconds=300)`: each new connection runs
+`SET statement_timeout` and `SET idle_in_transaction_session_timeout` in
+autocommit, so a rolled-back first transaction cannot undo them. A statement
+over the limit fails with SQLSTATE 57014; an idle transaction over it loses its
+connection. Both default to `None`, which leaves the server's own setting
+(including any `ALTER DATABASE`/`ALTER ROLE` default); SQLite and other
+databases ignore them. They apply to the application's engine only:
+`AlembicMigrationRuntime` builds its own, so a long migration is not cut off.
 
 ### Alembic migration runtime
 

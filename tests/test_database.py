@@ -31,6 +31,35 @@ def test_engine_config_rejects_invalid_pool_values() -> None:
         EngineConfig(pool_recycle_seconds=-1)
 
 
+@pytest.mark.parametrize(
+    "field",
+    ["statement_timeout_seconds", "idle_in_transaction_session_timeout_seconds"],
+)
+@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), True, "60"])
+def test_engine_config_rejects_invalid_session_timeouts(
+    field: str, value: object
+) -> None:
+    # 0 means "no timeout" to PostgreSQL; None is the way to say that.
+    with pytest.raises(ValueError, match=field):
+        EngineConfig(**{field: value})
+
+
+@pytest.mark.asyncio
+async def test_sqlite_ignores_session_timeouts() -> None:
+    bundle = create_async_session_bundle(
+        "sqlite+aiosqlite:///:memory:",
+        config=EngineConfig(
+            statement_timeout_seconds=1,
+            idle_in_transaction_session_timeout_seconds=1,
+        ),
+    )
+    try:
+        async with bundle.session_factory() as session:
+            assert (await session.execute(text("SELECT 1"))).scalar_one() == 1
+    finally:
+        await bundle.dispose()
+
+
 @pytest.mark.asyncio
 async def test_database_registry_reuses_urls_and_disposes_every_bundle(
     monkeypatch: pytest.MonkeyPatch,

@@ -14,6 +14,15 @@ Releases before this file existed are described in their
   credential. `pepper_from_env` refuses a missing pepper or one under 32
   characters, and never falls back to another variable. `hash_token` is
   unchanged. Nothing changes for an application that does not call them.
+- `EngineConfig(statement_timeout_seconds=…,
+  idle_in_transaction_session_timeout_seconds=…)`: on PostgreSQL every new
+  pooled connection gets `statement_timeout` and
+  `idle_in_transaction_session_timeout`, set in autocommit so a rolled-back
+  first transaction cannot undo them. Both default to `None`, which leaves the
+  server's setting, so an application that does not pass them sees no change;
+  SQLite ignores them. Steaminator's local `connect` hook in `db/session.py`
+  can go: it runs its `SET`s inside the connection's first transaction, so a
+  rollback of that transaction drops them for the life of the connection.
 
 ## 0.3.0 — 2026-09-27
 
