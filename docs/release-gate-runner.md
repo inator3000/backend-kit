@@ -178,9 +178,24 @@ reproduced its results.
    start; it is not optional follow-up. In that change the runner script
    takes the old path, `backend/scripts/postgres_release_gate.py`, and the
    compose command goes back to `scripts.postgres_release_gate`. ci-kit's
-   fleet inventory (`projects.yml`, `contracts.release_gate`) names that path
-   for every application, and the nightly fleet audit reads it for the
-   rollback-fixture marker, so deleting the path turns the audit red.
+   fleet inventory (`projects.yml`) names that path by default
+   (`contracts.release_gate`). An application can override it with its own
+   `release_gate` entry, as cheatinator3000 does with `.ci/release_gate.py`.
+   The nightly fleet audit's `rollback_fixture` check reads the file at that
+   path and fails in two cases: the file is missing, or it carries no
+   rollback-fixture marker. One marker kind is a match for ci-kit's
+   `ROLLBACK_MARKER_RE`: the phrase `rollback fixture` or
+   `transactional rollback`, or a `def _verify_rollback`,
+   `def _verify_transactional_failure` or `def _verify_transactional_rollback`
+   helper. Step 3 removes those helpers. Since ci-kit #118, a runner step
+   counts too: a call to `ExpectUpgradeFailure`, `ExpectDowngradeFailure` or
+   `ExpectEntrypointFailure` that leaves `revision_after` unset (absent or
+   `None`) and passes no `*args` or `**options`, because each such step runs
+   the rollback check. A gate with at least one such step needs no prose
+   marker. A step that passes `revision_after` asserts a partial advance, so
+   it is no marker, and a gate with nothing else fails. The nightly audit
+   runs ci-kit's default branch, not a pinned release, so this holds from
+   its first run after #118 merged (03:17 UTC on 2026-09-29).
    Moneyinator did this in its #83.
 
 ## Running the kit's PostgreSQL tests

@@ -13,7 +13,10 @@ Releases before this file existed are described in their
   every message template in it. `state=` belongs on every expected failure
   whose migration rewrites rows before it refuses. The change that deletes
   the old script keeps `backend/scripts/postgres_release_gate.py`, the path
-  ci-kit's fleet inventory and nightly audit read.
+  ci-kit's fleet inventory names by default and its nightly audit reads. That
+  audit also needs a rollback-fixture marker in the file. Since ci-kit #118,
+  a runner `Expect(Upgrade|Downgrade|Entrypoint)Failure` step without
+  `revision_after` counts as one.
 
 ## 0.4.0 — 2026-09-28
 
