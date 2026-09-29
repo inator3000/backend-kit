@@ -3,7 +3,29 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.7.0 — 2026-09-29
+
+A minor release on 0.x with three additions and no change to anything an
+application already calls. From 0.5.x, read the 0.6.0 section as well
+(request bodies are capped by default since then); from 0.4.x, 0.5.0 too.
+
+### Upgrading
+
+- **No edit needed** for any application: the outbound-target policy, the
+  typed-ports rule and the OpenAPI error responses do nothing until an
+  application calls them.
+
+Optional adoption, per application:
+
+- Check user-supplied proxy, webhook and mail-server URLs with
+  `OutboundTargetPolicy` (mailinator's proxy URLs, audit A-P2-1).
+  Steaminator's own `outbound_targets.py` is where the policy came from and
+  can give way to it.
+- Call `find_port_type_violations` from the architecture test instead of a
+  local copy of the rule (healthinator, fitnessinator), or once a typed-ports
+  rewrite reaches zero (mailinator).
+- Publish `application_error_responses(...)` on routes whose clients branch
+  on the status (mailinator's routes that Steaminator calls).
 
 ### Added
 
