@@ -219,8 +219,13 @@ def test_fd_pinned_handoff_rejects_inode_replacement(tmp_path: Path) -> None:
         nonlocal replaced
         if path == "target" and dir_fd is not None and not replaced:
             replaced = True
-            target.unlink()
-            target.write_bytes(b"replacement")
+            # Created while the original still exists and renamed over it, so
+            # the replacement has another inode. Unlinking first lets a
+            # filesystem hand the freed inode number straight back (the
+            # check runner's does), and the swap is then undetectable.
+            replacement = tmp_path / "replacement"
+            replacement.write_bytes(b"replacement")
+            replacement.replace(target)
         if dir_fd is None:
             return operations.open(path, flags, mode)
         return operations.open(path, flags, mode, dir_fd=dir_fd)
