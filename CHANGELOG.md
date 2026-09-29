@@ -3,6 +3,90 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 0.6.0 — 2026-09-29
+
+A minor release on 0.x: `setup_inator_app` now caps request bodies by
+default, and `canonical_timezone_name` refuses a few names it used to
+accept. Most applications upgrade with no edit; the exceptions are listed
+below. From 0.4.x, read the 0.5.0 section as well; from 0.3.x, 0.4.0 too.
+
+### Upgrading
+
+- **Required for healthinator:** pass `request_body_limits=None` to
+  `setup_inator_app(...)`. `setup_inator_app` now caps every request body at
+  1 MiB, and the cap sits outside healthinator's own admission (64 MiB JSON
+  imports, larger multipart document uploads), so without the argument those
+  uploads get a 413. Checked on its real app: a 2.4 MB import answers 413
+  without the argument and 401 (auth, as before) with it.
+- **Recommended for mailinator:** mark `POST /api/proxies/bulk` with
+  `@request_body_limit(2 * MiB)`. Its `proxies` string may hold 1,000,000
+  characters, and with JSON escapes (`\r\n` per line) a full list can pass
+  1 MiB.
+- **No edit needed** for steaminator and moneyinator (they already pass
+  `request_body_limits`), nor for cheatinator, dashinator, fitnessinator,
+  movieinator, netruninator and todoinator: every body their tracked OpenAPI
+  accepts is far below 1 MiB, none reads a raw body, and cheatinator's agent
+  ingest is a websocket, which the cap does not touch (surveyed 2026-09-29).
+  A route added later that takes more than 1 MiB needs
+  `@request_body_limit(...)`.
+- **Stored timezone names:** `localtime`, `posixrules`, `Factory` and names
+  under `posix/` or `right/` are no longer valid IANA names. A persisted
+  preference holding one now fails validation where it is read. Browsers
+  never report these names, but an API client could have stored one; look
+  before upgrading an application that persists timezone preferences.
+- **Avatars:** `avatar_url` in `PATCH /auth/me` and registration must now be
+  an `https` URL (or empty/`null` to clear). Stored values are not touched
+  and are still returned. The request schema is unchanged.
+
+Optional adoption, per application:
+
+- Delete the local `browser_session_public_origin()` in movieinator,
+  fitnessinator, mailinator, netruninator and todoinator, and call
+  `browser_session_config_from_env(...)` without `default_public_origin`:
+  the kit's refusal now names the variable and gives a working example.
+  Their tests that match the app's own message text match the variable name
+  instead.
+- Type user-supplied instants and days with `BoundedDatetime` (naive means
+  UTC), `BoundedAwareDatetime` or `BoundedDate` (movieinator `watched_at`
+  and `watched_on`). The JSON schema is unchanged.
+- Before a timezone name goes into SQL, load
+  `await postgres_timezone_names(connection)` once and pass it as
+  `canonical_timezone_name(value, known_names=...)` (movieinator's profile
+  calendar, healthinator).
+
+### Added
+
+- `BoundedDatetime`, `BoundedAwareDatetime`, `BoundedDate`, with
+  `require_bounded_datetime`, `require_bounded_date` and the bounds
+  `BOUNDED_DATETIME_MIN`, `BOUNDED_DATETIME_MAX`, `BOUNDED_DATE_MIN`,
+  `BOUNDED_DATE_MAX` (one day inside `datetime`'s range): user dates that
+  convert to any UTC offset without `OverflowError`, so year-1 and
+  year-9999 input is a 422 instead of a 500.
+- `postgres_timezone_names(connection)` and
+  `canonical_timezone_name(value, *, known_names=None)`: narrow a timezone
+  name to what the database server knows (PostgreSQL 16.2 lacks
+  `America/Coyhaique`). `NON_LOCATION_TIMEZONE_NAMES` lists the refused
+  placeholder names.
+
+### Changed
+
+- `setup_inator_app(request_body_limits=...)` defaults to
+  `RequestBodyLimits()` (1 MiB, 30 s idle timeout) instead of `None`; `None`
+  now means "install no cap". Movieinator buffered, parsed and echoed a
+  64 MiB anonymous login body.
+- `canonical_timezone_name` and `IanaTimezoneName` refuse `localtime`,
+  `posixrules`, `Factory` and the `posix/` and `right/` trees, which
+  zoneinfo can load but which are not locations; PostgreSQL rejects
+  `localtime`, so `?time_zone=localtime` was a 500.
+- A missing, padded or malformed `BROWSER_SESSION_PUBLIC_ORIGIN` fails with
+  a message that names the variable and ends with a working example. Each
+  old text is still contained in the new one.
+- The profile `avatar_url` accepts only an absolute `https` URL without
+  credentials, or an empty value; other members' browsers load it.
+- A JSON `NaN` or `Infinity` in a request body is now pinned as a 422 (the
+  0.5.0 validation handler already made it one; FastAPI's default answered
+  500).
+
 ## 0.5.0 — 2026-09-29
 
 It changes three answers every application gives: a 422 body, `HEAD` on the

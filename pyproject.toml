@@ -1,6 +1,6 @@
 [project]
 name = "inator-backend-kit"
-version = "0.5.0"
+version = "0.6.0"
 description = "Shared FastAPI building blocks for the Inator3000 family"
 readme = "README.md"
 requires-python = ">=3.14"

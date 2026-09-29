@@ -189,7 +189,7 @@ hardening, so refusals carry those headers. When calling
 other middleware that reads the body: middleware added later runs first and
 would read the body uncapped.
 
-The limits are on by default since 0.5.0; before that they were opt-in. Mark
+The limits are on by default since 0.6.0; before that they were opt-in. Mark
 every endpoint that takes a body above 1 MiB with `@request_body_limit(...)`.
 `request_body_limits=None` installs no cap at all, for an application that
 runs its own admission layer (healthinator's per-media-type admission).

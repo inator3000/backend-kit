@@ -39,7 +39,7 @@ browser_session_config_from_env(
 This requires backend-kit 0.2.8 or newer; on 0.2.7 and older the
 `default_public_origin` argument is mandatory.
 
-Since 0.5.0 a missing, padded or malformed value fails with a message that
+Since 0.6.0 a missing, padded or malformed value fails with a message that
 names the variable and gives a working example
 (`BROWSER_SESSION_PUBLIC_ORIGIN is required: set it to the exact origin
 browsers use to reach this install, scheme and host without a path, e.g.
