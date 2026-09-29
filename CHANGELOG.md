@@ -24,8 +24,11 @@ release job runs them, and fix what fails:
 - An exporter that pins `info.version` itself (moneyinator's
   `contract_openapi()` in `backend/scripts/export_openapi.py`) can pass
   `app.openapi` again; its output does not change.
-- A test that compares a whole 422 `detail` (moneyinator
-  `backend/tests/test_transaction_feed.py:272`) must drop `input` and `ctx`.
+- A test that compares a whole 422 `detail` from an application built with
+  `setup_inator_app` must drop `input` and `ctx`. None does today:
+  moneyinator's `backend/tests/test_transaction_feed.py:272` pins `input`,
+  but on a bare `FastAPI()` it builds itself, so it keeps passing and no
+  longer shows what production answers.
 - An application that exports its contract with a static directory present
   (steaminator sets `STATIC_DIR` in `backend/scripts/export_openapi.py`)
   tracks the SPA fallback as `/{full_path}`. The fallback has left the
