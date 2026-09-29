@@ -305,7 +305,7 @@ user has stored.
 | `OperationContext` | verified scalar actor/workspace context for commands and queries |
 | `UnitOfWork` / `SQLAlchemyUnitOfWork` | top-level transaction contract and async-session adapter |
 | `SQLAlchemyUnitOfWorkFactory` / `close_clean_read_transaction` | existing-session UoWs and safe provider-I/O release |
-| architecture testing helpers | canonical HTTP composition, import direction, one-call route and transaction ownership checks |
+| architecture testing helpers | canonical HTTP composition, import direction, one-call route, transaction ownership and opt-in typed-ports checks |
 | `fastapi_contract_snapshot` | diagnostic effective route/dependency inventory for reviewing contract changes |
 | `IanaTimezoneName` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
 | `BoundedDatetime` / `BoundedAwareDatetime` / `BoundedDate` | user dates that convert to any offset without `OverflowError` |

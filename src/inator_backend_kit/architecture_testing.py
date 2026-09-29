@@ -1203,6 +1203,33 @@ def find_transaction_boundary_violations(
     )
 
 
+def find_port_type_violations(
+    package: str,
+    *,
+    check_parameters: bool = False,
+) -> tuple[ArchitectureViolation, ...]:
+    """Reject ``ports`` Protocols whose results do not name their type.
+
+    Every public method and property of every Protocol defined under
+    ``package`` must declare a return type, and neither that type nor a
+    Protocol attribute may contain ``object``, ``Any`` or a container
+    without parameters (``dict``, ``Mapping``, ``list``, ...), which is a
+    container of ``Any``. A port that erases its result lets a wrong shape
+    travel from infrastructure to the wire unseen by the type checker.
+    ``check_parameters=True`` applies the same rule to parameters.
+
+    Unlike the lexical checks this one imports ``package``, because aliases
+    and forward references only say what they mean once evaluated. An
+    annotation that cannot be resolved is reported, not raised.
+    """
+
+    from ._architecture_port_types import (
+        find_port_type_violations as implementation,
+    )
+
+    return implementation(package, check_parameters=check_parameters)
+
+
 def assert_no_architecture_violations(
     violations: Iterable[ArchitectureViolation],
 ) -> None:
@@ -1227,6 +1254,7 @@ __all__ = [
     "find_http_endpoint_definitions",
     "find_import_boundary_violations",
     "find_import_cycle_violations",
+    "find_port_type_violations",
     "find_route_adapter_violations",
     "find_transaction_boundaries",
     "find_transaction_boundary_violations",

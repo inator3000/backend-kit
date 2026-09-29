@@ -16,6 +16,15 @@ Releases before this file existed are described in their
   `require_url` / `require_resolved_url` raising the app's own
   `InvalidInputError` code. Extracted from Steaminator's outbound-target
   policy; nothing uses it until an app opts in.
+- `architecture_testing.find_port_type_violations(package,
+  check_parameters=False)`: the typed-ports rule health and fitness kept as
+  local tests. It reports every Protocol under `ports/` whose public method
+  or property declares no return type, or whose result or attribute contains
+  `object`, `Any` or a container without parameters; aliases are resolved,
+  and an unresolvable annotation is reported rather than raised. Opt-in: an
+  app calls it from its own architecture test. On today's default branches
+  it finds nothing in health, fitness and money and Mail's 33 `-> object`
+  ports.
 
 ## 0.6.0 — 2026-09-29
 

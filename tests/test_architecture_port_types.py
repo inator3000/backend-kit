@@ -1,0 +1,244 @@
+"""The ports rule reports Protocols whose results do not name their type."""
+
+from __future__ import annotations
+
+import itertools
+import sys
+import textwrap
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+
+from inator_backend_kit.architecture_testing import (
+    ArchitectureViolation,
+    assert_no_architecture_violations,
+    find_port_type_violations,
+)
+
+_counter = itertools.count()
+
+type Writer = Callable[[dict[str, str]], str]
+
+
+@pytest.fixture
+def ports_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Writer]:
+    """Write ``{relative path: source}`` as a fresh ``<app>.ports`` package."""
+
+    created: list[str] = []
+
+    def write(files: dict[str, str]) -> str:
+        app = f"portsapp{next(_counter)}"
+        created.append(app)
+        root = tmp_path / app
+        (root / "ports").mkdir(parents=True)
+        (root / "__init__.py").write_text("")
+        (root / "ports" / "__init__.py").write_text("")
+        for relative, source in files.items():
+            path = root / "ports" / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(textwrap.dedent(source))
+        return f"{app}.ports"
+
+    monkeypatch.syspath_prepend(str(tmp_path))
+    yield write
+    for name in [name for name in sys.modules if name.split(".")[0] in created]:
+        del sys.modules[name]
+
+
+def _messages(violations: tuple[ArchitectureViolation, ...]) -> list[str]:
+    return sorted(violation.message for violation in violations)
+
+
+ERASED_RESULTS = '''
+from collections.abc import Mapping
+from typing import Any, Dict, Protocol
+
+
+class AccountRepository(Protocol):
+    async def account(self, account_id: int) -> object: ...
+    async def summary(self) -> Any: ...
+    async def row(self, account_id: int) -> dict[str, Any]: ...
+    async def rows(self) -> list[dict]: ...
+    def settings(self) -> Mapping: ...
+    def legacy(self) -> Dict: ...
+    def maybe(self) -> int | object: ...
+    def undeclared(self): ...
+
+    @property
+    def current(self) -> Any: ...
+
+    @staticmethod
+    def build() -> object: ...
+'''
+
+
+def test_every_erased_port_result_is_reported(ports_package: Writer) -> None:
+    package = ports_package({"accounts.py": ERASED_RESULTS})
+
+    assert _messages(find_port_type_violations(package)) == [
+        "AccountRepository.account() returns object",
+        "AccountRepository.build() returns object",
+        "AccountRepository.current() returns Any",
+        "AccountRepository.legacy() returns Dict",
+        "AccountRepository.maybe() returns int | object",
+        "AccountRepository.row() returns dict[str, Any]",
+        "AccountRepository.rows() returns list[dict]",
+        "AccountRepository.settings() returns Mapping",
+        "AccountRepository.summary() returns Any",
+        "AccountRepository.undeclared() declares no return type",
+    ]
+
+
+def test_type_aliases_are_judged_by_what_they_stand_for(ports_package: Writer) -> None:
+    package = ports_package(
+        {
+            "catalog.py": '''
+            from typing import Protocol
+
+            type Row = dict[str, object]
+            type Json = dict[str, Json] | list[Json] | str | int | None
+
+
+            class Catalog(Protocol):
+                def raw(self) -> Row: ...
+                def document(self) -> Json: ...
+            '''
+        }
+    )
+
+    assert _messages(find_port_type_violations(package)) == ["Catalog.raw() returns Row"]
+
+
+def test_typed_ports_and_what_the_rule_does_not_judge_pass(ports_package: Writer) -> None:
+    package = ports_package(
+        {
+            "notes.py": '''
+            from collections.abc import Mapping, Sequence
+            from dataclasses import dataclass
+            from typing import Any, Protocol
+            from uuid import UUID
+
+
+            @dataclass
+            class Note:
+                id: UUID
+
+                def as_dict(self) -> object:  # not a Protocol
+                    return {}
+
+
+            class NoteRepository(Protocol):
+                notes_by_id: Mapping[UUID, Note]
+
+                async def by_id(self, note_id: UUID) -> Note | None: ...
+                async def page(self) -> Sequence[Note]: ...
+                async def index(self) -> dict[UUID, list[Note]]: ...
+                async def flush(self) -> None: ...
+                def no_tags(self) -> tuple[()]: ...
+                async def save(self, raw: Mapping[str, Any]) -> None: ...
+                def _private(self) -> object: ...
+                async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None: ...
+
+
+            class InMemoryNotes(NoteRepository):  # an adapter, not a port
+                async def page(self) -> object:
+                    return []
+            '''
+        }
+    )
+
+    assert find_port_type_violations(package) == ()
+
+
+def test_protocol_attributes_are_judged_where_they_are_declared(ports_package: Writer) -> None:
+    package = ports_package(
+        {
+            "uow.py": '''
+            from typing import Any, Protocol
+
+
+            class BaseUnitOfWork(Protocol):
+                session: Any
+
+
+            class NoteUnitOfWork(BaseUnitOfWork, Protocol):
+                notes: object
+                count: int
+            ''',
+        }
+    )
+
+    assert _messages(find_port_type_violations(package)) == [
+        "BaseUnitOfWork.session is typed Any",
+        "NoteUnitOfWork.notes is typed object",
+    ]
+
+
+def test_parameters_are_judged_only_on_request(ports_package: Writer) -> None:
+    package = ports_package(
+        {
+            "imports.py": '''
+            from collections.abc import Mapping
+            from typing import Any, Protocol
+
+
+            class ImportRepository(Protocol):
+                async def mark_done(self, summary: Mapping[str, Any], count: int) -> None: ...
+            '''
+        }
+    )
+
+    assert find_port_type_violations(package) == ()
+    assert _messages(find_port_type_violations(package, check_parameters=True)) == [
+        "ImportRepository.mark_done() takes summary: Mapping[str, Any]"
+    ]
+
+
+def test_nested_port_packages_are_walked_and_located(ports_package: Writer) -> None:
+    source = '''
+    from typing import Protocol
+
+
+    class FarmQueries(Protocol):
+        async def dashboard(self) -> object: ...
+    '''
+    package = ports_package({"farm/__init__.py": "", "farm/queries.py": source})
+
+    (violation,) = find_port_type_violations(package)
+
+    assert violation.rule == "port-erased-type"
+    assert violation.path.endswith("ports/farm/queries.py")
+    assert violation.line == 6
+    assert "FarmQueries.dashboard() returns object" in str(violation)
+
+
+def test_an_unresolvable_annotation_is_a_violation_not_a_crash(ports_package: Writer) -> None:
+    package = ports_package(
+        {
+            "broken.py": '''
+            from __future__ import annotations
+
+            from typing import TYPE_CHECKING, Protocol
+
+            if TYPE_CHECKING:
+                from app.missing import Hidden
+
+
+            class Broken(Protocol):
+                def hidden(self) -> Hidden: ...
+                def fine(self) -> int: ...
+            '''
+        }
+    )
+
+    (violation,) = find_port_type_violations(package)
+
+    assert violation.message.startswith("Broken.hidden(): annotations cannot be resolved (NameError")
+
+
+def test_violations_read_through_the_shared_assertion(ports_package: Writer) -> None:
+    package = ports_package({"accounts.py": ERASED_RESULTS})
+
+    with pytest.raises(AssertionError, match=r"port-erased-type: AccountRepository.account\(\) returns object"):
+        assert_no_architecture_violations(find_port_type_violations(package))

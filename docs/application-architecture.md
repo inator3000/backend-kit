@@ -463,6 +463,23 @@ fail-closed around indirect or reflective access to `begin`, `commit` and
 `rollback`; it protects ownership, not the exact number, line or spelling of
 private calls.
 
+`find_port_type_violations("app.ports")` is the typed-ports rule, and
+it is opt-in. Every public method and property of a Protocol under `ports/`
+declares its return type, and neither that type nor a Protocol attribute
+contains `object`, `Any` or a container without parameters (`dict`,
+`Mapping`, `list`, ...). A port that returns `object` or a dict lets a wrong
+shape travel from infrastructure to the response unseen by the type checker,
+and the handler has to re-validate what the adapter already knew. Ports
+return contract DTOs or domain dataclasses instead; a recursive JSON alias
+without `Any` is fine. `check_parameters=True` applies the rule to parameters
+too. Unlike the lexical checks it imports the ports package, which is safe
+because ports are pure Protocol modules without deployment configuration:
+
+```python
+def test_ports_name_their_types() -> None:
+    assert_no_architecture_violations(find_port_type_violations("app.ports"))
+```
+
 `find_http_composition_violations()` enforces the canonical namespace,
 aggregator ownership and static router composition. It rejects legacy route
 namespaces, route registration in `main.py`, orphan endpoint modules, dynamic or
