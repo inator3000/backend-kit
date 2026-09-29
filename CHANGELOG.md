@@ -6,9 +6,9 @@ Releases before this file existed are described in their
 ## 0.5.0 — 2026-09-29
 
 It changes three answers every application gives: a 422 body, `HEAD` on the
-SPA, and the version in the tracked OpenAPI export. An application test can
-pin any of them, so by this file's convention the release is a minor on 0.x,
-not a patch.
+SPA and the probe endpoints, and the version in the tracked OpenAPI export.
+An application test can pin any of them, so by this file's convention the
+release is a minor on 0.x, not a patch.
 
 ### Upgrading
 
