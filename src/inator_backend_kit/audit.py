@@ -5,9 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
-from sqlalchemy import event, inspect
+from sqlalchemy import event, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import MANYTOONE, Session
+from sqlalchemy.orm.attributes import NO_VALUE
+from sqlalchemy.orm.exc import UnmappedColumnError
 
 
 ACTOR_ID_INFO_KEY = "inator_actor_id"
@@ -39,6 +41,19 @@ class WorkspaceAuditConfig:
     ``workspace_id`` is ``NULL``. ``prepare_row`` may derive ownership from a
     verified parent before the generic guard runs. ``validate_row`` adds
     domain-specific reference checks after the generic ownership invariant.
+
+    ``follow_foreign_keys`` makes the guard read each row's parents: the rows
+    its foreign keys and loaded many-to-one relationships point at, pending
+    rows in the session first, then the database. A row whose parents sit in
+    another workspace than its own is refused on insert and update, even
+    where the schema has no composite ``(id, workspace_id)`` foreign key. In a
+    session with no bound request context, a new row with no workspace takes
+    the one workspace its parents share, and parents in two workspaces are
+    refused. ``single_workspace_fallback`` gives such a row the only
+    workspace when its parents name none and the table its workspace column
+    references holds exactly one row. With either option on, an unbound new
+    row that ends up with no workspace is refused unless ``allow_unscoped``
+    accepts it. Both default to off.
     """
 
     actor_info_key: str = ACTOR_ID_INFO_KEY
@@ -49,6 +64,8 @@ class WorkspaceAuditConfig:
     allow_unscoped: AllowUnscopedHook | None = None
     prepare_row: RowHook | None = None
     validate_row: RowHook | None = None
+    follow_foreign_keys: bool = False
+    single_workspace_fallback: bool = False
 
 
 DEFAULT_WORKSPACE_AUDIT_CONFIG = WorkspaceAuditConfig()
@@ -141,6 +158,186 @@ def _guard_workspace_row(
         return
     if row_workspace_id != context.workspace_id:
         raise ValueError("Workspace-owned rows must use the request workspace")
+    if config.follow_foreign_keys and context.operation != "deleted":
+        _refuse_parents_in_other_workspaces(context.session, row, config)
+
+
+def _is_allowed_unscoped(row: Any, config: WorkspaceAuditConfig) -> bool:
+    return (
+        getattr(row, config.workspace_field, None) is None
+        and config.allow_unscoped is not None
+        and config.allow_unscoped(row)
+    )
+
+
+def _column_values(mapper: Any, row: Any, columns: Any) -> list[Any] | None:
+    values = []
+    for column in columns:
+        try:
+            key = mapper.get_property_by_column(column).key
+        except UnmappedColumnError:
+            return None
+        value = getattr(row, key, None)
+        if value is None:
+            return None
+        values.append(value)
+    return values
+
+
+def _pending_parent(
+    session: Session,
+    row: Any,
+    target: Any,
+    remote_columns: list[Any],
+    values: list[Any],
+) -> Any | None:
+    for candidate in session.new:
+        if candidate is row:
+            continue
+        mapper = inspect(candidate).mapper
+        if target not in mapper.tables:
+            continue
+        if _column_values(mapper, candidate, remote_columns) == values:
+            return candidate
+    return None
+
+
+def _known_workspace(
+    session: Session,
+    parent: Any,
+    config: WorkspaceAuditConfig,
+    resolving: frozenset[int],
+) -> Any:
+    if not _has_mapped_column(parent, config.workspace_field):
+        return None
+    workspace_id = getattr(parent, config.workspace_field, None)
+    if workspace_id is None and inspect(parent).pending and id(parent) not in resolving:
+        # A pending parent the flush has not reached yet: its own parents
+        # decide, exactly as they will when the guard gets to it.
+        workspaces = _parent_workspaces(session, parent, config, resolving)
+        if len(workspaces) == 1:
+            workspace_id = next(iter(workspaces))
+    return workspace_id
+
+
+def _parent_workspaces(
+    session: Session,
+    row: Any,
+    config: WorkspaceAuditConfig,
+    resolving: frozenset[int] = frozenset(),
+) -> set[Any]:
+    """Return the workspaces of the rows ``row`` points at.
+
+    Loaded many-to-one relationships count, so a child attached to a pending
+    parent object is covered before the flush copies the parent's key. Each
+    foreign key whose target table has a workspace column is then resolved
+    from pending rows in the session first, then from the database. Parents
+    without a workspace (global rows) add nothing.
+    """
+
+    state = inspect(row)
+    mapper = state.mapper
+    resolving = resolving | {id(row)}
+    workspaces: set[Any] = set()
+
+    def add(parent: Any) -> None:
+        workspace_id = _known_workspace(session, parent, config, resolving)
+        if workspace_id is not None:
+            workspaces.add(workspace_id)
+
+    for relationship in mapper.relationships:
+        if relationship.direction is not MANYTOONE:
+            continue
+        parent = state.attrs[relationship.key].loaded_value
+        if parent is not NO_VALUE and parent is not None:
+            add(parent)
+
+    for table in mapper.tables:
+        for constraint in table.foreign_key_constraints:
+            target = constraint.referred_table
+            target_workspace = target.c.get(config.workspace_field)
+            if target_workspace is None:
+                continue
+            values = _column_values(
+                mapper, row, [element.parent for element in constraint.elements]
+            )
+            if values is None:
+                continue
+            remote_columns = [element.column for element in constraint.elements]
+            parent = _pending_parent(session, row, target, remote_columns, values)
+            if parent is not None:
+                add(parent)
+                continue
+            workspace_id = (
+                session.connection()
+                .execute(
+                    select(target_workspace).where(
+                        *(
+                            column == value
+                            for column, value in zip(remote_columns, values)
+                        )
+                    )
+                )
+                .scalars()
+                .first()
+            )
+            if workspace_id is not None:
+                workspaces.add(workspace_id)
+    return workspaces
+
+
+def _refuse_parents_in_other_workspaces(
+    session: Session,
+    row: Any,
+    config: WorkspaceAuditConfig,
+) -> None:
+    row_workspace_id = getattr(row, config.workspace_field, None)
+    for workspace_id in _parent_workspaces(session, row, config):
+        if workspace_id != row_workspace_id:
+            raise ValueError("Related row belongs to another workspace")
+
+
+def _only_workspace(session: Session, row: Any, config: WorkspaceAuditConfig) -> Any:
+    column = inspect(row).mapper.columns[config.workspace_field]
+    for foreign_key in column.foreign_keys:
+        workspace_ids = (
+            session.connection()
+            .execute(select(foreign_key.column).limit(2))
+            .scalars()
+            .all()
+        )
+        return workspace_ids[0] if len(workspace_ids) == 1 else None
+    return None
+
+
+def _guard_unbound_row(
+    session: Session,
+    row: Any,
+    *,
+    config: WorkspaceAuditConfig,
+    operation: AuditOperation,
+) -> None:
+    """Apply the parent rules to a row written with no request context."""
+
+    if not _has_mapped_column(row, config.workspace_field):
+        return
+    if _is_allowed_unscoped(row, config):
+        return
+    if operation == "new" and getattr(row, config.workspace_field, None) is None:
+        workspace_id = None
+        if config.follow_foreign_keys:
+            workspaces = _parent_workspaces(session, row, config)
+            if len(workspaces) > 1:
+                raise ValueError("Related rows belong to different workspaces")
+            workspace_id = next(iter(workspaces), None)
+        if workspace_id is None and config.single_workspace_fallback:
+            workspace_id = _only_workspace(session, row, config)
+        if workspace_id is None:
+            raise ValueError("Workspace-owned row has no unambiguous workspace")
+        setattr(row, config.workspace_field, workspace_id)
+        return
+    if config.follow_foreign_keys:
+        _refuse_parents_in_other_workspaces(session, row, config)
 
 
 def _stamp_if_present(row: Any, field: str, actor_id: Any) -> None:
@@ -155,8 +352,13 @@ def make_workspace_audit_guard(
 
     Ownership immutability is enforced even for background sessions with no
     request actor. Actor stamping and request-workspace validation activate
-    only after :func:`bind_audit_context` has populated the session.
+    only after :func:`bind_audit_context` has populated the session. With
+    ``follow_foreign_keys`` or ``single_workspace_fallback`` on, new and
+    updated rows in a session without that context get the parent rules
+    described on :class:`WorkspaceAuditConfig`.
     """
+
+    derives_workspace = config.follow_foreign_keys or config.single_workspace_fallback
 
     def before_flush(
         session: Session,
@@ -168,6 +370,11 @@ def make_workspace_audit_guard(
 
         for row in session.dirty:
             _guard_workspace_immutability(row, config)
+        if derives_workspace and (actor_id is None or workspace_id is None):
+            for row in session.new:
+                _guard_unbound_row(session, row, config=config, operation="new")
+            for row in session.dirty:
+                _guard_unbound_row(session, row, config=config, operation="dirty")
         if actor_id is None:
             return
 
