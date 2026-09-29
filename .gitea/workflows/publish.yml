@@ -192,8 +192,8 @@ jobs:
   # reads the Alembic version table and a catalog schema signature, and the
   # unused-invite cap relies on row locks SQLite does not have; only a real
   # server exercises either. The workspace scope runs here too, through
-  # asyncpg with enforced foreign keys and cross-workspace statement caching. One job per PostgreSQL major the fleet runs,
-  # same images as the apps.
+  # asyncpg with enforced foreign keys and cross-workspace statement caching.
+  # One job per PostgreSQL major the fleet runs, same images as the apps.
   postgres-release-gate:
     name: postgres-release-gate (PostgreSQL ${{ matrix.postgres.major }})
     runs-on: ubuntu-latest

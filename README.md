@@ -1162,7 +1162,10 @@ Every ORM SELECT, UPDATE and DELETE of a session with a bound workspace
 carries `<model>.workspace_id = <workspace>` for each mapped
 `WorkspaceOwnedMixin` model (`owned_mixin=` chooses another marker class):
 `session.get`, joins, `aliased()` models, `selectinload`/`joinedload` and
-lazy relationship loads, and bulk `update()`/`delete()`. A session without a
+lazy relationship loads, and bulk `update()`/`delete()`. `session.get` is
+scoped when it reaches the database; a row already in the identity map (for
+example from an `include_all_workspaces` read) is returned as is, and its lazy
+relationship loads are scoped to the session workspace. A session without a
 workspace is not scoped. A deliberate cross-workspace statement says so:
 
 ```python
