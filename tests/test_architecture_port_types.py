@@ -242,3 +242,39 @@ def test_violations_read_through_the_shared_assertion(ports_package: Writer) -> 
 
     with pytest.raises(AssertionError, match=r"port-erased-type: AccountRepository.account\(\) returns object"):
         assert_no_architecture_violations(find_port_type_violations(package))
+
+
+def test_callables_awaitables_and_classes_must_name_their_types(ports_package: Writer) -> None:
+    package = ports_package(
+        {
+            "hooks.py": '''
+            from collections.abc import AsyncGenerator, Awaitable, Callable
+            from typing import Any, Protocol
+
+
+            class Note:
+                pass
+
+
+            class Hooks(Protocol):
+                def handler(self) -> Callable: ...
+                def pending(self) -> Awaitable: ...
+                def stream(self) -> AsyncGenerator: ...
+                def model(self) -> type: ...
+                def parser(self) -> Callable[[Any], int]: ...
+                def typed_handler(self) -> Callable[[int, str], Note]: ...
+                def typed_pending(self) -> Awaitable[Note]: ...
+                def typed_stream(self) -> AsyncGenerator[Note, None]: ...
+                def typed_model(self) -> type[Note]: ...
+                def any_arguments(self) -> Callable[..., Note]: ...
+            '''
+        }
+    )
+
+    assert _messages(find_port_type_violations(package)) == [
+        "Hooks.handler() returns Callable",
+        "Hooks.model() returns type",
+        "Hooks.parser() returns Callable[[Any], int]",
+        "Hooks.pending() returns Awaitable",
+        "Hooks.stream() returns AsyncGenerator",
+    ]

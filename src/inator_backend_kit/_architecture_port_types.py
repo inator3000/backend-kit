@@ -21,9 +21,16 @@ from typing import Any, TypeAliasType, get_args, get_origin, get_type_hints
 from .architecture_testing import ArchitectureViolation
 
 _RULE = "port-erased-type"
-# A container without parameters is a container of Any.
+# A generic without parameters is a generic of Any: a container of Any, a
+# callable taking and returning Any, an awaitable of Any, any class.
 _BARE_CONTAINERS: frozenset[object] = frozenset(
     {
+        type,
+        abc.Callable,
+        abc.Awaitable,
+        abc.Coroutine,
+        abc.Generator,
+        abc.AsyncGenerator,
         dict,
         list,
         set,
@@ -70,6 +77,8 @@ def erased_parts(annotation: object, seen: frozenset[object] = frozenset()) -> l
         return erased_parts(annotation.__value__, seen | {annotation})
     if _is_bare_container(annotation):
         return [annotation]
+    if isinstance(annotation, list):  # the parameter list of a Callable
+        return [part for argument in annotation for part in erased_parts(argument, seen)]
     return [part for argument in get_args(annotation) for part in erased_parts(argument, seen)]
 
 

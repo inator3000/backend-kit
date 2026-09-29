@@ -483,8 +483,8 @@ private calls.
 `find_port_type_violations("app.ports")` is the typed-ports rule, and
 it is opt-in. Every public method and property of a Protocol under `ports/`
 declares its return type, and neither that type nor a Protocol attribute
-contains `object`, `Any` or a container without parameters (`dict`,
-`Mapping`, `list`, ...). A port that returns `object` or a dict lets a wrong
+contains `object`, `Any` or a generic without parameters (`dict`,
+`Mapping`, `list`, `Callable`, `Awaitable`, `type`, ...). A port that returns `object` or a dict lets a wrong
 shape travel from infrastructure to the response unseen by the type checker,
 and the handler has to re-validate what the adapter already knew. Ports
 return contract DTOs or domain dataclasses instead; a recursive JSON alias
