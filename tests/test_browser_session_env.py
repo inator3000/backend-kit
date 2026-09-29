@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from inator_backend_kit import browser_session_config_from_env
@@ -170,3 +172,30 @@ def test_an_app_asking_for_the_removed_body_refresh_mode_does_not_start() -> Non
             session_model=BrowserSession,
             allow_legacy_body_refresh=True,
         )
+
+
+_EXAMPLE_ORIGIN = re.compile(r"e\.g\. (\S+)$")
+
+
+@pytest.mark.parametrize(
+    "value",
+    (None, "", " https://app.example", "https://app.example/movies", "app.example"),
+)
+def test_a_bad_public_origin_names_the_variable_and_a_working_example(
+    value: str | None,
+) -> None:
+    # Five apps carried their own copy of this check only for this message
+    # (movieinator A-P3-2); the example it gives must itself be accepted.
+    environ = {} if value is None else {"BROWSER_SESSION_PUBLIC_ORIGIN": value}
+    with pytest.raises(ValueError) as refused:
+        browser_session_config_from_env(environ=environ, session_model=BrowserSession)
+
+    message = str(refused.value)
+    assert message.startswith("BROWSER_SESSION_PUBLIC_ORIGIN ")
+    example = _EXAMPLE_ORIGIN.search(message)
+    assert example is not None
+    config = browser_session_config_from_env(
+        environ={"BROWSER_SESSION_PUBLIC_ORIGIN": example.group(1)},
+        session_model=BrowserSession,
+    )
+    assert config.public_origin == example.group(1)

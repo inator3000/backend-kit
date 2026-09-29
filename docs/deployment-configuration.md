@@ -39,6 +39,15 @@ browser_session_config_from_env(
 This requires backend-kit 0.2.8 or newer; on 0.2.7 and older the
 `default_public_origin` argument is mandatory.
 
+Since 0.5.0 a missing, padded or malformed value fails with a message that
+names the variable and gives a working example
+(`BROWSER_SESSION_PUBLIC_ORIGIN is required: set it to the exact origin
+browsers use to reach this install, scheme and host without a path, e.g.
+https://app.example.com`). An application-local
+`browser_session_public_origin()` helper that only re-checks the variable and
+passes it back as `default_public_origin` adds nothing: delete it and call the
+loader without the argument.
+
 An application that needs its public URL for another reason, such as generated
 install metadata or signed links, reads a required variable (for example
 `PUBLIC_BASE_URL`). It fails at startup when the value is missing or has

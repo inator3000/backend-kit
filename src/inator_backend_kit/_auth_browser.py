@@ -185,6 +185,12 @@ def _browser_session_bool_env(
     raise ValueError(f"{name} must be an explicit boolean")
 
 
+_PUBLIC_ORIGIN_HINT = (
+    "set it to the exact origin browsers use to reach this install, "
+    "scheme and host without a path, e.g. https://app.example.com"
+)
+
+
 def browser_session_config_from_env(
     *,
     default_public_origin: str | None = None,
@@ -214,12 +220,20 @@ def browser_session_config_from_env(
         default_public_origin,
     )
     if public_origin is None or not public_origin.strip():
-        raise ValueError("BROWSER_SESSION_PUBLIC_ORIGIN is required")
+        raise ValueError(
+            f"BROWSER_SESSION_PUBLIC_ORIGIN is required: {_PUBLIC_ORIGIN_HINT}"
+        )
     if public_origin != public_origin.strip():
         raise ValueError(
-            "BROWSER_SESSION_PUBLIC_ORIGIN must not have leading or trailing whitespace"
+            "BROWSER_SESSION_PUBLIC_ORIGIN must not have leading or trailing "
+            f"whitespace: {_PUBLIC_ORIGIN_HINT}"
         )
-    normalized_origin = _normalize_browser_origin(public_origin)
+    try:
+        normalized_origin = _normalize_browser_origin(public_origin)
+    except ValueError as exc:
+        raise ValueError(
+            f"BROWSER_SESSION_PUBLIC_ORIGIN is invalid ({exc}): {_PUBLIC_ORIGIN_HINT}"
+        ) from exc
     allow_insecure = _browser_session_bool_env(
         source,
         "BROWSER_SESSION_ALLOW_INSECURE",
