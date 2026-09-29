@@ -85,12 +85,22 @@ async def test_every_accepted_name_works_in_postgresql(
     assert refused == []
 
 
-@pytest.mark.parametrize(
-    "name", ["localtime", "posixrules", "posix/Europe/Kyiv", "right/UTC"]
-)
-async def test_names_postgresql_rejects_are_rejected_without_a_database(
-    connection: AsyncConnection, name: str
+# Zone files Python can load on some host that are not locations.
+_NON_LOCATION_FILES = ("localtime", "posixrules", "posix/Europe/Kyiv", "right/UTC")
+
+
+async def test_names_this_server_rejects_are_refused_without_known_names(
+    connection: AsyncConnection,
 ) -> None:
-    assert not await _server_accepts(connection, name)
-    with pytest.raises(InvalidTimezoneError):
-        canonical_timezone_name(name)
+    # Servers differ (the PostgreSQL 17 alpine image knows posixrules), so
+    # the claim is: whatever this server refuses, the kit refuses on its own.
+    rejected = [
+        name
+        for name in _NON_LOCATION_FILES
+        if not await _server_accepts(connection, name)
+    ]
+
+    assert "localtime" in rejected  # movieinator B-P2-1: ?time_zone=localtime
+    for name in rejected:
+        with pytest.raises(InvalidTimezoneError):
+            canonical_timezone_name(name)
