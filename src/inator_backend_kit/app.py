@@ -129,9 +129,15 @@ def setup_inator_app(
     cors_origins: Sequence[str] = (),
     delivery: DeliveryConfig | None = None,
     readiness_checks: Sequence[ReadinessCheck] = (),
-    request_body_limits: RequestBodyLimits | None = None,
+    request_body_limits: RequestBodyLimits | None = RequestBodyLimits(),
 ) -> None:
-    """Install shared middleware, system/auth routes, invite seed and SPA."""
+    """Install shared middleware, system/auth routes, invite seed and SPA.
+
+    Every request body is capped before it is parsed: 1 MiB unless a route
+    carries ``@request_body_limit(...)``, or ``request_body_limits`` names
+    another policy. ``request_body_limits=None`` installs no cap, for an
+    application that enforces its own admission before the kit's routes.
+    """
     app.version = get_app_version(version_file)
     app.openapi_schema = None
 

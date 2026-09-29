@@ -24,13 +24,16 @@ from inator_backend_kit.validation import StrictRequestModel
 from inator_backend_kit.wiring import AuthBundle
 
 
+_KIT_DEFAULT: Any = object()
+
+
 def _app_with_db(
     get_db: Callable[..., Any],
     *,
     cors_origins: tuple[str, ...] = (),
     delivery: DeliveryConfig | None = None,
     readiness_checks: tuple[Callable[..., Any], ...] = (),
-    request_body_limits: RequestBodyLimits | None = None,
+    request_body_limits: RequestBodyLimits | None = _KIT_DEFAULT,
 ) -> FastAPI:
     empty_router = APIRouter()
     app = FastAPI()
@@ -47,7 +50,11 @@ def _app_with_db(
         cors_origins=cors_origins,
         delivery=delivery,
         readiness_checks=readiness_checks,
-        request_body_limits=request_body_limits,
+        **(
+            {}
+            if request_body_limits is _KIT_DEFAULT
+            else {"request_body_limits": request_body_limits}
+        ),
     )
     return app
 
@@ -398,13 +405,13 @@ async def test_app_setup_can_enable_delivery_hardening() -> None:
 
 
 @pytest.mark.asyncio
-async def test_request_body_limits_are_opt_in() -> None:
+async def test_request_bodies_are_capped_by_default() -> None:
     async def get_db():
         if False:
             yield None
 
-    # 2 MiB: over the kit default cap, which a kit upgrade alone must not
-    # start enforcing on an application's existing routes.
+    # 2 MiB on an anonymous route: without a cap the app buffered it, parsed
+    # it and echoed it back in a 422 (movieinator A-P2-1).
     body = b"[" + b"1," * (1024 * 1024) + b"1]"
     transport = httpx.ASGITransport(app=_app_with_db(get_db))
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -412,7 +419,29 @@ async def test_request_body_limits_are_opt_in() -> None:
             "/api/echo", content=body, headers={"Content-Type": "application/json"}
         )
 
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == "request_body_too_large"
+    assert len(response.content) < 1024
+
+
+@pytest.mark.asyncio
+async def test_request_body_cap_can_be_turned_off() -> None:
+    async def get_db():
+        if False:
+            yield None
+
+    # An application with its own admission layer (healthinator) opts out.
+    body = b"[" + b"1," * (1024 * 1024) + b"1]"
+    transport = httpx.ASGITransport(
+        app=_app_with_db(get_db, request_body_limits=None)
+    )
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/api/echo", content=body, headers={"Content-Type": "application/json"}
+        )
+
     assert response.status_code == 200
+    assert response.json() == {"items": 1024 * 1024 + 1}
 
 
 @pytest.mark.asyncio

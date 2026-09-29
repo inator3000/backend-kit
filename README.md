@@ -123,8 +123,9 @@ Before 0.2.8 access tokens lived 60 minutes by default. A deployment that sets
 
 FastAPI reads and parses a request body before any dependency runs,
 authentication included. Without a cap, an anonymous client can make the
-process buffer an arbitrarily large body before its 401. The kit caps bodies
-at the ASGI boundary:
+process buffer an arbitrarily large body before its 401. `setup_inator_app`
+caps every body at the ASGI boundary, 1 MiB with a 30 s idle timeout unless
+told otherwise:
 
 ```python
 from inator_backend_kit import RequestBodyLimits, request_body_limit
@@ -133,7 +134,8 @@ from inator_backend_kit.request_body_limits import MiB
 setup_inator_app(
     app,
     # ...
-    request_body_limits=RequestBodyLimits(),  # 1 MiB, 30 s idle timeout
+    # The default; pass another policy, or None to install no cap.
+    request_body_limits=RequestBodyLimits(),
 )
 
 
@@ -187,11 +189,12 @@ hardening, so refusals carry those headers. When calling
 other middleware that reads the body: middleware added later runs first and
 would read the body uncapped.
 
-The limits are opt-in. Several applications accept legitimate bodies above
-1 MiB, so upgrading the kit alone never starts refusing them. Before enabling
-the limits, mark every endpoint that takes a larger body. Keep a body cap on
-the public reverse proxy as well (`client_max_body_size`) at or above the
-largest route cap.
+The limits are on by default since 0.5.0; before that they were opt-in. Mark
+every endpoint that takes a body above 1 MiB with `@request_body_limit(...)`.
+`request_body_limits=None` installs no cap at all, for an application that
+runs its own admission layer (healthinator's per-media-type admission).
+Keep a body cap on the public reverse proxy as well (`client_max_body_size`)
+at or above the largest route cap.
 
 ### Disk-space guard for file stores
 
@@ -282,7 +285,7 @@ user has stored.
 | `setup_inator_app`      | shared middleware, auth/system routes, DB readiness and SPA   |
 | `DeliveryConfig` / `production_spa_delivery` | opt-in gzip, cache and browser headers |
 | `inator_spa_delivery` | canonical Inator CSP, Permissions-Policy, HSTS and delivery |
-| `RequestBodyLimits` / `request_body_limit` | opt-in 413/408 request-body caps enforced before parsing and auth |
+| `RequestBodyLimits` / `request_body_limit` | default-on 413/408 request-body caps enforced before parsing and auth |
 | `DiskSpaceGuard` / `disk_reserve_bytes_from_env` | 507 on writes and 503 readiness while a file store's disk is below `DISK_RESERVE_BYTES` |
 | `NotReady` | readiness contributor result that puts a public reason in the 503 body |
 | `EngineConfig` / `create_async_session_bundle` | bounded async DB pool, session factory and optional PostgreSQL session timeouts |

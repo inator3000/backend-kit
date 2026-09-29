@@ -33,9 +33,9 @@ Pin an immutable backend-kit version through `uv.lock`. Use
 `create_async_session_bundle()` for the engine/session factory,
 `run_migration_entrypoint()` for self-hosted/managed migrations,
 `setup_inator_app()` for health/readiness/common routers,
-`inator_spa_delivery()` for the standard SPA policy and
-`request_body_limits=RequestBodyLimits()` to cap request bodies, with
-`@request_body_limit(...)` on each upload endpoint (see the README). An
+`inator_spa_delivery()` for the standard SPA policy. `setup_inator_app()`
+caps request bodies at 1 MiB; put `@request_body_limit(...)` on each upload
+endpoint that needs more (see the README). An
 application that writes files also wires a `DiskSpaceGuard` (step 5).
 
 Keep `main.py` a composition root. It may import concrete infrastructure and
