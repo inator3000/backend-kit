@@ -311,6 +311,7 @@ user has stored.
 | `IanaTimezoneName` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
 | `BoundedDatetime` / `BoundedAwareDatetime` / `BoundedDate` | user dates that convert to any offset without `OverflowError` |
 | workspace audit guard  | request actor stamping and immutable workspace ownership       |
+| workspace statement scope | opt-in workspace criteria on every ORM SELECT/UPDATE/DELETE |
 | `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |
 | `hash_secret` / `generate_secret` / `pepper_from_env` | peppered HMAC-SHA256 for stored bearer secrets |
 | `parse_entity_id` / `entity_id_parser_for_model` | integer-or-UUID boundary parsing |
@@ -1112,6 +1113,68 @@ reference invariants without forking the common guard. Importing the kit alone
 does not install a global SQLAlchemy listener. When adopting it, remove the
 application's old `before_flush` listener in the same change to avoid duplicate
 stamping and validation.
+
+Two opt-in options make the guard read each row's parents: the rows its
+loaded many-to-one relationships and foreign keys point at, pending rows in
+the session first, then the database. Rows of tables without a workspace
+column, and parents whose workspace is `NULL`, add nothing.
+
+```python
+_workspace_audit_guard = install_workspace_audit_guard(
+    config=WorkspaceAuditConfig(
+        follow_foreign_keys=True,
+        single_workspace_fallback=True,
+    ),
+)
+```
+
+- `follow_foreign_keys`: a new or updated row whose parents are in another
+  workspace is refused, including where the schema has no composite
+  `(id, workspace_id)` foreign key. In a session without a bound request
+  context (a background job), a new row with no workspace takes the one
+  workspace its parents share, and parents in two workspaces are refused.
+  Deleted rows are not checked, so a cross-linked row can still be removed.
+- `single_workspace_fallback`: such a row whose parents name no workspace
+  takes the only row of the table its workspace column references, and is
+  refused when there are several.
+
+With either option, an unbound new row that ends up without a workspace is
+refused unless `allow_unscoped` accepts it.
+
+### Workspace statement scope
+
+The guard checks writes. To keep reads inside the request workspace as well,
+install the statement scope once next to it:
+
+```python
+from inator_backend_kit import (
+    INCLUDE_ALL_WORKSPACES_OPTION,
+    install_workspace_statement_scope,
+)
+
+from .models import Base
+
+_workspace_statement_scope = install_workspace_statement_scope(models=Base)
+```
+
+Every ORM SELECT, UPDATE and DELETE of a session with a bound workspace
+(`bind_audit_context`, or `WorkspaceAuditConfig.workspace_info_key`) then
+carries `<model>.workspace_id = <workspace>` for each mapped
+`WorkspaceOwnedMixin` model (`owned_mixin=` chooses another marker class):
+`session.get`, joins, `aliased()` models, `selectinload`/`joinedload` and
+lazy relationship loads, and bulk `update()`/`delete()`. A session without a
+workspace is not scoped. A deliberate cross-workspace statement says so:
+
+```python
+select(Job).execution_options(**{INCLUDE_ALL_WORKSPACES_OPTION: True})
+```
+
+The criterion is `workspace_id = <workspace>`, so rows with a `NULL`
+workspace (global rows) are hidden too; keep such models out of the scope
+with `owned_mixin`. Core statements on a connection are not ORM statements
+and are never scoped. The criteria are concrete expressions, not
+SQLAlchemy's lambda form, so the scope also works in a Nuitka-compiled
+backend.
 
 ## Cursor pagination
 

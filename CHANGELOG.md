@@ -3,6 +3,56 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+### Upgrading
+
+- **Nothing required.** The statement scope and the guard's parent rules
+  are off until an application turns them on; the eight applications on
+  `install_workspace_audit_guard` keep today's behaviour.
+
+Optional adoption:
+
+- **Steaminator** (the one app not on the kit guard, audit H-kits §8 #2):
+  replace the listeners in `db/audit.py` with
+  `install_workspace_statement_scope(models=Base)` and
+  `install_workspace_audit_guard(config=WorkspaceAuditConfig(
+  follow_foreign_keys=True, single_workspace_fallback=True))`, keeping
+  its `include_all_workspaces` call sites unchanged. Its own scope misses
+  aliases (see below), so the switch also closes that.
+- **Any other app** may add the statement scope for its
+  `WorkspaceOwnedMixin` models, and `follow_foreign_keys` where a
+  child table has no composite `(id, workspace_id)` foreign key. Models
+  with deliberately global `NULL`-workspace rows (healthinator,
+  fitnessinator) must keep those rows out of the scope, since the
+  criterion is `workspace_id = <workspace>`.
+
+### Added
+
+- `install_workspace_statement_scope(session_type=Session, *, models,
+  config=DEFAULT_WORKSPACE_AUDIT_CONFIG, owned_mixin=None)`, with
+  `make_workspace_statement_scope` and `remove_workspace_statement_scope`:
+  a `do_orm_execute` listener that gives every ORM SELECT, UPDATE and
+  DELETE of a session with a bound workspace the criterion
+  `<model>.workspace_id = <workspace>` for each mapped `WorkspaceOwnedMixin`
+  model, aliases, joins, eager and lazy relationship loads and bulk
+  `update()`/`delete()` included. `INCLUDE_ALL_WORKSPACES_OPTION`
+  (`include_all_workspaces=True`) lifts it for one statement; a session
+  with no workspace gets no criteria. Extracted from Steaminator's
+  `db/audit.py`, with its concrete (non-lambda) criteria that a
+  Nuitka-compiled backend needs, and one fix: the criteria are built per
+  entity. Steaminator's form rendered invalid SQL on an explicit join to an
+  `aliased()` model and did not filter the alias of a self-join.
+- `WorkspaceAuditConfig(follow_foreign_keys=True)`: the guard refuses a new
+  or updated row whose parents (loaded many-to-one relationships, then
+  foreign keys looked up in pending rows and the database) sit in another
+  workspace, and a row written with no request context takes the one
+  workspace its parents share; parents in two workspaces are refused.
+  `single_workspace_fallback=True` gives such a row without parents the
+  only workspace. Both default to off. From Steaminator's `db/audit.py`,
+  except that deleted rows are not checked and `allow_unscoped` rows stay
+  global.
+
 ## 0.7.0 — 2026-09-29
 
 A minor release on 0.x with three additions and no change to anything an

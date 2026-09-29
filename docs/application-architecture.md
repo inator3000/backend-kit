@@ -196,6 +196,10 @@ A command is a top-level mutation use case. It may:
 A query is a read use case. Efficient SQLAlchemy queries are allowed directly
 in an application-owned query adapter; avoid repository-per-table ceremony.
 Queries still return explicit contracts and apply workspace/actor scoping.
+An application that installs the kit's workspace statement scope (README,
+"Workspace statement scope") gets the workspace filter on every ORM statement
+as a backstop; queries still state their scope, and a deliberate
+cross-workspace read says so with `include_all_workspaces`.
 
 Leaf helpers and repositories never call `commit()` or `rollback()`. They may
 `flush()` only when their documented contract requires generated values before
