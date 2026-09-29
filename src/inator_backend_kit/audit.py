@@ -7,17 +7,27 @@ from typing import Any, Callable, Literal
 
 from sqlalchemy import event, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import MANYTOONE, Session
+from sqlalchemy.orm import (
+    MANYTOONE,
+    DeclarativeBase,
+    ORMExecuteState,
+    Session,
+    registry as Registry,
+)
 from sqlalchemy.orm.attributes import NO_VALUE
 from sqlalchemy.orm.exc import UnmappedColumnError
+from sqlalchemy.orm.util import LoaderCriteriaOption
+from sqlalchemy.sql import util as sql_util
 
 
 ACTOR_ID_INFO_KEY = "inator_actor_id"
 WORKSPACE_ID_INFO_KEY = "inator_workspace_id"
+INCLUDE_ALL_WORKSPACES_OPTION = "include_all_workspaces"
 
 AuditOperation = Literal["new", "dirty", "deleted"]
 AllowUnscopedHook = Callable[[Any], bool]
 BeforeFlushListener = Callable[[Session, Any, Any], None]
+OrmExecuteListener = Callable[[ORMExecuteState], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -447,3 +457,140 @@ def remove_workspace_audit_guard(
     """Remove a listener returned by :func:`install_workspace_audit_guard`."""
 
     event.remove(session_type, "before_flush", listener)
+
+
+def _mapper_registry(models: Registry | type[DeclarativeBase]) -> Registry:
+    if isinstance(models, Registry):
+        return models
+    mapper_registry = getattr(models, "registry", None)
+    if not isinstance(mapper_registry, Registry):
+        raise TypeError("models must be a SQLAlchemy registry or declarative base")
+    return mapper_registry
+
+
+class _WorkspaceCriteria(LoaderCriteriaOption):
+    """``with_loader_criteria(entity, <workspace> == ..., include_aliases=True)``
+    whose criterion is built against each entity it filters.
+
+    SQLAlchemy resolves loader criteria for every entity it meets, aliases
+    included, in ``_resolve_where_criteria``. Its lambda form builds the
+    criterion there against the alias; a plain expression is returned
+    unchanged, so the join to an ``aliased()`` entity got the base table's
+    criterion: invalid SQL with an explicit ``ON`` clause, and no filter at
+    all on the alias of a self-join. This class builds the plain expression
+    per entity without the lambda form (see
+    :func:`make_workspace_statement_scope` for why). Every copy shares one
+    bound parameter, so a statement compiled once from the cache still takes
+    each execution's workspace.
+    """
+
+    # The superclass's cache key: the base criterion carries the entity, the
+    # column and the shared parameter.
+    _traverse_internals = LoaderCriteriaOption._traverse_internals
+
+    def __init__(self, entity: type, workspace_field: str, workspace_id: Any) -> None:
+        criterion = getattr(entity, workspace_field) == workspace_id
+        super().__init__(entity, criterion, include_aliases=True)
+        self._workspace_field = workspace_field
+        self._workspace_parameter = criterion.right
+
+    def _resolve_where_criteria(self, ext_info: Any) -> Any:
+        criterion = (
+            getattr(ext_info.entity, self._workspace_field) == self._workspace_parameter
+        )
+        return sql_util._deep_annotate(
+            criterion,
+            {"for_loader_criteria": self},
+            detect_subquery_cols=True,
+            ind_cols_on_fromclause=True,
+        )
+
+
+def make_workspace_statement_scope(
+    models: Registry | type[DeclarativeBase],
+    *,
+    config: WorkspaceAuditConfig = DEFAULT_WORKSPACE_AUDIT_CONFIG,
+    owned_mixin: type | None = None,
+) -> OrmExecuteListener:
+    """Build a ``do_orm_execute`` listener that scopes ORM statements.
+
+    Every ORM SELECT, UPDATE and DELETE run by a session whose info carries a
+    workspace (see :func:`bind_audit_context`) gets
+    the equivalent of ``with_loader_criteria(model, model.<workspace_field> ==
+    workspace, include_aliases=True)`` for each mapped subclass of ``owned_mixin``
+    (default :class:`~inator_backend_kit.models.WorkspaceOwnedMixin`) in
+    ``models``. Joins, aliases, eager and lazy relationship loads and bulk
+    ``update()``/``delete()`` are filtered with it. The execution option
+    :data:`INCLUDE_ALL_WORKSPACES_OPTION` set to ``True`` lifts it for one
+    statement; a session with no workspace gets no criteria.
+
+    The criteria are concrete expressions built per statement and per
+    entity, not SQLAlchemy's documented lambda form: Nuitka-compiled
+    functions do not expose the CPython bytecode SQLAlchemy's lambda analyser
+    expects, and a packaged (Nuitka) Steaminator backend failed at startup
+    with it. The concrete form works in source and compiled builds alike.
+    """
+
+    mapper_registry = _mapper_registry(models)
+    if not callable(getattr(LoaderCriteriaOption, "_resolve_where_criteria", None)):
+        # Without the hook aliases would silently get the base criterion.
+        raise RuntimeError(
+            "This SQLAlchemy version has no LoaderCriteriaOption."
+            "_resolve_where_criteria; the workspace statement scope cannot "
+            "filter aliased entities"
+        )
+    if owned_mixin is None:
+        # Imported here so that importing the audit module stays SQLAlchemy-only.
+        from .models import WorkspaceOwnedMixin
+
+        owned_mixin = WorkspaceOwnedMixin
+    scoped_mixin = owned_mixin
+
+    def do_orm_execute(state: ORMExecuteState) -> None:
+        if not (state.is_select or state.is_update or state.is_delete):
+            return
+        if state.execution_options.get(INCLUDE_ALL_WORKSPACES_OPTION):
+            return
+        workspace_id = state.session.info.get(config.workspace_info_key)
+        if workspace_id is None:
+            return
+        options = tuple(
+            _WorkspaceCriteria(mapper.class_, config.workspace_field, workspace_id)
+            for mapper in mapper_registry.mappers
+            if issubclass(mapper.class_, scoped_mixin)
+        )
+        if options:
+            state.statement = state.statement.options(*options)
+
+    return do_orm_execute
+
+
+def install_workspace_statement_scope(
+    session_type: type[Session] = Session,
+    *,
+    models: Registry | type[DeclarativeBase],
+    config: WorkspaceAuditConfig = DEFAULT_WORKSPACE_AUDIT_CONFIG,
+    owned_mixin: type | None = None,
+) -> OrmExecuteListener:
+    """Install one statement scope and return it for optional removal.
+
+    Opt-in like the audit guard: nothing is scoped until an application
+    calls this once from its DB/audit module.
+    """
+
+    listener = make_workspace_statement_scope(
+        models,
+        config=config,
+        owned_mixin=owned_mixin,
+    )
+    event.listen(session_type, "do_orm_execute", listener)
+    return listener
+
+
+def remove_workspace_statement_scope(
+    listener: OrmExecuteListener,
+    session_type: type[Session] = Session,
+) -> None:
+    """Remove a listener returned by :func:`install_workspace_statement_scope`."""
+
+    event.remove(session_type, "do_orm_execute", listener)

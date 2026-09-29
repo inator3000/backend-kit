@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from .audit import (
         ACTOR_ID_INFO_KEY,
         DEFAULT_WORKSPACE_AUDIT_CONFIG,
+        INCLUDE_ALL_WORKSPACES_OPTION,
         WORKSPACE_ID_INFO_KEY,
         AuditOperation,
         AuditRowContext,
@@ -53,8 +54,11 @@ if TYPE_CHECKING:
         bind_audit_context,
         clear_audit_context,
         install_workspace_audit_guard,
+        install_workspace_statement_scope,
         make_workspace_audit_guard,
+        make_workspace_statement_scope,
         remove_workspace_audit_guard,
+        remove_workspace_statement_scope,
     )
     from .auth import (
         AuthConfig,
@@ -565,6 +569,10 @@ __all__ = [
     "make_workspace_audit_guard",
     "install_workspace_audit_guard",
     "remove_workspace_audit_guard",
+    "INCLUDE_ALL_WORKSPACES_OPTION",
+    "make_workspace_statement_scope",
+    "install_workspace_statement_scope",
+    "remove_workspace_statement_scope",
     "IANA_TIMEZONE_ALIASES",
     "NON_LOCATION_TIMEZONE_NAMES",
     "IanaTimezoneName",
@@ -943,6 +951,10 @@ _MODULE_EXPORTS = {
         "make_workspace_audit_guard",
         "install_workspace_audit_guard",
         "remove_workspace_audit_guard",
+        "INCLUDE_ALL_WORKSPACES_OPTION",
+        "make_workspace_statement_scope",
+        "install_workspace_statement_scope",
+        "remove_workspace_statement_scope",
     ),
     "datetimes": (
         "IANA_TIMEZONE_ALIASES",
