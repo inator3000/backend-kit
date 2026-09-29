@@ -1,9 +1,10 @@
 """PostgreSQL proof that validated timezone names are names the server knows.
 
-Python resolves zone files PostgreSQL does not know (``localtime``,
-``posixrules``) and can carry newer tzdata than the server. The test is
-skipped unless INATOR_BACKEND_KIT_TEST_POSTGRES_URL names a
-postgresql+asyncpg URL; asyncpg is in the locked ``test`` extra::
+Python resolves zone files that are not locations (``localtime``,
+``posixrules``), which some PostgreSQL builds refuse and others accept, and it
+can carry newer tzdata than the server. The test is skipped unless
+INATOR_BACKEND_KIT_TEST_POSTGRES_URL names a postgresql+asyncpg URL; asyncpg
+is in the locked ``test`` extra::
 
     INATOR_BACKEND_KIT_TEST_POSTGRES_URL=postgresql+asyncpg://postgres:release-gate@127.0.0.1:5432/postgres \\
         uv run --extra test pytest tests/test_datetimes_postgres.py
@@ -86,21 +87,25 @@ async def test_every_accepted_name_works_in_postgresql(
 
 
 # Zone files Python can load on some host that are not locations.
-_NON_LOCATION_FILES = ("localtime", "posixrules", "posix/Europe/Kyiv", "right/UTC")
+_NON_LOCATION_FILES = (
+    "localtime",
+    "posixrules",
+    "Factory",
+    "posix/Europe/Kyiv",
+    "right/UTC",
+)
 
 
-async def test_names_this_server_rejects_are_refused_without_known_names(
+async def test_non_location_names_stay_refused_with_this_servers_names(
     connection: AsyncConnection,
 ) -> None:
-    # Servers differ (the PostgreSQL 17 alpine image knows posixrules), so
-    # the claim is: whatever this server refuses, the kit refuses on its own.
-    rejected = [
-        name
-        for name in _NON_LOCATION_FILES
-        if not await _server_accepts(connection, name)
-    ]
+    # Servers differ: the PostgreSQL 17 alpine image refuses localtime
+    # (movieinator B-P2-1: ?time_zone=localtime was a 500) but knows
+    # posixrules; Debian's PostgreSQL 18 reads the system tzdata and lists
+    # localtime, posixrules and Factory in pg_timezone_names. None of them is
+    # a location, so the names a server reports must not let one through.
+    known = await postgres_timezone_names(connection)
 
-    assert "localtime" in rejected  # movieinator B-P2-1: ?time_zone=localtime
-    for name in rejected:
+    for name in _NON_LOCATION_FILES:
         with pytest.raises(InvalidTimezoneError):
-            canonical_timezone_name(name)
+            canonical_timezone_name(name, known_names=known)
