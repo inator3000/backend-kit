@@ -3,7 +3,32 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.5.0 — 2026-09-29
+
+It changes three answers every application gives: a 422 body, `HEAD` on the
+SPA, and the version in the tracked OpenAPI export. An application test can
+pin any of them, so by this file's convention the release is a minor on 0.x,
+not a patch.
+
+### Upgrading
+
+Run the backend tests once with `APP_VERSION=9.9.9` set, the way a public
+release job runs them, and fix what fails:
+
+- A test that compares the exported OpenAPI with the served document
+  (`json.loads(first) == app.openapi()` in dashinator, healthinator,
+  netruninator, steaminator and todoinator `backend/tests/test_openapi_export.py`)
+  now differs in `info.version` whenever a version is set. Compare the two
+  with `info.version` left out, or compare the export with
+  `canonical_openapi()` only.
+- An exporter that pins `info.version` itself (moneyinator's
+  `contract_openapi()` in `backend/scripts/export_openapi.py`) can pass
+  `app.openapi` again; its output does not change.
+- A test that compares a whole 422 `detail` (moneyinator
+  `backend/tests/test_transaction_feed.py:272`) must drop `input` and `ctx`.
+
+The checked-in `docs/openapi.json` files do not change: they were exported
+with the local marker already.
 
 ### Changed
 
