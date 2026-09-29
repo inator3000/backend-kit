@@ -26,9 +26,17 @@ release job runs them, and fix what fails:
   `app.openapi` again; its output does not change.
 - A test that compares a whole 422 `detail` (moneyinator
   `backend/tests/test_transaction_feed.py:272`) must drop `input` and `ctx`.
+- An application that exports its contract with a static directory present
+  (steaminator sets `STATIC_DIR` in `backend/scripts/export_openapi.py`)
+  tracks the SPA fallback as `/{full_path}`. The fallback has left the
+  schema, so regenerate `docs/openapi.json` and
+  `frontend/src/api/generated/openapi.ts` with the shared `api-contracts
+  generate` command in the same change as the bump, or ci-kit's contract
+  check fails "OpenAPI document is stale". A train spec for that bump carries
+  the two regenerated files.
 
-The checked-in `docs/openapi.json` files do not change: they were exported
-with the local marker already.
+The other applications' checked-in contracts do not change: they were
+exported with the local marker and without the fallback already.
 
 ### Changed
 
