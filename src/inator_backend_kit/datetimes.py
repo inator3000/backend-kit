@@ -6,7 +6,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AfterValidator, StringConstraints
+from pydantic import AfterValidator, AwareDatetime, StringConstraints
 
 
 IANA_TIMEZONE_ALIASES = {
@@ -119,6 +119,63 @@ def as_utc(value: datetime) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+# One day inside ``datetime``'s range on each side. UTC offsets are below
+# 24 hours, so an instant inside these bounds converts to any timezone, and
+# the local midnights of a day inside the date bounds (and of the day after)
+# convert to UTC, without an ``OverflowError``.
+BOUNDED_DATE_MIN = date(1, 1, 2)
+BOUNDED_DATE_MAX = date(9999, 12, 30)
+BOUNDED_DATETIME_MIN = datetime.combine(BOUNDED_DATE_MIN, time.min, tzinfo=timezone.utc)
+BOUNDED_DATETIME_MAX = datetime.combine(BOUNDED_DATE_MAX, time.max, tzinfo=timezone.utc)
+
+
+def require_bounded_datetime(value: datetime) -> datetime:
+    """Return ``value`` unchanged if its UTC instant is inside the bounds.
+
+    A naive value counts as UTC, as in :func:`as_utc`. Anything else raises
+    ``ValueError``, which Pydantic reports as a 422 instead of letting a
+    later ``as_utc`` or local-date conversion fail with ``OverflowError``.
+    """
+
+    if not isinstance(value, datetime):
+        raise TypeError("value must be a datetime")
+    try:
+        instant = as_utc(value)
+    except OverflowError:
+        instant = None
+    if instant is None or not BOUNDED_DATETIME_MIN <= instant <= BOUNDED_DATETIME_MAX:
+        raise ValueError(
+            f"datetime must be between {BOUNDED_DATE_MIN.isoformat()} and "
+            f"{BOUNDED_DATE_MAX.isoformat()} UTC"
+        )
+    return value
+
+
+def require_bounded_date(value: date) -> date:
+    """Return ``value`` unchanged if it is inside the date bounds."""
+
+    if not isinstance(value, date) or isinstance(value, datetime):
+        raise TypeError("value must be a date")
+    if not BOUNDED_DATE_MIN <= value <= BOUNDED_DATE_MAX:
+        raise ValueError(
+            f"date must be between {BOUNDED_DATE_MIN.isoformat()} and "
+            f"{BOUNDED_DATE_MAX.isoformat()}"
+        )
+    return value
+
+
+BoundedDatetime = Annotated[datetime, AfterValidator(require_bounded_datetime)]
+"""A user-supplied datetime (naive means UTC) that converts without overflow."""
+
+BoundedAwareDatetime = Annotated[
+    AwareDatetime, AfterValidator(require_bounded_datetime)
+]
+"""Like :data:`BoundedDatetime`, but the value must carry a UTC offset."""
+
+BoundedDate = Annotated[date, AfterValidator(require_bounded_date)]
+"""A user-supplied calendar day whose local-day bounds convert without overflow."""
 
 
 def is_expired(value: datetime | None, *, now: datetime | None = None) -> bool:

@@ -307,6 +307,7 @@ user has stored.
 | architecture testing helpers | canonical HTTP composition, import direction, one-call route and transaction ownership checks |
 | `fastapi_contract_snapshot` | diagnostic effective route/dependency inventory for reviewing contract changes |
 | `IanaTimezoneName` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
+| `BoundedDatetime` / `BoundedAwareDatetime` / `BoundedDate` | user dates that convert to any offset without `OverflowError` |
 | workspace audit guard  | request actor stamping and immutable workspace ownership       |
 | `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |
 | `hash_secret` / `generate_secret` / `pepper_from_env` | peppered HMAC-SHA256 for stored bearer secrets |
@@ -796,6 +797,34 @@ complete operating-system timezone database. Use `IanaTimezoneName` at
 Pydantic/FastAPI boundaries for the standard HTTP 422 contract; lower-level
 callers can translate `InvalidTimezoneError`/calendar `ValueError` into a
 custom error shape when needed.
+
+### Bounded dates and instants from users
+
+`datetime` reaches from year 1 to 9999, and converting a value at either
+end to another offset raises `OverflowError`: `as_utc` of
+`0001-01-01T00:00:00+01:00` or the local date of `9999-12-31T23:00:00Z` in
+Kyiv. Inside a request that is a 500 for client input. Type user-supplied
+fields with the bounded types instead, and such values are a 422:
+
+```python
+from inator_backend_kit import BoundedAwareDatetime, BoundedDate, BoundedDatetime
+
+
+class WatchIn(BaseModel):
+    watched_at: BoundedDatetime | None = None      # naive counts as UTC
+    watched_on: BoundedDate | None = None
+    recorded_at: BoundedAwareDatetime | None = None  # offset required
+```
+
+The bounds are one day inside the representable range:
+`BOUNDED_DATETIME_MIN`/`BOUNDED_DATETIME_MAX` (0001-01-02 00:00 to
+9999-12-30 23:59:59.999999 UTC) and `BOUNDED_DATE_MIN`/`BOUNDED_DATE_MAX`.
+An accepted value converts to any UTC offset, and `local_day_utc_bounds`
+works for any accepted day. The JSON schema is the plain `date-time`/`date`
+one, so adopting the types does not change the OpenAPI contract. Tighter,
+product-specific ranges (for example "not after tomorrow") stay in the
+application. `require_bounded_datetime` and `require_bounded_date` are the
+same checks for values that do not pass through Pydantic.
 
 ## Entity IDs and UUIDv7
 

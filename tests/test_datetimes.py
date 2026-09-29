@@ -8,10 +8,13 @@ from zoneinfo import ZoneInfo, reset_tzpath
 import pytest
 from fastapi import FastAPI, Query
 from fastapi.testclient import TestClient
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from inator_backend_kit import IanaTimezoneName
 from inator_backend_kit.datetimes import (
+    BoundedAwareDatetime,
+    BoundedDate,
+    BoundedDatetime,
     InvalidTimezoneError,
     as_utc,
     canonical_timezone_name,
@@ -141,3 +144,86 @@ def test_local_bounds_reject_invalid_calendar_inputs() -> None:
         local_month_utc_bounds(9999, 1, "UTC")
     with pytest.raises(ValueError, match="year"):
         local_year_utc_bounds(0, "UTC")
+
+
+class _WatchIn(BaseModel):
+    watched_at: BoundedDatetime | None = None
+    watched_on: BoundedDate | None = None
+    recorded_at: BoundedAwareDatetime | None = None
+
+
+def _bounded_app() -> FastAPI:
+    app = FastAPI()
+
+    @app.post("/watches")
+    def create_watch(payload: _WatchIn) -> dict[str, str | None]:
+        local_day = None
+        if payload.watched_at is not None:
+            as_utc(payload.watched_at)
+            payload.watched_at.astimezone(ZoneInfo("Pacific/Kiritimati"))
+            payload.watched_at.astimezone(ZoneInfo("Etc/GMT+12"))
+        if payload.watched_on is not None:
+            for zone in ("Pacific/Kiritimati", "Etc/GMT+12"):
+                local_day_utc_bounds(payload.watched_on, zone)
+            local_day = payload.watched_on.isoformat()
+        return {"day": local_day}
+
+    return app
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        # The movieinator B-P2-4 repro: both ended in OverflowError → 500.
+        {"watched_at": "0001-01-01T00:00:00+01:00"},
+        {"watched_at": "9999-12-31T23:00:00-05:00"},
+        {"watched_at": "0001-01-01T12:00:00"},
+        {"watched_at": "9999-12-31T00:00:00Z"},
+        {"watched_on": "0001-01-01"},
+        {"watched_on": "9999-12-31"},
+        {"recorded_at": "0001-01-01T00:00:00+01:00"},
+    ],
+)
+def test_out_of_range_user_dates_are_a_422(payload: dict[str, str]) -> None:
+    client = TestClient(_bounded_app(), raise_server_exceptions=False)
+
+    response = client.post("/watches", json=payload)
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"watched_at": "0001-01-02T00:00:00Z"},
+        {"watched_at": "0001-01-02T00:00:00"},
+        {"watched_at": "9999-12-30T23:59:59.999999Z"},
+        {"watched_at": "9999-12-31T09:00:00+14:00"},
+        {"watched_at": "2026-09-29T12:00:00+03:00"},
+        {"watched_on": "0001-01-02"},
+        {"watched_on": "9999-12-30"},
+        {"recorded_at": "2026-09-29T12:00:00+03:00"},
+    ],
+)
+def test_bounded_dates_convert_to_any_offset(payload: dict[str, str]) -> None:
+    client = TestClient(_bounded_app())
+
+    response = client.post("/watches", json=payload)
+
+    assert response.status_code == 200
+
+
+def test_bounded_aware_datetime_requires_an_offset() -> None:
+    client = TestClient(_bounded_app())
+
+    response = client.post("/watches", json={"recorded_at": "2026-09-29T12:00:00"})
+
+    assert response.status_code == 422
+
+
+def test_bounded_types_document_like_plain_dates() -> None:
+    # Adopting the types must not change an application's OpenAPI contract.
+    assert TypeAdapter(BoundedDatetime).json_schema() == TypeAdapter(
+        datetime
+    ).json_schema()
+    assert TypeAdapter(BoundedDate).json_schema() == TypeAdapter(date).json_schema()
