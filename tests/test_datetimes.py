@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
+from importlib import resources
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated
 from zoneinfo import ZoneInfo, reset_tzpath
@@ -249,3 +251,26 @@ def test_known_names_narrow_to_what_the_database_knows() -> None:
     )
     with pytest.raises(InvalidTimezoneError):
         canonical_timezone_name("America/Coyhaique", known_names=database)
+
+
+def test_posix_and_right_trees_are_refused_where_the_host_ships_them(
+    tmp_path: Path,
+) -> None:
+    # Some hosts install duplicate posix/ and right/ trees next to the zones;
+    # zoneinfo loads them there, PostgreSQL does not know them.
+    kyiv = (resources.files("tzdata") / "zoneinfo" / "Europe" / "Kyiv").read_bytes()
+    utc = (resources.files("tzdata") / "zoneinfo" / "UTC").read_bytes()
+    (tmp_path / "posix" / "Europe").mkdir(parents=True)
+    (tmp_path / "right").mkdir()
+    (tmp_path / "posix" / "Europe" / "Kyiv").write_bytes(kyiv)
+    (tmp_path / "right" / "UTC").write_bytes(utc)
+    reset_tzpath((str(tmp_path),))
+    ZoneInfo.clear_cache()
+    try:
+        for name in ("posix/Europe/Kyiv", "right/UTC"):
+            assert ZoneInfo(name).key == name
+            with pytest.raises(InvalidTimezoneError):
+                canonical_timezone_name(name)
+    finally:
+        reset_tzpath()
+        ZoneInfo.clear_cache()

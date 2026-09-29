@@ -224,6 +224,8 @@ def test_workspace_bundle_builds_dependency_wiring_without_router_ownership(
         "//tracker.example/pixel.png",
         "https:///pixel.png",
         "https://user:secret@avatars.example/me.png",
+        "https://user@avatars.example/me.png",
+        "https://avatars.example:99999/me.png",
         " https://avatars.example/me.png",
         "avatars.example/me.png",
     ],
