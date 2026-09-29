@@ -9,13 +9,24 @@ from pathlib import Path
 import tempfile
 from typing import Any, Callable, Mapping, Sequence
 
+from .version import LOCAL_VERSION
+
 
 OpenAPIFactory = Callable[[], Mapping[str, Any]]
 
 
 def serialize_openapi(document: Mapping[str, Any]) -> str:
-    """Render one OpenAPI document in the fleet's canonical tracked format."""
+    """Render one OpenAPI document in the fleet's canonical tracked format.
 
+    ``info.version`` is always the local marker. The served document carries
+    the version the process resolved, and a release job sets ``APP_VERSION``
+    while it runs the tests, so a tracked contract that kept it would go stale
+    at every tag. The served ``/openapi.json`` is not changed.
+    """
+
+    info = document.get("info")
+    if isinstance(info, Mapping):
+        document = {**document, "info": {**info, "version": LOCAL_VERSION}}
     return json.dumps(
         document,
         ensure_ascii=False,

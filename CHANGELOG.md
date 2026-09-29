@@ -7,6 +7,13 @@ Releases before this file existed are described in their
 
 ### Changed
 
+- `serialize_openapi`, and so `export_openapi` and `openapi_export_main`,
+  writes `info.version` as `0.0.0+local` whatever version the process
+  resolved. A release job exports its tag's `APP_VERSION` while it runs the
+  tests, so an app's `docs/openapi.json` snapshot test failed its public
+  release before anything was published. The served `/openapi.json` keeps the
+  real version.
+
 - `docs/release-gate-runner.md` records three traps found while moving
   moneyinator's gate onto the runner. An expected failure's reason must be
   the rendered message, because SQLAlchemy echoes a failed `DO` block with
