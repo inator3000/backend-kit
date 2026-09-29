@@ -13,6 +13,12 @@ Releases before this file existed are described in their
   tests, so an app's `docs/openapi.json` snapshot test failed its public
   release before anything was published. The served `/openapi.json` keeps the
   real version.
+- The SPA fallback answers `HEAD` as well as `GET`; `HEAD /` was 405 in every
+  app. It no longer matches paths under the API prefix, so the API answers
+  those alone: `HEAD` on a GET-only API route stays 405, and an unknown API
+  path is 404 for every method (a `POST` used to get the fallback's 405). The
+  fallback also left the served `/openapi.json`, where it appeared as
+  `/{full_path}`.
 
 - `docs/release-gate-runner.md` records three traps found while moving
   moneyinator's gate onto the runner. An expected failure's reason must be

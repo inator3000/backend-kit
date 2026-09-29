@@ -608,3 +608,48 @@ def test_spa_fallback_is_not_registered_for_symlinked_index(tmp_path: Path) -> N
     assert all(
         getattr(route, "path", None) != "/{full_path:path}" for route in app.routes
     )
+
+
+@pytest.mark.asyncio
+async def test_spa_answers_head_like_get_without_claiming_api_paths(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "static"
+    root.mkdir()
+    (root / "index.html").write_text("<!doctype html>SPA", encoding="utf-8")
+    empty_router = APIRouter()
+    auth = AuthBundle(empty_router, empty_router, empty_router)
+
+    async def get_db():
+        if False:
+            yield None
+
+    app = FastAPI()
+    setup_inator_app(
+        app,
+        auth=auth,
+        get_db=get_db,
+        invite_model=object,
+        log_prefix="[test]",
+        static_dir=root,
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        get_root = await client.get("/")
+        head_root = await client.head("/")
+        head_client_route = await client.head("/stream")
+        head_api_route = await client.head("/api/health")
+        get_unknown_api = await client.get("/api/not-a-real-route")
+
+    assert get_root.status_code == 200
+    assert head_root.status_code == 200
+    assert head_root.content == b""
+    assert head_root.headers["content-length"] == get_root.headers["content-length"]
+    assert head_client_route.status_code == 200
+    # The API keeps its own answers: a GET-only route refuses HEAD with 405
+    # rather than the fallback's 404, and an unknown API path stays 404.
+    assert head_api_route.status_code == 405
+    assert get_unknown_api.status_code == 404
+    assert get_unknown_api.json() == {"detail": "Not Found"}
+    assert "/{full_path}" not in app.openapi()["paths"]

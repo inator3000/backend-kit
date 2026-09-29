@@ -11,10 +11,13 @@ from urllib.parse import urlsplit
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.routing import Match
+from starlette.types import Scope
 
 from .delivery import DeliveryConfig, install_delivery_hardening
 from .invites import ensure_first_invite
@@ -206,11 +209,38 @@ def setup_inator_app(
         if index is None:
             return
 
-        @app.get("/{full_path:path}")
+        def is_api_path(full_path: str) -> bool:
+            return full_path == api_route or full_path.startswith(f"{api_route}/")
+
+        class SpaFallbackRoute(APIRoute):
+            """Answers GET and HEAD, and never claims a path under the API.
+
+            A ``HEAD`` catch-all would otherwise fully match ``HEAD
+            /api/ready`` and turn the API route's 405 into the fallback's 404.
+            """
+
+            def matches(self, scope: Scope) -> tuple[Match, Scope]:
+                match, child_scope = super().matches(scope)
+                if match is not Match.NONE and is_api_path(
+                    child_scope["path_params"]["full_path"]
+                ):
+                    return Match.NONE, {}
+                return match, child_scope
+
         async def spa_fallback(full_path: str):
-            if full_path == api_route or full_path.startswith(f"{api_route}/"):
+            if is_api_path(full_path):
                 raise HTTPException(status_code=404, detail="Not Found")
             candidate = _static_file_within(root, full_path)
             if candidate is not None:
                 return FileResponse(str(candidate))
             return FileResponse(str(index))
+
+        # Not an API operation, so it stays out of the served schema; a GET
+        # and HEAD pair there would also share one operationId.
+        app.router.add_api_route(
+            "/{full_path:path}",
+            spa_fallback,
+            methods=["GET", "HEAD"],
+            include_in_schema=False,
+            route_class_override=SpaFallbackRoute,
+        )
