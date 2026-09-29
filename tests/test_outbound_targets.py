@@ -66,7 +66,7 @@ def test_public_addresses_pass(address: str) -> None:
         ("::ffff:127.0.0.1", "loopback"),
         ("::ffff:169.254.169.254", "metadata"),
         ("::ffff:0.0.0.0", "unspecified"),
-        ("2002:7f00:1::", "reaches 127.0.0.1, a loopback address"),
+        ("2002:7f00:1::", "loopback"),
         ("64:ff9b::a00:1", "reserved"),
     ],
 )
@@ -113,8 +113,7 @@ def test_denied_networks_win_over_allowed_networks_and_allow_private() -> None:
     )
 
     assert policy.address_problem(_address("172.17.0.2")) is None
-    problem = policy.address_problem(_address("172.18.0.5"))
-    assert problem is not None and "172.18.0.0/16" in problem
+    assert policy.host_problem("172.18.0.5") == "172.18.0.5 is an address in a denied network"
 
 
 @pytest.mark.parametrize(
@@ -206,7 +205,7 @@ def test_a_name_resolving_to_a_private_address_is_refused_at_dial_time() -> None
 
     problem = asyncio.run(PROXY.resolved_url_problem("socks5://proxy.example.com", resolve=resolver))
 
-    assert problem == "proxy.example.com resolves to 10.0.0.5, which is a private or special-purpose address"
+    assert problem == "proxy.example.com resolves to a private or special-purpose address"
     assert resolver.calls == [("proxy.example.com", 1080)]
 
 
@@ -253,7 +252,7 @@ def test_the_system_resolver_is_used_by_default(monkeypatch: pytest.MonkeyPatch)
 
     problem = asyncio.run(STRICT.resolved_url_problem("https://rebound.example.com"))
 
-    assert problem == "rebound.example.com resolves to 127.0.0.1, which is a loopback address"
+    assert problem == "rebound.example.com resolves to a loopback address"
     assert seen == [(b"rebound.example.com", 443)]
 
 
@@ -268,7 +267,9 @@ def test_require_resolved_url_raises_the_application_code() -> None:
         )
 
     assert caught.value.code == "mail.proxy_refused"
-    assert "lan-proxy.example.com resolves to 192.168.1.1" in caught.value.message
+    assert caught.value.message == (
+        "URL refused: lan-proxy.example.com resolves to a private or special-purpose address"
+    )
     assert "pw@" not in caught.value.message
 
 
@@ -342,3 +343,23 @@ def test_a_resolver_that_cannot_encode_the_name_leaves_it_to_the_dial() -> None:
     failing = _Resolver(error=UnicodeError("label empty or too long"))
 
     assert asyncio.run(PROXY.resolved_host_problem("a..b", 80, resolve=failing)) is None
+
+
+def test_a_resolved_problem_never_tells_the_caller_the_internal_address() -> None:
+    for answer in ("10.0.0.5", "fd12:3456::7", "::ffff:172.18.0.3"):
+        problem = asyncio.run(PROXY.resolved_host_problem("postgres", 5432, resolve=_Resolver(answer)))
+
+        assert problem is not None and problem.startswith("postgres resolves to a")
+        assert answer not in problem and answer.rsplit(":", 1)[-1] not in problem
+
+
+@pytest.mark.parametrize(
+    ("host", "problem"),
+    [
+        ("127.0.0.1", "127.0.0.1 is a loopback address"),
+        ("::ffff:127.0.0.1", "::ffff:127.0.0.1 reaches 127.0.0.1, which is a loopback address"),
+        ("2002:a9fe:a9fe::", "2002:a9fe:a9fe:: reaches 169.254.169.254, which is a cloud metadata address"),
+    ],
+)
+def test_a_typed_address_is_named_with_what_it_reaches(host: str, problem: str) -> None:
+    assert OutboundTargetPolicy(allow_private=True).host_problem(host) == problem

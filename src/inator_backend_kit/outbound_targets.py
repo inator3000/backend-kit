@@ -23,8 +23,9 @@ rather than closing it; a client pinned to the checked address closes it.
 A name that does not resolve at all is let through: the dial fails on its
 own with the client's usual error.
 
-Problems are sentences that name the host and the address, never the URL,
-because proxy URLs carry credentials.
+Problems are sentences that name the host, never the URL, because proxy URLs
+carry credentials. For a name they say what kind of address it resolves to,
+not which: where an internal name lives is itself what must not leak.
 """
 
 from __future__ import annotations
@@ -217,11 +218,16 @@ class OutboundTargetPolicy:
             raise ValueError("resolve_timeout_seconds must be positive")
 
     def address_problem(self, address: IPAddress) -> str | None:
-        """Why ``address`` may not be dialled, or None."""
+        """What kind of address ``address`` reaches when refused ("a loopback address"), or None."""
+        verdict = self._address_verdict(address)
+        return None if verdict is None else verdict[1]
+
+    def _address_verdict(self, address: IPAddress) -> tuple[IPAddress, str] | None:
+        """The address a dial really reaches and why it is refused, or None."""
         for judged in _judged_addresses(address):
             problem = self._single_address_problem(judged)
             if problem is not None:
-                return problem if judged == address else f"{address} reaches {judged}, {problem}"
+                return judged, problem
         return None
 
     def _single_address_problem(self, address: IPAddress) -> str | None:
@@ -231,7 +237,7 @@ class OutboundTargetPolicy:
             return "a cloud metadata address"
         for network in self.denied_networks:
             if address.version == network.version and address in network:
-                return f"inside the denied network {network}"
+                return "an address in a denied network"
         for network in self.allowed_networks:
             if address.version == network.version and address in network:
                 return None
@@ -253,8 +259,13 @@ class OutboundTargetPolicy:
         """Why ``host`` may not be dialled, judged without DNS, or None."""
         address = _host_address(host)
         if address is not None:
-            problem = self.address_problem(address)
-            return None if problem is None else f"{address} is {problem}"
+            verdict = self._address_verdict(address)
+            if verdict is None:
+                return None
+            reached, problem = verdict
+            if reached == address:
+                return f"{address} is {problem}"
+            return f"{address} reaches {reached}, which is {problem}"
         name = host.strip().rstrip(".").lower()
         if not name:
             return "the host is empty"
@@ -325,7 +336,9 @@ class OutboundTargetPolicy:
                 continue
             problem = self.address_problem(address)
             if problem is not None:
-                return f"{name} resolves to {address}, which is {problem}"
+                # Not the address: a user must not learn where an internal
+                # name (a compose service, a sibling backend) lives.
+                return f"{name} resolves to {problem}"
         return None
 
     async def resolved_url_problem(

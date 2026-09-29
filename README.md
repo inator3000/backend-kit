@@ -1279,8 +1279,10 @@ What it refuses, unless the policy says otherwise:
   form means the same to both.
 
 An IPv4-mapped or 6to4 IPv6 address is judged by the IPv4 address it reaches.
-A problem is a sentence that names the host and the address and never the URL,
-because proxy URLs carry credentials; `require_*` raise `InvalidInputError`
+A problem is a sentence that names the host and never the URL, because proxy
+URLs carry credentials. It repeats an address the user typed, but for a name
+only the kind of address it resolves to: telling an editor where `postgres`
+lives would be the same leak as the port scan. `require_*` raise `InvalidInputError`
 with the code the app passes, so the app's error catalog decides the status.
 
 Check at both points. The write-time check gives the user an immediate answer
