@@ -66,6 +66,7 @@ METADATA_ADDRESSES: frozenset[IPAddress] = frozenset(
         "169.254.169.254",  # AWS, GCP, Azure, OpenStack, DigitalOcean, ...
         "169.254.170.2",  # AWS ECS task metadata
         "fd00:ec2::254",  # AWS IPv6
+        "fd20:ce::254",  # GCP IPv6
         "100.100.100.200",  # Alibaba Cloud
         "168.63.129.16",  # Azure wire server
     )

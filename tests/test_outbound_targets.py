@@ -363,3 +363,10 @@ def test_a_resolved_problem_never_tells_the_caller_the_internal_address() -> Non
 )
 def test_a_typed_address_is_named_with_what_it_reaches(host: str, problem: str) -> None:
     assert OutboundTargetPolicy(allow_private=True).host_problem(host) == problem
+
+
+@pytest.mark.parametrize("address", ["169.254.169.254", "fd00:ec2::254", "fd20:ce::254", "100.100.100.200"])
+def test_metadata_endpoints_stay_refused_when_private_targets_are_allowed(address: str) -> None:
+    policy = OutboundTargetPolicy(allow_private=True, allowed_networks=parse_networks("fd00::/8 100.64.0.0/10"))
+
+    assert policy.address_problem(_address(address)) == "a cloud metadata address"
