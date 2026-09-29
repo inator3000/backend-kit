@@ -22,8 +22,9 @@ IANA_TIMEZONE_ALIASES = {
 # tzdata's "local time zone must be set" placeholder. PostgreSQL on its own
 # tzdata refuses ``localtime``; on the system's tzdata it accepts all three.
 NON_LOCATION_TIMEZONE_NAMES = frozenset({"localtime", "posixrules", "Factory"})
-# Duplicate trees some systems install next to the zones. PostgreSQL does not
-# know them.
+# Duplicate trees some systems install next to the zones. PostgreSQL never
+# knows ``right/`` (leap-second zones); a build on the system tzdata knows
+# ``posix/`` where the system installs it.
 _NON_LOCATION_TIMEZONE_PREFIXES = ("posix/", "right/")
 
 TimezoneLike = str | ZoneInfo

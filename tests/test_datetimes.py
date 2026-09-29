@@ -257,7 +257,8 @@ def test_posix_and_right_trees_are_refused_where_the_host_ships_them(
     tmp_path: Path,
 ) -> None:
     # Some hosts install duplicate posix/ and right/ trees next to the zones;
-    # zoneinfo loads them there, PostgreSQL does not know them.
+    # zoneinfo loads them there. PostgreSQL never knows right/, and a build on
+    # the system tzdata knows posix/ where the system installs it.
     kyiv = (resources.files("tzdata") / "zoneinfo" / "Europe" / "Kyiv").read_bytes()
     utc = (resources.files("tzdata") / "zoneinfo" / "UTC").read_bytes()
     (tmp_path / "posix" / "Europe").mkdir(parents=True)
