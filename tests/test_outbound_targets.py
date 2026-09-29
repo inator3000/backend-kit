@@ -254,7 +254,7 @@ def test_the_system_resolver_is_used_by_default(monkeypatch: pytest.MonkeyPatch)
     problem = asyncio.run(STRICT.resolved_url_problem("https://rebound.example.com"))
 
     assert problem == "rebound.example.com resolves to 127.0.0.1, which is a loopback address"
-    assert seen == [("rebound.example.com", 443)]
+    assert seen == [(b"rebound.example.com", 443)]
 
 
 def test_require_resolved_url_raises_the_application_code() -> None:
@@ -304,3 +304,41 @@ def test_a_policy_needs_a_scheme_and_a_positive_timeout() -> None:
         OutboundTargetPolicy(schemes=frozenset())
     with pytest.raises(ValueError):
         OutboundTargetPolicy(resolve_timeout_seconds=0)
+
+
+@pytest.mark.parametrize("url", ["http://ß.evil.example/", "http://127。0。0。1/", "http://bücher.example:3128"])
+def test_a_non_ascii_host_is_refused_until_written_in_its_xn_form(url: str) -> None:
+    resolver = _Resolver("93.184.215.14")
+
+    assert "xn--" in (PROXY.url_problem(url) or "")
+    assert "xn--" in (asyncio.run(PROXY.resolved_url_problem(url, resolve=resolver)) or "")
+    assert resolver.calls == []
+    assert PROXY.url_problem("http://xn--zca.evil.example/") is None
+
+
+def _socket_like_getaddrinfo(seen: list[object], answer: str) -> object:
+    async def getaddrinfo(self, host, port, *args, **kwargs):  # noqa: ANN001, ANN202
+        seen.append(host)
+        # socket.getaddrinfo encodes a str host with Python's IDNA 2003
+        # codec, which is not what an httpx client sends.
+        encoded = host if isinstance(host, bytes) else host.encode("idna")
+        if b".." in encoded:
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (answer, port))]
+
+    return getaddrinfo
+
+
+def test_the_system_resolver_is_asked_for_the_exact_ascii_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[object] = []
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", _socket_like_getaddrinfo(seen, "10.0.0.1"))
+
+    assert asyncio.run(STRICT.resolved_url_problem("http://a..b/")) is None
+    assert asyncio.run(STRICT.resolved_url_problem("http://XN--ZCA.example/"))
+    assert seen == [b"a..b", b"xn--zca.example"]
+
+
+def test_a_resolver_that_cannot_encode_the_name_leaves_it_to_the_dial() -> None:
+    failing = _Resolver(error=UnicodeError("label empty or too long"))
+
+    assert asyncio.run(PROXY.resolved_host_problem("a..b", 80, resolve=failing)) is None

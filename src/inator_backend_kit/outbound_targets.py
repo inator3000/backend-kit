@@ -165,7 +165,11 @@ def _judged_addresses(address: IPAddress) -> tuple[IPAddress, ...]:
 
 
 async def _system_addresses(host: str, port: int) -> list[str]:
-    infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    # Bytes, so the name looked up is exactly the ASCII name a client sends:
+    # a str would go through Python's IDNA 2003 codec first.
+    infos = await asyncio.get_running_loop().getaddrinfo(
+        host.encode("ascii"), port, type=socket.SOCK_STREAM
+    )
     return [str(sockaddr[0]) for _family, _type, _proto, _name, sockaddr in infos]
 
 
@@ -254,6 +258,12 @@ class OutboundTargetPolicy:
         name = host.strip().rstrip(".").lower()
         if not name:
             return "the host is empty"
+        if not name.isascii():
+            # Python's IDNA 2003 and a client's IDNA 2008 encode some names
+            # differently (ß.example is ss.example to one and xn--zca.example
+            # to the other), so the check could resolve another name than
+            # the one dialled. The xn-- form means the same to both.
+            return f"the host {name!r} is not ASCII; write it in its xn-- form"
         if name == "localhost" or name.endswith(".localhost"):
             return f"{name} is a loopback name"
         return None
@@ -307,7 +317,7 @@ class OutboundTargetPolicy:
         try:
             async with asyncio.timeout(self.resolve_timeout_seconds):
                 addresses = await (resolve or _system_addresses)(name, port)
-        except (OSError, TimeoutError):
+        except (OSError, TimeoutError, UnicodeError):
             return None
         for text in addresses:
             address = parse_ip_literal(text)

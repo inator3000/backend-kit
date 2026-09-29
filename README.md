@@ -1273,6 +1273,10 @@ What it refuses, unless the policy says otherwise:
   containers next to it stay unreachable;
 - schemes outside `schemes`, and ports outside `ports` when it is set. A URL
   without a port is judged by its scheme's default port.
+- a host that is not ASCII. Python's resolver encodes names with IDNA 2003
+  and HTTP clients with IDNA 2008, which disagree on some names (`ß`), so
+  the check could look up another name than the one dialled. The `xn--`
+  form means the same to both.
 
 An IPv4-mapped or 6to4 IPv6 address is judged by the IPv4 address it reaches.
 A problem is a sentence that names the host and the address and never the URL,
