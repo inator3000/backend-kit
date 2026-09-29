@@ -35,6 +35,10 @@ Releases before this file existed are described in their
   audit also needs a rollback-fixture marker in the file. Since ci-kit #118,
   a runner `Expect(Upgrade|Downgrade|Entrypoint)Failure` step without
   `revision_after` counts as one.
+- `docs/application-architecture.md`: a loop over a high-rate event stream
+  opens a database session only for the events that need one. Each checkout
+  pays a pre-ping round trip, and netruninator's certstream consumer, which
+  opened one per frame, dropped 11–44% of the feed.
 
 ## 0.4.0 — 2026-09-28
 

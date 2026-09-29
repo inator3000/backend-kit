@@ -376,6 +376,12 @@ autobegun authentication/read transaction without discarding pending writes.
 Background jobs use the same application handlers and a deliberately
 constructed system/actor context. They do not call HTTP route functions.
 
+A loop over a high-rate event stream decides in memory which events need the
+database and opens a session only for those. Every session checkout costs a
+pre-ping round trip (`pool_pre_ping=True` is the kit default), so a session per
+event caps the loop at the database's round-trip rate and it falls behind the
+feed.
+
 ## Architecture boundary tests
 
 The shared static helpers turn independently documented boundaries into release
