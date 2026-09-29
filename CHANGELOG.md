@@ -7,9 +7,21 @@ Releases before this file existed are described in their
 
 ### Upgrading
 
-- **Nothing required.** The statement scope and the guard's parent rules
-  are off until an application turns them on; the eight applications on
-  `install_workspace_audit_guard` keep today's behaviour.
+- **An application that runs mypy (or another type checker) against the kit
+  may see new type errors.** The package now carries a PEP 561 `py.typed`
+  marker, so type checkers read the kit's annotations instead of treating it
+  as untyped: kit names stop being `Any`, and a call that passes the wrong
+  type to the kit is now reported. By the kit's convention a change that can
+  fail a consumer's checks is a minor, not a patch. In the fleet only
+  Steaminator runs mypy, and it already reads the kit's sources through a
+  `follow_untyped_imports = true` override. On its default branch (kit
+  0.4.0), dropping that override gives 108 errors without the marker and none
+  with it (356 files).
+- Steaminator can delete the `inator_backend_kit` `[[tool.mypy.overrides]]`
+  block in `backend/pyproject.toml` once it is on a release with the marker.
+- **Nothing else is required.** The statement scope and the guard's parent
+  rules are off until an application turns them on; the eight applications
+  on `install_workspace_audit_guard` keep today's behaviour.
 
 Optional adoption:
 
@@ -52,6 +64,8 @@ Optional adoption:
   only workspace. Both default to off. From Steaminator's `db/audit.py`,
   except that deleted rows are not checked and `allow_unscoped` rows stay
   global.
+- `py.typed` (PEP 561) in the package. The CI wheel smoke fails if the
+  installed wheel lacks it.
 
 ## 0.7.0 — 2026-09-29
 

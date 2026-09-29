@@ -116,6 +116,7 @@ jobs:
           "${smoke}/bin/python" - <<'PY'
           import os
           from importlib.metadata import version
+          from importlib.resources import files
           from uuid import uuid7 as stdlib_uuid7
 
           import inator_backend_kit
@@ -150,6 +151,8 @@ jobs:
           )
           assert day_start.tzinfo is timezone.utc
           assert (day_end - day_start).total_seconds() == 23 * 60 * 60
+          # PEP 561: without the marker, type checkers treat the kit as untyped.
+          assert files("inator_backend_kit").joinpath("py.typed").is_file()
           installed_version = version("inator-backend-kit")
           assert installed_version == os.environ["PACKAGE_VERSION"], (
               installed_version,
