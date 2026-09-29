@@ -14,6 +14,7 @@ from .auth import (
     BrowserSessionConfig,
     create_auth_router,
 )
+from ._auth_models import _profile_field_type
 from .deps import _require_browser_session_binding, make_get_current_user
 from .invites import (
     DEFAULT_INVITE_EXPIRES_IN,
@@ -195,7 +196,7 @@ def _create_update_me_schema(
 ) -> type[BaseModel]:
     annotations = {
         name: (
-            (str | None if name in nullable else str),
+            _profile_field_type(name, nullable=name in nullable),
             Field(
                 default=None,
                 max_length=AUTH_PROFILE_FIELD_MAX_LENGTHS.get(name),

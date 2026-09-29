@@ -8,6 +8,7 @@ from pydantic import BaseModel, ValidationError
 
 from inator_backend_kit.auth import BrowserSessionConfig
 from inator_backend_kit.security import PasswordWorkLimiter
+from inator_backend_kit._auth_models import _build_register_schema
 from inator_backend_kit.wiring import (
     _apply_profile_update,
     _create_update_me_schema,
@@ -71,8 +72,9 @@ def test_update_schema_matches_shared_profile_database_lengths() -> None:
         frozenset({"avatar_url", "email"}),
     )
 
+    longest_avatar = "https://a.example/" + "a" * (2048 - len("https://a.example/"))
     payload = schema(
-        avatar_url="a" * 2048,
+        avatar_url=longest_avatar,
         locale="l" * 16,
         email="e" * 255,
     )
@@ -81,7 +83,7 @@ def test_update_schema_matches_shared_profile_database_lengths() -> None:
     assert len(payload.email or "") == 255
 
     for field, value in (
-        ("avatar_url", "a" * 2049),
+        ("avatar_url", longest_avatar + "a"),
         ("locale", "l" * 17),
         ("email", "e" * 256),
     ):
@@ -211,3 +213,47 @@ def test_workspace_bundle_builds_dependency_wiring_without_router_ownership(
         "me-extra",
     ]
     assert not hasattr(bundle, "router")
+
+
+@pytest.mark.parametrize(
+    "avatar_url",
+    [
+        "http://tracker.example/pixel.png",
+        "javascript:alert(1)",
+        "data:image/png;base64,AAAA",
+        "//tracker.example/pixel.png",
+        "https:///pixel.png",
+        "https://user:secret@avatars.example/me.png",
+        " https://avatars.example/me.png",
+        "avatars.example/me.png",
+    ],
+)
+def test_profile_avatar_must_be_an_https_url(avatar_url: str) -> None:
+    # Other members' browsers load the avatar (movieinator A-P3-4).
+    update = _create_update_me_schema(
+        ("avatar_url", "locale", "email"), frozenset({"avatar_url", "email"})
+    )
+    register = _build_register_schema(["avatar_url"], invite_required=False)
+
+    with pytest.raises(ValidationError):
+        update(avatar_url=avatar_url)
+    with pytest.raises(ValidationError):
+        register(username="misaka", password="secret-pw", avatar_url=avatar_url)
+
+
+@pytest.mark.parametrize(
+    "avatar_url", ["https://avatars.example/me.png?s=64", "", None]
+)
+def test_profile_avatar_accepts_https_or_clearing(avatar_url: str | None) -> None:
+    update = _create_update_me_schema(
+        ("avatar_url", "locale", "email"), frozenset({"avatar_url", "email"})
+    )
+    register = _build_register_schema(["avatar_url"], invite_required=False)
+
+    assert update(avatar_url=avatar_url).avatar_url == avatar_url
+    assert (
+        register(
+            username="misaka", password="secret-pw", avatar_url=avatar_url
+        ).avatar_url
+        == avatar_url
+    )

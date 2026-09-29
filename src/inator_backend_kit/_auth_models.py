@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import Annotated, Any, Literal, Optional
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pydantic import (
@@ -29,6 +30,42 @@ AUTH_PROFILE_FIELD_MAX_LENGTHS = {
     "avatar_url": 2048,
     "locale": 16,
 }
+
+
+def _validate_avatar_url(value: str) -> str:
+    """Accept only an absolute ``https`` URL (or an empty value).
+
+    Other members' browsers load the avatar. Plain ``http`` leaks the viewer
+    to the network, and other schemes are no image a browser should fetch.
+    """
+
+    if not value:
+        return value
+    try:
+        parsed = urlsplit(value)
+        parsed.port
+    except ValueError as exc:
+        raise ValueError("avatar_url must be an https URL") from exc
+    if (
+        value != value.strip()
+        or parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ValueError("avatar_url must be an https URL")
+    return value
+
+
+_PROFILE_FIELD_VALIDATORS = {"avatar_url": AfterValidator(_validate_avatar_url)}
+
+
+def _profile_field_type(name: str, *, nullable: bool) -> Any:
+    """The request type of one editable profile field."""
+
+    validator = _PROFILE_FIELD_VALIDATORS.get(name)
+    field_type: Any = str if validator is None else Annotated[str, validator]
+    return Optional[field_type] if nullable else field_type
 
 
 class _RefreshIn(BaseModel):
@@ -142,7 +179,7 @@ def _build_register_schema(
     for name in extra_fields:
         max_length = AUTH_PROFILE_FIELD_MAX_LENGTHS.get(name)
         field_map[name] = (
-            Optional[str],
+            _profile_field_type(name, nullable=True),
             Field(default=None, max_length=max_length),
         )
 
