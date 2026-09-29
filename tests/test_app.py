@@ -739,3 +739,44 @@ async def test_validation_errors_never_echo_the_submitted_values() -> None:
     assert error["loc"] == ["body", "password"]
     assert error["type"] == "string_too_long"
     assert error["msg"]
+
+
+class _Rating(StrictRequestModel):
+    rating: int
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
+async def test_non_finite_json_numbers_are_a_422_not_a_500(literal: str) -> None:
+    # FastAPI's default handler put the float into ``input``, and encoding
+    # it failed, so a JSON NaN ended in a 500 (movieinator B-P3-1).
+    empty_router = APIRouter()
+    app = FastAPI()
+
+    @app.patch("/api/library/1")
+    async def rate(payload: _Rating) -> dict[str, int]:
+        return {"rating": payload.rating}
+
+    async def get_db():
+        if False:
+            yield None
+
+    setup_inator_app(
+        app,
+        auth=AuthBundle(empty_router, empty_router, empty_router),
+        get_db=get_db,
+        invite_model=object,
+        log_prefix="[test]",
+    )
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.patch(
+            "/api/library/1",
+            content='{"rating": %s}' % literal,
+            headers={"Content-Type": "application/json"},
+        )
+
+    assert response.status_code == 422
+    assert [error["loc"] for error in response.json()["detail"]] == [
+        ["body", "rating"]
+    ]
