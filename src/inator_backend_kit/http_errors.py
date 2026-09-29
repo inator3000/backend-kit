@@ -11,7 +11,8 @@ from typing import Any, TypeAlias
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import http_exception_handler
-from starlette.responses import Response
+from fastapi.exceptions import RequestValidationError
+from starlette.responses import JSONResponse, Response
 
 from .errors import ApplicationError, ErrorKind, ServiceError, _validate_error_code
 
@@ -242,6 +243,30 @@ def make_service_error_handler(
     return service_error_handler
 
 
+_VALIDATION_ERROR_FIELDS = ("type", "loc", "msg")
+
+
+async def request_validation_error_handler(
+    request: Request,
+    error: RequestValidationError,
+) -> Response:
+    """Render a request validation 422 without echoing the submitted values.
+
+    FastAPI's default body carries every error's ``input`` and ``ctx``, so a
+    rejected password or token comes back in the response, where proxies,
+    browser tooling and error trackers keep it. Each error keeps ``type``,
+    ``loc`` and ``msg``: the fields ``HTTPValidationError`` requires and the
+    ones clients read.
+    """
+
+    del request
+    detail = [
+        {field: item[field] for field in _VALIDATION_ERROR_FIELDS if field in item}
+        for item in error.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(detail)})
+
+
 def install_service_error_handler(
     app: FastAPI,
     *,
@@ -269,4 +294,5 @@ __all__ = [
     "no_error_headers",
     "render_application_error_detail",
     "render_application_error_message",
+    "request_validation_error_handler",
 ]

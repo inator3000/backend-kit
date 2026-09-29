@@ -19,6 +19,11 @@ Releases before this file existed are described in their
   path is 404 for every method (a `POST` used to get the fallback's 405). The
   fallback also left the served `/openapi.json`, where it appeared as
   `/{full_path}`.
+- `setup_inator_app` installs `http_errors.request_validation_error_handler`:
+  a 422 lists each error's `type`, `loc` and `msg` and no longer echoes its
+  `input` and `ctx`, so a rejected password or token does not come back in
+  the response. `input` and `ctx` are optional in `HTTPValidationError`, so the
+  contract holds; ui-kit reads only `msg`.
 
 - `docs/release-gate-runner.md` records three traps found while moving
   moneyinator's gate onto the runner. An expected failure's reason must be

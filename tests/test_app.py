@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import APIRouter, FastAPI, HTTPException
+from pydantic import Field
 import httpx
 import pytest
 from sqlalchemy.exc import OperationalError
@@ -19,6 +20,7 @@ from inator_backend_kit import app as app_module
 from inator_backend_kit.delivery import DeliveryConfig
 from inator_backend_kit.readiness import NotReady
 from inator_backend_kit.request_body_limits import RequestBodyLimits
+from inator_backend_kit.validation import StrictRequestModel
 from inator_backend_kit.wiring import AuthBundle
 
 
@@ -653,3 +655,44 @@ async def test_spa_answers_head_like_get_without_claiming_api_paths(
     assert get_unknown_api.status_code == 404
     assert get_unknown_api.json() == {"detail": "Not Found"}
     assert "/{full_path}" not in app.openapi()["paths"]
+
+
+class _Credentials(StrictRequestModel):
+    login: str
+    password: str = Field(max_length=72)
+
+
+@pytest.mark.asyncio
+async def test_validation_errors_never_echo_the_submitted_values() -> None:
+    empty_router = APIRouter()
+    app = FastAPI()
+
+    @app.post("/api/sign-in")
+    async def sign_in(credentials: _Credentials) -> dict[str, str]:
+        return {"login": credentials.login}
+
+    async def get_db():
+        if False:
+            yield None
+
+    setup_inator_app(
+        app,
+        auth=AuthBundle(empty_router, empty_router, empty_router),
+        get_db=get_db,
+        invite_model=object,
+        log_prefix="[test]",
+    )
+    password = "correct-horse-battery-staple-" * 4
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/api/sign-in",
+            json={"login": "misaka", "password": password},
+        )
+
+    assert response.status_code == 422
+    assert "correct-horse" not in response.text
+    [error] = response.json()["detail"]
+    assert error["loc"] == ["body", "password"]
+    assert error["type"] == "string_too_long"
+    assert error["msg"]

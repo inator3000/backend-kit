@@ -9,6 +9,7 @@ from typing import Any, Callable, Literal, Sequence
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.routing import APIRoute
@@ -20,6 +21,7 @@ from starlette.routing import Match
 from starlette.types import Scope
 
 from .delivery import DeliveryConfig, install_delivery_hardening
+from .http_errors import request_validation_error_handler
 from .invites import ensure_first_invite
 from .readiness import NotReady, ReadinessCheck
 from .request_body_limits import RequestBodyLimits, install_request_body_limits
@@ -148,6 +150,7 @@ def setup_inator_app(
         )
     if delivery is not None:
         install_delivery_hardening(app, delivery)
+    app.add_exception_handler(RequestValidationError, request_validation_error_handler)
 
     @app.get(f"{api_prefix}/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
