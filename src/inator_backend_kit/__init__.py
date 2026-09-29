@@ -76,6 +76,7 @@ if TYPE_CHECKING:
     )
     from .datetimes import (
         IANA_TIMEZONE_ALIASES,
+        NON_LOCATION_TIMEZONE_NAMES,
         IanaTimezoneName,
         InvalidTimezoneError,
         TimezoneLike,
@@ -86,6 +87,7 @@ if TYPE_CHECKING:
         local_day_utc_bounds,
         local_month_utc_bounds,
         local_year_utc_bounds,
+        postgres_timezone_names,
         BOUNDED_DATE_MAX,
         BOUNDED_DATE_MIN,
         BOUNDED_DATETIME_MAX,
@@ -554,6 +556,7 @@ __all__ = [
     "install_workspace_audit_guard",
     "remove_workspace_audit_guard",
     "IANA_TIMEZONE_ALIASES",
+    "NON_LOCATION_TIMEZONE_NAMES",
     "IanaTimezoneName",
     "TimezoneLike",
     "InvalidTimezoneError",
@@ -564,6 +567,7 @@ __all__ = [
     "local_day_utc_bounds",
     "local_month_utc_bounds",
     "local_year_utc_bounds",
+    "postgres_timezone_names",
     "BOUNDED_DATE_MAX",
     "BOUNDED_DATE_MIN",
     "BOUNDED_DATETIME_MAX",
@@ -927,6 +931,7 @@ _MODULE_EXPORTS = {
     ),
     "datetimes": (
         "IANA_TIMEZONE_ALIASES",
+        "NON_LOCATION_TIMEZONE_NAMES",
         "IanaTimezoneName",
         "TimezoneLike",
         "InvalidTimezoneError",
@@ -937,6 +942,7 @@ _MODULE_EXPORTS = {
         "local_day_utc_bounds",
         "local_month_utc_bounds",
         "local_year_utc_bounds",
+        "postgres_timezone_names",
         "BOUNDED_DATE_MAX",
         "BOUNDED_DATE_MIN",
         "BOUNDED_DATETIME_MAX",

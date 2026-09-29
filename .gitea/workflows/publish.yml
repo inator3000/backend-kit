@@ -221,6 +221,7 @@ jobs:
         tests/test_invite_creation_postgres.py
         tests/test_engine_session_timeouts_postgres.py
         tests/test_schema_validation_postgres.py
+        tests/test_datetimes_postgres.py
     steps:
       # actions/checkout v4.4.0
       - name: Checkout exact revision

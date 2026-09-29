@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AfterValidator, AwareDatetime, StringConstraints
+from sqlalchemy import text
 
 
 IANA_TIMEZONE_ALIASES = {
@@ -15,6 +17,15 @@ IANA_TIMEZONE_ALIASES = {
     "Europe/Kiev": "Europe/Kyiv",
 }
 
+# Files in a zoneinfo directory that are not IANA locations. ``localtime`` is
+# the host's own zone, so its meaning changes with the machine, and
+# PostgreSQL does not know it or ``posixrules``; ``Factory`` is tzdata's
+# "local time zone must be set" placeholder.
+NON_LOCATION_TIMEZONE_NAMES = frozenset({"localtime", "posixrules", "Factory"})
+# Duplicate trees some systems install next to the zones. PostgreSQL does not
+# know them.
+_NON_LOCATION_TIMEZONE_PREFIXES = ("posix/", "right/")
+
 TimezoneLike = str | ZoneInfo
 
 
@@ -22,11 +33,23 @@ class InvalidTimezoneError(ValueError):
     """Raised when a value is not a strict, supported IANA timezone name."""
 
 
-def canonical_timezone_name(value: str) -> str:
+def canonical_timezone_name(
+    value: str,
+    *,
+    known_names: Collection[str] | None = None,
+) -> str:
     """Return a validated canonical IANA name.
 
     Whitespace is rejected instead of stripped so invalid persisted values do
-    not silently acquire a different meaning at an API boundary.
+    not silently acquire a different meaning at an API boundary. Host-specific
+    and placeholder names (``localtime``, ``posixrules``, ``Factory``, the
+    ``posix/`` and ``right/`` trees) are rejected: they are not locations, and
+    PostgreSQL does not know most of them.
+
+    ``known_names`` narrows the result to names another timezone database
+    knows, typically :func:`postgres_timezone_names` loaded once at startup.
+    Pass it before handing the name to SQL: the server's tzdata can be older
+    than Python's (PostgreSQL 16.2 does not know ``America/Coyhaique``).
     """
 
     if not isinstance(value, str):
@@ -36,11 +59,29 @@ def canonical_timezone_name(value: str) -> str:
             "timezone must be a non-empty IANA timezone name without whitespace"
         )
     canonical = IANA_TIMEZONE_ALIASES.get(value, value)
+    if canonical in NON_LOCATION_TIMEZONE_NAMES or canonical.startswith(
+        _NON_LOCATION_TIMEZONE_PREFIXES
+    ):
+        raise InvalidTimezoneError(f"unknown IANA timezone: {value!r}")
     try:
         ZoneInfo(canonical)
     except (ZoneInfoNotFoundError, ValueError) as exc:
         raise InvalidTimezoneError(f"unknown IANA timezone: {value!r}") from exc
+    if known_names is not None and canonical not in known_names:
+        raise InvalidTimezoneError(f"unsupported timezone: {value!r}")
     return canonical
+
+
+async def postgres_timezone_names(connection: Any) -> frozenset[str]:
+    """Return the timezone names a PostgreSQL server knows.
+
+    ``connection`` is a SQLAlchemy ``AsyncConnection`` or ``AsyncSession``.
+    The view reads the server's timezone directory, so load it once (at
+    startup) and pass it as ``known_names`` to :func:`canonical_timezone_name`.
+    """
+
+    result = await connection.execute(text("SELECT name FROM pg_timezone_names"))
+    return frozenset(result.scalars())
 
 
 IanaTimezoneName = Annotated[

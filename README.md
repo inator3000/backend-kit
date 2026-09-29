@@ -798,6 +798,30 @@ Pydantic/FastAPI boundaries for the standard HTTP 422 contract; lower-level
 callers can translate `InvalidTimezoneError`/calendar `ValueError` into a
 custom error shape when needed.
 
+### Timezone names that reach PostgreSQL
+
+`canonical_timezone_name` (and so `IanaTimezoneName`) rejects zone files that
+are not locations even when Python can load them: `localtime` (the host's own
+zone), `posixrules`, `Factory` and the `posix/` and `right/` trees.
+PostgreSQL does not know `localtime` or `posixrules`, so
+`timezone(:name, ...)` with such a name was a 500.
+
+The server's tzdata can also be older than the `tzdata` package: PostgreSQL
+16.2 does not know `America/Coyhaique`. Before a name goes into SQL, check it
+against the server's own list, loaded once:
+
+```python
+from inator_backend_kit import canonical_timezone_name, postgres_timezone_names
+
+async with engine.connect() as connection:          # at startup
+    DATABASE_TIMEZONES = await postgres_timezone_names(connection)
+
+time_zone = canonical_timezone_name(value, known_names=DATABASE_TIMEZONES)
+```
+
+A name outside `known_names` raises `InvalidTimezoneError` like any other
+invalid name.
+
 ### Bounded dates and instants from users
 
 `datetime` reaches from year 1 to 9999, and converting a value at either

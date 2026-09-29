@@ -227,3 +227,25 @@ def test_bounded_types_document_like_plain_dates() -> None:
         datetime
     ).json_schema()
     assert TypeAdapter(BoundedDate).json_schema() == TypeAdapter(date).json_schema()
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["localtime", "posixrules", "Factory", "posix/Europe/Kyiv", "right/UTC"],
+)
+def test_host_and_placeholder_zone_files_are_not_timezones(name: str) -> None:
+    # ``localtime`` and ``posixrules`` load through zoneinfo on a typical
+    # host, and PostgreSQL rejects them: ?time_zone=localtime was a 500
+    # (movieinator B-P2-1).
+    with pytest.raises(InvalidTimezoneError):
+        canonical_timezone_name(name)
+
+
+def test_known_names_narrow_to_what_the_database_knows() -> None:
+    database = frozenset({"UTC", "Europe/Kyiv"})
+
+    assert canonical_timezone_name("Europe/Kiev", known_names=database) == (
+        "Europe/Kyiv"
+    )
+    with pytest.raises(InvalidTimezoneError):
+        canonical_timezone_name("America/Coyhaique", known_names=database)
