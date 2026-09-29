@@ -803,8 +803,10 @@ custom error shape when needed.
 `canonical_timezone_name` (and so `IanaTimezoneName`) rejects zone files that
 are not locations even when Python can load them: `localtime` (the host's own
 zone), `posixrules`, `Factory` and the `posix/` and `right/` trees.
-PostgreSQL does not know `localtime` or `posixrules`, so
-`timezone(:name, ...)` with such a name was a 500.
+PostgreSQL builds on their own tzdata (the alpine images) refuse `localtime`,
+so `timezone(:name, ...)` with it was a 500; builds on the system tzdata (the
+Debian images) accept `localtime`, `posixrules` and `Factory` and list them
+in `pg_timezone_names`, so `known_names` below does not keep them out.
 
 The server's tzdata can also be older than the `tzdata` package: PostgreSQL
 16.2 does not know `America/Coyhaique`. Before a name goes into SQL, check it

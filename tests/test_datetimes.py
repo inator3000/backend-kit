@@ -237,8 +237,8 @@ def test_bounded_types_document_like_plain_dates() -> None:
 )
 def test_host_and_placeholder_zone_files_are_not_timezones(name: str) -> None:
     # ``localtime`` and ``posixrules`` load through zoneinfo on a typical
-    # host, and PostgreSQL rejects them: ?time_zone=localtime was a 500
-    # (movieinator B-P2-1).
+    # host, and PostgreSQL on its own tzdata rejects localtime:
+    # ?time_zone=localtime was a 500 (movieinator B-P2-1).
     with pytest.raises(InvalidTimezoneError):
         canonical_timezone_name(name)
 

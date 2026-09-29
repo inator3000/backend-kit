@@ -18,9 +18,9 @@ IANA_TIMEZONE_ALIASES = {
 }
 
 # Files in a zoneinfo directory that are not IANA locations. ``localtime`` is
-# the host's own zone, so its meaning changes with the machine, and
-# PostgreSQL does not know it or ``posixrules``; ``Factory`` is tzdata's
-# "local time zone must be set" placeholder.
+# the host's own zone, so its meaning changes with the machine; ``Factory`` is
+# tzdata's "local time zone must be set" placeholder. PostgreSQL on its own
+# tzdata refuses ``localtime``; on the system's tzdata it accepts all three.
 NON_LOCATION_TIMEZONE_NAMES = frozenset({"localtime", "posixrules", "Factory"})
 # Duplicate trees some systems install next to the zones. PostgreSQL does not
 # know them.
@@ -44,7 +44,7 @@ def canonical_timezone_name(
     not silently acquire a different meaning at an API boundary. Host-specific
     and placeholder names (``localtime``, ``posixrules``, ``Factory``, the
     ``posix/`` and ``right/`` trees) are rejected: they are not locations, and
-    PostgreSQL does not know most of them.
+    PostgreSQL builds differ in which of them they know.
 
     ``known_names`` narrows the result to names another timezone database
     knows, typically :func:`postgres_timezone_names` loaded once at startup.

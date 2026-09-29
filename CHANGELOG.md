@@ -76,8 +76,10 @@ Optional adoption, per application:
   64 MiB anonymous login body.
 - `canonical_timezone_name` and `IanaTimezoneName` refuse `localtime`,
   `posixrules`, `Factory` and the `posix/` and `right/` trees, which
-  zoneinfo can load but which are not locations; PostgreSQL rejects
-  `localtime`, so `?time_zone=localtime` was a 500.
+  zoneinfo can load but which are not locations; PostgreSQL on its own
+  tzdata rejects `localtime`, so `?time_zone=localtime` was a 500, and on the
+  system tzdata (Debian images) it lists `localtime`, `posixrules` and
+  `Factory` among its timezone names.
 - A missing, padded or malformed `BROWSER_SESSION_PUBLIC_ORIGIN` fails with
   a message that names the variable and ends with a working example. Each
   old text is still contained in the new one.
