@@ -286,6 +286,7 @@ user has stored.
 | `DeliveryConfig` / `production_spa_delivery` | opt-in gzip, cache and browser headers |
 | `inator_spa_delivery` | canonical Inator CSP, Permissions-Policy, HSTS and delivery |
 | `RequestBodyLimits` / `request_body_limit` | default-on 413/408 request-body caps enforced before parsing and auth |
+| `OutboundTargetPolicy` | refuses loopback, private, link-local, metadata and other internal targets for user-supplied URLs and hosts (SSRF) |
 | `DiskSpaceGuard` / `disk_reserve_bytes_from_env` | 507 on writes and 503 readiness while a file store's disk is below `DISK_RESERVE_BYTES` |
 | `NotReady` | readiness contributor result that puts a public reason in the 503 body |
 | `EngineConfig` / `create_async_session_bundle` | bounded async DB pool, session factory and optional PostgreSQL session timeouts |
@@ -1231,6 +1232,59 @@ translate recognized unique violations (PostgreSQL `23505`, SQLite unique,
 MySQL `1062`) and re-raise other integrity errors after rolling back. The kit
 does not provide a generic CRUD router: applications retain their own domain
 validation, archive policy and permanent-delete rules.
+
+## Outbound targets (SSRF)
+
+When a user decides where the backend connects (a proxy URL, a webhook, an
+IMAP host), the backend can be pointed at its own loopback, the database next
+to it, the LAN behind it or the cloud metadata endpoint. Even a failed dial
+tells the caller something: closed, open and filtered ports fail differently,
+which makes the endpoint a port scanner. `OutboundTargetPolicy` refuses those
+targets.
+
+```python
+from inator_backend_kit import OutboundTargetPolicy, parse_networks
+
+# composition root: the only place that reads the operator setting
+proxy_targets = OutboundTargetPolicy(
+    schemes=frozenset({"http", "https", "socks5"}),
+    allowed_networks=parse_networks(os.environ.get("PROXY_ALLOWED_NETWORKS")),
+)
+
+# on write (no DNS): IP literals, numeric forms such as 127.1, localhost names
+proxy_targets.require_url(body.proxy, code="proxies.url_refused", label="Proxy URL")
+
+# right before the dial: also judges every address the name resolves to
+await proxy_targets.require_resolved_url(proxy_url, code="mail.proxy_refused")
+```
+
+What it refuses, unless the policy says otherwise:
+
+- loopback, link-local, multicast, unspecified and reserved addresses, and
+  `localhost` / `*.localhost` names, always;
+- private and special-purpose addresses (RFC 1918, CGNAT `100.64.0.0/10`,
+  IPv6 unique-local, documentation ranges) unless `allow_private=True` or the
+  address is inside `allowed_networks`;
+- cloud metadata addresses (`METADATA_ADDRESSES`), even inside
+  `allowed_networks`;
+- anything inside `denied_networks`, which wins over everything else. An app
+  that allows private targets passes `connected_ipv4_networks()` here, so the
+  containers next to it stay unreachable;
+- schemes outside `schemes`, and ports outside `ports` when it is set. A URL
+  without a port is judged by its scheme's default port.
+
+An IPv4-mapped or 6to4 IPv6 address is judged by the IPv4 address it reaches.
+A problem is a sentence that names the host and the address and never the URL,
+because proxy URLs carry credentials; `require_*` raise `InvalidInputError`
+with the code the app passes, so the app's error catalog decides the status.
+
+Check at both points. The write-time check gives the user an immediate answer
+but cannot know what a name will resolve to later. The dial-time check
+(`resolved_url_problem`, `resolved_host_problem`) resolves the name with the
+system resolver or an injected `resolve(host, port)`. The client that dials
+resolves the name again, so this narrows DNS rebinding rather than closing it;
+a client pinned to the checked address closes it. A name that does not resolve
+is let through, and the dial then fails with the client's usual error.
 
 ## API tokens
 

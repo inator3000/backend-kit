@@ -1,0 +1,306 @@
+"""The outbound-target policy refuses what a user must not make the backend dial."""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import socket
+
+import pytest
+
+from inator_backend_kit import InvalidInputError, OutboundTargetPolicy
+from inator_backend_kit.outbound_targets import (
+    connected_ipv4_networks,
+    parse_networks,
+)
+
+STRICT = OutboundTargetPolicy()
+PROXY = OutboundTargetPolicy(schemes=frozenset({"http", "https", "socks5"}))
+
+
+def _address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    return ipaddress.ip_address(text)
+
+
+@pytest.mark.parametrize(
+    ("address", "reason"),
+    [
+        ("127.0.0.1", "loopback"),
+        ("127.8.9.10", "loopback"),
+        ("::1", "loopback"),
+        ("169.254.1.1", "link-local"),
+        ("fe80::1", "link-local"),
+        ("fe80::1%eth0", "link-local"),
+        ("169.254.169.254", "metadata"),
+        ("fd00:ec2::254", "metadata"),
+        ("fd00:ec2::254%eth0", "metadata"),
+        ("168.63.129.16", "metadata"),
+        ("224.0.0.1", "multicast"),
+        ("ff02::1", "multicast"),
+        ("0.0.0.0", "unspecified"),
+        ("::", "unspecified"),
+        ("240.0.0.1", "reserved"),
+        ("10.12.30.80", "private"),
+        ("172.17.0.2", "private"),
+        ("192.168.1.10", "private"),
+        ("100.64.0.1", "private"),
+        ("fd12:3456::1", "private"),
+        ("192.0.2.1", "private"),
+    ],
+)
+def test_the_strict_policy_refuses_every_non_public_address(address: str, reason: str) -> None:
+    problem = STRICT.address_problem(_address(address))
+
+    assert problem is not None
+    assert reason in problem
+
+
+@pytest.mark.parametrize("address", ["93.184.215.14", "8.8.8.8", "2606:4700:4700::1111"])
+def test_public_addresses_pass(address: str) -> None:
+    assert STRICT.address_problem(_address(address)) is None
+
+
+@pytest.mark.parametrize(
+    ("address", "reason"),
+    [
+        ("::ffff:127.0.0.1", "loopback"),
+        ("::ffff:169.254.169.254", "metadata"),
+        ("::ffff:0.0.0.0", "unspecified"),
+        ("2002:7f00:1::", "reaches 127.0.0.1, a loopback address"),
+        ("64:ff9b::a00:1", "reserved"),
+    ],
+)
+def test_an_ipv6_wrapper_is_judged_by_the_ipv4_address_it_reaches(address: str, reason: str) -> None:
+    problem = OutboundTargetPolicy(allow_private=True).address_problem(_address(address))
+
+    assert problem is not None and reason in problem
+
+
+def test_a_mapped_public_address_is_judged_as_that_public_address() -> None:
+    assert STRICT.address_problem(_address("::ffff:8.8.8.8")) is None
+
+
+def test_allow_private_opens_private_ranges_but_not_loopback_link_local_or_metadata() -> None:
+    policy = OutboundTargetPolicy(allow_private=True)
+
+    for address in ("10.12.30.80", "192.168.1.10", "100.64.0.1", "fd12:3456::1"):
+        assert policy.address_problem(_address(address)) is None
+    for address in ("127.0.0.1", "169.254.1.1", "100.100.100.200", "fd00:ec2::254", "0.0.0.0"):
+        assert policy.address_problem(_address(address)) is not None
+
+
+def test_allowed_networks_open_exactly_the_named_lan() -> None:
+    policy = OutboundTargetPolicy(allowed_networks=parse_networks("10.12.60.0/24"))
+
+    assert policy.address_problem(_address("10.12.60.7")) is None
+    assert policy.address_problem(_address("10.12.30.80")) is not None
+    assert policy.address_problem(_address("192.168.1.1")) is not None
+
+
+def test_metadata_stays_refused_inside_an_allowed_network() -> None:
+    policy = OutboundTargetPolicy(allowed_networks=parse_networks("169.254.0.0/16 100.64.0.0/10"))
+
+    assert policy.address_problem(_address("169.254.10.10")) is None
+    assert "metadata" in (policy.address_problem(_address("169.254.169.254")) or "")
+    assert "metadata" in (policy.address_problem(_address("100.100.100.200")) or "")
+
+
+def test_denied_networks_win_over_allowed_networks_and_allow_private() -> None:
+    policy = OutboundTargetPolicy(
+        allow_private=True,
+        allowed_networks=parse_networks("172.16.0.0/12"),
+        denied_networks=parse_networks("172.18.0.0/16"),
+    )
+
+    assert policy.address_problem(_address("172.17.0.2")) is None
+    problem = policy.address_problem(_address("172.18.0.5"))
+    assert problem is not None and "172.18.0.0/16" in problem
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["127.0.0.1", "127.1", "0x7f000001", "2130706433", "017700000001", "[::1]", " 127.0.0.1 ", "127.0.0.1."],
+)
+def test_every_spelling_of_loopback_is_refused_without_dns(host: str) -> None:
+    problem = STRICT.host_problem(host)
+
+    assert problem is not None and "loopback" in problem
+
+
+@pytest.mark.parametrize("host", ["localhost", "LOCALHOST.", "api.localhost", ""])
+def test_loopback_names_and_empty_hosts_are_refused_without_dns(host: str) -> None:
+    assert STRICT.host_problem(host) is not None
+
+
+def test_a_name_passes_the_write_time_check_until_it_is_resolved() -> None:
+    assert STRICT.host_problem("proxy.example.com") is None
+
+
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        ("ftp://proxy.example.com", "scheme"),
+        ("proxy.example.com:8080", "scheme"),
+        ("http:///path", "no host"),
+        ("http://proxy.example.com:99999", "cannot be parsed"),
+        ("http://proxy.example.com:0", "port 0"),
+        ("http://evil.example\\@proxy.example.com/", "cannot be parsed"),
+        ("http://user:pw@127.0.0.1:3128", "loopback"),
+        ("socks5://10.0.0.1", "private"),
+    ],
+)
+def test_url_problems_name_the_reason(url: str, reason: str) -> None:
+    problem = PROXY.url_problem(url)
+
+    assert problem is not None and reason in problem
+
+
+def test_a_refused_url_never_repeats_its_credentials() -> None:
+    problem = PROXY.url_problem("http://proxyuser:s3cret-pass@10.0.0.1:3128")
+
+    assert problem is not None
+    assert "s3cret-pass" not in problem and "proxyuser" not in problem
+
+
+def test_the_port_allow_list_applies_to_explicit_and_default_ports() -> None:
+    policy = OutboundTargetPolicy(ports=frozenset({443, 8443}))
+
+    assert policy.url_problem("https://api.example.com") is None
+    assert policy.url_problem("https://api.example.com:8443/x") is None
+    assert "port 80" in (policy.url_problem("http://api.example.com") or "")
+    assert "port 22" in (policy.url_problem("https://api.example.com:22") or "")
+
+
+def test_a_scheme_without_a_default_port_needs_an_explicit_one() -> None:
+    policy = OutboundTargetPolicy(schemes=frozenset({"imaps"}))
+
+    assert "no default port" in (policy.url_problem("imaps://mail.example.com") or "")
+    assert policy.url_problem("imaps://mail.example.com:993") is None
+
+
+def test_require_url_raises_the_application_code() -> None:
+    with pytest.raises(InvalidInputError) as caught:
+        PROXY.require_url("http://u:pw@127.0.0.1:3128", code="proxies.url_refused", label="Proxy URL")
+
+    assert caught.value.code == "proxies.url_refused"
+    assert caught.value.message.startswith("Proxy URL refused: ")
+    assert "pw@" not in caught.value.message
+    assert PROXY.require_url("http://proxy.example.com:3128", code="x") == "http://proxy.example.com:3128"
+
+
+class _Resolver:
+    def __init__(self, *answers: str, error: BaseException | None = None) -> None:
+        self.answers = list(answers)
+        self.error = error
+        self.calls: list[tuple[str, int]] = []
+
+    async def __call__(self, host: str, port: int) -> list[str]:
+        self.calls.append((host, port))
+        if self.error is not None:
+            raise self.error
+        return self.answers
+
+
+def test_a_name_resolving_to_a_private_address_is_refused_at_dial_time() -> None:
+    resolver = _Resolver("93.184.215.14", "10.0.0.5")
+
+    problem = asyncio.run(PROXY.resolved_url_problem("socks5://proxy.example.com", resolve=resolver))
+
+    assert problem == "proxy.example.com resolves to 10.0.0.5, which is a private or special-purpose address"
+    assert resolver.calls == [("proxy.example.com", 1080)]
+
+
+def test_a_name_resolving_to_public_addresses_passes() -> None:
+    resolver = _Resolver("93.184.215.14", "2606:4700:4700::1111")
+
+    assert asyncio.run(PROXY.resolved_url_problem("http://proxy.example.com:3128", resolve=resolver)) is None
+    assert resolver.calls == [("proxy.example.com", 3128)]
+
+
+def test_literals_and_loopback_names_are_judged_without_calling_the_resolver() -> None:
+    resolver = _Resolver("93.184.215.14")
+
+    assert asyncio.run(PROXY.resolved_url_problem("http://127.0.0.1:3128", resolve=resolver))
+    assert asyncio.run(PROXY.resolved_host_problem("localhost", 80, resolve=resolver))
+    assert asyncio.run(PROXY.resolved_host_problem("8.8.8.8", 80, resolve=resolver)) is None
+    assert resolver.calls == []
+
+
+def test_a_name_that_does_not_resolve_is_left_to_the_dial() -> None:
+    failing = _Resolver(error=socket.gaierror(socket.EAI_NONAME, "Name or service not known"))
+
+    assert asyncio.run(PROXY.resolved_host_problem("gone.example.com", 80, resolve=failing)) is None
+
+
+def test_a_hanging_resolver_is_cut_off_by_the_policy_timeout() -> None:
+    async def hang(_host: str, _port: int) -> list[str]:
+        await asyncio.sleep(30)
+        return ["10.0.0.1"]
+
+    policy = OutboundTargetPolicy(resolve_timeout_seconds=0.05)
+
+    assert asyncio.run(policy.resolved_host_problem("slow.example.com", 80, resolve=hang)) is None
+
+
+def test_the_system_resolver_is_used_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, int]] = []
+
+    async def getaddrinfo(self, host, port, *args, **kwargs):  # noqa: ANN001, ANN202
+        seen.append((host, port))
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", getaddrinfo)
+
+    problem = asyncio.run(STRICT.resolved_url_problem("https://rebound.example.com"))
+
+    assert problem == "rebound.example.com resolves to 127.0.0.1, which is a loopback address"
+    assert seen == [("rebound.example.com", 443)]
+
+
+def test_require_resolved_url_raises_the_application_code() -> None:
+    resolver = _Resolver("192.168.1.1")
+
+    with pytest.raises(InvalidInputError) as caught:
+        asyncio.run(
+            PROXY.require_resolved_url(
+                "http://u:pw@lan-proxy.example.com:3128", code="mail.proxy_refused", resolve=resolver
+            )
+        )
+
+    assert caught.value.code == "mail.proxy_refused"
+    assert "lan-proxy.example.com resolves to 192.168.1.1" in caught.value.message
+    assert "pw@" not in caught.value.message
+
+
+def test_parse_networks_reads_operator_lists_and_names_a_bad_entry() -> None:
+    assert parse_networks("") == ()
+    assert parse_networks(None) == ()
+    assert parse_networks("10.1.2.3/8, 192.168.1.5 fd00::/8") == (
+        ipaddress.ip_network("10.0.0.0/8"),
+        ipaddress.ip_network("192.168.1.5/32"),
+        ipaddress.ip_network("fd00::/8"),
+    )
+    with pytest.raises(ValueError, match="'10.0.0.0/33'"):
+        parse_networks("10.0.0.0/8,10.0.0.0/33")
+
+
+def test_connected_networks_are_the_directly_attached_routes() -> None:
+    route_table = (
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+        "eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"
+        "eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
+        "eth1\t0000A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n"
+        "eth1\t00000A0A\t0101A8C0\t0003\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
+    )
+
+    assert connected_ipv4_networks(route_table) == (
+        ipaddress.ip_network("172.17.0.0/16"),
+        ipaddress.ip_network("192.168.0.0/24"),
+    )
+
+
+def test_a_policy_needs_a_scheme_and_a_positive_timeout() -> None:
+    with pytest.raises(ValueError):
+        OutboundTargetPolicy(schemes=frozenset())
+    with pytest.raises(ValueError):
+        OutboundTargetPolicy(resolve_timeout_seconds=0)

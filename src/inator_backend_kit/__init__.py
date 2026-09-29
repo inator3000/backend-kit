@@ -215,6 +215,12 @@ if TYPE_CHECKING:
         integer_foreign_key,
         uuid7_foreign_key,
     )
+    from .outbound_targets import (
+        METADATA_ADDRESSES,
+        OutboundTargetPolicy,
+        connected_ipv4_networks,
+        parse_networks,
+    )
     from .pagination import (
         CountedCursorPage,
         CursorCodec,
@@ -583,6 +589,10 @@ __all__ = [
     "inator_spa_delivery",
     "install_delivery_hardening",
     "production_spa_delivery",
+    "METADATA_ADDRESSES",
+    "OutboundTargetPolicy",
+    "connected_ipv4_networks",
+    "parse_networks",
     "DEFAULT_REQUEST_BODY_IDLE_TIMEOUT_SECONDS",
     "DEFAULT_REQUEST_BODY_MAX_BYTES",
     "RequestBodyLimitMiddleware",
@@ -960,6 +970,12 @@ _MODULE_EXPORTS = {
         "inator_spa_delivery",
         "install_delivery_hardening",
         "production_spa_delivery",
+    ),
+    "outbound_targets": (
+        "METADATA_ADDRESSES",
+        "OutboundTargetPolicy",
+        "connected_ipv4_networks",
+        "parse_networks",
     ),
     "request_body_limits": (
         "DEFAULT_REQUEST_BODY_IDLE_TIMEOUT_SECONDS",

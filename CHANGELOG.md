@@ -3,6 +3,20 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+### Added
+
+- `OutboundTargetPolicy`: refuses user-supplied URLs and hosts that point
+  the backend at loopback, link-local, private, multicast, reserved or cloud
+  metadata addresses (SSRF and internal port scans). It checks on write
+  without DNS and again before the dial against every resolved address, with
+  scheme and port allow-lists, `allow_private`, operator `allowed_networks` /
+  `denied_networks` (`parse_networks`, `connected_ipv4_networks`) and
+  `require_url` / `require_resolved_url` raising the app's own
+  `InvalidInputError` code. Extracted from Steaminator's outbound-target
+  policy; nothing uses it until an app opts in.
+
 ## 0.6.0 — 2026-09-29
 
 A minor release on 0.x: `setup_inator_app` now caps request bodies by
