@@ -278,3 +278,33 @@ def test_callables_awaitables_and_classes_must_name_their_types(ports_package: W
         "Hooks.pending() returns Awaitable",
         "Hooks.stream() returns AsyncGenerator",
     ]
+
+
+def test_a_bare_context_manager_erases_what_it_yields(ports_package: Writer) -> None:
+    package = ports_package(
+        {
+            "sessions.py": '''
+            from contextlib import AbstractAsyncContextManager, AbstractContextManager
+            from typing import AsyncContextManager, ContextManager, Protocol
+
+
+            class Session:
+                pass
+
+
+            class Sessions(Protocol):
+                def open_async(self) -> AbstractAsyncContextManager: ...
+                def open_sync(self) -> AbstractContextManager: ...
+                def legacy_async(self) -> AsyncContextManager: ...
+                def legacy_sync(self) -> ContextManager: ...
+                def typed(self) -> AbstractAsyncContextManager[Session]: ...
+            '''
+        }
+    )
+
+    assert _messages(find_port_type_violations(package)) == [
+        "Sessions.legacy_async() returns AsyncContextManager",
+        "Sessions.legacy_sync() returns ContextManager",
+        "Sessions.open_async() returns AbstractAsyncContextManager",
+        "Sessions.open_sync() returns AbstractContextManager",
+    ]

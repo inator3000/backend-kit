@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import annotationlib
 import collections.abc as abc
+import contextlib
 import importlib
 import inspect
 import pkgutil
@@ -31,6 +32,8 @@ _BARE_CONTAINERS: frozenset[object] = frozenset(
         abc.Coroutine,
         abc.Generator,
         abc.AsyncGenerator,
+        contextlib.AbstractContextManager,
+        contextlib.AbstractAsyncContextManager,
         dict,
         list,
         set,
