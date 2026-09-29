@@ -329,6 +329,23 @@ helper such as `DiskSpaceGuard` may raise a default code
 namespaced one it passes to the helper, in its own catalog, and the catalog
 renders it for HTTP requests only.
 
+The published contract should carry the same statuses. A route passes the
+codes it can raise to `application_error_responses(catalog, *codes)`, which
+builds its `responses=` from the catalog: one entry per status listing the
+codes, with the canonical body (codes as an enum), the legacy string
+`detail`, or an undescribed `detail` for a custom renderer. Codes the catalog
+maps to 422 stay out, so FastAPI's own request-validation schema remains; a
+code missing from the catalog raises `ValueError`.
+
+```python
+@router.post(
+    "/mail/read",
+    responses=application_error_responses(
+        APPLICATION_ERROR_HTTP_CATALOG, ACCOUNT_NOT_FOUND, ACCOUNT_LOCKED, UPSTREAM_TIMEOUT
+    ),
+)
+```
+
 `ServiceError(status_code, detail, headers)` and
 `install_service_error_handler()` are migration-only compatibility. They
 preserve the existing `{"detail": ...}` response exactly and accept both the

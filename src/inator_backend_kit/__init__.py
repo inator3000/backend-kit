@@ -162,6 +162,7 @@ if TYPE_CHECKING:
         render_application_error_detail,
         render_application_error_message,
     )
+    from .http_error_responses import application_error_responses
     from .ids import (
         EntityId,
         EntityIdKind,
@@ -431,6 +432,7 @@ __all__ = [
     "ErrorHeadersRenderer",
     "ServiceErrorHandler",
     "application_error_http_spec",
+    "application_error_responses",
     "install_application_error_handler",
     "install_service_error_handler",
     "make_application_error_handler",
@@ -980,6 +982,7 @@ _MODULE_EXPORTS = {
         "connected_ipv4_networks",
         "parse_networks",
     ),
+    "http_error_responses": ("application_error_responses",),
     "request_body_limits": (
         "DEFAULT_REQUEST_BODY_IDLE_TIMEOUT_SECONDS",
         "DEFAULT_REQUEST_BODY_MAX_BYTES",

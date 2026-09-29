@@ -25,6 +25,13 @@ Releases before this file existed are described in their
   app calls it from its own architecture test. On today's default branches
   it finds nothing in health, fitness and money and Mail's 33 `-> object`
   ports.
+- `application_error_responses(catalog, *codes)`: a route's OpenAPI
+  `responses=` built from the codes it can raise. Each status lists its
+  codes and describes the body the catalog renders (canonical detail with a
+  code enum, legacy string detail, or an undescribed custom detail). Codes
+  mapped to 422 are left to FastAPI's validation-error entry; an unknown code
+  raises `ValueError`. Until now every app published only 200 and 422, while
+  clients such as Steaminator branch on 4xx versus 5xx.
 
 ## 0.6.0 — 2026-09-29
 

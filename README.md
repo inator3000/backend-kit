@@ -301,6 +301,7 @@ user has stored.
 | `SlidingWindowRateLimiter` | bounded in-process FastAPI request limiter |
 | `StrictRequestModel` / bounded validators | reject extra fields and cap strings, collections, URLs and JSON |
 | application errors / HTTP adapters | transport-neutral failures with an explicit fail-closed app catalog |
+| `application_error_responses` | a route's OpenAPI `responses=` built from the codes it raises and the app's error catalog |
 | semantic response models | strict computed/ORM projections plus explicit extensible responses |
 | `OperationContext` | verified scalar actor/workspace context for commands and queries |
 | `UnitOfWork` / `SQLAlchemyUnitOfWork` | top-level transaction contract and async-session adapter |
