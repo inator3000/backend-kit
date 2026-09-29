@@ -156,7 +156,20 @@ def setup_inator_app(
     async def health() -> HealthResponse:
         return HealthResponse()
 
-    @app.get(f"{api_prefix}/ready", include_in_schema=False)
+    # Uptime monitors probe with HEAD. FastAPI routes answer GET only, so the
+    # two probe endpoints take HEAD explicitly; it stays out of the schema,
+    # where a GET/HEAD pair would share one operationId.
+    app.add_api_route(
+        f"{api_prefix}/health",
+        health,
+        methods=["HEAD"],
+        response_model=HealthResponse,
+        include_in_schema=False,
+    )
+
+    @app.api_route(
+        f"{api_prefix}/ready", methods=["GET", "HEAD"], include_in_schema=False
+    )
     async def readiness(db: AsyncSession = Depends(get_db)):
         try:
             await db.execute(text("SELECT 1"))

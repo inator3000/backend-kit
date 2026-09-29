@@ -18,7 +18,10 @@ Releases before this file existed are described in their
   those alone: `HEAD` on a GET-only API route stays 405, and an unknown API
   path is 404 for every method (a `POST` used to get the fallback's 405). The
   fallback also left the served `/openapi.json`, where it appeared as
-  `/{full_path}`.
+  `/{full_path}`. The kit's probe endpoints `/api/health` and `/api/ready`
+  answer `HEAD` too, outside the schema. An application's own API routes
+  still answer `GET` only, as FastAPI registers them, so `HEAD` on them stays
+  405; that is deliberate, not an unfinished part of this change.
 - `setup_inator_app` installs `http_errors.request_validation_error_handler`:
   a 422 lists each error's `type`, `loc` and `msg` and no longer echoes its
   `input` and `ctx`, so a rejected password or token does not come back in

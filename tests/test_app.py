@@ -623,10 +623,15 @@ async def test_spa_answers_head_like_get_without_claiming_api_paths(
     auth = AuthBundle(empty_router, empty_router, empty_router)
 
     async def get_db():
-        if False:
-            yield None
+        # No database: readiness answers 503, the same for GET and HEAD.
+        yield None
 
     app = FastAPI()
+
+    @app.get("/api/items")
+    async def items() -> list[str]:
+        return []
+
     setup_inator_app(
         app,
         auth=auth,
@@ -641,20 +646,29 @@ async def test_spa_answers_head_like_get_without_claiming_api_paths(
         get_root = await client.get("/")
         head_root = await client.head("/")
         head_client_route = await client.head("/stream")
-        head_api_route = await client.head("/api/health")
+        head_api_route = await client.head("/api/items")
         get_unknown_api = await client.get("/api/not-a-real-route")
+        head_health = await client.head("/api/health")
+        get_ready = await client.get("/api/ready")
+        head_ready = await client.head("/api/ready")
 
     assert get_root.status_code == 200
     assert head_root.status_code == 200
     assert head_root.content == b""
     assert head_root.headers["content-length"] == get_root.headers["content-length"]
     assert head_client_route.status_code == 200
-    # The API keeps its own answers: a GET-only route refuses HEAD with 405
-    # rather than the fallback's 404, and an unknown API path stays 404.
+    # The API keeps its own answers: an application's GET-only route refuses
+    # HEAD with 405 rather than the fallback's 404, and an unknown API path
+    # stays 404.
     assert head_api_route.status_code == 405
     assert get_unknown_api.status_code == 404
     assert get_unknown_api.json() == {"detail": "Not Found"}
-    assert "/{full_path}" not in app.openapi()["paths"]
+    # The kit's probe endpoints answer HEAD as monitors send it.
+    assert head_health.status_code == 200
+    assert head_ready.status_code == get_ready.status_code
+    paths = app.openapi()["paths"]
+    assert "/{full_path}" not in paths
+    assert set(paths["/api/health"]) == {"get"}
 
 
 class _Credentials(StrictRequestModel):
