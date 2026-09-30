@@ -208,6 +208,19 @@ PURE_MODULE_EXPORTS = {
         "read_keyring",
         "write_keyring_file",
     ),
+    "secret_columns": (
+        "CellCheck",
+        "EncryptedText",
+        "SecretCell",
+        "SecretColumns",
+        "encrypted_columns",
+        "encryption_revision_reached",
+        "ensure_database_keyring",
+        "lock_secret_tables",
+        "run_secret_storage_command",
+        "transform_secret_rows",
+        "verify_keyring_sample",
+    ),
 }
 
 PURE_MODULE_DEPENDENCIES = {
@@ -217,6 +230,7 @@ PURE_MODULE_DEPENDENCIES = {
     "disk_space": ("errors", "readiness"),
     "database": ("database_observability",),
     "postgres_release_gate": ("postgres_release",),
+    "secret_columns": ("secret_storage",),
 }
 
 

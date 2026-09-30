@@ -196,6 +196,7 @@ jobs:
   # unused-invite cap relies on row locks SQLite does not have; only a real
   # server exercises either. The workspace scope runs here too, through
   # asyncpg with enforced foreign keys and cross-workspace statement caching.
+  # Encrypted columns and the secret rotation's table lock run here as well.
   # One job per PostgreSQL major the fleet runs, same images as the apps.
   postgres-release-gate:
     name: postgres-release-gate (PostgreSQL ${{ matrix.postgres.major }})
@@ -227,6 +228,7 @@ jobs:
         tests/test_schema_validation_postgres.py
         tests/test_datetimes_postgres.py
         tests/test_workspace_scope_postgres.py
+        tests/test_secret_columns_postgres.py
     steps:
       # actions/checkout v4.4.0
       - name: Checkout exact revision

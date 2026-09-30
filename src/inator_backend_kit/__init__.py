@@ -331,6 +331,19 @@ if TYPE_CHECKING:
         validate_runtime_security_status,
         validate_supplementary_groups,
     )
+    from .secret_columns import (
+        CellCheck,
+        EncryptedText,
+        SecretCell,
+        SecretColumns,
+        encrypted_columns,
+        encryption_revision_reached,
+        ensure_database_keyring,
+        lock_secret_tables,
+        run_secret_storage_command,
+        transform_secret_rows,
+        verify_keyring_sample,
+    )
     from .secret_storage import (
         DEFAULT_KEYRING_FILE,
         KEYRING_FILE_ENV,
@@ -769,6 +782,17 @@ __all__ = [
     "keyring_path_from_env",
     "read_keyring",
     "write_keyring_file",
+    "CellCheck",
+    "EncryptedText",
+    "SecretCell",
+    "SecretColumns",
+    "encrypted_columns",
+    "encryption_revision_reached",
+    "ensure_database_keyring",
+    "lock_secret_tables",
+    "run_secret_storage_command",
+    "transform_secret_rows",
+    "verify_keyring_sample",
 ]
 
 _MODULE_EXPORTS = {
@@ -1192,6 +1216,19 @@ _MODULE_EXPORTS = {
         "keyring_path_from_env",
         "read_keyring",
         "write_keyring_file",
+    ),
+    "secret_columns": (
+        "CellCheck",
+        "EncryptedText",
+        "SecretCell",
+        "SecretColumns",
+        "encrypted_columns",
+        "encryption_revision_reached",
+        "ensure_database_keyring",
+        "lock_secret_tables",
+        "run_secret_storage_command",
+        "transform_secret_rows",
+        "verify_keyring_sample",
     ),
 }
 
