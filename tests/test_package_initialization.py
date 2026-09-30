@@ -192,6 +192,22 @@ PURE_MODULE_EXPORTS = {
         "find_transaction_boundaries",
         "find_transaction_boundary_violations",
     ),
+    "secret_storage": (
+        "DEFAULT_KEYRING_FILE",
+        "KEYRING_FILE_ENV",
+        "AssociatedData",
+        "Keyring",
+        "KeyringFile",
+        "SecretStorageError",
+        "SecretStorageFormat",
+        "add_keyring_key",
+        "header_and_purpose",
+        "initialize_keyring_file",
+        "keyring_file_lock",
+        "keyring_path_from_env",
+        "read_keyring",
+        "write_keyring_file",
+    ),
 }
 
 PURE_MODULE_DEPENDENCIES = {

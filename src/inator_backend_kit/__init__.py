@@ -331,6 +331,22 @@ if TYPE_CHECKING:
         validate_runtime_security_status,
         validate_supplementary_groups,
     )
+    from .secret_storage import (
+        DEFAULT_KEYRING_FILE,
+        KEYRING_FILE_ENV,
+        AssociatedData,
+        Keyring,
+        KeyringFile,
+        SecretStorageError,
+        SecretStorageFormat,
+        add_keyring_key,
+        header_and_purpose,
+        initialize_keyring_file,
+        keyring_file_lock,
+        keyring_path_from_env,
+        read_keyring,
+        write_keyring_file,
+    )
     from .security import (
         MIN_PEPPER_LENGTH,
         PasswordWorkLimiter,
@@ -739,6 +755,20 @@ __all__ = [
     "owned_row_or_error",
     "workspace_owned_row_or_error",
     "flush_unique_or_error",
+    "DEFAULT_KEYRING_FILE",
+    "KEYRING_FILE_ENV",
+    "AssociatedData",
+    "Keyring",
+    "KeyringFile",
+    "SecretStorageError",
+    "SecretStorageFormat",
+    "add_keyring_key",
+    "header_and_purpose",
+    "initialize_keyring_file",
+    "keyring_file_lock",
+    "keyring_path_from_env",
+    "read_keyring",
+    "write_keyring_file",
 ]
 
 _MODULE_EXPORTS = {
@@ -1146,6 +1176,22 @@ _MODULE_EXPORTS = {
         "owned_row_or_error",
         "workspace_owned_row_or_error",
         "flush_unique_or_error",
+    ),
+    "secret_storage": (
+        "DEFAULT_KEYRING_FILE",
+        "KEYRING_FILE_ENV",
+        "AssociatedData",
+        "Keyring",
+        "KeyringFile",
+        "SecretStorageError",
+        "SecretStorageFormat",
+        "add_keyring_key",
+        "header_and_purpose",
+        "initialize_keyring_file",
+        "keyring_file_lock",
+        "keyring_path_from_env",
+        "read_keyring",
+        "write_keyring_file",
     ),
 }
 
