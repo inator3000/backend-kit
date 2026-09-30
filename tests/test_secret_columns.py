@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 import sqlalchemy as sa
 from alembic.script import ScriptDirectory
+from sqlalchemy.dialects import sqlite
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from inator_backend_kit.secret_columns import (
@@ -187,10 +188,10 @@ def test_the_keyring_is_asked_for_only_when_a_value_moves() -> None:
     column_type = EncryptedText("t.c", keyring=keyring)
     table = sa.Table("t", sa.MetaData(), sa.Column("id", sa.Integer, primary_key=True), sa.Column("c", column_type))
     assert calls == [] and table.c.c.type.purpose == "t.c"
-    assert column_type.process_bind_param(None, sa.create_engine("sqlite://").dialect) is None
+    assert column_type.process_bind_param(None, sqlite.dialect()) is None
     assert calls == []
     with pytest.raises(SecretStorageError):
-        column_type.process_bind_param("value", sa.create_engine("sqlite://").dialect)
+        column_type.process_bind_param("value", sqlite.dialect())
     assert calls == [1]
 
 
@@ -199,7 +200,7 @@ def test_a_keyring_file_load_is_a_keyring_source(tmp_path: Path) -> None:
     initialize_keyring_file(path, STEAM)
     source = KeyringFile(lambda: path, STEAM)
     column_type = EncryptedText("t.c", keyring=source.load)
-    dialect = sa.create_engine("sqlite://").dialect
+    dialect = sqlite.dialect()
     stored = column_type.process_bind_param("v", dialect)
     assert read_keyring(path, STEAM).decrypt(stored, "t.c") == "v"
 
@@ -226,6 +227,7 @@ def test_an_application_subclass_binds_its_keyring_once(tmp_path: Path, keyring:
         connection.execute(table.insert().values(id=2, secret="s"))
         assert connection.scalars(sa.select(table.c.secret)).all() == ["s", "s"]
         raw = connection.exec_driver_sql("SELECT secret FROM things").scalars().all()
+    engine.dispose()
     assert all(keyring.decrypt(value, "things.secret") == "s" for value in raw)
     assert encrypted_columns(metadata) == {"things": {"secret": "things.secret"}}
 
@@ -508,6 +510,7 @@ def test_a_missing_keyring_is_created_for_an_empty_database(tmp_path: Path) -> N
     engine = sa.create_engine(f"sqlite:///{tmp_path / 'empty.db'}")
     with engine.begin() as connection:
         assert _ensure(connection, scripts, path, []) is True
+    engine.dispose()
     assert read_keyring(path, STEAM).lookup_key is not None
 
 
@@ -554,6 +557,7 @@ def test_provisioning_needs_a_known_boundary_and_one_head(tmp_path: Path) -> Non
     )
     with engine.begin() as connection, pytest.raises(SecretStorageError, match="ambiguous"):
         _ensure(connection, ScriptDirectory(str(tmp_path / "migrations")), path, [])
+    engine.dispose()
     assert not path.exists()
 
 
