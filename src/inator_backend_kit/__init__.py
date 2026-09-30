@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .agent_credentials import (
         DEFAULT_MAX_TOKEN_LENGTH,
+        ISSUED_SECRET_LENGTH,
         AgentCredentialPolicy,
         AgentCredentialRepository,
         AgentCredentialRow,
@@ -670,6 +671,7 @@ __all__ = [
     "connected_ipv4_networks",
     "parse_networks",
     "DEFAULT_MAX_TOKEN_LENGTH",
+    "ISSUED_SECRET_LENGTH",
     "AgentCredentialPolicy",
     "AgentCredentialRepository",
     "AgentCredentialRow",
@@ -1108,6 +1110,7 @@ _MODULE_EXPORTS = {
     ),
     "agent_credentials": (
         "DEFAULT_MAX_TOKEN_LENGTH",
+        "ISSUED_SECRET_LENGTH",
         "AgentCredentialPolicy",
         "AgentCredentialRepository",
         "AgentCredentialRow",

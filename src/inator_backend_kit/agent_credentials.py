@@ -43,6 +43,8 @@ from .ids import EntityId
 from .security import generate_secret, hash_secret, require_pepper
 
 DEFAULT_MAX_TOKEN_LENGTH = 128
+# ``generate_secret`` appends 32 random bytes, URL-safe base64 without padding.
+ISSUED_SECRET_LENGTH = 43
 
 
 class AgentCredentialState(StrEnum):
@@ -114,7 +116,8 @@ class AgentCredentialPolicy:
                    in the startup error when it is too short.
     max_token_length:
                    a presented token longer than this is refused before it
-                   is hashed.
+                   is hashed; at least the prefix plus the 43 characters
+                   ``issue`` appends, or the app would refuse its own tokens.
     default_lifetime:
                    how long a credential issued without an explicit lifetime
                    lives; ``None`` means it never expires.
@@ -142,10 +145,14 @@ class AgentCredentialPolicy:
             raise ValueError(
                 "An agent-credential hash domain must not contain a NUL byte"
             )
+        if not self.hash_domain.isascii():
+            raise ValueError("An agent-credential hash domain must be ASCII")
         require_pepper(self.pepper, name=self.pepper_name)
-        if self.max_token_length <= len(self.prefix):
+        if self.max_token_length < len(self.prefix) + ISSUED_SECRET_LENGTH:
             raise ValueError(
-                "max_token_length must leave room for a secret after the prefix"
+                "max_token_length must leave room for the secret issue() appends: "
+                f"at least {len(self.prefix) + ISSUED_SECRET_LENGTH} for prefix "
+                f"{self.prefix!r}"
             )
         _require_positive_lifetime("default_lifetime", self.default_lifetime)
         _require_positive_lifetime("max_lifetime", self.max_lifetime)
@@ -356,6 +363,7 @@ class AgentCredentials:
 
 __all__ = [
     "DEFAULT_MAX_TOKEN_LENGTH",
+    "ISSUED_SECRET_LENGTH",
     "AgentCredentialPolicy",
     "AgentCredentialRepository",
     "AgentCredentialRow",

@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from inator_backend_kit import (
+    ISSUED_SECRET_LENGTH,
     AgentCredentialPolicy,
     AgentCredentials,
     AgentCredentialState,
@@ -538,7 +539,9 @@ def test_the_policy_never_shows_the_pepper() -> None:
     [
         ({"prefix": ""}, "prefix"),
         ({"hash_domain": "a\0b"}, "NUL"),
-        ({"max_token_length": 6}, "room for a secret"),
+        ({"max_token_length": 6}, "room for the secret"),
+        ({"max_token_length": len("chagt_") + 42}, "room for the secret"),
+        ({"hash_domain": "агент-v1"}, "ASCII"),
         ({"default_lifetime": timedelta(0)}, "positive"),
         ({"max_lifetime": timedelta(days=-1)}, "positive"),
         (
@@ -559,6 +562,25 @@ def test_the_policy_refuses_settings_that_cannot_work(
     }
     with pytest.raises(ValueError, match=message):
         AgentCredentialPolicy(**{**settings, **changes})
+
+
+@pytest.mark.asyncio
+async def test_the_tightest_length_cap_still_admits_the_tokens_the_app_issues(
+    repository: MemoryRepository,
+) -> None:
+    policy = AgentCredentialPolicy(
+        prefix="chagt_",
+        hash_domain="agent-credential-v1",
+        pepper=PEPPER,
+        pepper_name="AGENT_CREDENTIAL_PEPPER",
+        max_token_length=len("chagt_") + ISSUED_SECRET_LENGTH,
+    )
+    credentials = AgentCredentials(policy)
+    issued = credentials.issue(now=NOW)
+    repository.store(issued.token_hash, Credential(), Agent("deck"))
+
+    assert len(issued.token) == policy.max_token_length
+    assert await credentials.authenticate(repository, issued.token, now=NOW) is not None
 
 
 def test_the_service_exposes_its_policy_and_hashes_with_it() -> None:

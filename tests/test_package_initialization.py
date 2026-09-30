@@ -12,6 +12,7 @@ PACKAGE_ROOT = Path(__file__).parents[1]
 PURE_MODULE_EXPORTS = {
     "agent_credentials": (
         "DEFAULT_MAX_TOKEN_LENGTH",
+        "ISSUED_SECRET_LENGTH",
         "AgentCredentialPolicy",
         "AgentCredentialRepository",
         "AgentCredentialRow",
