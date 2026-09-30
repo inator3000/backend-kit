@@ -1105,7 +1105,9 @@ New workspace rows with no owner are assigned to the request workspace;
 explicit cross-workspace writes and ownership changes are rejected.
 `created_by_id`/`updated_by_id` are stamped when those mapped attributes exist.
 Workspace immutability remains active for background sessions without a bound
-actor.
+actor, on changed and on deleted rows: a row whose `workspace_id` was changed
+before `session.delete()` is refused, since the DELETE names only its key and
+would remove the row from the workspace it was loaded from.
 
 `WorkspaceAuditConfig` supports alternate field/info names, deliberately
 global rows through `allow_unscoped`, and `prepare_row`/`validate_row` hooks.
@@ -1142,6 +1144,39 @@ _workspace_audit_guard = install_workspace_audit_guard(
 
 With either option, an unbound new row that ends up without a workspace is
 refused unless `allow_unscoped` accepts it.
+
+A background job's session often carries a workspace and no actor: the
+application sets `session.info[WORKSPACE_ID_INFO_KEY]` (or its
+`workspace_info_key`) and nothing else. By default the guard treats such a
+session as unbound, so it gets only the parent rules above: its new rows take
+their parents' workspace rather than its own, and a row it writes or deletes
+in another workspace is not refused. `scope_actorless_sessions=True` holds it
+to its workspace exactly as a request session is held, without actor
+stamping:
+
+```python
+_workspace_audit_guard = install_workspace_audit_guard(
+    config=WorkspaceAuditConfig(
+        follow_foreign_keys=True,
+        single_workspace_fallback=True,
+        scope_actorless_sessions=True,
+    ),
+)
+```
+
+- a new row with no workspace takes the session's, before any parent or
+  single-workspace fallback is consulted;
+- a new, changed or deleted row in another workspace is refused, and with
+  `follow_foreign_keys` so is a new or changed row whose parents are in
+  another workspace;
+- no `created_by_id`/`updated_by_id` is written: there is no actor, so a
+  changed row keeps the last actor a request recorded;
+- `prepare_row` and `validate_row` run for these rows too, with
+  `AuditRowContext.actor_id` `None`.
+
+A session with neither key keeps the unbound rules either way. The statement
+scope already treats a session with a workspace and no actor as scoped, so
+with the option reads and writes agree on what such a session may touch.
 
 ### Workspace statement scope
 

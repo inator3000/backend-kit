@@ -3,6 +3,48 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+### Upgrading
+
+- **The audit guard refuses a changed `workspace_id` on a deleted row in
+  every session.** It already refused it on a changed row everywhere, but on
+  a deleted row only in a session with a bound actor, and the DELETE names
+  only the key, so a background session that moved another workspace's row
+  into its own and deleted it removed that row (backend-kit#41). Only code
+  that changes `workspace_id` and then deletes the row is affected, which the
+  guard's documented immutability already forbade.
+- **Nothing else changes** until an application sets the new option below.
+
+Optional adoption (backend-kit#41):
+
+- **Steaminator:** add `scope_actorless_sessions=True` to the
+  `WorkspaceAuditConfig` in `db/audit.py` and delete its own
+  `_keep_background_rows_in_their_workspace` listener with the
+  `event.listen` that installs it; its `workspace_scope` sessions then get
+  the same rules from the kit.
+- **Any app** whose background jobs set `session.info[WORKSPACE_ID_INFO_KEY]`
+  without an actor may turn it on to hold them to that workspace. Its
+  `prepare_row`/`validate_row` hooks then also run for those sessions, with
+  `AuditRowContext.actor_id` `None`.
+
+### Added
+
+- `WorkspaceAuditConfig(scope_actorless_sessions=True)`: a session with a
+  workspace and no actor is held to its workspace as a request session is,
+  without actor stamping. A new row with no workspace takes the session's,
+  before the parent rules or the single-workspace fallback are consulted; a
+  new, changed or deleted row in another workspace is refused; with
+  `follow_foreign_keys`, so is a new or changed row whose parents are in
+  another workspace. Without the option such a session keeps the unbound
+  parent rules, which gave its new rows their parents' workspace and let it
+  write another workspace's rows.
+
+### Fixed
+
+- The guard checks `workspace_id` immutability on deleted rows in every
+  session, not only in one with a bound actor (see Upgrading).
+
 ## 0.9.0 — 2026-09-30
 
 A minor release on 0.x: encrypted application secrets are new, opt-in API
