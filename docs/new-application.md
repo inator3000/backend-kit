@@ -155,10 +155,10 @@ root (prefix, hash domain, `pepper_from_env(...)`, lifetime rules, whether
 authentication stamps `last_used_at`) and hand `AgentCredentials(policy)` to
 the commands that issue and revoke and to the transport dependency that
 authenticates. The application owns the credential table and one repository
-with a single `by_hash(token_hash)` lookup that joins the subject and its own
-liveness predicate; the kit decides expired and revoked, and never commits.
-Membership and workspace checks on the subject stay in the app's dependency
-after `authenticate`. The stored hash is `hash_secret` under the app's domain
+with a single `by_hash(token_hash)` lookup that joins the subject on its id
+and workspace and applies its liveness predicate; the kit decides expired and
+revoked, and never commits. Membership checks on the issuing user stay in the
+app's dependency after `authenticate`. The stored hash is `hash_secret` under the app's domain
 and pepper, so a table written before adoption keeps verifying. The README's
 "Agent credentials" section has the full contract.
 
