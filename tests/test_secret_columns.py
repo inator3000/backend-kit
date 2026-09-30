@@ -494,7 +494,13 @@ def test_the_gate_reads_a_configured_version_table(tmp_path: Path, engine: sa.En
         )
 
 
-def _ensure(connection: sa.Connection, scripts: ScriptDirectory, path: Path, verified: list) -> bool:
+def _ensure(
+    connection: sa.Connection,
+    scripts: ScriptDirectory,
+    path: Path,
+    verified: list,
+    version_table: str = "alembic_version",
+) -> bool:
     return ensure_database_keyring(
         connection,
         scripts,
@@ -502,6 +508,7 @@ def _ensure(connection: sa.Connection, scripts: ScriptDirectory, path: Path, ver
         STEAM,
         encryption_revision="r2",
         verify=lambda conn, ring: verified.append(ring.active),
+        version_table=version_table,
     )
 
 
@@ -574,6 +581,30 @@ def test_an_existing_keyring_is_verified_once_the_database_is_encrypted(
         assert _ensure(connection, scripts, path, calls) is False
     assert calls == ([read_keyring(path, STEAM).active] if verified else [])
     assert path.read_bytes() == before
+
+
+def test_provisioning_reads_a_configured_version_table(tmp_path: Path, engine: sa.Engine) -> None:
+    # Mailinator's ALEMBIC_VERSION_TABLE: the stamp lives in mail_versions.
+    scripts, path = _scripts(tmp_path), tmp_path / "keyring.json"
+    with engine.begin() as connection:
+        _stamp(connection, "r1", table="mail_versions")
+        with pytest.raises(SecretStorageError, match="unstamped"):
+            _ensure(connection, scripts, path, [])
+        assert _ensure(connection, scripts, path, [], version_table="mail_versions") is True
+
+
+def test_an_existing_keyring_is_verified_through_a_configured_version_table(
+    tmp_path: Path, engine: sa.Engine
+) -> None:
+    scripts, path = _scripts(tmp_path), tmp_path / "keyring.json"
+    initialize_keyring_file(path, STEAM)
+    calls: list[str] = []
+    with engine.begin() as connection:
+        _stamp(connection, "r3", table="mail_versions")
+        assert _ensure(connection, scripts, path, calls) is False
+        assert calls == []
+        assert _ensure(connection, scripts, path, calls, version_table="mail_versions") is False
+    assert calls == [read_keyring(path, STEAM).active]
 
 
 def test_a_failed_verification_refuses_the_start(
