@@ -199,11 +199,14 @@ def _require_positive_lifetime(name: str, value: timedelta | None) -> None:
 
 
 def _moment(now: datetime | None) -> datetime:
+    # What the caller passes is stored (issued_at, expires_at, last_used_at,
+    # revoked_at). SQLite keeps no offset, so a moment is normalized to UTC
+    # before it is written; the instant does not change.
     if now is None:
         return datetime.now(timezone.utc)
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be a timezone-aware datetime")
-    return now
+    return now.astimezone(timezone.utc)
 
 
 def credential_state(

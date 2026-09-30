@@ -416,6 +416,37 @@ async def test_a_naive_now_is_refused(repository: MemoryRepository) -> None:
         credentials.issue(now=NOW.replace(tzinfo=None))
 
 
+@pytest.mark.asyncio
+async def test_moments_are_stored_in_utc_whatever_offset_the_caller_used(
+    repository: MemoryRepository,
+) -> None:
+    # SQLite drops the offset on write and the value comes back as UTC, so a
+    # stamp carrying +03:00 would move by three hours on the way through.
+    kyiv = timezone(timedelta(hours=3))
+    local_now = NOW.astimezone(kyiv)
+    credentials = AgentCredentials(CHEATINATOR)
+
+    issued = credentials.issue(now=local_now, lifetime=timedelta(days=1))
+    assert issued.issued_at == NOW
+    assert issued.issued_at.utcoffset() == timedelta(0)
+    assert issued.expires_at is not None
+    assert issued.expires_at.utcoffset() == timedelta(0)
+
+    row = repository.store(issued.token_hash, Credential(), Agent("deck"))
+    assert (
+        await credentials.authenticate(repository, issued.token, now=local_now)
+        is not None
+    )
+    assert row.last_used_at is not None
+    assert row.last_used_at.utcoffset() == timedelta(0)
+
+    credentials.revoke(row, now=local_now)
+    assert row.revoked_at is not None
+    assert row.revoked_at.utcoffset() == timedelta(0)
+    credentials.mark_used(row, now=local_now)
+    assert row.last_used_at.utcoffset() == timedelta(0)
+
+
 # --- rechecking a live connection --------------------------------------------
 
 
