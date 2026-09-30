@@ -375,9 +375,9 @@ def make_workspace_audit_guard(
 ) -> BeforeFlushListener:
     """Build a SQLAlchemy ``before_flush`` listener.
 
-    Ownership immutability is enforced even for background sessions with no
-    request actor. Actor stamping and request-workspace validation activate
-    only after
+    Ownership immutability is enforced in every session, background sessions
+    with no request actor included, on changed and on deleted rows. Actor
+    stamping and request-workspace validation activate only after
     :func:`bind_audit_context` has populated the session; with
     ``scope_actorless_sessions`` the workspace validation also holds a
     session that has a workspace and no actor. With ``follow_foreign_keys``
@@ -399,7 +399,10 @@ def make_workspace_audit_guard(
             actor_id is not None or config.scope_actorless_sessions
         )
 
-        for row in session.dirty:
+        # A DELETE names only the key, so a row whose workspace was changed
+        # before it was deleted would remove the row in the workspace it was
+        # loaded from.
+        for row in (*session.dirty, *session.deleted):
             _guard_workspace_immutability(row, config)
         if derives_workspace and not scoped:
             for row in session.new:

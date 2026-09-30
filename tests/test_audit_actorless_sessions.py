@@ -1,9 +1,10 @@
-"""A session with a workspace and no actor.
+"""A session with a workspace and no actor, and ownership on deleted rows.
 
 A background job's session carries a workspace (``workspace_info_key``) and
 no actor. ``scope_actorless_sessions`` holds it to that workspace the way a
 request session is held; without the option it gets the unbound parent
-rules, like a session with no context at all.
+rules, like a session with no context at all. ``workspace_id`` can never
+change, on a deleted row either, whatever the session carries.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from inator_backend_kit.audit import (
     WORKSPACE_ID_INFO_KEY,
     AuditRowContext,
     WorkspaceAuditConfig,
+    bind_audit_context,
     install_workspace_audit_guard,
     remove_workspace_audit_guard,
 )
@@ -46,6 +48,7 @@ ACTORLESS_SCOPE = WorkspaceAuditConfig(
 # The guard's message names the request workspace; for these sessions it is
 # the workspace the session carries.
 REFUSED_OTHER_WORKSPACE = pytest.raises(ValueError, match="request workspace")
+REFUSED_OWNERSHIP_CHANGE = pytest.raises(ValueError, match="cannot be changed")
 
 
 class NoteBase(DeclarativeBase):
@@ -140,6 +143,15 @@ def unscoped_type() -> Iterator[type[Session]]:
 
 def _background(session: Session, workspace_id: UUID = WORKSPACE_A) -> Session:
     session.info[WORKSPACE_ID_INFO_KEY] = workspace_id
+    return session
+
+
+def _request(session: Session) -> Session:
+    bind_audit_context(session, actor_id="actor", workspace_id=WORKSPACE_A)
+    return session
+
+
+def _system(session: Session) -> Session:
     return session
 
 
@@ -280,3 +292,29 @@ def test_the_option_leaves_a_session_with_no_workspace_to_the_unbound_rules(
         session.add(task)
         session.flush()
         assert task.workspace_id == WORKSPACE_B
+
+
+# Ownership never changes, on a deleted row either, in any session.
+
+
+@pytest.mark.parametrize("bind", [_request, _background, _system])
+@pytest.mark.parametrize(
+    "config",
+    [WorkspaceAuditConfig(), PARENT_RULES, ACTORLESS_SCOPE],
+    ids=["default", "parent-rules", "actorless-scope"],
+)
+def test_a_row_cannot_be_moved_into_a_workspace_and_deleted_there(
+    engine: Engine, bind, config: WorkspaceAuditConfig
+) -> None:
+    # The DELETE names only the key, so it would remove B's task although the
+    # session sees it as A's. A task has no children, so nothing autoflushes
+    # the change as an update first.
+    for session_type in _guarded(config):
+        with bind(session_type(bind=engine)) as session:
+            moved = _task(session, TASK_B)
+            moved.workspace_id = WORKSPACE_A
+            session.delete(moved)
+            with REFUSED_OWNERSHIP_CHANGE:
+                session.flush()
+    with Session(engine) as check:
+        assert check.get(Task, TASK_B) is not None
