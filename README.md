@@ -1107,7 +1107,7 @@ explicit cross-workspace writes and ownership changes are rejected.
 Workspace immutability remains active for background sessions without a bound
 actor, on changed and on deleted rows: a row whose `workspace_id` was changed
 before `session.delete()` is refused. That is the invariant, not a guard on
-deletes: a session the guard does not scope (no actor, and
+deletes: a session the guard does not scope (no workspace, or no actor with
 `scope_actorless_sessions` off) checks no other deleted row, so it can still
 delete another workspace's row directly.
 
