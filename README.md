@@ -2250,10 +2250,17 @@ class SQLAlchemyAgentCredentialRepository:
         self._session = session
 
     async def by_hash(self, token_hash: str) -> tuple[AgentCredential, Agent] | None:
+        # Keep the join and subject predicates the app has today (the
+        # workspace pairing, the subject's liveness); drop only the
+        # revoked_at / expires_at predicates, which the kit decides.
         return (
             await self._session.execute(
                 select(AgentCredential, Agent)
-                .join(Agent, Agent.id == AgentCredential.agent_id)
+                .join(
+                    Agent,
+                    (Agent.id == AgentCredential.agent_id)
+                    & (Agent.workspace_id == AgentCredential.workspace_id),
+                )
                 .where(AgentCredential.token_hash == token_hash, Agent.deleted_at.is_(None))
             )
         ).one_or_none()
@@ -2310,9 +2317,10 @@ credentials.revoke(credential, now=clock(), reason="rotated")
   `AgentCredentialState.ACTIVE`, `EXPIRED` or `REVOKED`.
 
 The repository's `by_hash` must not filter on `expires_at` or `revoked_at`;
-the kit decides those. It should filter on the subject's own liveness (a
-deleted agent, an inactive server) so an orphaned credential is refused.
-Membership checks on the issuing user, workspace scoping of the subject and
+the kit decides those. Everything else the app's lookup checks today stays
+in it: the join on the subject's workspace as well as its id, and the
+subject's own liveness (a deleted agent, an inactive server), so an
+orphaned credential is refused. Membership checks on the issuing user and
 the audit context stay where they are today, in the app's transport
 dependency after `authenticate`.
 
