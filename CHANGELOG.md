@@ -3,6 +3,64 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+One addition and no change to anything an application already calls.
+
+### Upgrading
+
+- **No edit needed** for any application: `AgentCredentials` does nothing
+  until an application constructs one.
+
+Optional adoption (audit §4.1: the same credential rules in two apps):
+
+- **Recommended for cheatinator:** build one
+  `AgentCredentialPolicy(prefix="chagt_", hash_domain="agent-credential-v1",
+  pepper=config.AGENT_CREDENTIAL_PEPPER, pepper_name="AGENT_CREDENTIAL_PEPPER",
+  default_lifetime=timedelta(days=365), max_lifetime=timedelta(days=3650))`
+  in `transport/dependencies.py` and one `AgentCredentials(policy)` from it.
+  Then: `AgentCredentialTokens.issue()` becomes `credentials.issue(now=clock(),
+  lifetime=timedelta(days=payload.expires_in_days))`, which also yields
+  `expires_at`, so `issue_agent_credential` stops computing it; the
+  `select(AgentCredential, Agent)` in `persistence/agent_auth.py` and
+  `security/agent_credentials.py` becomes one repository `by_hash` (keep the
+  `Agent.deleted_at.is_(None)` join, drop the `revoked_at`/`expires_at`
+  predicates), and `authenticate_agent_token` / the bootstrap authenticator's
+  query become `credentials.authenticate(repository, token)`;
+  `recheck_credential` in `persistence/realtime.py` becomes
+  `credentials.recheck(repository, token, credential_id)`. The stored hashes
+  are unchanged (same domain, same pepper); `AGENT_TOKEN_PREFIX` keeps its
+  two definitions only until both callers read `policy.prefix`. The
+  repository's `revoke_credential` may keep answering `True` for an
+  already-revoked row; the kit's `revoke` answers `False` there.
+- **Recommended for steaminator:** the same with `prefix="stagt_"`,
+  `hash_domain="farm-agent-credential-v1"`, no lifetime and
+  `touch_last_used_on_verify=False`; `mark_credential_used` becomes
+  `credentials.mark_used(credential)`, `revoke_credential(credential,
+  reason=...)` becomes `credentials.revoke(credential, reason=...)` (the
+  `revoked_reason` column is written when a reason is given), and
+  `looks_like_farm_agent_token` becomes `credentials.looks_like_token`.
+  `issuer_may_write`, `active_credential` and `identity_of` stay in the app.
+  The module-level `configure_pepper` global goes away: the policy carries
+  the pepper from the composition root.
+
+### Added
+
+- `AgentCredentials` and `AgentCredentialPolicy`: issue, authenticate,
+  recheck and revoke the bearer credentials machine agents hold, over an
+  app-owned repository with one `by_hash` lookup. The policy carries the
+  prefix, the `hash_secret` domain, the pepper and its setting name, the
+  token length cap, the default and maximum lifetime and whether
+  authentication stamps `last_used_at`. `authenticate` refuses a value of
+  the wrong shape without a lookup, and an unknown, expired (from the
+  instant of `expires_at`) or revoked credential, all as `None`; `recheck`
+  re-authenticates a live connection against the credential it was admitted
+  with; `revoke` keeps the first revocation and writes `revoked_reason` when
+  a reason is given; `credential_state` names a row's state. The stored
+  format is the hash both apps already write, proven by tests that carry
+  cheatinator's and steaminator's own hashing code as oracles for `chagt_`
+  and `stagt_` tokens.
+
 ## 0.19.0 — 2026-10-06
 
 A minor release on 0.x with two test tools for workspace isolation (issue

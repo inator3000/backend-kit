@@ -146,6 +146,25 @@ rather than by patching `os`, and add one ASGI test per store that proves the
 lists `DISK_RESERVE_BYTES`; see
 [deployment configuration](deployment-configuration.md).
 
+### Machine-agent credentials
+
+An application whose devices or servers call it with a bearer credential of
+their own (a device agent, a farm agent, a collector) does not write the
+credential rules again. Build one `AgentCredentialPolicy` at the composition
+root (prefix, hash domain, `pepper_from_env(...)`, lifetime rules, whether
+authentication stamps `last_used_at`) and hand `AgentCredentials(policy)` to
+the commands that issue and revoke and to the transport dependency that
+authenticates. The application owns the credential table and one repository
+with a single `by_hash(token_hash)` lookup that joins the subject and its own
+liveness predicate; the kit decides expired and revoked, and never commits.
+Membership and workspace checks on the subject stay in the app's dependency
+after `authenticate`. The stored hash is `hash_secret` under the app's domain
+and pepper, so a table written before adoption keeps verifying. The README's
+"Agent credentials" section has the full contract.
+
+Do not use it for user API tokens (`create_tokens_router`, bare SHA-256, hard
+delete) or browser sessions: those have their own stored formats.
+
 ## 6. Write one top-level handler
 
 A mutation handler owns the complete transaction:

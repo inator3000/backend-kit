@@ -402,6 +402,7 @@ user has stored.
 | `hash_secret` / `generate_secret` / `pepper_from_env` | peppered HMAC-SHA256 for stored bearer secrets |
 | `SecretStorageFormat` / `Keyring` / `KeyringFile` | AES-256-GCM envelopes for recoverable secrets, file-backed keyring with rotation and a lookup digest (`secrets` extra) |
 | `EncryptedText` / `transform_secret_rows` / `ensure_database_keyring` | encrypted TEXT columns, legacy encryption and rotation, keyring-matches-database checks |
+| `AgentCredentialPolicy` / `AgentCredentials` | issue, authenticate, recheck and revoke machine-agent credentials over an app-owned repository |
 | `parse_entity_id` / `entity_id_parser_for_model` | integer-or-UUID boundary parsing |
 | `uuid7` / `UUIDv7PrimaryKeyMixin` | RFC 9562 UUIDv7 IDs without a DB extension |
 | `CreatedAtMixin` / `UpdatedAtMixin` / `SoftDeleteMixin` | shared lifecycle columns |
@@ -2217,6 +2218,103 @@ Database operations work on `encrypted_columns(Base.metadata)`, a
   database_url=..., columns=...)` is the `add-key` / `reencrypt` / `verify`
   command (`--offline` required to write); a failure prints one fixed line,
   never a value, the URL or a driver error.
+
+## Agent credentials
+
+A machine agent (Cheatinator's device agent, Steaminator's farm agent) holds
+a long-lived bearer credential: `<prefix><32 url-safe random bytes>`, shown
+once when issued and stored only as `hash_secret(...)`. `AgentCredentials`
+owns the rules around that secret; the application keeps its rows, its SQL
+and the join to whatever the credential belongs to.
+
+```python
+from datetime import timedelta
+
+from inator_backend_kit import AgentCredentialPolicy, AgentCredentials, pepper_from_env
+
+# The composition root: a weak or missing pepper refuses the boot.
+policy = AgentCredentialPolicy(
+    prefix="chagt_",
+    hash_domain="agent-credential-v1",
+    pepper=pepper_from_env("AGENT_CREDENTIAL_PEPPER"),
+    pepper_name="AGENT_CREDENTIAL_PEPPER",
+    default_lifetime=timedelta(days=365),
+    max_lifetime=timedelta(days=3650),
+)
+credentials = AgentCredentials(policy)
+
+
+# The application's repository: one lookup, no state predicates.
+class SQLAlchemyAgentCredentialRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def by_hash(self, token_hash: str) -> tuple[AgentCredential, Agent] | None:
+        return (
+            await self._session.execute(
+                select(AgentCredential, Agent)
+                .join(Agent, Agent.id == AgentCredential.agent_id)
+                .where(AgentCredential.token_hash == token_hash, Agent.deleted_at.is_(None))
+            )
+        ).one_or_none()
+
+
+# Issuing, inside the command's unit of work.
+issued = credentials.issue(now=clock(), lifetime=timedelta(days=payload.expires_in_days))
+row = AgentCredential(prefix=issued.prefix, last4=issued.last4,
+                      token_hash=issued.token_hash, expires_at=issued.expires_at, ...)
+response = AgentCredentialIssued(..., token=issued.token)  # the plaintext, once
+
+# Authenticating a request or a socket.
+match = await credentials.authenticate(repository, bearer_value, now=clock())
+if match is None:
+    ...  # not this app's token, unknown, expired or revoked: one 401
+credential, agent = match.credential, match.subject
+
+# Rechecking a live connection after it claimed a lease.
+still_valid = await credentials.recheck(repository, token, credential_id)
+
+# Revoking, on the row the command loaded.
+credentials.revoke(credential, now=clock(), reason="rotated")
+```
+
+- `AgentCredentialPolicy` is the per-app configuration: prefix, hash domain,
+  pepper and its setting name, `max_token_length` (128), `default_lifetime`
+  (`None` never expires), `max_lifetime` (`None` uncapped) and
+  `touch_last_used_on_verify`. It validates the pepper with `require_pepper`
+  and refuses settings that cannot work (an empty prefix, a NUL in the
+  domain, a default lifetime beyond the cap, a "never" default under a cap).
+- `AgentCredentials.issue(now=, lifetime=)` returns an `IssuedAgentCredential`
+  (`token`, `token_hash`, `prefix`, `last4`, `issued_at`, `expires_at`).
+  `lifetime` defaults to the policy's; a lifetime beyond `max_lifetime`, or
+  `None` under a cap, raises `ValueError`. The plaintext and the hash are
+  kept out of the dataclass `repr`.
+- `authenticate(repository, token, now=)` answers `None` for every refusal
+  alike: a value that fails `looks_like_token` (wrong prefix, longer than
+  the cap, surrounding whitespace; the repository is not consulted), an
+  unknown hash, an expired or a revoked credential. Otherwise it returns an
+  `AuthenticatedAgentCredential` with the row, the subject the repository
+  joined and `verified_at`. A credential is expired from the instant of
+  `expires_at` on; a revocation wins over an expiry; naive stored datetimes
+  (SQLite) are read as UTC.
+- `touch_last_used_on_verify=True` (the default) stamps `last_used_at` on the
+  returned row at authentication; the caller commits. Steaminator sets it to
+  `False` and stamps from the agent's commands with `mark_used(credential)`.
+- `recheck(repository, token, credential_id)` answers whether the token still
+  authenticates as the credential a connection was admitted with: a
+  revocation, an expiry or a rotation since then answers `False`.
+- `revoke(credential, now=, reason=None)` stamps `revoked_at` once and answers
+  `False` for a credential that was already revoked, leaving the first stamp.
+  A `reason` goes to `revoked_reason`, which the row must then have.
+- `credential_state(row, now=)` is the same judgement as a value:
+  `AgentCredentialState.ACTIVE`, `EXPIRED` or `REVOKED`.
+
+The repository's `by_hash` must not filter on `expires_at` or `revoked_at`;
+the kit decides those. It should filter on the subject's own liveness (a
+deleted agent, an inactive server) so an orphaned credential is refused.
+Membership checks on the issuing user, workspace scoping of the subject and
+the audit context stay where they are today, in the app's transport
+dependency after `authenticate`.
 
 ## Invites
 
