@@ -10,6 +10,17 @@ import pytest
 PACKAGE_ROOT = Path(__file__).parents[1]
 
 PURE_MODULE_EXPORTS = {
+    "agent_credentials": (
+        "DEFAULT_MAX_TOKEN_LENGTH",
+        "AgentCredentialPolicy",
+        "AgentCredentialRepository",
+        "AgentCredentialRow",
+        "AgentCredentialState",
+        "AgentCredentials",
+        "AuthenticatedAgentCredential",
+        "IssuedAgentCredential",
+        "credential_state",
+    ),
     "models": (
         "AuthUserMixin",
         "InviteCodeMixin",
@@ -230,6 +241,7 @@ PURE_MODULE_EXPORTS = {
 }
 
 PURE_MODULE_DEPENDENCIES = {
+    "agent_credentials": ("datetimes", "ids", "security"),
     "models": ("ids",),
     "application_models": ("api_models", "ids", "validation"),
     "context": ("ids",),

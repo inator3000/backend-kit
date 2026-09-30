@@ -11,6 +11,17 @@ from importlib import import_module
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .agent_credentials import (
+        DEFAULT_MAX_TOKEN_LENGTH,
+        AgentCredentialPolicy,
+        AgentCredentialRepository,
+        AgentCredentialRow,
+        AgentCredentials,
+        AgentCredentialState,
+        AuthenticatedAgentCredential,
+        IssuedAgentCredential,
+        credential_state,
+    )
     from .api_models import (
         ApiTokenCreatedOut,
         ApiTokenOut,
@@ -658,6 +669,15 @@ __all__ = [
     "OutboundTargetPolicy",
     "connected_ipv4_networks",
     "parse_networks",
+    "DEFAULT_MAX_TOKEN_LENGTH",
+    "AgentCredentialPolicy",
+    "AgentCredentialRepository",
+    "AgentCredentialRow",
+    "AgentCredentialState",
+    "AgentCredentials",
+    "AuthenticatedAgentCredential",
+    "IssuedAgentCredential",
+    "credential_state",
     "DEFAULT_REQUEST_BODY_IDLE_TIMEOUT_SECONDS",
     "DEFAULT_REQUEST_BODY_MAX_BYTES",
     "RequestBodyLimitMiddleware",
@@ -1085,6 +1105,17 @@ _MODULE_EXPORTS = {
         "OutboundTargetPolicy",
         "connected_ipv4_networks",
         "parse_networks",
+    ),
+    "agent_credentials": (
+        "DEFAULT_MAX_TOKEN_LENGTH",
+        "AgentCredentialPolicy",
+        "AgentCredentialRepository",
+        "AgentCredentialRow",
+        "AgentCredentialState",
+        "AgentCredentials",
+        "AuthenticatedAgentCredential",
+        "IssuedAgentCredential",
+        "credential_state",
     ),
     "http_error_responses": ("application_error_responses",),
     "dependency_error_responses": (
