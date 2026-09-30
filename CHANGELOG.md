@@ -3,7 +3,11 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.10.0 — 2026-09-30
+
+A minor release on 0.x: one new, opt-in audit-guard option, and the guard's
+documented `workspace_id` immutability now also checked on deleted rows in
+every session. From 0.8.x, read the 0.9.0 section as well.
 
 ### Upgrading
 
