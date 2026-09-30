@@ -204,6 +204,32 @@ def test_a_keyring_file_load_is_a_keyring_source(tmp_path: Path) -> None:
     assert read_keyring(path, STEAM).decrypt(stored, "t.c") == "v"
 
 
+def test_an_application_subclass_binds_its_keyring_once(tmp_path: Path, keyring: Keyring) -> None:
+    # The adoption shape the README recommends: models keep EncryptedText(purpose).
+    class AppEncryptedText(EncryptedText):
+        cache_ok = True
+
+        def __init__(self, purpose: str) -> None:
+            super().__init__(purpose, keyring=_Holder.get)
+
+    metadata = sa.MetaData()
+    table = sa.Table(
+        "things",
+        metadata,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("secret", AppEncryptedText("things.secret")),
+    )
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'sub.db'}")
+    metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(table.insert().values(id=1, secret="s"))
+        connection.execute(table.insert().values(id=2, secret="s"))
+        assert connection.scalars(sa.select(table.c.secret)).all() == ["s", "s"]
+        raw = connection.exec_driver_sql("SELECT secret FROM things").scalars().all()
+    assert all(keyring.decrypt(value, "things.secret") == "s" for value in raw)
+    assert encrypted_columns(metadata) == {"things": {"secret": "things.secret"}}
+
+
 @pytest.mark.parametrize("purpose", ["", None])
 def test_an_encrypted_column_needs_a_purpose(purpose: object) -> None:
     with pytest.raises(ValueError):

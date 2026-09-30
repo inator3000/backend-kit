@@ -314,6 +314,8 @@ user has stored.
 | workspace statement scope | opt-in workspace criteria on every ORM SELECT/UPDATE/DELETE |
 | `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |
 | `hash_secret` / `generate_secret` / `pepper_from_env` | peppered HMAC-SHA256 for stored bearer secrets |
+| `SecretStorageFormat` / `Keyring` / `KeyringFile` | AES-256-GCM envelopes for recoverable secrets, file-backed keyring with rotation and a lookup digest (`secrets` extra) |
+| `EncryptedText` / `transform_secret_rows` / `ensure_database_keyring` | encrypted TEXT columns, legacy encryption and rotation, keyring-matches-database checks |
 | `parse_entity_id` / `entity_id_parser_for_model` | integer-or-UUID boundary parsing |
 | `uuid7` / `UUIDv7PrimaryKeyMixin` | RFC 9562 UUIDv7 IDs without a DB extension |
 | `CreatedAtMixin` / `UpdatedAtMixin` / `SoftDeleteMixin` | shared lifecycle columns |
@@ -1465,6 +1467,107 @@ stored = hash_secret(
   rotating the session secret silently invalidated every agent credential,
   which is why Steaminator and Cheatinator dropped that fallback.
 - Changing a pepper invalidates every secret hashed with it.
+
+## Encrypted application secrets
+
+For secrets the application must read back (mailbox passwords, API keys,
+proxy URLs), not bearer secrets it only verifies (those are hashed, see
+above). AES-256-GCM with a fresh nonce per write; the key material lives in a
+private keyring file, never in the database or the environment. Install the
+`secrets` extra, which brings `cryptography`:
+
+```toml
+dependencies = ["inator-backend-kit[secrets]"]
+```
+
+One `SecretStorageFormat` per application fixes the stored format; changing
+any of its fields for a database that already holds envelopes makes them
+unreadable:
+
+```python
+from inator_backend_kit import (
+    EncryptedText, KeyringFile, SecretStorageFormat, keyring_path_from_env,
+)
+
+STORAGE = SecretStorageFormat("steaminator:enc:v1:", lookup_key=True)
+KEYRING = KeyringFile(keyring_path_from_env, STORAGE)  # reads nothing yet
+
+
+class AppEncryptedText(EncryptedText):
+    cache_ok = True
+
+    def __init__(self, purpose: str) -> None:
+        super().__init__(purpose, keyring=KEYRING.load)
+
+
+class Proxy(Base):
+    url: Mapped[str] = mapped_column(AppEncryptedText("proxies.url"))
+    url_digest: Mapped[str] = mapped_column(String(64), unique=True)
+
+# An equality lookup goes through a digest column, never the ciphertext:
+KEYRING.load().lookup_digest(url, domain="steaminator:proxy-url:v1")
+```
+
+- **Envelope:** `<prefix><key id>:<urlsafe base64(nonce ‖ ciphertext ‖ tag)>`.
+  The associated data is, by default, `<prefix><key id>:<purpose>`
+  (`header_and_purpose`), so a value copied to another column, relabelled
+  with another key id or given another prefix fails authentication.
+  `associated_data=` replaces it with the application's own
+  `(prefix, key id, purpose) -> bytes`. With Steaminator's and Mailinator's
+  prefix the kit writes byte for byte what their own code writes and reads
+  what they stored (golden vectors from their code in
+  `tests/data/secret_storage_vectors.json`).
+- **Keyring file:** JSON `{"version": 1, "active": id, "keys": {id: key}}`,
+  keys 32 bytes in urlsafe base64, ids `[A-Za-z0-9_-]{1,64}`, at most 100.
+  With `lookup_key=True` the document also carries `"lookup_key"` (and
+  must); without it the field is refused, like any other unknown or
+  duplicate field. `read_keyring` refuses a symlink, anything but a regular
+  file (a FIFO without blocking), group or other permission bits (0600 and
+  0400 pass) and a file over 64 KiB. No error names the path or shows a
+  value; `SecretStorageError` messages are safe to log.
+- **`Keyring`:** `encrypt(value, purpose)` uses the active key;
+  `decrypt(value, purpose)` uses the key the envelope names and refuses
+  plaintext, an unknown key, another purpose or prefix and any changed byte
+  alike; `is_active(value)` says whether a value still needs re-encrypting;
+  `lookup_digest(value, domain=...)` is HMAC-SHA256 of the domain, a NUL and
+  the value under the lookup key, which never rotates.
+- **`KeyringFile(locate, format)`** reads the file on first `load()` and pins
+  it per path; restart every writer after changing the active key. `reset()`
+  forgets it. `keyring_path_from_env()` reads `DATA_ENCRYPTION_KEYRING_FILE`
+  (default `/app/data-secrets/keyring.json`, blank refused).
+- **Key files:** `initialize_keyring_file` creates a missing keyring (0600,
+  atomic, fsynced, under a `<name>.lock` file lock) and only validates an
+  existing one, so a read-only secret mount works; `add_keyring_key` adds a
+  new active key and keeps every old one.
+- **`EncryptedText(purpose, keyring=...)`** stores the envelope in TEXT and
+  keeps the str/None API; SQL NULL stays NULL, and comparing the column with
+  a value raises.
+
+Database operations work on `encrypted_columns(Base.metadata)`, a
+`{table: {column: purpose}}` map; each table needs an `id` key:
+
+- `transform_secret_rows(connection, keyring, columns, legacy_plaintext=...,
+  verify_only=..., check_cell=...)` encrypts pre-encryption plaintext (only
+  the migration that knows the revision may say so), or authenticates every
+  value and re-encrypts those not under the active key, 100 rows at a time
+  inside the caller's transaction. `check_cell` is the application's own rule
+  per cell (a lookup digest, a JSON shape): raise to refuse, return column
+  values to write alongside.
+- `lock_secret_tables` fences writers on PostgreSQL (`ACCESS EXCLUSIVE`,
+  5 s lock timeout) for a rotation.
+- `verify_keyring_sample` authenticates the oldest and newest value of each
+  column: a cheap startup proof that the keyring belongs to this database.
+- `encryption_revision_reached(connection, scripts, encryption_revision=...)`
+  and `ensure_database_keyring(connection, scripts, path, format,
+  encryption_revision=..., verify=...)` gate on the migration that encrypted
+  the data: an existing keyring is verified once the database is past it; a
+  missing one is created only for an empty database or one before it, and
+  never for an encrypted, unstamped or unknown one, where a new key would
+  strand the data. Call it under the migration advisory lock.
+- `run_secret_storage_command(argv, keyring_path=..., storage_format=...,
+  database_url=..., columns=...)` is the `add-key` / `reencrypt` / `verify`
+  command (`--offline` required to write); a failure prints one fixed line,
+  never a value, the URL or a driver error.
 
 ## Invites
 

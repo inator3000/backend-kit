@@ -3,6 +3,77 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+One addition and no change to anything an application already calls.
+
+### Upgrading
+
+- **No edit needed** for any application: the secret-storage modules do
+  nothing until an application imports them, and `cryptography` comes only
+  with the new `secrets` extra.
+
+Optional adoption (audit H-kits §8 #1: four copies of AES-GCM secret
+storage). Steaminator and Mailinator adopt **without a data migration**: with
+the configuration below the kit reads every envelope they stored and writes
+new ones in the same format. Keep the prefix and `lookup_key` exactly as
+given; any other value makes the stored secrets unreadable.
+
+- **Steaminator:** depend on `inator-backend-kit[secrets]` and build
+  `STORAGE = SecretStorageFormat("steaminator:enc:v1:", lookup_key=True)` and
+  `KEYRING = KeyringFile(keyring_path, STORAGE)`, where `keyring_path` is the
+  existing function `configure_keyring_file` feeds. `get_keyring` becomes
+  `KEYRING.load`; `proxy_lookup_digest(value)` becomes
+  `KEYRING.load().lookup_digest(value, domain="steaminator:proxy-url:v1")`.
+  `db/secret_types.EncryptedText` becomes a subclass of the kit's that passes
+  `keyring=KEYRING.load` (README), so models stay unchanged. In
+  `db/secret_migration.py`, `transform_secret_rows`, `verify_keyring_sample`
+  and `lock_secret_tables` come from the kit with a `check_cell` carrying the
+  proxy `url_digest` rule (set it on legacy cells, compare it otherwise, and
+  skip it while `"url_digest" not in cell.table.c`, as the sample does
+  today), and column maps become `{table: {column: purpose}}`
+  (`encrypted_columns(Base.metadata)`; the `a3b4c5d6e7f8` migration's list
+  maps each column to `"table.column"`). In `scripts/secret_storage.py`,
+  `ensure_database_keyring(..., STORAGE, encryption_revision="a3b4c5d6e7f8",
+  verify=...)`, `verify_database_keyring` as `encryption_revision_reached` plus
+  `verify_keyring_sample`, and `run_secret_storage_command` for `add-key`,
+  `reencrypt` and `verify` replace the local code; `init` stays a local
+  action calling `initialize_keyring_file(path, STORAGE)`. Differences to
+  expect: a keyring document with an unknown or duplicate field, or a
+  non-integer `version`, is now refused (the files Steaminator writes have
+  none); `encrypt` refuses a non-string value or an empty purpose with
+  `SecretStorageError`; the mode error says "0600 or 0400" (both were
+  already accepted).
+- **Mailinator:** the same with
+  `SecretStorageFormat("mailinator:enc:v1:")` (no lookup key) and
+  `KeyringFile(keyring_path_from_env, STORAGE)`, which reads
+  `DATA_ENCRYPTION_KEYRING_FILE` with Mailinator's default and blank check;
+  `clear_keyring_cache` becomes `KEYRING.reset`.
+  `ensure_database_keyring(..., encryption_revision="0004_encrypted_mail_secrets",
+  verify=verify_secret_storage, version_table=os.environ.get(
+  "ALEMBIC_VERSION_TABLE", "alembic_version"))`. The `accounts.extra_data`
+  JSON check becomes a `check_cell`; `EncryptedJSON` and
+  `verify_application_secret_storage` stay in the app (list `EncryptedJSON`
+  in `encrypted_columns(..., types=...)` or subclass the kit's type).
+  Nothing in its keyring parsing changes.
+
+### Added
+
+- `inator_backend_kit.secret_storage` (`secrets` extra): `SecretStorageFormat`
+  (envelope prefix, optional lookup key, associated-data hook, default
+  `header_and_purpose`), `Keyring` (`encrypt`, `decrypt`, `is_active`,
+  `lookup_digest`, `with_new_active_key`, `from_document`, `document`,
+  `generate`), `read_keyring` with the private-file checks both apps apply,
+  `initialize_keyring_file`, `add_keyring_key`, `write_keyring_file`,
+  `keyring_file_lock`, `KeyringFile` and `keyring_path_from_env`. Every
+  failure is a value-free `SecretStorageError`.
+- `inator_backend_kit.secret_columns`: `EncryptedText(purpose, keyring=...)`,
+  `encrypted_columns`, `transform_secret_rows` with a per-cell `check_cell`
+  hook, `verify_keyring_sample`, `lock_secret_tables`,
+  `encryption_revision_reached`, `ensure_database_keyring` and
+  `run_secret_storage_command`. The PostgreSQL module runs in the
+  release-gate job.
+
 ## 0.8.0 — 2026-09-30
 
 A minor release on 0.x. The package now ships a `py.typed` marker, so an
