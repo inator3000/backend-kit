@@ -32,7 +32,11 @@ OrmExecuteListener = Callable[[ORMExecuteState], None]
 
 @dataclass(frozen=True, slots=True)
 class AuditRowContext:
-    """Verified context supplied to app-specific row hooks."""
+    """Verified context supplied to app-specific row hooks.
+
+    ``actor_id`` is ``None`` in a session held to its workspace without an
+    actor (``WorkspaceAuditConfig.scope_actorless_sessions``).
+    """
 
     session: Session
     actor_id: Any
@@ -64,6 +68,16 @@ class WorkspaceAuditConfig:
     references holds exactly one row. With either option on, an unbound new
     row that ends up with no workspace is refused unless ``allow_unscoped``
     accepts it. Both default to off.
+
+    ``scope_actorless_sessions`` holds a session that has a workspace but no
+    actor (a background job's) to that workspace exactly as a request
+    session is held, only without actor stamping: a new row with no workspace
+    takes the session's, and a new, changed or deleted row in another
+    workspace is refused. Such a session no longer gets the unbound parent
+    rules; with ``follow_foreign_keys`` its rows' parents are checked as a
+    request's are. ``prepare_row`` and ``validate_row`` then also run for it,
+    with ``actor_id`` ``None``. Off by default, which leaves such a session
+    to the unbound rules, the same as one with no context at all.
     """
 
     actor_info_key: str = ACTOR_ID_INFO_KEY
@@ -76,6 +90,7 @@ class WorkspaceAuditConfig:
     validate_row: RowHook | None = None
     follow_foreign_keys: bool = False
     single_workspace_fallback: bool = False
+    scope_actorless_sessions: bool = False
 
 
 DEFAULT_WORKSPACE_AUDIT_CONFIG = WorkspaceAuditConfig()
@@ -362,10 +377,13 @@ def make_workspace_audit_guard(
 
     Ownership immutability is enforced even for background sessions with no
     request actor. Actor stamping and request-workspace validation activate
-    only after :func:`bind_audit_context` has populated the session. With
-    ``follow_foreign_keys`` or ``single_workspace_fallback`` on, new and
-    updated rows in a session without that context get the parent rules
-    described on :class:`WorkspaceAuditConfig`.
+    only after
+    :func:`bind_audit_context` has populated the session; with
+    ``scope_actorless_sessions`` the workspace validation also holds a
+    session that has a workspace and no actor. With ``follow_foreign_keys``
+    or ``single_workspace_fallback`` on, new and updated rows in a session
+    without that context get the parent rules described on
+    :class:`WorkspaceAuditConfig`.
     """
 
     derives_workspace = config.follow_foreign_keys or config.single_workspace_fallback
@@ -377,19 +395,22 @@ def make_workspace_audit_guard(
     ) -> None:
         actor_id = session.info.get(config.actor_info_key)
         workspace_id = session.info.get(config.workspace_info_key)
+        scoped = workspace_id is not None and (
+            actor_id is not None or config.scope_actorless_sessions
+        )
 
         for row in session.dirty:
             _guard_workspace_immutability(row, config)
-        if derives_workspace and (actor_id is None or workspace_id is None):
+        if derives_workspace and not scoped:
             for row in session.new:
                 _guard_unbound_row(session, row, config=config, operation="new")
             for row in session.dirty:
                 _guard_unbound_row(session, row, config=config, operation="dirty")
-        if actor_id is None:
+        if actor_id is None and not scoped:
             return
 
         for row in session.new:
-            if workspace_id is not None:
+            if scoped:
                 _guard_workspace_row(
                     row,
                     context=AuditRowContext(
@@ -400,11 +421,12 @@ def make_workspace_audit_guard(
                     ),
                     config=config,
                 )
-            _stamp_if_present(row, config.created_by_field, actor_id)
-            _stamp_if_present(row, config.updated_by_field, actor_id)
+            if actor_id is not None:
+                _stamp_if_present(row, config.created_by_field, actor_id)
+                _stamp_if_present(row, config.updated_by_field, actor_id)
 
         for row in session.dirty:
-            if workspace_id is not None:
+            if scoped:
                 _guard_workspace_row(
                     row,
                     context=AuditRowContext(
@@ -415,10 +437,12 @@ def make_workspace_audit_guard(
                     ),
                     config=config,
                 )
-            if session.is_modified(row, include_collections=True):
+            if actor_id is not None and session.is_modified(
+                row, include_collections=True
+            ):
                 _stamp_if_present(row, config.updated_by_field, actor_id)
 
-        if workspace_id is not None:
+        if scoped:
             for row in session.deleted:
                 _guard_workspace_row(
                     row,
