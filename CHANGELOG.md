@@ -3,9 +3,11 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.9.0 — 2026-09-30
 
-One addition and no change to anything an application already calls.
+A minor release on 0.x: encrypted application secrets are new, opt-in API
+with their own `secrets` extra, and nothing an application already calls
+changes. From 0.7.x, read the 0.8.0 section as well.
 
 ### Upgrading
 
