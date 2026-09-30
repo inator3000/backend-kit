@@ -3,7 +3,13 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.8.0 — 2026-09-30
+
+A minor release on 0.x. The package now ships a `py.typed` marker, so an
+application that type-checks against the kit can see new errors; the
+workspace statement scope and the audit guard's parent rules are new and
+off until an application turns them on. From 0.6.x, read the 0.7.0
+section as well; from 0.5.x, 0.6.0 too.
 
 ### Upgrading
 
