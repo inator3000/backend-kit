@@ -1106,8 +1106,10 @@ explicit cross-workspace writes and ownership changes are rejected.
 `created_by_id`/`updated_by_id` are stamped when those mapped attributes exist.
 Workspace immutability remains active for background sessions without a bound
 actor, on changed and on deleted rows: a row whose `workspace_id` was changed
-before `session.delete()` is refused, since the DELETE names only its key and
-would remove the row from the workspace it was loaded from.
+before `session.delete()` is refused. That is the invariant, not a guard on
+deletes: a session the guard does not scope (no actor, and
+`scope_actorless_sessions` off) checks no other deleted row, so it can still
+delete another workspace's row directly.
 
 `WorkspaceAuditConfig` supports alternate field/info names, deliberately
 global rows through `allow_unscoped`, and `prepare_row`/`validate_row` hooks.

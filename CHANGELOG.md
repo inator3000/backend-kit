@@ -9,10 +9,12 @@ Releases before this file existed are described in their
 
 - **The audit guard refuses a changed `workspace_id` on a deleted row in
   every session.** It already refused it on a changed row everywhere, but on
-  a deleted row only in a session with a bound actor, and the DELETE names
-  only the key, so a background session that moved another workspace's row
-  into its own and deleted it removed that row (backend-kit#41). Only code
-  that changes `workspace_id` and then deletes the row is affected, which the
+  a deleted row only in a scoped session (a request, or with the option
+  below). This is a consistency fix, not a new protection: a session the
+  guard does not scope checks no deleted row at all, so it can still delete
+  another workspace's row directly. Holding a background job's deletes to its
+  workspace takes `scope_actorless_sessions` (backend-kit#41). Only code that
+  changes `workspace_id` and then deletes the row is affected, which the
   guard's documented immutability already forbade.
 - **Nothing else changes** until an application sets the new option below.
 
@@ -43,7 +45,9 @@ Optional adoption (backend-kit#41):
 ### Fixed
 
 - The guard checks `workspace_id` immutability on deleted rows in every
-  session, not only in one with a bound actor (see Upgrading).
+  session, not only in a scoped one, so the documented invariant holds for
+  deletes too. It does not stop an unscoped session deleting another
+  workspace's row (see Upgrading).
 
 ## 0.9.0 — 2026-09-30
 
