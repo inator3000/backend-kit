@@ -30,6 +30,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from inator_backend_kit.secret_columns import (
     EncryptedText,
+    SecretCell,
     encrypted_columns,
     lock_secret_tables,
     run_secret_storage_command,
@@ -193,19 +194,40 @@ async def test_the_command_verifies_read_only_and_re_encrypts(
     # libpq options reach psycopg2, which the command uses for its sync engine.
     url = f"{POSTGRES_URL}?options={quote(f'-csearch_path={schema}')}"
 
-    def command(*argv: str) -> int:
+    locks: list[int] = []
+
+    def observe(cell: SecretCell) -> None:
+        # Seen from inside the command's own transaction.
+        locks.append(
+            cell.connection.scalar(
+                sa.text(
+                    "SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() "
+                    "AND relation = 'accounts'::regclass AND mode = 'AccessExclusiveLock'"
+                )
+            )
+        )
+
+    def write_during_verify(cell: SecretCell) -> None:
+        cell.connection.execute(sa.update(cell.table).values(token=None))
+
+    def command(*argv: str, check_cell=None) -> int:
         return run_secret_storage_command(
             list(argv),
             keyring_path=lambda: path,
             storage_format=MAIL,
             database_url=lambda: url,
             columns=lambda: COLUMNS,
+            check_cell=check_cell,
         )
 
-    assert command("verify") == 0
+    assert command("verify", check_cell=observe) == 0
     assert "authenticated: 3" in capsys.readouterr().out
+    assert set(locks) == {0}
+    assert command("verify", check_cell=write_during_verify) == 1  # read-only
     assert command("add-key", "--offline") == 0
-    assert command("reencrypt", "--offline") == 0
+    locks.clear()
+    assert command("reencrypt", "--offline", check_cell=observe) == 0
+    assert set(locks) == {1}
     rotated = read_keyring(path, MAIL)
     assert all(rotated.is_active(password) for _, password, _ in await _raw(engine))
     async with engine.begin() as connection:

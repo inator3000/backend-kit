@@ -50,7 +50,6 @@ MAX_KEYRING_BYTES = 64 * 1024
 MAX_KEYRING_KEYS = 100
 
 _NONCE_BYTES = 12
-_TAG_BYTES = 16
 _KEY_BYTES = 32
 _KEY_ID = re.compile(r"[a-zA-Z0-9_-]{1,64}\Z")
 # Printable ASCII without spaces, ending in the separator before the key id.
@@ -122,13 +121,6 @@ def _decode_b64(value: object) -> bytes:
 
 def _encode_b64(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).decode("ascii")
-
-
-def _decode_key(value: object) -> bytes:
-    decoded = _decode_b64(value)
-    if len(decoded) != _KEY_BYTES:
-        raise ValueError("Invalid key length")
-    return decoded
 
 
 def _require_purpose(purpose: object) -> str:
@@ -216,11 +208,11 @@ class Keyring:
                 storage_format=storage_format,
                 active=document["active"],
                 keys={
-                    key_id: _decode_key(value)
+                    key_id: _decode_b64(value)
                     for key_id, value in document["keys"].items()
                 },
                 lookup_key=(
-                    _decode_key(document["lookup_key"])
+                    _decode_b64(document["lookup_key"])
                     if storage_format.lookup_key
                     else None
                 ),
@@ -270,12 +262,10 @@ class Keyring:
         return document
 
     def _associated_data(self, key_id: str, purpose: str) -> bytes:
-        data = self.storage_format.associated_data(
+        # AESGCM refuses anything but bytes with a TypeError.
+        return self.storage_format.associated_data(
             self.storage_format.envelope_prefix, key_id, purpose
         )
-        if not isinstance(data, bytes):
-            raise TypeError("associated_data must return bytes")
-        return data
 
     def encrypt(self, value: str, purpose: str) -> str:
         """Encrypt ``value`` for ``purpose`` under the active key."""
@@ -313,9 +303,8 @@ class Keyring:
             purpose = _require_purpose(purpose)
             key_id, encoded = value[len(prefix) :].split(":", 1)
             key = self.keys[key_id]
+            # A payload too short for nonce and tag fails in AESGCM itself.
             payload = _decode_b64(encoded)
-            if len(payload) < _NONCE_BYTES + _TAG_BYTES:
-                raise ValueError("Invalid encrypted payload")
             plaintext = aesgcm(key).decrypt(
                 payload[:_NONCE_BYTES],
                 payload[_NONCE_BYTES:],

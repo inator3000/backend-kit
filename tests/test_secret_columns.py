@@ -213,6 +213,14 @@ def test_an_encrypted_column_needs_a_purpose(purpose: object) -> None:
 def test_encrypted_columns_lists_each_column_with_the_purpose_it_writes() -> None:
     assert encrypted_columns(Base.metadata) == COLUMNS
     assert encrypted_columns(Base.metadata, types=()) == {}
+    renamed = sa.MetaData()
+    sa.Table(
+        "credentials",
+        renamed,
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("secret", EncryptedText("legacy.secret_name", keyring=_Holder.get)),
+    )
+    assert encrypted_columns(renamed) == {"credentials": {"secret": "legacy.secret_name"}}
 
 
 # -- transforms ---------------------------------------------------------------
@@ -436,7 +444,7 @@ def _stamp(connection: sa.Connection, *revisions: str, table: str = "alembic_ver
 
 @pytest.mark.parametrize(
     ("stamps", "reached"),
-    [((), False), (("r1",), False), (("r2",), True), (("r3",), True), (("zz",), False), (("r1", "r3"), False)],
+    [((), False), (("r1",), False), (("r2",), True), (("r3",), True), (("zz",), False), (("r3", "r1"), False)],
 )
 def test_the_encryption_revision_gate(
     tmp_path: Path, engine: sa.Engine, stamps: tuple[str, ...], reached: bool
@@ -617,6 +625,31 @@ def test_a_failed_command_prints_no_value_url_or_driver_error(
     assert "Secret storage operation failed" in output.out
     for leaked in ("hunter2", "s3cret", str(tmp_path)):
         assert leaked not in output.out + output.err
+
+
+def test_a_failed_command_prints_nothing_from_the_exception(
+    tmp_path: Path, engine: sa.Engine, keyring: Keyring, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "keyring.json"
+    initialize_keyring_file(path, STEAM)
+    _Holder.keyring = read_keyring(path, STEAM)
+    with Session(engine) as session:
+        session.add(Account(id=1, login="a", password="hunter2"))
+        session.commit()
+
+    def leaky(cell: SecretCell) -> None:
+        raise ValueError(f"rule failed for {cell.plaintext}")
+
+    status = run_secret_storage_command(
+        ["verify"],
+        keyring_path=lambda: path,
+        storage_format=STEAM,
+        database_url=lambda: f"sqlite:///{tmp_path / 'app.db'}",
+        columns=lambda: COLUMNS,
+        check_cell=leaky,
+    )
+    output = capsys.readouterr()
+    assert status == 1 and "hunter2" not in output.out + output.err
 
 
 def test_the_command_refuses_an_unsafe_keyring_file(

@@ -354,6 +354,17 @@ def test_an_invalid_keyring_document_is_refused(
         Keyring.from_document(document, storage_format)
 
 
+def test_a_keyring_must_match_its_formats_lookup_key() -> None:
+    with pytest.raises(SecretStorageError):
+        Keyring(storage_format=STEAM, active="k", keys={"k": os.urandom(32)})
+    with pytest.raises(SecretStorageError):
+        Keyring(
+            storage_format=MAIL, active="k", keys={"k": os.urandom(32)}, lookup_key=os.urandom(32)
+        )
+    with pytest.raises(SecretStorageError):
+        Keyring(storage_format=MAIL, active="k", keys={"k": os.urandom(16)})
+
+
 # -- key files ----------------------------------------------------------------
 
 
