@@ -33,6 +33,7 @@ from .ids import EntityId
 _PasswordResult = TypeVar("_PasswordResult")
 
 MIN_PEPPER_LENGTH = 32
+MIN_JWT_SECRET_BYTES = 32
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,9 @@ class SecurityConfig:
 
 
 def security_config_from_env() -> SecurityConfig:
-    """Build the standard JWT config or fail fast when its secret is absent.
+    """Build the standard JWT config or fail fast when its secret is weak.
+
+    ``JWT_SECRET`` must hold at least 32 bytes (UTF-8).
 
     Access tokens live ten minutes unless ``JWT_ACCESS_TTL_MIN`` says
     otherwise; refresh tokens live thirty days unless
@@ -54,6 +57,13 @@ def security_config_from_env() -> SecurityConfig:
     if not secret:
         raise RuntimeError(
             "JWT_SECRET is required; generate one with: openssl rand -hex 32"
+        )
+    # HS256 signs with this secret: a short one can be brute-forced offline
+    # from any token, after which every token can be forged.
+    if len(secret.encode("utf-8")) < MIN_JWT_SECRET_BYTES:
+        raise RuntimeError(
+            f"JWT_SECRET must be at least {MIN_JWT_SECRET_BYTES} bytes; "
+            "generate one with: openssl rand -hex 32"
         )
 
     try:

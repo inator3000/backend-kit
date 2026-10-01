@@ -74,3 +74,22 @@ def test_token_lifetimes_must_be_positive(
 
     with pytest.raises(RuntimeError, match=name):
         security_config_from_env()
+
+
+@pytest.mark.parametrize("secret", ("sh0rt-secret", "q" * 31, "é" * 15))
+def test_a_short_jwt_secret_refuses_to_start(
+    jwt_environment: pytest.MonkeyPatch, secret: str
+) -> None:
+    # A short HS256 secret can be brute-forced offline from any one token,
+    # after which every token can be forged. The error must not echo it.
+    jwt_environment.setenv("JWT_SECRET", secret)
+
+    with pytest.raises(RuntimeError, match="at least 32 bytes") as raised:
+        security_config_from_env()
+    assert secret not in str(raised.value)
+
+
+def test_a_32_byte_jwt_secret_is_enough(jwt_environment: pytest.MonkeyPatch) -> None:
+    jwt_environment.setenv("JWT_SECRET", "s" * 32)
+
+    assert security_config_from_env().secret == "s" * 32
