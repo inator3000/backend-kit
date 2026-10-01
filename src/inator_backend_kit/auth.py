@@ -41,6 +41,7 @@ from .security import (
     SecurityConfig,
     hash_password,
     verify_password,
+    verify_password_for_unknown_user,
     make_access_token,
     make_refresh_token,
     decode_token,
@@ -590,12 +591,19 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         # immutable credentials and release the connection before bcrypt so a
         # login burst cannot occupy the application pool with CPU-bound work.
         await db.rollback()
-        password_valid = credentials is not None and await password_work_limiter.run(
+        # An unknown name spends the same bcrypt work as a wrong password, so
+        # the response time does not tell which usernames exist.
+        if credentials is None:
+            await password_work_limiter.run(
+                verify_password_for_unknown_user, payload.password
+            )
+            raise HTTPException(401, "Invalid credentials")
+        password_valid = await password_work_limiter.run(
             verify_password,
             payload.password,
             credentials[1],
         )
-        if not password_valid or credentials is None:
+        if not password_valid:
             raise HTTPException(401, "Invalid credentials")
         user_id = credentials[0]
         if browser_session is None:

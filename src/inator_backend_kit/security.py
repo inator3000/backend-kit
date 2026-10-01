@@ -16,6 +16,7 @@ import asyncio
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import functools
 from functools import partial
 import hashlib
 import hmac
@@ -86,6 +87,24 @@ def verify_password(password: str, hashed: str) -> bool:
         return bcrypt.checkpw(password.encode(), hashed.encode())
     except ValueError:
         return False
+
+
+@functools.cache
+def _unknown_user_hash() -> str:
+    # Made with hash_password, so it always has the cost of a real stored hash.
+    return hash_password(secrets.token_urlsafe(32))
+
+
+def verify_password_for_unknown_user(password: str) -> bool:
+    """Spend a real password verification, then fail.
+
+    Login calls this when no user has the submitted name, so an unknown name
+    costs as much as a known one with the wrong password and the response
+    time no longer tells which usernames exist.
+    """
+
+    verify_password(password, _unknown_user_hash())
+    return False
 
 
 class PasswordWorkLimiter:
