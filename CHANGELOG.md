@@ -14,11 +14,13 @@ Optional adoption:
 - **Moneyinator** (first; its audit asked for it, A-P2-1, approved): set
   `create_auth_bundle(..., token_requires_password=True)` and,
   in the same change, pass `require-current-password` to the UI kit's
-  `TokenSettingsPanel` (`@inator/ui-kit` with that prop), then regenerate
-  `docs/openapi.json` and the frontend types: `POST /api/tokens` gains the
-  required `currentPassword` field (`current_password` is accepted too). A
-  backend with the option and a panel without the prop answers every create
-  with 422.
+  `TokenSettingsPanel` (`@inator/ui-kit` 0.5.6 or later), then regenerate
+  `docs/openapi.json` and the frontend types. The `POST /api/tokens` request
+  body is then the component `_CreateTokenWithPasswordIn` (no longer
+  `_CreateTokenIn`) with the required `currentPassword` (`current_password`
+  is accepted too), so `ApiTokenCreate` in `frontend/src/api/client.ts` must
+  point at `ApiSchemas['_CreateTokenWithPasswordIn']`. A backend with the
+  option and a panel without the prop answers every create with 422.
 - **Every app with API tokens** may do the same.
 
 ### Added
