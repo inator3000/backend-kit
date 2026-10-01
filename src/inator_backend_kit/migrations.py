@@ -17,6 +17,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, URL, make_url
@@ -24,6 +25,8 @@ from sqlalchemy.exc import OperationalError
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+
+from .readiness import NotReady, ReadinessCheck
 
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
@@ -263,6 +266,33 @@ class AlembicMigrationRuntime:
         if len(heads) != 1:
             raise RuntimeError(f"Expected exactly one Alembic head, found {heads!r}")
         return str(heads[0])
+
+    def schema_at_head_readiness_check(self) -> ReadinessCheck:
+        """A ``readiness_checks`` entry: ready only while the schema is at head.
+
+        The entrypoint checks the head once, at start. A restore from backup,
+        a manual downgrade or another release migrating under the running app
+        changes the schema afterwards; this check then answers
+        ``schema_not_at_head`` and ``/api/ready`` answers 503. It reads
+        ``alembic_version`` with one SELECT per readiness request. The head
+        is read from the migration scripts when the check is made, so a
+        branched history fails at startup.
+        """
+
+        head = self.head_revision()
+
+        async def schema_at_head(db: Any) -> NotReady | None:
+            result = await db.execute(
+                sa.text("SELECT version_num FROM alembic_version")
+            )
+            if [str(value) for value in result.scalars()] != [head]:
+                return NotReady(
+                    "schema_not_at_head: the database schema is not the one "
+                    "this release migrates to"
+                )
+            return None
+
+        return schema_at_head
 
     def _create_engine(self) -> sa.Engine:
         engine = sa.create_engine(self.sync_database_url, poolclass=sa.pool.NullPool)

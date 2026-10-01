@@ -585,3 +585,44 @@ def test_entrypoint_never_retries_failed_migration() -> None:
 
     assert runtime.wait_calls == 1
     assert runtime.upgrade_calls == 1
+
+
+async def _readiness_after(
+    runtime: AlembicMigrationRuntime, database_path: Path, statement: str | None
+) -> object:
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+    check = runtime.schema_at_head_readiness_check()
+    engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
+    try:
+        if statement is not None:
+            async with engine.begin() as connection:
+                await connection.execute(sa.text(statement))
+        async with AsyncSession(engine) as session:
+            return await check(session)
+    finally:
+        await engine.dispose()
+
+
+def test_schema_at_head_readiness_passes_only_at_the_images_head(
+    tmp_path: Path,
+) -> None:
+    # A restore from backup, a manual downgrade or another release migrating
+    # under a running app leaves it serving a schema it was not built for;
+    # /api/ready must stop sending it traffic instead of answering 200.
+    import asyncio
+
+    from inator_backend_kit import NotReady
+
+    runtime, database_path, _revision = _runtime(tmp_path)
+    runtime.upgrade()
+
+    assert asyncio.run(_readiness_after(runtime, database_path, None)) is None
+
+    for statement in (
+        "UPDATE alembic_version SET version_num = '0000_older'",
+        "DELETE FROM alembic_version",
+    ):
+        outcome = asyncio.run(_readiness_after(runtime, database_path, statement))
+        assert isinstance(outcome, NotReady), statement
+        assert outcome.reason.startswith("schema_not_at_head:")
