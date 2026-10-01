@@ -1,0 +1,126 @@
+"""Every table with a workspace column is scoped or declared global."""
+
+from __future__ import annotations
+
+from uuid import UUID
+
+from sqlalchemy import Column, ForeignKey, String, Table, Uuid
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from inator_backend_kit.models import (
+    UUIDv7PrimaryKeyMixin,
+    UUIDv7WorkspaceMembershipMixin,
+    WorkspaceMixin,
+    WorkspaceOwnedMixin,
+    uuid7_foreign_key,
+)
+from inator_backend_kit.workspace_testing import find_unscoped_workspace_tables
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Workspace(WorkspaceMixin, Base):
+    __tablename__ = "workspaces"
+
+
+class Note(UUIDv7PrimaryKeyMixin, WorkspaceOwnedMixin, Base):
+    __tablename__ = "notes"
+
+    title: Mapped[str] = mapped_column(String(64))
+
+
+class Membership(UUIDv7WorkspaceMembershipMixin, Base):
+    __tablename__ = "memberships"
+
+    user_id: Mapped[UUID] = mapped_column(Uuid)
+
+
+class Attachment(UUIDv7PrimaryKeyMixin, Base):
+    """A new table that forgot the mixin."""
+
+    __tablename__ = "attachments"
+
+    workspace_id: Mapped[UUID] = uuid7_foreign_key("workspaces.id")
+
+
+audit_log = Table(
+    "audit_log",
+    Base.metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("workspace_id", Uuid, ForeignKey("workspaces.id")),
+)
+
+DECLARED = {
+    "memberships": "kit auth model; the workspace resolver checks it",
+    "audit_log": "written by triggers, read only by operators",
+}
+
+
+def test_a_table_that_forgot_the_mixin_is_reported() -> None:
+    problems = find_unscoped_workspace_tables(Base, global_tables=DECLARED)
+
+    assert len(problems) == 1, problems
+    assert problems[0].startswith("attachments: Attachment has workspace_id")
+
+
+def test_declaring_it_global_with_a_reason_clears_it() -> None:
+    declared = {**DECLARED, "attachments": "shared across workspaces"}
+
+    assert find_unscoped_workspace_tables(Base, global_tables=declared) == []
+
+
+def test_undeclared_auth_and_core_tables_are_reported() -> None:
+    problems = find_unscoped_workspace_tables(
+        Base, global_tables={"attachments": "shared"}
+    )
+
+    by_table = {p.split(":")[0]: p for p in problems}
+    assert sorted(by_table) == ["audit_log", "memberships"]
+    assert "no mapped model" in by_table["audit_log"]
+    assert "Membership has workspace_id" in by_table["memberships"]
+
+
+def test_declarations_need_a_reason_and_must_not_go_stale() -> None:
+    problems = find_unscoped_workspace_tables(
+        Base,
+        global_tables={
+            **DECLARED,
+            "attachments": "  ",
+            "notes": "was global once",
+            "dropped_table": "removed in 0.4",
+        },
+    )
+
+    assert sorted(problems) == sorted(
+        [
+            "attachments: declared global without a reason",
+            "notes: declared global but every model of it is scoped by "
+            "WorkspaceOwnedMixin; drop the declaration",
+            "dropped_table: declared global but there is no table of that "
+            "name with workspace_id; drop the declaration",
+        ]
+    )
+
+
+def test_another_marker_class_and_field_name_are_honoured() -> None:
+    class OtherBase(DeclarativeBase):
+        pass
+
+    class Tenanted:
+        pass
+
+    class Doc(UUIDv7PrimaryKeyMixin, Tenanted, OtherBase):
+        __tablename__ = "docs"
+        tenant_id: Mapped[UUID] = mapped_column(Uuid)
+
+    class Loose(UUIDv7PrimaryKeyMixin, OtherBase):
+        __tablename__ = "loose"
+        tenant_id: Mapped[UUID] = mapped_column(Uuid)
+
+    problems = find_unscoped_workspace_tables(
+        OtherBase.registry, owned_mixin=Tenanted, workspace_field="tenant_id"
+    )
+
+    assert [p.split(":")[0] for p in problems] == ["loose"]

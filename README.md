@@ -1273,6 +1273,36 @@ in a test that calls a use case with a session it never bound is a harness
 gap (bind the session as the request dependency does); a raise in a script or
 job is a cross-workspace read to declare or to bind.
 
+#### Testing isolation
+
+`inator_backend_kit.workspace_testing` holds checks for the application's
+own test suite. The scope filters only `WorkspaceOwnedMixin` models, so a
+new table that has a `workspace_id` column and forgets the mixin is silently
+unscoped. One test keeps that from happening:
+
+```python
+from inator_backend_kit.workspace_testing import find_unscoped_workspace_tables
+
+from db.base import Base
+
+
+def test_every_workspace_table_is_scoped_or_declared_global():
+    assert find_unscoped_workspace_tables(
+        Base,
+        global_tables={
+            "workspace_memberships": "kit auth model; the resolver checks it",
+            "api_tokens": "kit auth model; bound to its user",
+            "release_canary_identities": "canary infrastructure",
+        },
+    ) == []
+```
+
+Every table in the metadata with the workspace column (`workspace_field=`)
+must be mapped only by subclasses of the owned mixin (`owned_mixin=`) or be
+named with a non-empty reason. Core tables without a model are reported too:
+the scope never filters them. A declaration that names a missing table, or a
+table that is scoped after all, is reported as stale.
+
 ## Cursor pagination
 
 Define a codec per endpoint and sort. Its namespace, sort, version and key
