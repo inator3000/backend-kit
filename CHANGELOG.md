@@ -49,8 +49,8 @@ Optional adoption:
   select, subqueries and aliases of them, `session.get`, lazy loads, bulk
   `update()`/`delete()`). A bare Core `exists()` or column expression that
   names no ORM entity is not seen, bound or unbound, as before. Statements
-  on models outside the scope run as before. A deliberate cross-workspace read sets
-  `include_all_workspaces=True` on the statement or calls
+  on models outside the scope run as before. A deliberate cross-workspace
+  read sets `include_all_workspaces=True` on the statement or calls
   `declare_all_workspaces(session, reason=...)` (`ALL_WORKSPACES_INFO_KEY`),
   which needs a reason and refuses a bound session.
 - `inator_backend_kit.workspace_testing.find_unscoped_workspace_tables`:
@@ -68,11 +68,13 @@ Optional adoption:
   `foreign_ids` is probed (alone, with `own_ids`), and a body field ending
   in `_id` that is named nowhere fails. `BodyVariants` gives a route
   several bodies (an expense and a transfer), each probed with the ids it
-  carries. Every write is sent once more with A's own ids and must succeed,
-  so a body the app rejects anyway cannot pass as a refusal. `RouteIds`
-  gives one route its own ids for a name that means another entity there.
-  Non-GET routes with no id are listed in the report's `unprobed`. Run against Moneyinator's API it finds a single removed
-  `workspace_id` predicate in the transaction read.
+  carries. Every write is sent once more with A's own ids and must succeed
+  (a write without own ids is reported), so a request the app rejects
+  anyway cannot pass as a refusal. `RouteIds` gives one route its own ids
+  for a name that means another entity there. Non-GET routes with no id
+  are listed in the report's `unprobed`. Run against Moneyinator's API
+  with typed fixtures it is clean, and it reports a removed `workspace_id`
+  predicate in the transaction read or in the parent-category check.
 
 ## 0.10.0 — 2026-09-30
 

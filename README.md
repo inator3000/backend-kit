@@ -1379,26 +1379,29 @@ What it checks, each failure as one line of the report:
 - **A's writes change nothing of B's.** B's GET responses are compared
   before and after the probes, which catches a handler that writes first and
   answers 404 after.
-- **Bodies.** A route with a required body, or with an id field in its
-  body, needs one in `bodies` (a value, or a callable that receives the
-  request's ids), since a 422 for a missing body proves nothing. A body
-  carries an id when it changes with `ids[name]`, and every id field of the
-  schema must be carried by some body. When the valid shape depends on a
-  field (an expense names a category and no target wallet, a transfer the
-  reverse), give `BodyVariants(expense, transfer, ...)`: each variant is
-  probed with the ids it carries, so every request can be valid. A body id
-  is a required id: A's request with B's id must be refused, and with
-  `own_ids` it is varied alone like a path id (A's envelope merged into
-  B's). Non-GET routes with no id anywhere and no entry in `bodies` are not
-  called; the report names them in `unprobed`.
+- **Bodies.** A route with a required body, or with an id field in its body,
+  needs one in `bodies` (a value, or a callable that receives the request's
+  ids), since a 422 for a missing body proves nothing. A body carries an id
+  when it changes with `ids[name]`, and every id field of the schema must be
+  carried by some body. A body whose schema has no id field may still carry
+  one in a free-form field (`{"ref": ids["item_id"]}`): every name in
+  `foreign_ids` is tried, and one it carries is probed like a body id. A
+  body for a route where nothing carries an id is reported. When the valid
+  shape depends on a field (an expense names a category and no target
+  wallet, a transfer the reverse), give `BodyVariants(expense, transfer,
+  ...)`: each variant is probed with the ids it carries, so every request
+  can be valid. A body id is a required id: A's request with B's id must be
+  refused, and with `own_ids` it is varied alone like a path id (A's
+  envelope merged into B's). Non-GET routes with no id anywhere and no entry
+  in `bodies` are not called; the report names them in `unprobed`.
 - **A's own request succeeds.** A refusal proves nothing when the request
   would be refused anyway (an invalid body, a referenced row that cannot be
-  deleted). After the probes and B's snapshot, every write route and body
-  variant is sent once more with A's own ids and must answer 2xx; DELETEs
-  go last. A write with a body whose ids are not all in `own_ids` is
-  reported, since it has no such control. The controls change A's rows:
-  give a route that consumes what another needs (a merge deletes its
-  source) ids of its own.
+  deleted, a gate that refuses every write). After the probes and B's
+  snapshot, every write route and body variant is sent once more with A's
+  own ids and must answer 2xx; DELETEs go last. A write whose ids are not
+  all in `own_ids` is reported, since it has no such control. The controls
+  change A's rows: give a route that consumes what another needs (a merge
+  deletes its source) ids of its own.
 - **One name, two entities.** When a field means another entity on one
   route (`parent_id` is a category on one route and a bucket on another),
   `route_ids={"POST /api/envelopes": RouteIds(foreign={...}, own={...})}`

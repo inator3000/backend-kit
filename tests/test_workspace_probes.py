@@ -76,6 +76,12 @@ class NoteBatch(BaseModel):
     places: list[Place]
 
 
+class Import(BaseModel):
+    # A free-form reference: no `_id` field in the schema.
+    ref: str
+    count: int
+
+
 class Shortcut(BaseModel):
     # Named like a folder, holds an item: the route's own meaning wins.
     folder_id: str
@@ -136,6 +142,16 @@ def make_app(*leaks: str) -> FastAPI:
         item = item_of(x_workspace, item_id, "patch")
         item["title"] = payload.title
         return {"title": item["title"]}
+
+    @app.delete("/items/{item_id}")
+    def delete_item(item_id: str, x_workspace: str = Header()) -> dict[str, bool]:
+        item_of(x_workspace, item_id, "delete")
+        del items[item_id]
+        return {"ok": True}
+
+    @app.post("/imports", status_code=201)
+    def import_items(payload: Import, x_workspace: str = Header()) -> dict[str, str]:
+        return {"from": item_of(x_workspace, payload.ref, "import")["title"]}
 
     @app.post("/items/{item_id}/move")
     def move_item(
@@ -265,6 +281,7 @@ BODIES: dict[str, Any] = {
     "POST /notes": lambda ids: {"text": "n", "place": {"folder_id": ids["folder_id"]}},
     "POST /notes/batch": lambda ids: {"places": [{"folder_id": ids["folder_id"]}]},
     "POST /shortcuts": lambda ids: {"folder_id": ids["folder_id"]},
+    "POST /imports": lambda ids: {"ref": ids["item_id"], "count": 1},
 }
 ROUTE_IDS = {
     "POST /shortcuts": RouteIds(foreign={"folder_id": "ib"}, own={"folder_id": "ia"})
@@ -311,6 +328,8 @@ def test_an_isolated_app_is_clean_and_every_id_route_is_probed() -> None:
         "POST /notes",
         "POST /notes/batch",
         "POST /shortcuts",
+        "POST /imports",
+        "DELETE /items/{item_id}",
     }
     assert set(report.listed) == {"GET /items", "GET /reports/{year}"}
     # Takes no id anywhere: not called, but named so that nothing is
@@ -372,7 +391,10 @@ def test_a_cross_workspace_target_is_found_only_with_own_ids() -> None:
     _only(report, "POST /items/{item_id}/move [folder_id = B's]")
 
     hidden = _probe(make_app("move-target"), own_ids={})
-    assert not _problems_about(hidden, "move"), hidden.problems
+    assert not _problems_about(hidden, "move", "expected one of"), hidden.problems
+    assert not _problems_about(hidden, "move", "never existed"), hidden.problems
+    # ...and the runner says it could not check: no control without own ids.
+    assert _problems_about(hidden, "POST /items/{item_id}/move", "no control")
 
 
 def test_a_report_with_aggregates_of_b_is_caught_by_b_markers_only_if_named() -> None:
@@ -557,3 +579,28 @@ def test_a_reference_only_the_database_refuses_is_reported_not_raised() -> None:
 
     _only(report, "POST /items [folder_id = B's]")
     assert _problems_about(report, "A got 500")
+
+
+def test_a_free_form_body_id_is_probed_and_controlled() -> None:
+    # `ref` is no `_id` field, but the body carries ids["item_id"] in it.
+    leak = _probe(make_app("import"))
+    _only(leak, "POST /imports [item_id = B's]")
+
+    # A body the app rejects anyway (count missing) is caught by the control.
+    invalid = _probe(
+        make_app("import"),
+        bodies={**BODIES, "POST /imports": lambda ids: {"ref": ids["item_id"]}},
+    )
+    assert _problems_about(invalid, "POST /imports", "A got 422 with its own ids")
+
+
+def test_a_body_for_a_route_that_carries_no_id_is_a_problem() -> None:
+    report = _probe(make_app(), bodies={**BODIES, "POST /folders": {"name": "x"}})
+
+    _only(report, "POST /folders:", "carries an id")
+
+
+def test_controls_delete_last_so_other_controls_keep_their_rows() -> None:
+    # DELETE /items/ia would take the row PATCH and move need for their own
+    # controls; the clean app stays clean only because DELETEs go last.
+    _probe(make_app()).assert_clean()

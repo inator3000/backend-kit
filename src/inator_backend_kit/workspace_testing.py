@@ -468,9 +468,9 @@ async def run_cross_workspace_probes(
       writes with B's ids changed nothing of B's;
     - every probed write (each body variant) answers 2xx when sent with A's
       own ids, after the probes and B's snapshot, DELETEs last; a write
-      with a body whose ids are not all in ``own_ids`` is a problem, since
-      a body that A's own ids do not get through is refused for B's id and
-      a never-existing one alike.
+      whose ids are not all in ``own_ids`` is a problem, since a request
+      A's own ids do not get through is refused for B's id and a
+      never-existing one alike.
 
     Use a database that only this test writes to. The runner sends real
     writes (PATCH, DELETE, POST) with B's ids; A's own rows named in
@@ -582,17 +582,20 @@ async def run_cross_workspace_probes(
         variants = variants_of(route.key)
         numbered = isinstance(bodies.get(route.key), BodyVariants)
         route_plans: list[_Plan] = []
-        if body_ids:
+        if route.key in bodies:
             # A variant carries an id when its body changes with it. Each
             # variant is probed with the ids it carries, so a type-dependent
             # body (an expense has no target, a transfer no category) can be
             # valid in every request instead of carrying every id at once.
+            # A body whose schema names no id field may still carry one
+            # (a free-form field): every name in foreign_ids is tried.
+            candidates = body_ids or [name for name in foreign if name not in url_ids]
             values = {**shared, **foreign}
             carried_by_any: set[str] = set()
             for index, spec in enumerate(variants):
                 carried = [
                     name
-                    for name in body_ids
+                    for name in candidates
                     if body_from(spec, values)
                     != body_from(spec, {**values, name: make_absent(name)})
                 ]
@@ -618,19 +621,16 @@ async def run_cross_workspace_probes(
                         "(BodyVariants for bodies that differ by type) or "
                         "exclude the route with a reason"
                     )
-        elif url_ids or (route.method != "GET" and route.key in bodies):
-            route_plans = [
-                _Plan(
-                    route,
-                    url_ids,
-                    [],
-                    query_names,
-                    spec,
-                    i if numbered else None,
-                    foreign,
-                    route_own,
+            if not url_ids and not carried_by_any and not body_ids:
+                problems.append(
+                    f"{route.key}: has a body in bodies, but neither it nor the "
+                    "path or query carries an id, so nothing can be probed or "
+                    "controlled; exclude the route with a reason or drop the "
+                    "entry"
                 )
-                for i, spec in enumerate(variants)
+        elif url_ids:
+            route_plans = [
+                _Plan(route, url_ids, [], query_names, None, None, foreign, route_own)
             ]
         if route.method == "GET" and not required_ids:
             # A list, report or dashboard: no B data in A's answer.
@@ -655,7 +655,7 @@ async def run_cross_workspace_probes(
                     body_from(variants[0], values),
                 )
                 b_reads.append((route.key, request, True))
-        elif route.method != "GET" and not body_ids:
+        elif route.method != "GET" and route.key not in bodies:
             unprobed.append(route.key)
 
     b_before: dict[tuple[str, str], ProbeResponse] = {}
@@ -683,18 +683,14 @@ async def run_cross_workspace_probes(
         if route.key not in probed:
             probed.append(route.key)
         route_ids = plan.url_ids + plan.body_ids
-        # A body whose schema names no id: every id is varied and required.
-        if route_ids:
-            required = {
-                *(n for n in plan.url_ids if n not in route.optional_query),
-                *plan.body_ids,
-            }
-        else:
-            required = set(foreign)
+        required = {
+            *(n for n in plan.url_ids if n not in route.optional_query),
+            *plan.body_ids,
+        }
         if len(route_ids) > 1 and all(name in own for name in route_ids):
             groups = [[name] for name in route_ids]
         else:
-            groups = [route_ids] if route_ids else [list(foreign)]
+            groups = [route_ids]
         names = plan.url_names()
         base = {**shared, **foreign, **{n: own[n] for n in route_ids if n in own}}
         for varied in groups:
@@ -756,16 +752,14 @@ async def run_cross_workspace_probes(
     writes.sort(key=lambda plan: plan.route.method == "DELETE")
     for plan in writes:
         route_ids = plan.url_ids + plan.body_ids
-        if not route_ids:
-            continue
         lacking = [name for name in route_ids if name not in plan.own]
         if lacking:
-            if plan.route.key in bodies:
-                problems.append(
-                    f"{plan.label}: no control without A's {', '.join(lacking)} "
-                    "in own_ids; a body that A's own ids do not get through is "
-                    "refused for B's id and a never-existing one alike"
-                )
+            problems.append(
+                f"{plan.label}: no control without A's {', '.join(lacking)} in "
+                "own_ids; a request A's own ids do not get through (an invalid "
+                "body, a gate on every write) is refused for B's id and a "
+                "never-existing one alike"
+            )
             continue
         values = {**shared, **plan.foreign, **{n: plan.own[n] for n in route_ids}}
         response = await client_a(
