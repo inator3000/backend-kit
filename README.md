@@ -1313,6 +1313,7 @@ document, a client for each workspace and B's ids keyed by parameter name:
 
 ```python
 from inator_backend_kit.workspace_testing import (
+    BodyVariants,
     asgi_probe_client,
     run_cross_workspace_probes,
 )
@@ -1324,15 +1325,22 @@ async def test_workspace_a_cannot_reach_workspace_b(two_workspaces):
         app.openapi(),
         client_a=asgi_probe_client(app, headers=a.headers),
         client_b=asgi_probe_client(app, headers=b.headers),
-        foreign_ids={"envelope_id": b.wallet_id, "transaction_id": b.tx_id,
-                     "category_id": b.category_id,
-                     "target_envelope_id": b.wallet2_id},
-        own_ids={"envelope_id": a.wallet_id,
-                 "target_envelope_id": a.wallet2_id},
+        # Each side's ids by name: {"envelope_id": wallet, "transaction_id":
+        # tx, "category_id": food, "from_envelope_id": wallet,
+        # "to_envelope_id": wallet2, "target_envelope_id": wallet2, ...}
+        foreign_ids=b.ids,
+        own_ids=a.ids,
         shared_values={"year": "2026", "month": "2026-09"},
         foreign_markers=["B wallet", "B food", "B person"],
         bodies={
-            "PATCH /api/transactions/{transaction_id}": {"note": "probe"},
+            "POST /api/transactions": BodyVariants(
+                lambda ids: {"type": "expense", "amount": "1",
+                             "from_envelope_id": ids["from_envelope_id"],
+                             "category_id": ids["category_id"]},
+                lambda ids: {"type": "transfer", "amount": "1",
+                             "from_envelope_id": ids["from_envelope_id"],
+                             "to_envelope_id": ids["to_envelope_id"]},
+            ),
             "POST /api/envelopes/{envelope_id}/merge":
                 lambda ids: {"target_envelope_id": ids["target_envelope_id"]},
         },
@@ -1373,22 +1381,36 @@ What it checks, each failure as one line of the report:
   answers 404 after.
 - **Bodies.** A route with a required body, or with an id field in its
   body, needs one in `bodies` (a value, or a callable that receives the
-  request's ids), since a 422 for a missing body proves nothing. The body
-  must carry `ids[name]` for every id field its schema has: a body that
-  sends the same thing for B's id and a never-existing one is reported. A
-  body id is a required id: A's request with B's id must be refused, and
-  with `own_ids` it is varied alone like a path id (A's envelope merged into
+  request's ids), since a 422 for a missing body proves nothing. A body
+  carries an id when it changes with `ids[name]`, and every id field of the
+  schema must be carried by some body. When the valid shape depends on a
+  field (an expense names a category and no target wallet, a transfer the
+  reverse), give `BodyVariants(expense, transfer, ...)`: each variant is
+  probed with the ids it carries, so every request can be valid. A body id
+  is a required id: A's request with B's id must be refused, and with
+  `own_ids` it is varied alone like a path id (A's envelope merged into
   B's). Non-GET routes with no id anywhere and no entry in `bodies` are not
-  called; the report names them in `unprobed`. A body the route rejects for
-  another reason (a missing field) passes as a refusal, since the
-  never-existing id is rejected the same way: build bodies that A's own ids
-  would get through. A name stands for one id across routes; when two
-  routes use one field for different entities (`parent_id`), give either:
-  B's id of the wrong kind must be refused as well.
+  called; the report names them in `unprobed`.
+- **A's own request succeeds.** A refusal proves nothing when the request
+  would be refused anyway (an invalid body, a referenced row that cannot be
+  deleted). After the probes and B's snapshot, every write route and body
+  variant is sent once more with A's own ids and must answer 2xx; DELETEs
+  go last. A write with a body whose ids are not all in `own_ids` is
+  reported, since it has no such control. The controls change A's rows:
+  give a route that consumes what another needs (a merge deletes its
+  source) ids of its own.
+- **One name, two entities.** When a field means another entity on one
+  route (`parent_id` is a category on one route and a bucket on another),
+  `route_ids={"POST /api/envelopes": RouteIds(foreign={...}, own={...})}`
+  replaces those names for that route only.
 
 The runner sends real writes with B's ids: give it a database of its own.
 `asgi_probe_client` calls the ASGI app in process with no HTTP library; any
-`async (ProbeRequest) -> ProbeResponse` callable works instead. Ids default
+`async (ProbeRequest) -> ProbeResponse` callable works instead. An exception
+the app raises after Starlette has sent its 500 gives that 500, so a check
+that only the database enforces (a composite foreign key) is reported as
+`A got 500` and as telling B's id from an absent one, rather than crashing
+the test. Ids default
 to fresh UUIDv7 strings for the never-existing variant; pass `absent_id=`
 for integer ids.
 

@@ -66,8 +66,12 @@ Optional adoption:
   be unchanged by A's probes, and every id route must be probed or excluded
   with a reason. Ids in a JSON request body count: a body field named in
   `foreign_ids` is probed (alone, with `own_ids`), and a body field ending
-  in `_id` that is named nowhere fails. Non-GET routes with no id are
-  listed in the report's `unprobed`. Run against Moneyinator's API it finds a single removed
+  in `_id` that is named nowhere fails. `BodyVariants` gives a route
+  several bodies (an expense and a transfer), each probed with the ids it
+  carries. Every write is sent once more with A's own ids and must succeed,
+  so a body the app rejects anyway cannot pass as a refusal. `RouteIds`
+  gives one route its own ids for a name that means another entity there.
+  Non-GET routes with no id are listed in the report's `unprobed`. Run against Moneyinator's API it finds a single removed
   `workspace_id` predicate in the transaction read.
 
 ## 0.10.0 — 2026-09-30

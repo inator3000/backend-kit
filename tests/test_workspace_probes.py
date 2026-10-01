@@ -7,16 +7,22 @@ can be switched to each kind of leak the runner exists to catch.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 from inator_backend_kit.workspace_testing import (
+    BodyVariants,
     CrossWorkspaceProbeReport,
+    RouteIds,
     asgi_probe_client,
     run_cross_workspace_probes,
 )
+
+
+FOREIGN_FOLDER_OWNER = {"fa": "A", "fa2": "A", "fb": "B"}
+
 
 def _folders() -> dict[str, dict[str, str]]:
     return {
@@ -48,6 +54,31 @@ class Merge(BaseModel):
 
 class NewFolder(BaseModel):
     name: str
+
+
+class Link(BaseModel):
+    # Valid shape depends on kind: a folder link names no item, and back.
+    kind: Literal["folder", "item"]
+    folder_id: str | None = None
+    other_item_id: str | None = None
+
+
+class Place(BaseModel):
+    folder_id: str
+
+
+class Note(BaseModel):
+    text: str
+    place: Place | None = None
+
+
+class NoteBatch(BaseModel):
+    places: list[Place]
+
+
+class Shortcut(BaseModel):
+    # Named like a folder, holds an item: the route's own meaning wins.
+    folder_id: str
 
 
 def make_app(*leaks: str) -> FastAPI:
@@ -117,6 +148,13 @@ def make_app(*leaks: str) -> FastAPI:
 
     @app.post("/items", status_code=201)
     def create_item(payload: NewItem, x_workspace: str = Header()) -> dict[str, str]:
+        if "create-fk" in leaks and FOREIGN_FOLDER_OWNER.get(payload.folder_id) not in (
+            None,
+            x_workspace,
+        ):
+            # No workspace check; the database's composite foreign key stops
+            # the insert and the app answers 500.
+            raise RuntimeError("FOREIGN KEY constraint failed")
         try:
             folder = folder_of(x_workspace, payload.folder_id, "create")
         except HTTPException as exc:
@@ -133,9 +171,40 @@ def make_app(*leaks: str) -> FastAPI:
         return {"id": item_id, "folder": folder["name"]}
 
     @app.post("/folders", status_code=201)
-    def create_folder(payload: NewFolder, x_workspace: str = Header()) -> dict[str, str]:
+    def create_folder(
+        payload: NewFolder, x_workspace: str = Header()
+    ) -> dict[str, str]:
         folders[f"f{len(folders)}"] = {"workspace": x_workspace, "name": payload.name}
         return {"name": payload.name}
+
+    @app.post("/links", status_code=201)
+    def create_link(payload: Link, x_workspace: str = Header()) -> dict[str, str]:
+        if payload.kind == "folder":
+            if payload.folder_id is None or payload.other_item_id is not None:
+                raise HTTPException(422, "a folder link names one folder")
+            return {"linked": folder_of(x_workspace, payload.folder_id, "link")["name"]}
+        if payload.other_item_id is None or payload.folder_id is not None:
+            raise HTTPException(422, "an item link names one item")
+        item = item_of(x_workspace, payload.other_item_id, "link-item")
+        return {"linked": item["title"]}
+
+    @app.post("/notes", status_code=201)
+    def create_note(payload: Note, x_workspace: str = Header()) -> dict[str, str]:
+        if payload.place is not None:
+            folder_of(x_workspace, payload.place.folder_id, "note")
+        return {"text": payload.text}
+
+    @app.post("/notes/batch", status_code=201)
+    def create_notes(payload: NoteBatch, x_workspace: str = Header()) -> dict[str, int]:
+        for place in payload.places:
+            folder_of(x_workspace, place.folder_id, "notes")
+        return {"saved": len(payload.places)}
+
+    @app.post("/shortcuts", status_code=201)
+    def create_shortcut(
+        payload: Shortcut, x_workspace: str = Header()
+    ) -> dict[str, str]:
+        return {"to": item_of(x_workspace, payload.folder_id, "shortcut")["title"]}
 
     @app.post("/folders/tidy")
     def tidy_folders(x_workspace: str = Header()) -> dict[str, int]:
@@ -170,8 +239,18 @@ def make_app(*leaks: str) -> FastAPI:
     return app
 
 
-FOREIGN = {"item_id": "ib", "folder_id": "fb", "target_folder_id": "fb"}
-OWN = {"item_id": "ia", "folder_id": "fa", "target_folder_id": "fa2"}
+FOREIGN = {
+    "item_id": "ib",
+    "folder_id": "fb",
+    "target_folder_id": "fb",
+    "other_item_id": "ib",
+}
+OWN = {
+    "item_id": "ia",
+    "folder_id": "fa",
+    "target_folder_id": "fa2",
+    "other_item_id": "ia",
+}
 MARKERS = ("B secret note", "B secret folder")
 BODIES: dict[str, Any] = {
     "PATCH /items/{item_id}": {"title": "renamed by A"},
@@ -179,6 +258,16 @@ BODIES: dict[str, Any] = {
     "POST /folders/{folder_id}/merge": lambda ids: {
         "target_folder_id": ids["target_folder_id"]
     },
+    "POST /links": BodyVariants(
+        lambda ids: {"kind": "folder", "folder_id": ids["folder_id"]},
+        lambda ids: {"kind": "item", "other_item_id": ids["other_item_id"]},
+    ),
+    "POST /notes": lambda ids: {"text": "n", "place": {"folder_id": ids["folder_id"]}},
+    "POST /notes/batch": lambda ids: {"places": [{"folder_id": ids["folder_id"]}]},
+    "POST /shortcuts": lambda ids: {"folder_id": ids["folder_id"]},
+}
+ROUTE_IDS = {
+    "POST /shortcuts": RouteIds(foreign={"folder_id": "ib"}, own={"folder_id": "ia"})
 }
 
 
@@ -191,6 +280,7 @@ def _probe(app: FastAPI, **overrides: Any) -> CrossWorkspaceProbeReport:
         "foreign_markers": MARKERS,
         "shared_values": {"year": "2026"},
         "bodies": BODIES,
+        "route_ids": ROUTE_IDS,
     }
     kwargs.update(overrides)
     return asyncio.run(run_cross_workspace_probes(app.openapi(), **kwargs))
@@ -202,9 +292,7 @@ def _problems_about(report: CrossWorkspaceProbeReport, *words: str) -> list[str]
 
 def _only(report: CrossWorkspaceProbeReport, *words: str) -> None:
     assert _problems_about(report, *words), report.problems
-    assert len(report.problems) == len(_problems_about(report, *words)), (
-        report.problems
-    )
+    assert len(report.problems) == len(_problems_about(report, *words)), report.problems
 
 
 def test_an_isolated_app_is_clean_and_every_id_route_is_probed() -> None:
@@ -219,6 +307,10 @@ def test_an_isolated_app_is_clean_and_every_id_route_is_probed() -> None:
         "GET /folders/{folder_id}",
         "POST /items",
         "POST /folders/{folder_id}/merge",
+        "POST /links",
+        "POST /notes",
+        "POST /notes/batch",
+        "POST /shortcuts",
     }
     assert set(report.listed) == {"GET /items", "GET /reports/{year}"}
     # Takes no id anywhere: not called, but named so that nothing is
@@ -260,7 +352,10 @@ def test_a_different_status_for_foreign_and_absent_ids_is_reported() -> None:
     report = _probe(make_app("forbidden-not-404"))
 
     assert _problems_about(report, "GET /items/{item_id}", "never existed")
-    assert all("item_id" in p for p in report.problems), report.problems
+    # Every route that looks up an item says so; nothing else does.
+    assert all("item_id" in p or "/shortcuts" in p for p in report.problems), (
+        report.problems
+    )
 
 
 def test_a_write_that_changes_b_and_then_answers_404_is_reported() -> None:
@@ -276,12 +371,11 @@ def test_a_cross_workspace_target_is_found_only_with_own_ids() -> None:
     report = _probe(make_app("move-target"))
     _only(report, "POST /items/{item_id}/move [folder_id = B's]")
 
-    _probe(make_app("move-target"), own_ids={}).assert_clean()
+    hidden = _probe(make_app("move-target"), own_ids={})
+    assert not _problems_about(hidden, "move"), hidden.problems
 
 
-def test_a_report_with_aggregates_of_b_is_caught_by_b_markers_only_if_named() -> (
-    None
-):
+def test_a_report_with_aggregates_of_b_is_caught_by_b_markers_only_if_named() -> None:
     # A count leaks no marker: the runner cannot see it, which is why lists
     # and reports also need the app's own aggregate tests.
     _probe(make_app("report")).assert_clean()
@@ -302,6 +396,10 @@ def test_every_id_parameter_needs_a_twin_or_an_exclusion() -> None:
             "POST /items/{item_id}/move": "covered by test_move",
             "POST /items": "covered by test_create",
             "POST /folders/{folder_id}/merge": "covered by test_merge",
+            "POST /links": "covered by test_links",
+            "POST /notes": "covered by test_notes",
+            "POST /notes/batch": "covered by test_notes",
+            "POST /shortcuts": "covered by test_shortcuts",
         },
     )
     excluded.assert_clean()
@@ -328,7 +426,26 @@ def test_a_required_body_without_one_is_a_problem() -> None:
     assert _problems_about(report, "PATCH /items/{item_id}", "required body")
     assert _problems_about(report, "POST /items:", "folder_id")
     assert _problems_about(report, "POST /folders/{folder_id}/merge", "body")
-    assert len(report.problems) == 3, report.problems
+    assert _problems_about(report, "POST /links:", "names folder_id, other_item_id")
+    assert _problems_about(report, "POST /shortcuts:", "names folder_id")
+    assert len(report.problems) == 7, report.problems
+
+
+def test_ids_inside_an_optional_sub_model_or_a_list_make_an_id_route() -> None:
+    # Place | None is an anyOf in the schema, list[Place] an array of items:
+    # the folder_id inside either still names another workspace's folder.
+    report = _probe(
+        make_app(),
+        bodies={
+            key: body
+            for key, body in BODIES.items()
+            if not key.startswith("POST /notes")
+        },
+    )
+
+    _only(report, "names folder_id in its body")
+    assert _problems_about(report, "POST /notes:")
+    assert _problems_about(report, "POST /notes/batch:")
 
 
 def test_a_create_that_accepts_a_foreign_id_in_its_body_is_reported() -> None:
@@ -357,7 +474,40 @@ def test_a_body_that_ignores_the_id_it_should_carry_is_reported() -> None:
         bodies={**BODIES, "POST /items": {"title": "new", "folder_id": "fa"}},
     )
 
-    _only(report, "POST /items", "folder_id", "does not")
+    _only(report, "POST /items", "no body in bodies carries ids['folder_id']")
+
+
+def test_a_body_that_differs_by_type_is_probed_one_variant_at_a_time() -> None:
+    report = _probe(make_app("link-item"))
+
+    _only(report, "POST /links (body 2) [other_item_id = B's]")
+    assert _problems_about(report, "carries B's ['B secret note']")
+
+
+def test_a_body_that_a_own_request_cannot_pass_is_reported() -> None:
+    # One body carrying both ids is invalid for every kind: A's request with
+    # B's id and with a never-existing one get the same 422, which would pass
+    # as a refusal while the item check leaks.
+    report = _probe(
+        make_app("link-item"),
+        bodies={
+            **BODIES,
+            "POST /links": lambda ids: {
+                "kind": "item",
+                "folder_id": ids["folder_id"],
+                "other_item_id": ids["other_item_id"],
+            },
+        },
+    )
+
+    _only(report, "POST /links", "A got 422 with its own ids")
+
+
+def test_a_write_with_a_body_and_no_own_ids_has_no_control_and_says_so() -> None:
+    report = _probe(make_app(), own_ids={"item_id": "ia"})
+
+    assert _problems_about(report, "POST /links (body 1)", "no control", "folder_id")
+    assert not _problems_about(report, "PATCH /items/{item_id}")
 
 
 def test_a_wrong_foreign_id_is_reported_rather_than_passing() -> None:
@@ -384,3 +534,26 @@ def test_body_callables_get_the_ids_of_each_request() -> None:
     ).assert_clean()
     assert "ib" in seen
     assert any(value not in {"ia", "ib"} for value in seen)
+
+
+def test_a_name_that_means_another_entity_on_one_route_takes_route_ids() -> None:
+    # Without the override, B's folder id is sent where an item id belongs:
+    # refused for being the wrong kind, and A's own folder id fails too.
+    report = _probe(make_app("shortcut"), route_ids={})
+    _only(report, "POST /shortcuts", "with its own ids")
+
+    leak = _probe(make_app("shortcut"))
+    _only(leak, "POST /shortcuts [folder_id = B's]")
+    assert _problems_about(leak, "carries B's ['B secret note']")
+
+    unknown = _probe(make_app(), route_ids={**ROUTE_IDS, "POST /nowhere": RouteIds()})
+    _only(unknown, "POST /nowhere", "not in the OpenAPI")
+
+
+def test_a_reference_only_the_database_refuses_is_reported_not_raised() -> None:
+    # The app answers 500 for B's folder and 404 for an absent one: that
+    # tells A which ids exist. The runner reports it instead of crashing.
+    report = _probe(make_app("create-fk"))
+
+    _only(report, "POST /items [folder_id = B's]")
+    assert _problems_about(report, "A got 500")
