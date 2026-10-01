@@ -67,15 +67,20 @@ async def deploy(tmp_path: Path, **bundle_options) -> Deployment:
         security=SecurityConfig(secret=SECRET),
         browser_session_model=BrowserSession,
     )
-    bundle = create_auth_bundle(
-        user_model=User,
-        invite_model=Invite,
-        token_model=ApiToken,
-        dependencies=dependencies,
-        token_prefix="test_",
-        browser_session=browser_session_config(),
-        **bundle_options,
-    )
+    try:
+        bundle = create_auth_bundle(
+            user_model=User,
+            invite_model=Invite,
+            token_model=ApiToken,
+            dependencies=dependencies,
+            token_prefix="test_",
+            browser_session=browser_session_config(),
+            **bundle_options,
+        )
+    except BaseException:
+        # A refused configuration must not leak the engine's connection.
+        await engine.dispose()
+        raise
     app = FastAPI()
     app.include_router(bundle.auth_router)
     app.include_router(bundle.tokens_router)
