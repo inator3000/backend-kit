@@ -16,7 +16,8 @@ A patch: one fix, nothing to change in an application.
 - `HEAD /api/version` answered 405 while `HEAD` on `/api/health`,
   `/api/ready` and the SPA answered 200, so an uptime monitor probing the
   version endpoint saw it as down. `make_version_router` now answers `HEAD`
-  with the `GET` headers and no body; the schema still lists only `GET`.
+  with the `GET` status and headers (the server sends no body); the schema
+  still lists only `GET`.
 
 ## 0.13.0 — 2026-10-01
 

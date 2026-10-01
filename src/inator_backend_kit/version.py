@@ -68,8 +68,9 @@ def make_version_router(
     async def version() -> dict[str, str]:
         return {"version": app_version}
 
-    # Uptime monitors probe with HEAD, as on /health and /ready; it stays out
-    # of the schema, where a GET/HEAD pair would share one operationId.
+    # Uptime monitors probe with HEAD, as on /health and /ready (the server
+    # drops the body on the wire). HEAD stays out of the schema, where a
+    # GET/HEAD pair would share one operationId.
     router.add_api_route("", version, methods=["HEAD"], include_in_schema=False)
 
     return router

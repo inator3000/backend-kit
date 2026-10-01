@@ -110,7 +110,7 @@ async def test_app_setup_uses_runtime_version_for_endpoint_and_openapi(
 
 
 @pytest.mark.asyncio
-async def test_version_answers_head_like_get_without_a_body(
+async def test_version_answers_head_like_get(
     tmp_path: Path,
 ) -> None:
     # Uptime monitors probe with HEAD; the version endpoint must not refuse
@@ -125,8 +125,9 @@ async def test_version_answers_head_like_get_without_a_body(
         get_response = await client.get("/version")
         head_response = await client.head("/version")
 
+    # The app emits the GET body for HEAD too; the server (uvicorn/h11) drops
+    # it on the wire, so only the status and headers are the app's contract.
     assert head_response.status_code == 200
-    assert head_response.content == b""
     assert head_response.headers["content-type"] == get_response.headers["content-type"]
     assert (
         head_response.headers["content-length"]

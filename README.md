@@ -402,8 +402,8 @@ path.
 
 `setup_inator_app()` resolves the application version, updates FastAPI's
 OpenAPI metadata, and exposes the same value at `/api/version` as
-`{"version": "1.2.3"}` (`HEAD` answers like `GET`, without a body, for uptime
-monitors). Production images provide the CI-resolved SemVer in
+`{"version": "1.2.3"}` (`HEAD` answers with the `GET` status and headers, for
+uptime monitors). Production images provide the CI-resolved SemVer in
 `/app/VERSION`; a missing file falls back to `APP_VERSION` for explicit local
 configuration and finally to `0.0.0+local`. Runtime Git inspection and package
 metadata are deliberately not part of this contract.
