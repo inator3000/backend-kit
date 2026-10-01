@@ -62,7 +62,7 @@ def make_app(*leaks: str) -> FastAPI:
         x_workspace: str = Header(),
         folder_id: str | None = None,
     ) -> dict[str, Any]:
-        if folder_id is not None:
+        if folder_id is not None and "empty-filter" not in leaks:
             folder_of(x_workspace, folder_id, "filter")
         rows = [
             item
@@ -182,6 +182,12 @@ def test_a_filter_that_accepts_a_foreign_id_is_reported() -> None:
 
     _only(report, "GET /items [folder_id = B's]")
     assert _problems_about(report, "never existed")
+
+
+def test_a_filter_that_answers_an_empty_200_for_any_unknown_id_is_clean() -> None:
+    # GET /items?folder_id=<B's> filters A's items: none match, exactly as
+    # for a folder that never existed. Nothing of B's is visible.
+    _probe(make_app("empty-filter")).assert_clean()
 
 
 def test_a_different_status_for_foreign_and_absent_ids_is_reported() -> None:

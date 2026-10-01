@@ -325,11 +325,14 @@ async def run_cross_workspace_probes(
 
     - every path parameter, and every required query parameter, has a value
       in ``foreign_ids`` or ``shared_values``, unless the route is excluded;
-    - as A, a request with B's id answers a status in ``refusal_statuses``
-      (403/404/422) and the same status and body (ids replaced by
-      placeholders, then ``normalize``) as the same request with an id that
-      never existed. A route that tells B's ids apart from absent ones leaks
-      their existence even when it returns no data;
+    - as A, a request with B's id answers the same status and body (ids
+      replaced by placeholders, then ``normalize``) as the same request with
+      an id that never existed. A route that tells B's ids apart from absent
+      ones leaks their existence even when it returns no data. When the id
+      is a path parameter, a required query parameter or sits in a body,
+      the status must also be one of ``refusal_statuses`` (403/404/422); an
+      optional filter (``?envelope_id=``) may answer 200, as it does for any
+      unknown id;
     - for GET routes, B gets a 2xx with its own ids, so a 404 for A is not a
       typo in ``foreign_ids``;
     - every GET route without ids (lists, reports, dashboards) answers A
@@ -376,6 +379,7 @@ async def run_cross_workspace_probes(
     # Requests B sends with its own ids: the controls and the snapshot.
     b_reads: list[tuple[str, ProbeRequest, bool]] = []
     plans: list[tuple[_Route, list[str], list[str]]] = []
+    required_by_route: dict[str, set[str]] = {}
     for route in routes:
         if route.key in excluded:
             skipped.append(route.key)
@@ -407,6 +411,7 @@ async def run_cross_workspace_probes(
                 )
             continue
         query_names = [name for name in route.required_query if name not in foreign_ids]
+        required_by_route[route.key] = set(required_ids)
         if route.method == "GET" and not required_ids:
             # A list, report or dashboard: no B data in A's answer.
             request = _request(route, shared, query_names, body_for(route, {}))
@@ -452,6 +457,8 @@ async def run_cross_workspace_probes(
 
     for route, url_ids, query_names in plans:
         probed.append(route.key)
+        # Body-only probes have no URL ids: their ids are all required.
+        required = required_by_route[route.key] if url_ids else set(foreign_ids)
         if len(url_ids) > 1 and all(name in own for name in url_ids):
             groups = [[name] for name in url_ids]
         else:
@@ -474,7 +481,12 @@ async def run_cross_workspace_probes(
             )
             if found := leaked(foreign_response.text):
                 problems.append(f"{label}: A's response carries B's {found}")
-            if foreign_response.status not in refusals:
+            # An optional filter may answer as it does for any unknown id
+            # (an empty list); an id the route needs must be refused.
+            if (
+                any(name in required for name in varied)
+                and foreign_response.status not in refusals
+            ):
                 problems.append(
                     f"{label}: A got {foreign_response.status}, expected one "
                     f"of {sorted(refusals)}"
