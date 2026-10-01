@@ -1712,9 +1712,13 @@ cannot turn its minutes into a long-lived credential. It is checked as
 Every attempt spends one request of the client's login budget
 (`login_rate_limit_per_minute`), the bucket sign-in and the password change
 draw on, and bcrypt runs through the bundle's `PasswordWorkLimiter` after the
-request's read transaction is released. Existing tokens, their lifetimes
-(`90d` default, `never`) and revocation are unchanged; a password change
-does not revoke API tokens.
+request's read transaction is released. The option needs that budget:
+`create_auth_bundle` refuses it with the login limit off, and a hand-wired
+`create_tokens_router` must get the auth router's limiter as
+`password_attempt_limiter` (and the same `AuthConfig.login_limiter`), or it
+raises. An account deleted while its password is checked gets 401. Existing
+tokens, their lifetimes (`90d` default, `never`) and revocation are
+unchanged; a password change does not revoke API tokens.
 
 Turn it on together with the UI kit's token panel prop
 `requireCurrentPassword`: the backend option makes `currentPassword` a

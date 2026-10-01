@@ -205,9 +205,20 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
 
     get_workspace = cfg.get_current_workspace or no_workspace_context
     password_work_limiter = cfg.password_work_limiter or PasswordWorkLimiter()
+    if cfg.require_current_password and cfg.password_attempt_limiter is None:
+        # Without a budget POST /tokens is an unthrottled password oracle for
+        # whoever holds the session; create_auth_bundle passes the login one.
+        raise ValueError(
+            "TokensConfig.require_current_password needs "
+            "password_attempt_limiter (the auth router's login limiter)"
+        )
 
     async def verify_current_password(
-        request: Request | None, payload: Any, user: Any, db: AsyncSession
+        request: Request | None,
+        payload: Any,
+        user: Any,
+        user_id: Any,
+        db: AsyncSession,
     ) -> None:
         """Refuse unless ``payload.current_password`` is the user's password.
 
@@ -217,7 +228,7 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         """
 
         limiter = cfg.password_attempt_limiter
-        if limiter is not None and request is not None:
+        if limiter is not None and request is not None:  # None: direct call
             try:
                 limiter.check(request)
             except HTTPException as exc:
@@ -236,8 +247,13 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
             verify_password, payload.current_password, verified_hash
         ):
             raise wrong_password
-        await db.refresh(user, ["password_hash"])
-        if user.password_hash != verified_hash:
+        User = type(user)
+        current_hash = (
+            await db.execute(select(User.password_hash).where(User.id == user_id))
+        ).scalar_one_or_none()
+        if current_hash is None:
+            raise HTTPException(401, "User not found")
+        if current_hash != verified_hash:
             raise wrong_password
 
     @router.get("", response_model=list[response_model])
@@ -268,7 +284,7 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         user_id = user.id
         workspace_id = workspace.id if token_is_workspace_scoped else None
         if cfg.require_current_password:
-            await verify_current_password(request, payload, user, db)
+            await verify_current_password(request, payload, user, user_id, db)
         plaintext = generate_token(cfg.prefix)
         ttl = parse_expires_in(payload.expires_in)
         token_kwargs: dict[str, Any] = dict(

@@ -282,6 +282,7 @@ def create_auth_bundle(
     current password (``current_password`` in the body), checked like
     ``POST /auth/password``: same 400 for a wrong one, same login budget.
     The UI kit's token panel must send it (``requireCurrentPassword``).
+    It needs a login limit (``login_rate_limit_per_minute``).
     """
     fields = tuple(profile_fields)
     nullable = frozenset(
@@ -337,6 +338,12 @@ def create_auth_bundle(
             ),
         )
     resolved_password_work_limiter = password_work_limiter or PasswordWorkLimiter()
+    if token_requires_password and not login_rate_limit_per_minute:
+        raise ValueError(
+            "token_requires_password needs login_rate_limit_per_minute: minting "
+            "spends the login budget, and without one it is an unthrottled "
+            "password check"
+        )
     # One login budget for sign-in, password change and token minting.
     shared_login_limiter = (
         SlidingWindowRateLimiter(

@@ -11,20 +11,25 @@ The application is wired as in ``test_password_change``.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import bcrypt
 import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from inator_backend_kit import (
+    PasswordWorkLimiter,
     SecurityConfig,
+    TokensConfig,
     create_auth_bundle,
     create_backend_dependencies,
+    create_tokens_router,
 )
+from inator_backend_kit.security import verify_password
 from inator_backend_kit.auth import CURRENT_PASSWORD_INVALID
 from inator_backend_kit.tokens import TOKEN_CREATE_RATE_LIMITED
 from test_password_change import (
@@ -234,5 +239,99 @@ async def test_a_password_changed_while_checking_mints_nothing(tmp_path: Path) -
             assert refused.status_code == 400
             assert error_code(refused) == CURRENT_PASSWORD_INVALID
             assert await listed(tab, token) == []
+    finally:
+        await deployment.engine.dispose()
+
+
+def test_a_router_that_requires_the_password_needs_an_attempt_budget() -> None:
+    # Without one, POST /tokens would be an unthrottled password oracle for
+    # whoever holds the stolen session: refuse to build it.
+    async def dependency() -> None:
+        return None
+
+    with pytest.raises(ValueError, match="password_attempt_limiter"):
+        create_tokens_router(
+            TokensConfig(
+                token_model=ApiToken,
+                get_db=dependency,
+                get_current_user=dependency,
+                require_current_password=True,
+            )
+        )
+
+
+@pytest.mark.parametrize("disabled", (None, 0))
+def test_the_bundle_refuses_the_option_without_a_login_limit(
+    tmp_path: Path, disabled: int | None
+) -> None:
+    with pytest.raises(ValueError, match="login_rate_limit_per_minute"):
+        asyncio.run(
+            deploy(
+                tmp_path,
+                token_requires_password=True,
+                login_rate_limit_per_minute=disabled,
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_an_account_deleted_while_checking_gets_a_401(tmp_path: Path) -> None:
+    limiter = ChangeAfterVerifying()
+    deployment = await deploy(
+        tmp_path, token_requires_password=True, password_work_limiter=limiter
+    )
+    try:
+        user_id = await add_user(deployment)
+        async with browser(deployment.app) as tab:
+            token = await sign_in(tab)
+
+            async def delete_account() -> None:
+                async with deployment.sessions() as db:
+                    await db.execute(delete(User).where(User.id == user_id))
+                    await db.commit()
+
+            limiter.change = delete_account
+            refused = await mint(tab, token, current_password=PASSWORD)
+
+            assert refused.status_code == 401
+    finally:
+        await deployment.engine.dispose()
+
+
+class ConnectionsDuringBcrypt(PasswordWorkLimiter):
+    """Records how many pooled connections are checked out while bcrypt runs."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.engine = None
+        self.checked_out: list[int] = []
+
+    async def run(self, operation, /, *args):
+        if operation is verify_password and self.engine is not None:
+            self.checked_out.append(self.engine.pool.checkedout())
+        return await super().run(operation, *args)
+
+
+@pytest.mark.asyncio
+async def test_bcrypt_runs_without_holding_a_database_connection(
+    tmp_path: Path,
+) -> None:
+    # A burst of mint attempts must not hold the pool while CPU-bound bcrypt
+    # runs, the same rule login and the password change follow.
+    limiter = ConnectionsDuringBcrypt()
+    deployment = await deploy(
+        tmp_path, token_requires_password=True, password_work_limiter=limiter
+    )
+    try:
+        await add_user(deployment)
+        async with browser(deployment.app) as tab:
+            token = await sign_in(tab)
+            limiter.engine = deployment.engine
+            limiter.checked_out.clear()
+
+            await mint(tab, token, current_password=PASSWORD)
+            await change_password(tab, token, current="not the password")
+
+        assert limiter.checked_out == [0, 0]
     finally:
         await deployment.engine.dispose()

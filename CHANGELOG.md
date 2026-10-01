@@ -29,7 +29,10 @@ Optional adoption:
   the message of `POST /auth/password`; every attempt spends the client's
   login budget (429 `token_create_rate_limited`, `Retry-After`); bcrypt runs
   through the shared `PasswordWorkLimiter` after the read transaction is
-  released; a password changed while it is checked counts as wrong.
+  released; a password changed while it is checked counts as wrong, an
+  account deleted meanwhile gets 401. It needs a login limit: the bundle
+  refuses the option with `login_rate_limit_per_minute` off, and
+  `create_tokens_router` refuses it without `password_attempt_limiter`.
 - `AuthConfig.login_limiter`: a prebuilt login limiter, which
   `create_auth_bundle` now shares between sign-in, the password change and
   token minting. Its limits are unchanged.
