@@ -3,6 +3,62 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+Auth hardening from the Moneyinator pre-release audit, and two opt-in
+migration tools.
+
+### Upgrading
+
+- **`JWT_SECRET` must hold at least 32 bytes**, or the app refuses to start
+  (`security_config_from_env`). A secret from `openssl rand -hex 32` has 64.
+  Check every place that sets one: production `.env`, CI, release gates,
+  `Dockerfile` build stages that export OpenAPI, and tests. Known short
+  values on the default branches today: Cheatinator `Dockerfile.dev`
+  (`openapi-export-only-secret`), Dashinator, Fitnessinator, Healthinator,
+  Mailinator and Steaminator test suites; Moneyinator has none.
+- **API responses carry `Cache-Control: no-store`** under the API prefix,
+  the kit's own 404/413 included, unless the route set its own
+  `Cache-Control`. An app that wants a cacheable API response sets the
+  header on that route; `setup_inator_app(api_cache_control=None)` turns the
+  default off, another string replaces it.
+- **`PATCH /auth/me` spends one request of the client's login budget**
+  (`login_rate_limit_per_minute`), as the password change does. A client that
+  saves the profile more than 30 times a minute gets 429.
+- **Revoking another user's invite answers 404**, as an unknown code does,
+  instead of 403. A client that told the two apart must stop.
+- Nothing else needs an edit.
+
+Optional adoption:
+
+- **Moneyinator** (first; its audit asked for both): pass
+  `readiness_checks=[runtime.schema_at_head_readiness_check()]` to
+  `setup_inator_app`, with the `AlembicMigrationRuntime` its entrypoint
+  builds, and set `MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS` (for example
+  `15`) in its deploy environment.
+- **Every app** may do the same.
+
+### Added
+
+- `AlembicMigrationRuntime.schema_at_head_readiness_check()`: a
+  `ReadinessCheck` that answers `schema_not_at_head` (503 on `/api/ready`)
+  while `alembic_version` is not the image's head.
+- `MigrationRuntimeConfig.statement_lock_timeout_seconds`
+  (`MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS`): a shorter `lock_timeout` for
+  migration statements once the advisory lock is held. Unset, they keep the
+  advisory-lock wait (300 s), as before.
+- `setup_inator_app(api_cache_control=...)`, default `"no-store"`.
+
+### Fixed
+
+- Login with an unknown username runs one bcrypt verification against a
+  dummy hash, so its response time no longer tells which usernames exist.
+- `PATCH /auth/me` could list registered emails and usernames (409 versus
+  200) at any speed; it is now rate-limited like login.
+- Revoking another user's invite no longer confirms that the code exists.
+- A `JWT_SECRET` short enough to brute-force offline from one token is
+  refused at start.
+
 ## 0.11.0 — 2026-10-01
 
 A minor release on 0.x: three opt-in isolation tools, a fail-closed option

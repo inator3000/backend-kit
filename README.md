@@ -112,7 +112,9 @@ That's the whole auth surface. Project code only declares its
 `User`/`InviteCode` SQLAlchemy classes and the small `UpdateMeIn`
 schema; everything else lives here.
 
-`security_config_from_env()` requires `JWT_SECRET` and reads three optional
+`security_config_from_env()` requires a `JWT_SECRET` of at least 32 bytes
+(`openssl rand -hex 32`; a shorter one refuses to start, since an HS256
+secret that short can be brute-forced from any token) and reads three optional
 variables: `JWT_ACCESS_TTL_MIN` (access-token lifetime in minutes, default 10),
 `JWT_REFRESH_TTL_DAYS` (default 30) and `JWT_ALGORITHM` (default `HS256`).
 Before 0.2.8 access tokens lived 60 minutes by default. A deployment that sets
@@ -419,6 +421,14 @@ callable that receives the request-scoped session and returns `None` or
 opaque 503. The reason is public, so keep it to a stable code and a short
 operator-facing sentence without paths or hostnames. Liveness never runs the
 contributors: a not-ready instance keeps running and serving what it can.
+`AlembicMigrationRuntime.schema_at_head_readiness_check()` is one such
+contributor (see the migration runtime below).
+
+Every response under `api_prefix` carries `Cache-Control: no-store` unless
+its route set a `Cache-Control` of its own, the kit's own 404 and 413 refusals
+included: API answers hold a user's data, which a shared browser's disk cache
+or a proxy must not keep. `api_cache_control=` picks another value and `None`
+sets none. The SPA and static assets keep the delivery policy.
 
 ### CORS and browser delivery
 
