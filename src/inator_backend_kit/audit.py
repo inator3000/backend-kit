@@ -23,6 +23,7 @@ from sqlalchemy.sql import util as sql_util
 ACTOR_ID_INFO_KEY = "inator_actor_id"
 WORKSPACE_ID_INFO_KEY = "inator_workspace_id"
 INCLUDE_ALL_WORKSPACES_OPTION = "include_all_workspaces"
+ALL_WORKSPACES_INFO_KEY = "inator_all_workspaces_reason"
 
 AuditOperation = Literal["new", "dirty", "deleted"]
 AllowUnscopedHook = Callable[[Any], bool]
@@ -118,10 +119,14 @@ def clear_audit_context(
     *,
     config: WorkspaceAuditConfig = DEFAULT_WORKSPACE_AUDIT_CONFIG,
 ) -> None:
-    """Remove request context before reusing a manually managed session."""
+    """Remove request context before reusing a manually managed session.
+
+    A :func:`declare_all_workspaces` declaration is removed as well.
+    """
 
     session.info.pop(config.actor_info_key, None)
     session.info.pop(config.workspace_info_key, None)
+    session.info.pop(ALL_WORKSPACES_INFO_KEY, None)
 
 
 def _has_mapped_column(row: Any, field: str) -> bool:
@@ -533,11 +538,67 @@ class _WorkspaceCriteria(LoaderCriteriaOption):
         )
 
 
+class UnscopedWorkspaceStatementError(RuntimeError):
+    """An ORM statement reached a workspace-owned model with no workspace.
+
+    Raised by a statement scope installed with ``require_workspace=True``.
+    """
+
+
+class _RefuseUnscoped(_WorkspaceCriteria):
+    """Raises wherever :class:`_WorkspaceCriteria` would add its criterion.
+
+    SQLAlchemy resolves loader criteria while it compiles the statement, for
+    every occurrence of the entity, so the refusal covers exactly the
+    statements the bound scope would filter. A statement that fails to
+    compile is never cached, and the option's class is part of the cache
+    key, so a compiled form from a bound session is never reused here.
+    """
+
+    # Never served from the compiled cache: every statement compiles, so
+    # every one reaches the refusal below.
+    inherit_cache = False
+
+    def _resolve_where_criteria(self, ext_info: Any) -> Any:
+        raise UnscopedWorkspaceStatementError(
+            f"ORM statement on workspace-owned {ext_info.mapper.class_.__name__} "
+            "in a session with no workspace. Bind the request workspace with "
+            "bind_audit_context(); for a deliberate cross-workspace read set "
+            f"the execution option {INCLUDE_ALL_WORKSPACES_OPTION}=True on the "
+            "statement or call declare_all_workspaces(session, reason=...)."
+        )
+
+
+def declare_all_workspaces(
+    session: AsyncSession | Session,
+    *,
+    reason: str,
+    config: WorkspaceAuditConfig = DEFAULT_WORKSPACE_AUDIT_CONFIG,
+) -> None:
+    """Declare that a session without a workspace reads every workspace.
+
+    For a statement scope installed with ``require_workspace=True``: such a
+    session's ORM statements run unscoped instead of raising
+    :class:`UnscopedWorkspaceStatementError`. Meant for sessions that have no
+    request workspace by design (maintenance scripts, cross-workspace jobs).
+    ``reason`` is kept in ``session.info`` for debugging. A session that
+    already carries a workspace is refused; :func:`clear_audit_context`
+    removes the declaration.
+    """
+
+    if not reason or not reason.strip():
+        raise ValueError("reason is required")
+    if session.info.get(config.workspace_info_key) is not None:
+        raise ValueError("Session is bound to a workspace")
+    session.info[ALL_WORKSPACES_INFO_KEY] = reason
+
+
 def make_workspace_statement_scope(
     models: Registry | type[DeclarativeBase],
     *,
     config: WorkspaceAuditConfig = DEFAULT_WORKSPACE_AUDIT_CONFIG,
     owned_mixin: type | None = None,
+    require_workspace: bool = False,
 ) -> OrmExecuteListener:
     """Build a ``do_orm_execute`` listener that scopes ORM statements.
 
@@ -550,6 +611,13 @@ def make_workspace_statement_scope(
     ``update()``/``delete()`` are filtered with it. The execution option
     :data:`INCLUDE_ALL_WORKSPACES_OPTION` set to ``True`` lifts it for one
     statement; a session with no workspace gets no criteria.
+
+    ``require_workspace=True`` makes the scope fail closed: in a session with
+    no workspace, a statement that would have been filtered raises
+    :class:`UnscopedWorkspaceStatementError` instead of running unfiltered,
+    unless the statement carries :data:`INCLUDE_ALL_WORKSPACES_OPTION` or the
+    session was passed to :func:`declare_all_workspaces`. Statements that
+    touch no owned model run as before.
 
     The criteria are concrete expressions built per statement and per
     entity, not SQLAlchemy's documented lambda form: Nuitka-compiled
@@ -579,10 +647,15 @@ def make_workspace_statement_scope(
         if state.execution_options.get(INCLUDE_ALL_WORKSPACES_OPTION):
             return
         workspace_id = state.session.info.get(config.workspace_info_key)
+        criteria: type[_WorkspaceCriteria] = _WorkspaceCriteria
         if workspace_id is None:
-            return
+            if not require_workspace or state.session.info.get(
+                ALL_WORKSPACES_INFO_KEY
+            ):
+                return
+            criteria = _RefuseUnscoped
         options = tuple(
-            _WorkspaceCriteria(mapper.class_, config.workspace_field, workspace_id)
+            criteria(mapper.class_, config.workspace_field, workspace_id)
             for mapper in mapper_registry.mappers
             if issubclass(mapper.class_, scoped_mixin)
         )
@@ -598,17 +671,20 @@ def install_workspace_statement_scope(
     models: Registry | type[DeclarativeBase],
     config: WorkspaceAuditConfig = DEFAULT_WORKSPACE_AUDIT_CONFIG,
     owned_mixin: type | None = None,
+    require_workspace: bool = False,
 ) -> OrmExecuteListener:
     """Install one statement scope and return it for optional removal.
 
     Opt-in like the audit guard: nothing is scoped until an application
-    calls this once from its DB/audit module.
+    calls this once from its DB/audit module. ``require_workspace`` is
+    described on :func:`make_workspace_statement_scope`.
     """
 
     listener = make_workspace_statement_scope(
         models,
         config=config,
         owned_mixin=owned_mixin,
+        require_workspace=require_workspace,
     )
     event.listen(session_type, "do_orm_execute", listener)
     return listener

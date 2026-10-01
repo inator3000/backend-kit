@@ -1218,6 +1218,61 @@ and are never scoped. The criteria are concrete expressions, not
 SQLAlchemy's lambda form, so the scope also works in a Nuitka-compiled
 backend.
 
+#### Fail closed: `require_workspace`
+
+By default the scope is fail-open: a session that never got a workspace
+(a forgotten `bind_audit_context`, a use case called with a fresh session)
+runs its statements unfiltered and sees every workspace. Opt in to make such
+a statement raise instead:
+
+```python
+_workspace_statement_scope = install_workspace_statement_scope(
+    models=Base,
+    require_workspace=True,
+)
+```
+
+In a session with no workspace, any ORM statement the bound scope would have
+filtered (a SELECT, `session.get`, a lazy or eager load, a bulk `update()` or
+`delete()` that touches an owned model anywhere, subqueries and aliases
+included) raises `UnscopedWorkspaceStatementError` before it reaches the
+database. Statements that touch only models outside the scope (users,
+workspaces, memberships, invites, API tokens, global tables) run as before,
+so authentication and personal-workspace provisioning need nothing. Flush
+writes (`session.add`, attribute changes) are not statements; the audit guard
+covers those.
+
+Code that reads across workspaces on purpose says so, per statement or per
+session:
+
+```python
+from inator_backend_kit import (
+    INCLUDE_ALL_WORKSPACES_OPTION,
+    declare_all_workspaces,
+)
+
+# one statement
+select(Transaction).execution_options(**{INCLUDE_ALL_WORKSPACES_OPTION: True})
+
+# a whole session: maintenance scripts, cross-workspace jobs
+async with session_factory() as db:
+    declare_all_workspaces(db, reason="repair_fx_rates: every workspace")
+    ...
+```
+
+`declare_all_workspaces` requires a non-empty reason (kept in
+`session.info[ALL_WORKSPACES_INFO_KEY]`) and refuses a session that already
+has a workspace; a bound workspace always wins over a declaration, and
+`clear_audit_context` removes both. Prefer binding the workspace a background
+job works for (`session.info[WORKSPACE_ID_INFO_KEY]`, with the guard's
+`scope_actorless_sessions`) over a declaration: a declaration lifts the scope
+for every statement of that session.
+
+Adopting it: turn it on, run the full test suite, and fix each raise. A raise
+in a test that calls a use case with a session it never bound is a harness
+gap (bind the session as the request dependency does); a raise in a script or
+job is a cross-workspace read to declare or to bind.
+
 ## Cursor pagination
 
 Define a codec per endpoint and sort. Its namespace, sort, version and key
