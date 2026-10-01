@@ -44,9 +44,12 @@ Optional adoption:
 - `install_workspace_statement_scope(..., require_workspace=True)` (and
   `make_workspace_statement_scope`): in a session with no workspace, an ORM
   statement the scope would filter raises `UnscopedWorkspaceStatementError`
-  instead of running unfiltered, subqueries, aliases, `session.get`, lazy
-  loads and bulk `update()`/`delete()` included. Statements on models
-  outside the scope run as before. A deliberate cross-workspace read sets
+  instead of running unfiltered: statements on an owned entity the ORM
+  resolves (`select(Model)`, `select(Model.column)`, `.exists()` on such a
+  select, subqueries and aliases of them, `session.get`, lazy loads, bulk
+  `update()`/`delete()`). A bare Core `exists()` or column expression that
+  names no ORM entity is not seen, bound or unbound, as before. Statements
+  on models outside the scope run as before. A deliberate cross-workspace read sets
   `include_all_workspaces=True` on the statement or calls
   `declare_all_workspaces(session, reason=...)` (`ALL_WORKSPACES_INFO_KEY`),
   which needs a reason and refuses a bound session.

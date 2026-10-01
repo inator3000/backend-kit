@@ -1234,9 +1234,11 @@ _workspace_statement_scope = install_workspace_statement_scope(
 
 In a session with no workspace, any ORM statement the bound scope would have
 filtered (a SELECT, `session.get`, a lazy or eager load, a bulk `update()` or
-`delete()` that touches an owned model anywhere, subqueries and aliases
-included) raises `UnscopedWorkspaceStatementError` before it reaches the
-database. Statements that touch only models outside the scope (users,
+`delete()`) raises `UnscopedWorkspaceStatementError` before it reaches the
+database. The scope sees owned entities the ORM resolves: `select(Model)`,
+`select(Model.column)`, `.exists()` on such a select, joins, subqueries and
+aliases of them. A bare Core `exists()` or column expression that names no
+ORM entity is not seen, in a bound session or an unbound one. Statements that touch only models outside the scope (users,
 workspaces, memberships, invites, API tokens, global tables) run as before,
 so authentication and personal-workspace provisioning need nothing. Flush
 writes (`session.add`, attribute changes) are not statements; the audit guard
