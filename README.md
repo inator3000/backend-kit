@@ -1325,14 +1325,16 @@ async def test_workspace_a_cannot_reach_workspace_b(two_workspaces):
         client_a=asgi_probe_client(app, headers=a.headers),
         client_b=asgi_probe_client(app, headers=b.headers),
         foreign_ids={"envelope_id": b.wallet_id, "transaction_id": b.tx_id,
-                     "category_id": b.category_id, "target_id": b.wallet2_id},
-        own_ids={"envelope_id": a.wallet_id, "target_id": a.wallet2_id},
+                     "category_id": b.category_id,
+                     "target_envelope_id": b.wallet2_id},
+        own_ids={"envelope_id": a.wallet_id,
+                 "target_envelope_id": a.wallet2_id},
         shared_values={"year": "2026", "month": "2026-09"},
         foreign_markers=["B wallet", "B food", "B person"],
         bodies={
             "PATCH /api/transactions/{transaction_id}": {"note": "probe"},
             "POST /api/envelopes/{envelope_id}/merge":
-                lambda ids: {"target_envelope_id": ids["target_id"]},
+                lambda ids: {"target_envelope_id": ids["target_envelope_id"]},
         },
         excluded={"GET /api/users/{username}": "covered by test_user_lookup"},
     )
@@ -1341,12 +1343,17 @@ async def test_workspace_a_cannot_reach_workspace_b(two_workspaces):
 
 What it checks, each failure as one line of the report:
 
-- **Every id route is probed.** A path parameter or required query
-  parameter with no value in `foreign_ids` or `shared_values` fails unless
-  the route is in `excluded` with a reason. Optional query parameters named
-  in `foreign_ids` (filters such as `?envelope_id=`) are probed too.
+- **Every id route is probed.** A path parameter, a required query
+  parameter or a JSON body field ending in `_id` with no value in
+  `foreign_ids` or `shared_values` fails unless the route is in `excluded`
+  with a reason. Optional query parameters named in `foreign_ids` (filters
+  such as `?envelope_id=`) are probed too, and so is every body field named
+  there, at any depth of the request schema (`$ref`, `allOf`/`anyOf`/`oneOf`
+  and array items followed). Put a body field that holds no workspace id
+  (`external_id`) in `shared_values`; only its name is read.
 - **B's id looks like no id at all.** As A, the request with B's id must
-  answer 403, 404 or 422 (`refusal_statuses=`), and the same status and body
+  answer 400, 403, 404 or 422 (`refusal_statuses=`; 400 is how many apps
+  refuse an unknown id in a body), and the same status and body
   as the request with an id that never existed (the ids replaced by
   placeholders, then `normalize=`). A filter that answers 200 with B's
   totals, or a 403 that confirms B's id exists, fails here even though no B
@@ -1364,10 +1371,20 @@ What it checks, each failure as one line of the report:
 - **A's writes change nothing of B's.** B's GET responses are compared
   before and after the probes, which catches a handler that writes first and
   answers 404 after.
-- **Bodies.** A route with a required body needs one in `bodies` (a value,
-  or a callable that receives the request's ids), since a 422 for a missing
-  body proves nothing. A non-GET route with ids only in its body is probed
-  when it has an entry there.
+- **Bodies.** A route with a required body, or with an id field in its
+  body, needs one in `bodies` (a value, or a callable that receives the
+  request's ids), since a 422 for a missing body proves nothing. The body
+  must carry `ids[name]` for every id field its schema has: a body that
+  sends the same thing for B's id and a never-existing one is reported. A
+  body id is a required id: A's request with B's id must be refused, and
+  with `own_ids` it is varied alone like a path id (A's envelope merged into
+  B's). Non-GET routes with no id anywhere and no entry in `bodies` are not
+  called; the report names them in `unprobed`. A body the route rejects for
+  another reason (a missing field) passes as a refusal, since the
+  never-existing id is rejected the same way: build bodies that A's own ids
+  would get through. A name stands for one id across routes; when two
+  routes use one field for different entities (`parent_id`), give either:
+  B's id of the wrong kind must be refused as well.
 
 The runner sends real writes with B's ids: give it a database of its own.
 `asgi_probe_client` calls the ASGI app in process with no HTTP library; any

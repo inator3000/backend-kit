@@ -64,7 +64,10 @@ Optional adoption:
   indistinguishable from one that never existed (and refused where the
   route needs it), lists and reports must carry no B marker, B's reads must
   be unchanged by A's probes, and every id route must be probed or excluded
-  with a reason. Run against Moneyinator's API it finds a single removed
+  with a reason. Ids in a JSON request body count: a body field named in
+  `foreign_ids` is probed (alone, with `own_ids`), and a body field ending
+  in `_id` that is named nowhere fails. Non-GET routes with no id are
+  listed in the report's `unprobed`. Run against Moneyinator's API it finds a single removed
   `workspace_id` predicate in the transaction read.
 
 ## 0.10.0 — 2026-09-30

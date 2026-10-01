@@ -41,7 +41,7 @@ __all__ = [
 ]
 
 _HTTP_METHODS = ("get", "put", "post", "delete", "patch")
-_DEFAULT_REFUSALS = frozenset({403, 404, 422})
+_DEFAULT_REFUSALS = frozenset({400, 403, 404, 422})
 
 
 def find_unscoped_workspace_tables(
@@ -213,12 +213,15 @@ class CrossWorkspaceProbeReport:
     """What :func:`run_cross_workspace_probes` checked and found.
 
     Route keys are ``"METHOD /path/{template}"`` as in the OpenAPI document.
+    ``unprobed`` names the non-GET routes that take no id in their path,
+    query or JSON body and have no entry in ``bodies``: nothing was sent.
     """
 
     problems: tuple[str, ...]
     probed: tuple[str, ...]
     listed: tuple[str, ...]
     excluded: tuple[str, ...]
+    unprobed: tuple[str, ...] = ()
 
     def assert_clean(self) -> None:
         if self.problems:
@@ -237,6 +240,50 @@ class _Route:
     required_query: list[str] = field(default_factory=list)
     optional_query: list[str] = field(default_factory=list)
     body_required: bool = False
+    body_fields: list[str] = field(default_factory=list)
+
+
+def _resolve_ref(openapi: Mapping[str, Any], node: Any, seen: set[str]) -> Any:
+    while isinstance(node, Mapping) and isinstance(node.get("$ref"), str):
+        ref = node["$ref"]
+        if ref in seen or not ref.startswith("#/"):
+            return None
+        seen.add(ref)
+        target: Any = openapi
+        for part in ref[2:].split("/"):
+            part = part.replace("~1", "/").replace("~0", "~")
+            target = target.get(part) if isinstance(target, Mapping) else None
+        node = target
+    return node
+
+
+def _json_body_fields(
+    openapi: Mapping[str, Any], operation: Mapping[str, Any]
+) -> list[str]:
+    """Property names anywhere in the operation's JSON request body schema."""
+
+    seen: set[str] = set()
+    body = _resolve_ref(openapi, operation.get("requestBody"), seen)
+    if not isinstance(body, Mapping):
+        return []
+    media = body.get("content", {}).get("application/json", {})
+    names: list[str] = []
+    pending = [media.get("schema")]
+    while pending:
+        schema = _resolve_ref(openapi, pending.pop(), seen)
+        if not isinstance(schema, Mapping):
+            continue
+        for name, sub in schema.get("properties", {}).items():
+            names.append(name)
+            pending.append(sub)
+        for combinator in ("allOf", "anyOf", "oneOf"):
+            pending.extend(schema.get(combinator, []))
+        pending.extend(
+            schema[key]
+            for key in ("items", "additionalProperties")
+            if isinstance(schema.get(key), Mapping)
+        )
+    return list(dict.fromkeys(names))
 
 
 def _routes(openapi: Mapping[str, Any]) -> list[_Route]:
@@ -263,7 +310,11 @@ def _routes(openapi: Mapping[str, Any]) -> list[_Route]:
                         else route.optional_query
                     )
                     target.append(name)
-            route.body_required = bool(operation.get("requestBody", {}).get("required"))
+            request_body = _resolve_ref(openapi, operation.get("requestBody"), set())
+            route.body_required = bool(
+                isinstance(request_body, Mapping) and request_body.get("required")
+            )
+            route.body_fields = _json_body_fields(openapi, operation)
             routes.append(route)
     return routes
 
@@ -303,8 +354,10 @@ async def run_cross_workspace_probes(
     - ``client_a``/``client_b``: callers authenticated into workspaces A and
       B (see :func:`asgi_probe_client`);
     - ``foreign_ids``: B's ids by parameter name, path and query parameters
-      alike (``{"envelope_id": ..., "transaction_id": ...}``). Workspace B
-      should hold a twin of every entity a route can name;
+      and JSON body fields alike (``{"envelope_id": ...,
+      "target_envelope_id": ...}``). A body field whose name is here makes
+      the route an id route. Workspace B should hold a twin of every entity
+      a route can name;
     - ``foreign_markers``: strings that appear only in B's data (names,
       notes). Each must appear in at least one response B gets, or the
       check would prove nothing;
@@ -312,25 +365,31 @@ async def run_cross_workspace_probes(
       several ids and A's are known, each id is probed on its own with the
       others set to A's (A's source, B's target);
     - ``shared_values``: values for parameters that are not workspace ids
-      (``{"year": "2026"}``);
+      (``{"year": "2026"}``). A JSON body field whose name ends in ``_id``
+      must be in ``foreign_ids`` or here (any value: the runner only reads
+      the name), or the route is a problem until excluded;
     - ``bodies``: request bodies by route key (``"POST /api/x/{id}/merge"``),
       a value or a callable that receives the ids of the request. A route
       with a required body and none given is a problem, since a 422 for the
-      missing body proves nothing. A non-GET route without URL ids is
-      probed only when it has an entry here: its callable then gets B's ids,
-      and never-existing ones for the comparison;
+      missing body proves nothing, and so is a route whose body names an id
+      but has no entry here. The body must carry ``ids[name]`` for each id
+      field of its schema: one that ignores it is reported. A non-GET route
+      with no id anywhere is probed only when it has an entry here (its
+      callable then gets B's ids, and never-existing ones for the
+      comparison); otherwise it is named in the report's ``unprobed``;
     - ``excluded``: route keys to skip, each with a non-empty reason.
 
     Checks, each reported as one problem string:
 
-    - every path parameter, and every required query parameter, has a value
-      in ``foreign_ids`` or ``shared_values``, unless the route is excluded;
+    - every path parameter, every required query parameter and every JSON
+      body field ending in ``_id`` has a value in ``foreign_ids`` or
+      ``shared_values``, unless the route is excluded;
     - as A, a request with B's id answers the same status and body (ids
       replaced by placeholders, then ``normalize``) as the same request with
       an id that never existed. A route that tells B's ids apart from absent
       ones leaks their existence even when it returns no data. When the id
-      is a path parameter, a required query parameter or sits in a body,
-      the status must also be one of ``refusal_statuses`` (403/404/422); an
+      is a path parameter, a required query parameter or a body field, the
+      status must also be one of ``refusal_statuses`` (400/403/404/422); an
       optional filter (``?envelope_id=``) may answer 200, as it does for any
       unknown id;
     - for GET routes, B gets a 2xx with its own ids, so a 404 for A is not a
@@ -358,6 +417,7 @@ async def run_cross_workspace_probes(
     probed: list[str] = []
     listed: list[str] = []
     skipped: list[str] = []
+    unprobed: list[str] = []
     routes = _routes(openapi)
     known = {route.key for route in routes}
 
@@ -378,7 +438,7 @@ async def run_cross_workspace_probes(
 
     # Requests B sends with its own ids: the controls and the snapshot.
     b_reads: list[tuple[str, ProbeRequest, bool]] = []
-    plans: list[tuple[_Route, list[str], list[str]]] = []
+    plans: list[tuple[_Route, list[str], list[str], list[str]]] = []
     required_by_route: dict[str, set[str]] = {}
     for route in routes:
         if route.key in excluded:
@@ -396,6 +456,19 @@ async def run_cross_workspace_probes(
                 "route with a reason"
             )
             continue
+        unnamed = [
+            name
+            for name in route.body_fields
+            if name.endswith("_id") and name not in foreign_ids and name not in shared
+        ]
+        if unnamed:
+            problems.append(
+                f"{route.key}: no value for body field {', '.join(unnamed)}: "
+                "add B's id to foreign_ids, name a field that holds no "
+                "workspace id in shared_values, or exclude the route with a "
+                "reason"
+            )
+            continue
         required_ids = [
             name
             for name in (*route.path_params, *route.required_query)
@@ -403,15 +476,48 @@ async def run_cross_workspace_probes(
         ]
         optional_ids = [name for name in route.optional_query if name in foreign_ids]
         url_ids = required_ids + optional_ids
+        body_ids = [
+            name
+            for name in route.body_fields
+            if name in foreign_ids and name not in url_ids
+        ]
+        if route.key not in bodies and body_ids:
+            problems.append(
+                f"{route.key}: names {', '.join(body_ids)} in its body; give "
+                "a body in bodies that carries ids[...] for each, or exclude "
+                "the route with a reason"
+            )
+            continue
         if route.body_required and route.key not in bodies:
             if url_ids or route.method == "GET":
                 problems.append(
                     f"{route.key}: takes a required body; give one in bodies "
                     "(a 422 for a missing body proves nothing) or exclude it"
                 )
+            else:
+                unprobed.append(route.key)
             continue
+        if route.key in bodies and body_ids:
+            # A body that does not carry the id sends A's request twice and
+            # proves nothing about B's.
+            values = {**shared, **foreign_ids}
+            ignored = [
+                name
+                for name in body_ids
+                if body_for(route, values)
+                == body_for(route, {**values, name: make_absent(name)})
+            ]
+            for name in ignored:
+                problems.append(
+                    f"{route.key}: its body schema has {name}, but the body in "
+                    f"bodies does not carry ids[{name!r}]; use it or exclude "
+                    "the route with a reason"
+                )
+            body_ids = [name for name in body_ids if name not in ignored]
+            if ignored and not url_ids and not body_ids:
+                continue
         query_names = [name for name in route.required_query if name not in foreign_ids]
-        required_by_route[route.key] = set(required_ids)
+        required_by_route[route.key] = set(required_ids) | set(body_ids)
         if route.method == "GET" and not required_ids:
             # A list, report or dashboard: no B data in A's answer.
             request = _request(route, shared, query_names, body_for(route, {}))
@@ -422,8 +528,8 @@ async def run_cross_workspace_probes(
                 problems.append(f"{route.key}: A got {response.status}")
             if found := leaked(response.text):
                 problems.append(f"{route.key}: A's response carries B's {found}")
-        if url_ids or (route.method != "GET" and route.key in bodies):
-            plans.append((route, url_ids, query_names))
+        if url_ids or body_ids or (route.method != "GET" and route.key in bodies):
+            plans.append((route, url_ids, body_ids, query_names))
             if route.method == "GET" and url_ids:
                 values = {**shared, **foreign_ids}
                 request = _request(
@@ -435,6 +541,8 @@ async def run_cross_workspace_probes(
                     body_for(route, values),
                 )
                 b_reads.append((route.key, request, True))
+        elif route.method != "GET":
+            unprobed.append(route.key)
 
     b_before: dict[tuple[str, str], ProbeResponse] = {}
     for key, request, is_control in b_reads:
@@ -455,20 +563,21 @@ async def run_cross_workspace_probes(
                 "from A's responses proves nothing"
             )
 
-    for route, url_ids, query_names in plans:
+    for route, url_ids, body_ids, query_names in plans:
         probed.append(route.key)
-        # Body-only probes have no URL ids: their ids are all required.
-        required = required_by_route[route.key] if url_ids else set(foreign_ids)
-        if len(url_ids) > 1 and all(name in own for name in url_ids):
-            groups = [[name] for name in url_ids]
+        route_ids = url_ids + body_ids
+        # A body whose schema names no id: every id is varied and required.
+        required = required_by_route[route.key] if route_ids else set(foreign_ids)
+        if len(route_ids) > 1 and all(name in own for name in route_ids):
+            groups = [[name] for name in route_ids]
         else:
-            groups = [url_ids] if url_ids else [list(foreign_ids)]
+            groups = [route_ids] if route_ids else [list(foreign_ids)]
         names = (
             query_names
             + [n for n in route.required_query if n in url_ids]
             + [n for n in route.optional_query if n in url_ids]
         )
-        base = {**shared, **foreign_ids, **{n: own[n] for n in url_ids if n in own}}
+        base = {**shared, **foreign_ids, **{n: own[n] for n in route_ids if n in own}}
         for varied in groups:
             foreign_values = {**base, **{n: foreign_ids[n] for n in varied}}
             absent_values = {**base, **{n: make_absent(n) for n in varied}}
@@ -521,6 +630,7 @@ async def run_cross_workspace_probes(
         probed=tuple(probed),
         listed=tuple(listed),
         excluded=tuple(skipped),
+        unprobed=tuple(unprobed),
     )
 
 

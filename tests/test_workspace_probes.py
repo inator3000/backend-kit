@@ -18,10 +18,12 @@ from inator_backend_kit.workspace_testing import (
     run_cross_workspace_probes,
 )
 
-FOLDERS = {
-    "fa": {"workspace": "A", "name": "A inbox"},
-    "fb": {"workspace": "B", "name": "B secret folder"},
-}
+def _folders() -> dict[str, dict[str, str]]:
+    return {
+        "fa": {"workspace": "A", "name": "A inbox"},
+        "fa2": {"workspace": "A", "name": "A archive"},
+        "fb": {"workspace": "B", "name": "B secret folder"},
+    }
 
 
 def _items() -> dict[str, dict[str, str]]:
@@ -35,10 +37,24 @@ class Rename(BaseModel):
     title: str
 
 
+class NewItem(BaseModel):
+    title: str
+    folder_id: str
+
+
+class Merge(BaseModel):
+    target_folder_id: str
+
+
+class NewFolder(BaseModel):
+    name: str
+
+
 def make_app(*leaks: str) -> FastAPI:
     """``leaks`` names the handlers that ignore the caller's workspace."""
 
     items = _items()
+    folders = _folders()
     app = FastAPI()
 
     def item_of(workspace: str, item_id: str, leak: str) -> dict[str, str]:
@@ -52,7 +68,7 @@ def make_app(*leaks: str) -> FastAPI:
         return item
 
     def folder_of(workspace: str, folder_id: str, leak: str) -> dict[str, str]:
-        folder = FOLDERS.get(folder_id)
+        folder = folders.get(folder_id)
         if folder is None or (folder["workspace"] != workspace and leak not in leaks):
             raise HTTPException(404, "folder not found")
         return folder
@@ -99,6 +115,43 @@ def make_app(*leaks: str) -> FastAPI:
         item["folder"] = folder_id
         return {"folder": folder_id}
 
+    @app.post("/items", status_code=201)
+    def create_item(payload: NewItem, x_workspace: str = Header()) -> dict[str, str]:
+        try:
+            folder = folder_of(x_workspace, payload.folder_id, "create")
+        except HTTPException as exc:
+            if "reference-400" in leaks:
+                # Validation of a referenced id, as many apps answer it.
+                raise HTTPException(400, "folder not found") from exc
+            raise
+        item_id = f"i{len(items)}"
+        items[item_id] = {
+            "workspace": x_workspace,
+            "folder": payload.folder_id,
+            "title": payload.title,
+        }
+        return {"id": item_id, "folder": folder["name"]}
+
+    @app.post("/folders", status_code=201)
+    def create_folder(payload: NewFolder, x_workspace: str = Header()) -> dict[str, str]:
+        folders[f"f{len(folders)}"] = {"workspace": x_workspace, "name": payload.name}
+        return {"name": payload.name}
+
+    @app.post("/folders/tidy")
+    def tidy_folders(x_workspace: str = Header()) -> dict[str, int]:
+        return {"tidied": 0}
+
+    @app.post("/folders/{folder_id}/merge")
+    def merge_folder(
+        folder_id: str, payload: Merge, x_workspace: str = Header()
+    ) -> dict[str, str]:
+        folder_of(x_workspace, folder_id, "merge")
+        target = folder_of(x_workspace, payload.target_folder_id, "merge-target")
+        for item in items.values():
+            if item["folder"] == folder_id:
+                item["folder"] = payload.target_folder_id
+        return {"into": target["name"]}
+
     @app.get("/folders/{folder_id}")
     def get_folder(folder_id: str, x_workspace: str = Header()) -> dict[str, str]:
         return {"name": folder_of(x_workspace, folder_id, "folder")["name"]}
@@ -117,9 +170,16 @@ def make_app(*leaks: str) -> FastAPI:
     return app
 
 
-FOREIGN = {"item_id": "ib", "folder_id": "fb"}
-OWN = {"item_id": "ia", "folder_id": "fa"}
+FOREIGN = {"item_id": "ib", "folder_id": "fb", "target_folder_id": "fb"}
+OWN = {"item_id": "ia", "folder_id": "fa", "target_folder_id": "fa2"}
 MARKERS = ("B secret note", "B secret folder")
+BODIES: dict[str, Any] = {
+    "PATCH /items/{item_id}": {"title": "renamed by A"},
+    "POST /items": lambda ids: {"title": "new", "folder_id": ids["folder_id"]},
+    "POST /folders/{folder_id}/merge": lambda ids: {
+        "target_folder_id": ids["target_folder_id"]
+    },
+}
 
 
 def _probe(app: FastAPI, **overrides: Any) -> CrossWorkspaceProbeReport:
@@ -130,7 +190,7 @@ def _probe(app: FastAPI, **overrides: Any) -> CrossWorkspaceProbeReport:
         "own_ids": OWN,
         "foreign_markers": MARKERS,
         "shared_values": {"year": "2026"},
-        "bodies": {"PATCH /items/{item_id}": {"title": "renamed by A"}},
+        "bodies": BODIES,
     }
     kwargs.update(overrides)
     return asyncio.run(run_cross_workspace_probes(app.openapi(), **kwargs))
@@ -157,8 +217,13 @@ def test_an_isolated_app_is_clean_and_every_id_route_is_probed() -> None:
         "PATCH /items/{item_id}",
         "POST /items/{item_id}/move",
         "GET /folders/{folder_id}",
+        "POST /items",
+        "POST /folders/{folder_id}/merge",
     }
     assert set(report.listed) == {"GET /items", "GET /reports/{year}"}
+    # Takes no id anywhere: not called, but named so that nothing is
+    # skipped silently.
+    assert report.unprobed == ("POST /folders", "POST /folders/tidy")
 
 
 def test_a_read_of_a_foreign_id_is_reported_with_the_leaked_data() -> None:
@@ -226,6 +291,7 @@ def test_every_id_parameter_needs_a_twin_or_an_exclusion() -> None:
     report = _probe(make_app(), foreign_ids={"item_id": "ib"})
     assert _problems_about(report, "GET /folders/{folder_id}", "no value for folder_id")
     assert _problems_about(report, "POST /items/{item_id}/move", "folder_id")
+    assert _problems_about(report, "POST /items:", "no value for body field folder_id")
 
     excluded = _probe(
         make_app(),
@@ -234,6 +300,8 @@ def test_every_id_parameter_needs_a_twin_or_an_exclusion() -> None:
         excluded={
             "GET /folders/{folder_id}": "folders are shared by design",
             "POST /items/{item_id}/move": "covered by test_move",
+            "POST /items": "covered by test_create",
+            "POST /folders/{folder_id}/merge": "covered by test_merge",
         },
     )
     excluded.assert_clean()
@@ -257,7 +325,39 @@ def test_a_required_body_without_one_is_a_problem() -> None:
     # A 422 for a missing body would pass as a refusal and prove nothing.
     report = _probe(make_app("patch"), bodies={})
 
-    _only(report, "PATCH /items/{item_id}", "required body")
+    assert _problems_about(report, "PATCH /items/{item_id}", "required body")
+    assert _problems_about(report, "POST /items:", "folder_id")
+    assert _problems_about(report, "POST /folders/{folder_id}/merge", "body")
+    assert len(report.problems) == 3, report.problems
+
+
+def test_a_create_that_accepts_a_foreign_id_in_its_body_is_reported() -> None:
+    report = _probe(make_app("create"))
+
+    _only(report, "POST /items [folder_id = B's]")
+    assert _problems_about(report, "carries B's ['B secret folder']")
+    assert _problems_about(report, "A got 201")
+
+
+def test_a_body_reference_refused_with_400_like_an_absent_one_is_clean() -> None:
+    _probe(make_app("reference-400")).assert_clean()
+
+
+def test_a_merge_into_a_foreign_target_named_in_the_body_is_reported() -> None:
+    # A's folder into B's: the source is A's own, only the body id is B's.
+    report = _probe(make_app("merge-target"))
+
+    _only(report, "POST /folders/{folder_id}/merge [target_folder_id = B's]")
+
+
+def test_a_body_that_ignores_the_id_it_should_carry_is_reported() -> None:
+    # A fixed body never sends B's folder: the probe would prove nothing.
+    report = _probe(
+        make_app("create"),
+        bodies={**BODIES, "POST /items": {"title": "new", "folder_id": "fa"}},
+    )
+
+    _only(report, "POST /items", "folder_id", "does not")
 
 
 def test_a_wrong_foreign_id_is_reported_rather_than_passing() -> None:
@@ -280,7 +380,7 @@ def test_body_callables_get_the_ids_of_each_request() -> None:
         return {"title": "renamed by A"}
 
     _probe(
-        make_app(), bodies={"PATCH /items/{item_id}": rename}
+        make_app(), bodies={**BODIES, "PATCH /items/{item_id}": rename}
     ).assert_clean()
     assert "ib" in seen
     assert any(value not in {"ia", "ib"} for value in seen)
