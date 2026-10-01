@@ -13,10 +13,15 @@ migration tools.
 - **`JWT_SECRET` must hold at least 32 bytes**, or the app refuses to start
   (`security_config_from_env`). A secret from `openssl rand -hex 32` has 64.
   Check every place that sets one: production `.env`, CI, release gates,
-  `Dockerfile` build stages that export OpenAPI, and tests. Known short
-  values on the default branches today: Cheatinator `Dockerfile.dev`
-  (`openapi-export-only-secret`), Dashinator, Fitnessinator, Healthinator,
-  Mailinator and Steaminator test suites; Moneyinator has none.
+  `Dockerfile` build stages that export OpenAPI, release-gate scripts and
+  tests. Known short values on the default branches today: Cheatinator
+  `Dockerfile.dev` (`openapi-export-only-secret`); Steaminator
+  `backend/scripts/postgres_release_gate.py` and
+  `backend/scripts/postgres_keyring_startup_regression.py`
+  (`disposable-release-gate-only`, which its PostgreSQL release gate passes
+  to the app it starts) and its test suite; the Dashinator, Fitnessinator,
+  Healthinator and Mailinator test suites. Moneyinator, Movieinator,
+  Netruninator and Todoinator have none.
 - **API responses carry `Cache-Control: no-store`** under the API prefix,
   the kit's own 404/413 included, unless the route set its own
   `Cache-Control`. An app that wants a cacheable API response sets the
