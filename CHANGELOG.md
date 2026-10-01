@@ -3,7 +3,11 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.13.0 — 2026-10-01
+
+A minor release on 0.x: one opt-in option, minting an API token with the
+current password. Nothing an application already calls changes. From
+0.11.x, read the 0.12.0 section as well: it has an Upgrading step.
 
 ### Upgrading
 
