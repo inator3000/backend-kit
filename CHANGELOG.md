@@ -3,7 +3,7 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.13.1 — 2026-10-01
 
 A patch: one fix, nothing to change in an application.
 
