@@ -587,9 +587,9 @@ async def run_cross_workspace_probes(
             # variant is probed with the ids it carries, so a type-dependent
             # body (an expense has no target, a transfer no category) can be
             # valid in every request instead of carrying every id at once.
-            # A body whose schema names no id field may still carry one
-            # (a free-form field): every name in foreign_ids is tried.
-            candidates = body_ids or [name for name in foreign if name not in url_ids]
+            # A body may also carry an id in a free-form field (`ref`), with
+            # or without id fields in its schema: every name is tried.
+            candidates = [name for name in foreign if name not in url_ids]
             values = {**shared, **foreign}
             carried_by_any: set[str] = set()
             for index, spec in enumerate(variants):

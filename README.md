@@ -1383,15 +1383,15 @@ What it checks, each failure as one line of the report:
   needs one in `bodies` (a value, or a callable that receives the request's
   ids), since a 422 for a missing body proves nothing. A body carries an id
   when it changes with `ids[name]`, and every id field of the schema must be
-  carried by some body. A body whose schema has no id field may still carry
-  one in a free-form field (`{"ref": ids["item_id"]}`): every name in
-  `foreign_ids` is tried, and one it carries is probed like a body id. A
-  body for a route where nothing carries an id is reported. When the valid
-  shape depends on a field (an expense names a category and no target
-  wallet, a transfer the reverse), give `BodyVariants(expense, transfer,
-  ...)`: each variant is probed with the ids it carries, so every request
-  can be valid. A body id is a required id: A's request with B's id must be
-  refused, and with `own_ids` it is varied alone like a path id (A's
+  carried by some body. A body may also carry an id in a free-form field
+  (`{"ref": ids["item_id"]}`), beside its schema's id fields or without any:
+  every name in `foreign_ids` is tried, and one it carries is probed like a
+  body id. A body for a route where nothing carries an id is reported. When
+  the valid shape depends on a field (an expense names a category and no
+  target wallet, a transfer the reverse), give `BodyVariants(expense,
+  transfer, ...)`: each variant is probed with the ids it carries, so every
+  request can be valid. A body id is a required id: A's request with B's id
+  must be refused, and with `own_ids` it is varied alone like a path id (A's
   envelope merged into B's). Non-GET routes with no id anywhere and no entry
   in `bodies` are not called; the report names them in `unprobed`.
 - **A's own request succeeds.** A refusal proves nothing when the request

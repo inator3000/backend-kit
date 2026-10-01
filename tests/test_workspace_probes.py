@@ -76,6 +76,12 @@ class NoteBatch(BaseModel):
     places: list[Place]
 
 
+class Pin(BaseModel):
+    # One schema id and one free-form reference in the same body.
+    folder_id: str
+    ref: str
+
+
 class Import(BaseModel):
     # A free-form reference: no `_id` field in the schema.
     ref: str
@@ -148,6 +154,11 @@ def make_app(*leaks: str) -> FastAPI:
         item_of(x_workspace, item_id, "delete")
         del items[item_id]
         return {"ok": True}
+
+    @app.post("/pins", status_code=201)
+    def pin_item(payload: Pin, x_workspace: str = Header()) -> dict[str, str]:
+        folder_of(x_workspace, payload.folder_id, "pin")
+        return {"pinned": item_of(x_workspace, payload.ref, "pin-ref")["title"]}
 
     @app.post("/imports", status_code=201)
     def import_items(payload: Import, x_workspace: str = Header()) -> dict[str, str]:
@@ -282,6 +293,7 @@ BODIES: dict[str, Any] = {
     "POST /notes/batch": lambda ids: {"places": [{"folder_id": ids["folder_id"]}]},
     "POST /shortcuts": lambda ids: {"folder_id": ids["folder_id"]},
     "POST /imports": lambda ids: {"ref": ids["item_id"], "count": 1},
+    "POST /pins": lambda ids: {"folder_id": ids["folder_id"], "ref": ids["item_id"]},
 }
 ROUTE_IDS = {
     "POST /shortcuts": RouteIds(foreign={"folder_id": "ib"}, own={"folder_id": "ia"})
@@ -329,6 +341,7 @@ def test_an_isolated_app_is_clean_and_every_id_route_is_probed() -> None:
         "POST /notes/batch",
         "POST /shortcuts",
         "POST /imports",
+        "POST /pins",
         "DELETE /items/{item_id}",
     }
     assert set(report.listed) == {"GET /items", "GET /reports/{year}"}
@@ -422,6 +435,7 @@ def test_every_id_parameter_needs_a_twin_or_an_exclusion() -> None:
             "POST /notes": "covered by test_notes",
             "POST /notes/batch": "covered by test_notes",
             "POST /shortcuts": "covered by test_shortcuts",
+            "POST /pins": "covered by test_pins",
         },
     )
     excluded.assert_clean()
@@ -450,7 +464,8 @@ def test_a_required_body_without_one_is_a_problem() -> None:
     assert _problems_about(report, "POST /folders/{folder_id}/merge", "body")
     assert _problems_about(report, "POST /links:", "names folder_id, other_item_id")
     assert _problems_about(report, "POST /shortcuts:", "names folder_id")
-    assert len(report.problems) == 7, report.problems
+    assert _problems_about(report, "POST /pins:", "names folder_id")
+    assert len(report.problems) == 8, report.problems
 
 
 def test_ids_inside_an_optional_sub_model_or_a_list_make_an_id_route() -> None:
@@ -604,3 +619,12 @@ def test_controls_delete_last_so_other_controls_keep_their_rows() -> None:
     # DELETE /items/ia would take the row PATCH and move need for their own
     # controls; the clean app stays clean only because DELETEs go last.
     _probe(make_app()).assert_clean()
+
+
+def test_a_free_form_id_beside_a_schema_id_is_probed_too() -> None:
+    # `ref` names an item next to the schema's folder_id: each is varied
+    # alone and the control sends A's own item, not B's.
+    report = _probe(make_app("pin-ref"))
+
+    _only(report, "POST /pins [item_id = B's]")
+    assert _problems_about(report, "carries B's ['B secret note']")
