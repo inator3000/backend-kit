@@ -3,10 +3,12 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.12.0 — 2026-10-01
 
-Auth hardening from the Moneyinator pre-release audit, and two opt-in
-migration tools.
+A minor release on 0.x: auth hardening from the Moneyinator pre-release
+audit, with one step for every application (`JWT_SECRET` of at least 32
+bytes), and two opt-in migration tools. From 0.10.x, read the 0.11.0 section
+as well.
 
 ### Upgrading
 
