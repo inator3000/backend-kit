@@ -3,6 +3,36 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+### Upgrading
+
+- **No edit needed**: the new option defaults to off.
+
+Optional adoption:
+
+- **Moneyinator** (first; its audit asked for it, A-P2-1, approved): set
+  `create_auth_bundle(..., token_requires_password=True)` and,
+  in the same change, pass `require-current-password` to the UI kit's
+  `TokenSettingsPanel` (`@inator/ui-kit` with that prop), then regenerate
+  `docs/openapi.json` and the frontend types: `POST /api/tokens` gains the
+  required `current_password` field. A backend with the option and a panel
+  without the prop answers every create with 422.
+- **Every app with API tokens** may do the same.
+
+### Added
+
+- `create_auth_bundle(token_requires_password=True)` /
+  `TokensConfig(require_current_password=True)`: `POST /tokens` needs the
+  current password. A wrong one answers 400 `current_password_invalid` with
+  the message of `POST /auth/password`; every attempt spends the client's
+  login budget (429 `token_create_rate_limited`, `Retry-After`); bcrypt runs
+  through the shared `PasswordWorkLimiter` after the read transaction is
+  released; a password changed while it is checked counts as wrong.
+- `AuthConfig.login_limiter`: a prebuilt login limiter, which
+  `create_auth_bundle` now shares between sign-in, the password change and
+  token minting. Its limits are unchanged.
+
 ## 0.12.0 — 2026-10-01
 
 A minor release on 0.x: auth hardening from the Moneyinator pre-release

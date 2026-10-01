@@ -135,6 +135,10 @@ class AuthConfig:
     password_work_limiter:
                        shared bounded executor gate for bcrypt. Reuse this
                        object from application-owned password-reset routes.
+    login_limiter:     optional prebuilt login limiter, shared with other
+                       routes that check the password (``create_auth_bundle``
+                       passes it to the tokens router). When set,
+                       ``login_rate_limit_per_minute`` is not read.
     """
 
     user_model: type
@@ -161,6 +165,7 @@ class AuthConfig:
     password_work_limiter: PasswordWorkLimiter = field(
         default_factory=PasswordWorkLimiter
     )
+    login_limiter: SlidingWindowRateLimiter | None = None
 
 
 _AccessTokenOut = AuthAccessTokenOut
@@ -220,7 +225,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         if registration_limit
         else None
     )
-    login_limiter = build_limiter(
+    login_limiter = cfg.login_limiter or build_limiter(
         cfg.login_rate_limit_per_minute,
         config_name="login_rate_limit_per_minute",
         detail="Too many login attempts",

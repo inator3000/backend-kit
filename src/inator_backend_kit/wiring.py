@@ -25,7 +25,7 @@ from .invites import (
 )
 from .ids import EntityIdParser, entity_id_parser_for_model, parse_entity_id
 from .security import PasswordWorkLimiter, SecurityConfig, security_config_from_env
-from .rate_limit import ClientKeyResolver, request_client_host
+from .rate_limit import ClientKeyResolver, SlidingWindowRateLimiter, request_client_host
 from .tokens import (
     TokensConfig,
     create_tokens_router,
@@ -265,6 +265,7 @@ def create_auth_bundle(
     invite_default_expires_in: str = DEFAULT_INVITE_EXPIRES_IN,
     invite_max_expires_in: str | None = DEFAULT_INVITE_MAX_EXPIRES_IN,
     invite_max_unused_per_user: int | None = DEFAULT_INVITE_MAX_UNUSED_PER_USER,
+    token_requires_password: bool = False,
 ) -> AuthBundle:
     """Create auth, API-token and invite routers with standard profile CRUD.
 
@@ -276,6 +277,11 @@ def create_auth_bundle(
     ``invite_max_unused_per_user`` become the invites router's
     ``InvitesConfig.default_expires_in``, ``max_expires_in`` and
     ``max_unused_per_user``.
+
+    ``token_requires_password=True`` makes ``POST /tokens`` require the
+    current password (``current_password`` in the body), checked like
+    ``POST /auth/password``: same 400 for a wrong one, same login budget.
+    The UI kit's token panel must send it (``requireCurrentPassword``).
     """
     fields = tuple(profile_fields)
     nullable = frozenset(
@@ -331,6 +337,19 @@ def create_auth_bundle(
             ),
         )
     resolved_password_work_limiter = password_work_limiter or PasswordWorkLimiter()
+    # One login budget for sign-in, password change and token minting.
+    shared_login_limiter = (
+        SlidingWindowRateLimiter(
+            limit=login_rate_limit_per_minute,
+            window_seconds=60.0,
+            max_keys=registration_rate_limit_max_clients,
+            key_resolver=rate_limit_client_key,
+            detail="Too many login attempts",
+        )
+        if isinstance(login_rate_limit_per_minute, int)
+        and login_rate_limit_per_minute > 0
+        else None
+    )
     return AuthBundle(
         auth_router=create_auth_router(
             AuthConfig(
@@ -355,6 +374,7 @@ def create_auth_bundle(
                 browser_session=browser_session,
                 rate_limit_client_key=rate_limit_client_key,
                 password_work_limiter=resolved_password_work_limiter,
+                login_limiter=shared_login_limiter,
             ),
             prefix="/auth",
         ),
@@ -367,6 +387,9 @@ def create_auth_bundle(
                 prefix=token_prefix,
                 response_model=token_response_model,
                 create_response_model=token_create_response_model,
+                require_current_password=token_requires_password,
+                password_work_limiter=resolved_password_work_limiter,
+                password_attempt_limiter=shared_login_limiter,
             ),
             prefix="/tokens",
         ),

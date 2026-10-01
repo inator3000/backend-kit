@@ -1693,6 +1693,35 @@ from the verified JWT workspace context, and list/revoke queries filter both
 row on request-local state so `make_get_current_workspace` can enforce its
 scope without changing the route's current-user type.
 
+### Minting needs the current password (opt-in)
+
+An access token lives ten minutes; an API token can live forever. With
+`create_auth_bundle(..., token_requires_password=True)` (or
+`TokensConfig(require_current_password=True, password_work_limiter=...,
+password_attempt_limiter=...)`), `POST /tokens` also takes
+`current_password`, so a stolen access token or a browser left signed in
+cannot turn its minutes into a long-lived credential. It is checked as
+`POST /auth/password` checks it:
+
+| Status | `detail.code` | When |
+| --- | --- | --- |
+| 400 | `current_password_invalid` (`CURRENT_PASSWORD_INVALID`) | the password is wrong, or it was changed while it was being checked; same message as the password change |
+| 429 | `token_create_rate_limited` (`TOKEN_CREATE_RATE_LIMITED`) | the client is over its login budget; `Retry-After` says for how long |
+| 422 | FastAPI's validation list | `current_password` is missing |
+
+Every attempt spends one request of the client's login budget
+(`login_rate_limit_per_minute`), the bucket sign-in and the password change
+draw on, and bcrypt runs through the bundle's `PasswordWorkLimiter` after the
+request's read transaction is released. Existing tokens, their lifetimes
+(`90d` default, `never`) and revocation are unchanged; a password change
+does not revoke API tokens.
+
+Turn it on together with the UI kit's token panel prop
+`requireCurrentPassword`: the backend option makes `current_password` a
+required field (a panel that does not send it gets 422), and the panel sends
+it only when the prop is set. Regenerate the OpenAPI contract and the
+frontend types in the same change.
+
 ## Keyed secret hashing
 
 For bearer secrets whose hash should be useless without a key the database

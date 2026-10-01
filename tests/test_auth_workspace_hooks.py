@@ -1850,7 +1850,8 @@ async def test_refresh_cannot_resurrect_family_racing_revoke_all(
 
 
 def test_auth_config_keeps_pre_browser_session_positional_field_order() -> None:
-    assert list(AuthConfig.__dataclass_fields__) == [
+    # Positional construction keeps working: new fields only go at the end.
+    assert list(AuthConfig.__dataclass_fields__)[:20] == [
         "user_model",
         "get_db",
         "get_current_user",

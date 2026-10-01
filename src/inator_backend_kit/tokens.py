@@ -6,7 +6,9 @@ slowdown on a hot path; cf. GitHub PAT design).
 
 A project provides its own ``ApiToken`` SQLAlchemy model and gets:
 
-  POST   /tokens         — create, returns plaintext ONCE
+  POST   /tokens         — create, returns plaintext ONCE (with
+                           ``require_current_password``, only for the
+                           account's current password)
   GET    /tokens         — list (no plaintext)
   DELETE /tokens/{id}    — revoke
 
@@ -16,6 +18,7 @@ Required attrs on ``ApiToken`` (any SQLAlchemy model is fine):
 
 Revocation is hard delete — no ``revoked_at`` column needed.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -30,12 +33,22 @@ from pydantic import BaseModel, Field, create_model
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ._auth_models import _LoginPassword
 from ._lifetimes import expires_at_after, parse_expires_in
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .datetimes import as_utc, is_expired
 from .deps import _access_token_user_loader, _register_access_token_dependency
 from .request_auth import set_request_auth_context
 from .api_models import ApiTokenCreatedOut, ApiTokenOut, OperationOkOut
+from .auth import CURRENT_PASSWORD_INVALID
+from .rate_limit import SlidingWindowRateLimiter
+from .security import PasswordWorkLimiter, verify_password
+
+
+# Stable ``detail.code`` of a ``POST /tokens`` attempt over the login budget
+# when it requires the current password. A wrong password answers with the
+# code and message of ``POST /auth/password`` (``CURRENT_PASSWORD_INVALID``).
+TOKEN_CREATE_RATE_LIMITED = "token_create_rate_limited"
 
 
 _HASH_LEN = 64  # sha256 hex
@@ -67,7 +80,21 @@ class TokensConfig:
     response_model:    optional replacement for list item responses.
     create_response_model:
                        optional replacement for the create response.
+    require_current_password:
+                       creating a token needs ``current_password`` in the
+                       body, verified with bcrypt: a stolen access token or
+                       an unattended signed-in browser cannot turn its
+                       minutes into a long-lived credential. A wrong password
+                       answers 400 ``current_password_invalid``; every attempt
+                       spends one request of ``password_attempt_limiter``
+                       (429 ``token_create_rate_limited``).
+    password_work_limiter:
+                       bcrypt gate, shared with the auth router.
+    password_attempt_limiter:
+                       the auth router's login limiter, so minting guesses the
+                       password no faster than the sign-in form.
     """
+
     token_model: type
     get_db: Callable[..., Any]
     get_current_user: Callable[..., Any]
@@ -77,6 +104,9 @@ class TokensConfig:
     get_current_workspace: Optional[Callable[..., Any]] = None
     response_model: type[BaseModel] | None = None
     create_response_model: type[BaseModel] | None = None
+    require_current_password: bool = False
+    password_work_limiter: PasswordWorkLimiter | None = None
+    password_attempt_limiter: SlidingWindowRateLimiter | None = None
 
 
 def _token_out(t: Any, extra: Optional[Callable[[Any], dict]] = None) -> dict:
@@ -107,12 +137,28 @@ class _CreateTokenIn(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class _CreateTokenWithPasswordIn(_CreateTokenIn):
+    current_password: _LoginPassword
+
+
+def _token_error(
+    status_code: int,
+    code: str,
+    message: str,
+    *,
+    headers: dict[str, str] | None = None,
+) -> HTTPException:
+    return HTTPException(
+        status_code, {"code": code, "message": message}, headers=headers
+    )
+
+
 def _token_id_path_schema(token_model: type) -> dict[str, str]:
     """Describe a model ID accurately without changing path validation."""
     try:
         column = token_model.id.property.columns[0]
         python_type = column.type.python_type
-    except (AttributeError, IndexError, NotImplementedError, TypeError):
+    except AttributeError, IndexError, NotImplementedError, TypeError:
         return {}
 
     if python_type is UUID:
@@ -157,6 +203,41 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         return None
 
     get_workspace = cfg.get_current_workspace or no_workspace_context
+    password_work_limiter = cfg.password_work_limiter or PasswordWorkLimiter()
+
+    async def verify_current_password(
+        request: Request | None, payload: Any, user: Any, db: AsyncSession
+    ) -> None:
+        """Refuse unless ``payload.current_password`` is the user's password.
+
+        Runs as ``POST /auth/password`` does: the attempt is counted first,
+        bcrypt runs after the request's read transaction is released, and a
+        password replaced meanwhile counts as wrong.
+        """
+
+        limiter = cfg.password_attempt_limiter
+        if limiter is not None and request is not None:
+            try:
+                limiter.check(request)
+            except HTTPException as exc:
+                raise _token_error(
+                    429,
+                    TOKEN_CREATE_RATE_LIMITED,
+                    "Too many password attempts",
+                    headers=exc.headers,
+                ) from exc
+        verified_hash = user.password_hash
+        await db.rollback()
+        wrong_password = _token_error(
+            400, CURRENT_PASSWORD_INVALID, "The current password is incorrect"
+        )
+        if not await password_work_limiter.run(
+            verify_password, payload.current_password, verified_hash
+        ):
+            raise wrong_password
+        await db.refresh(user, ["password_hash"])
+        if user.password_hash != verified_hash:
+            raise wrong_password
 
     @router.get("", response_model=list[response_model])
     async def list_tokens(
@@ -168,38 +249,48 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         if token_is_workspace_scoped:
             filters.append(T.workspace_id == workspace.id)
         rows = (
-            await db.execute(select(T).where(*filters).order_by(T.id.desc()))
-        ).scalars().all()
+            (await db.execute(select(T).where(*filters).order_by(T.id.desc())))
+            .scalars()
+            .all()
+        )
         return [_token_out(t, cfg.out_extra_fn) for t in rows]
 
-    @router.post("", response_model=create_response_model)
     async def create_token(
         payload: _CreateTokenIn,
+        # FastAPI always passes the request; only a direct call has none.
+        request: Request = None,  # type: ignore[assignment]
         user: Any = Depends(cfg.get_current_user),
         workspace: Any = Depends(get_workspace),
         db: AsyncSession = Depends(cfg.get_db),
     ) -> dict:
+        # Read before verification releases the transaction and expires them.
+        user_id = user.id
+        workspace_id = workspace.id if token_is_workspace_scoped else None
+        if cfg.require_current_password:
+            await verify_current_password(request, payload, user, db)
         plaintext = generate_token(cfg.prefix)
         ttl = parse_expires_in(payload.expires_in)
         token_kwargs: dict[str, Any] = dict(
-            user_id=user.id,
+            user_id=user_id,
             name=payload.name.strip(),
             prefix=cfg.prefix,
             last4=plaintext[-4:],
             token_hash=hash_token(plaintext),
             expires_at=(
-                None
-                if ttl is None
-                else expires_at_after(ttl, payload.expires_in)
+                None if ttl is None else expires_at_after(ttl, payload.expires_in)
             ),
         )
         if token_is_workspace_scoped:
-            token_kwargs["workspace_id"] = workspace.id
+            token_kwargs["workspace_id"] = workspace_id
         token = T(**token_kwargs)
         db.add(token)
         await db.commit()
         await db.refresh(token)
         return {"plaintext": plaintext, **_token_out(token, cfg.out_extra_fn)}
+
+    if cfg.require_current_password:
+        create_token.__annotations__["payload"] = _CreateTokenWithPasswordIn
+    router.post("", response_model=create_response_model)(create_token)
 
     @router.delete("/{token_id}", response_model=OperationOkOut)
     async def revoke_token(
@@ -211,7 +302,7 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
     ) -> dict:
         try:
             parsed_token_id = parse_token_id(token_id)
-        except (InvalidEntityId, ValueError, TypeError):
+        except InvalidEntityId, ValueError, TypeError:
             raise HTTPException(404, "Token not found")
         filters = [T.id == parsed_token_id, T.user_id == user.id]
         if token_is_workspace_scoped:
@@ -252,22 +343,26 @@ def make_api_token_auth(
         raw = request.headers.get(header)
         if not raw:
             raise HTTPException(401, "Missing API token")
-        row = (await db.execute(
-            select(T).where(T.token_hash == hash_token(raw))
-        )).scalar_one_or_none()
+        row = (
+            await db.execute(select(T).where(T.token_hash == hash_token(raw)))
+        ).scalar_one_or_none()
         if not row:
             raise HTTPException(401, "Invalid API token")
         if is_expired(row.expires_at):
             raise HTTPException(401, "Token expired")
 
         now = datetime.now(timezone.utc)
-        if row.last_used_at is None or (
-            now - as_utc(row.last_used_at)
-        ).total_seconds() > touch_threshold_seconds:
+        if (
+            row.last_used_at is None
+            or (now - as_utc(row.last_used_at)).total_seconds()
+            > touch_threshold_seconds
+        ):
             row.last_used_at = now
             await db.commit()
 
-        user = (await db.execute(select(U).where(U.id == row.user_id))).scalar_one_or_none()
+        user = (
+            await db.execute(select(U).where(U.id == row.user_id))
+        ).scalar_one_or_none()
         if not user:
             raise HTTPException(401, "User not found")
         set_request_auth_context(
@@ -324,18 +419,24 @@ def make_jwt_or_token_auth(
         raw = request.headers.get(header)
         if not raw:
             raise HTTPException(401, "Missing token")
-        row = (await db.execute(select(T).where(T.token_hash == hash_token(raw)))).scalar_one_or_none()
+        row = (
+            await db.execute(select(T).where(T.token_hash == hash_token(raw)))
+        ).scalar_one_or_none()
         if not row:
             raise HTTPException(401, "Invalid API token")
         if is_expired(row.expires_at):
             raise HTTPException(401, "Token expired")
         now = datetime.now(timezone.utc)
-        if row.last_used_at is None or (
-            now - as_utc(row.last_used_at)
-        ).total_seconds() > touch_threshold_seconds:
+        if (
+            row.last_used_at is None
+            or (now - as_utc(row.last_used_at)).total_seconds()
+            > touch_threshold_seconds
+        ):
             row.last_used_at = now
             await db.commit()
-        user = (await db.execute(select(U).where(U.id == row.user_id))).scalar_one_or_none()
+        user = (
+            await db.execute(select(U).where(U.id == row.user_id))
+        ).scalar_one_or_none()
         if not user:
             raise HTTPException(401, "User not found")
         set_request_auth_context(
