@@ -857,9 +857,16 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
 
     async def update_me(
         payload,
+        request: Request = None,
         user: Any = Depends(cfg.get_current_user),
         db: AsyncSession = Depends(cfg.get_db),
     ) -> dict:
+        # FastAPI always passes the request; only a direct call has none.
+        if login_limiter is not None and request is not None:
+            # A taken email or username answers 409, so every attempt spends
+            # the client's login budget: the profile form is no faster at
+            # listing other accounts than the sign-in form.
+            login_limiter.check(request)
         cfg.apply_update_fn(user, payload)
         db.add(user)
         await commit_or_409(
