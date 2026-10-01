@@ -3,6 +3,21 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+A patch: one fix, nothing to change in an application.
+
+### Upgrading
+
+- **No edit needed.**
+
+### Fixed
+
+- `HEAD /api/version` answered 405 while `HEAD` on `/api/health`,
+  `/api/ready` and the SPA answered 200, so an uptime monitor probing the
+  version endpoint saw it as down. `make_version_router` now answers `HEAD`
+  with the `GET` headers and no body; the schema still lists only `GET`.
+
 ## 0.13.0 — 2026-10-01
 
 A minor release on 0.x: one opt-in option, minting an API token with the

@@ -107,3 +107,30 @@ async def test_app_setup_uses_runtime_version_for_endpoint_and_openapi(
 
     assert version_response.json() == {"version": "1.0.2+150.g9c6611b4"}
     assert openapi_response.json()["info"]["version"] == "1.0.2+150.g9c6611b4"
+
+
+@pytest.mark.asyncio
+async def test_version_answers_head_like_get_without_a_body(
+    tmp_path: Path,
+) -> None:
+    # Uptime monitors probe with HEAD; the version endpoint must not refuse
+    # it with 405 while /health and /ready answer.
+    version_file = tmp_path / "VERSION"
+    version_file.write_text("1.1.0", encoding="utf-8")
+    app = FastAPI()
+    app.include_router(make_version_router(version_file=version_file))
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        get_response = await client.get("/version")
+        head_response = await client.head("/version")
+
+    assert head_response.status_code == 200
+    assert head_response.content == b""
+    assert head_response.headers["content-type"] == get_response.headers["content-type"]
+    assert (
+        head_response.headers["content-length"]
+        == get_response.headers["content-length"]
+    )
+    # HEAD stays out of the schema: a GET/HEAD pair would share one operationId.
+    assert set(app.openapi()["paths"]["/version"]) == {"get"}
