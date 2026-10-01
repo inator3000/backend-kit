@@ -1,24 +1,48 @@
 """Test helpers that check workspace isolation from an application's suite.
 
-Opt-in and meant to run in the application's own tests:
+Two checks, both opt-in and meant to run in the application's own tests:
 
 - :func:`find_unscoped_workspace_tables`: every table with a workspace column
   is either covered by the statement scope (its models subclass the owned
   mixin) or declared global by name with a reason. A new table that forgets
   the mixin turns the test red.
+- :func:`run_cross_workspace_probes`: walks the application's OpenAPI document
+  and calls every route that takes an id as workspace A with workspace B's
+  ids. B's id must be indistinguishable from an id that never existed, and no
+  response A gets may carry B's data.
+
+The module needs no HTTP client library: the application passes two
+:data:`ProbeClient` callables, for example :func:`asgi_probe_client`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+import re
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote, urlencode
 
 from sqlalchemy import Table
 from sqlalchemy.orm import DeclarativeBase, registry as Registry
 
 from .audit import _mapper_registry
+from .ids import uuid7
 
-__all__ = ["find_unscoped_workspace_tables"]
+__all__ = [
+    "CrossWorkspaceProbeReport",
+    "ProbeClient",
+    "ProbeRequest",
+    "ProbeResponse",
+    "asgi_probe_client",
+    "find_unscoped_workspace_tables",
+    "run_cross_workspace_probes",
+]
+
+_HTTP_METHODS = ("get", "put", "post", "delete", "patch")
+_DEFAULT_REFUSALS = frozenset({403, 404, 422})
+
 
 def find_unscoped_workspace_tables(
     models: Registry | type[DeclarativeBase],
@@ -91,3 +115,414 @@ def find_unscoped_workspace_tables(
             f"with {workspace_field}; drop the declaration"
         )
     return problems
+
+
+@dataclass(frozen=True, slots=True)
+class ProbeRequest:
+    """One HTTP request of the probe runner.
+
+    ``json_body`` is ``None`` for a request without a body.
+    """
+
+    method: str
+    path: str
+    query: tuple[tuple[str, str], ...] = ()
+    json_body: Any = None
+
+    @property
+    def url(self) -> str:
+        return f"{self.path}?{urlencode(self.query)}" if self.query else self.path
+
+
+@dataclass(frozen=True, slots=True)
+class ProbeResponse:
+    status: int
+    text: str
+
+
+ProbeClient = Callable[[ProbeRequest], Awaitable[ProbeResponse]]
+BodyBuilder = Callable[[Mapping[str, str]], Any]
+
+
+def asgi_probe_client(
+    app: Callable[..., Awaitable[None]],
+    *,
+    headers: Mapping[str, str],
+    host: str = "testserver",
+    scheme: str = "http",
+) -> ProbeClient:
+    """A :data:`ProbeClient` that calls an ASGI app in process.
+
+    ``headers`` authenticate the caller and select its workspace (for
+    example ``Authorization`` and ``X-Workspace-ID``); ``host`` and
+    ``scheme`` must pass the app's trusted-host and origin checks.
+    """
+
+    base_headers = {"host": host, **{k.lower(): v for k, v in headers.items()}}
+
+    async def call(request: ProbeRequest) -> ProbeResponse:
+        body = b""
+        request_headers = dict(base_headers)
+        if request.json_body is not None:
+            body = json.dumps(request.json_body).encode()
+            request_headers["content-type"] = "application/json"
+        request_headers["content-length"] = str(len(body))
+        delivered = False
+
+        async def receive() -> dict[str, Any]:
+            nonlocal delivered
+            if delivered:
+                return {"type": "http.disconnect"}
+            delivered = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        messages: list[dict[str, Any]] = []
+
+        async def send(message: dict[str, Any]) -> None:
+            messages.append(message)
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": request.method,
+            "scheme": scheme,
+            "path": request.path,
+            "raw_path": quote(request.path).encode(),
+            "query_string": urlencode(request.query).encode(),
+            "root_path": "",
+            "headers": [
+                (name.encode("latin-1"), value.encode("latin-1"))
+                for name, value in request_headers.items()
+            ],
+            "client": ("127.0.0.1", 50000),
+            "server": (host, 443 if scheme == "https" else 80),
+        }
+        await app(scope, receive, send)
+        start = next(m for m in messages if m["type"] == "http.response.start")
+        payload = b"".join(
+            m.get("body", b"") for m in messages if m["type"] == "http.response.body"
+        )
+        return ProbeResponse(start["status"], payload.decode("utf-8", "replace"))
+
+    return call
+
+
+@dataclass(frozen=True, slots=True)
+class CrossWorkspaceProbeReport:
+    """What :func:`run_cross_workspace_probes` checked and found.
+
+    Route keys are ``"METHOD /path/{template}"`` as in the OpenAPI document.
+    """
+
+    problems: tuple[str, ...]
+    probed: tuple[str, ...]
+    listed: tuple[str, ...]
+    excluded: tuple[str, ...]
+
+    def assert_clean(self) -> None:
+        if self.problems:
+            raise AssertionError(
+                f"{len(self.problems)} cross-workspace problem(s):\n"
+                + "\n".join(f"- {problem}" for problem in self.problems)
+            )
+
+
+@dataclass(slots=True)
+class _Route:
+    key: str
+    method: str
+    path: str
+    path_params: list[str] = field(default_factory=list)
+    required_query: list[str] = field(default_factory=list)
+    optional_query: list[str] = field(default_factory=list)
+    body_required: bool = False
+
+
+def _routes(openapi: Mapping[str, Any]) -> list[_Route]:
+    routes = []
+    for path, item in sorted(openapi.get("paths", {}).items()):
+        shared = item.get("parameters", [])
+        for method in _HTTP_METHODS:
+            operation = item.get(method)
+            if operation is None:
+                continue
+            route = _Route(f"{method.upper()} {path}", method.upper(), path)
+            parameters = {
+                (p["in"], p["name"]): p
+                for p in (*shared, *operation.get("parameters", []))
+                if "in" in p and "name" in p
+            }
+            for (location, name), parameter in parameters.items():
+                if location == "path":
+                    route.path_params.append(name)
+                elif location == "query":
+                    target = (
+                        route.required_query
+                        if parameter.get("required")
+                        else route.optional_query
+                    )
+                    target.append(name)
+            route.body_required = bool(operation.get("requestBody", {}).get("required"))
+            routes.append(route)
+    return routes
+
+
+def _request(
+    route: _Route,
+    values: Mapping[str, str],
+    query_names: Iterable[str],
+    body: Any,
+) -> ProbeRequest:
+    path = route.path
+    for name in route.path_params:
+        path = path.replace("{" + name + "}", quote(str(values[name]), safe=""))
+    query = tuple((name, str(values[name])) for name in query_names)
+    return ProbeRequest(route.method, path, query, body)
+
+
+async def run_cross_workspace_probes(
+    openapi: Mapping[str, Any],
+    *,
+    client_a: ProbeClient,
+    client_b: ProbeClient,
+    foreign_ids: Mapping[str, str],
+    foreign_markers: Iterable[str],
+    own_ids: Mapping[str, str] | None = None,
+    shared_values: Mapping[str, str] | None = None,
+    bodies: Mapping[str, Any | BodyBuilder] | None = None,
+    excluded: Mapping[str, str] | None = None,
+    refusal_statuses: Iterable[int] = _DEFAULT_REFUSALS,
+    absent_id: Callable[[str], str] | None = None,
+    normalize: Callable[[str], str] | None = None,
+) -> CrossWorkspaceProbeReport:
+    """Call every id-taking route as workspace A with workspace B's ids.
+
+    The application supplies:
+
+    - ``client_a``/``client_b``: callers authenticated into workspaces A and
+      B (see :func:`asgi_probe_client`);
+    - ``foreign_ids``: B's ids by parameter name, path and query parameters
+      alike (``{"envelope_id": ..., "transaction_id": ...}``). Workspace B
+      should hold a twin of every entity a route can name;
+    - ``foreign_markers``: strings that appear only in B's data (names,
+      notes). Each must appear in at least one response B gets, or the
+      check would prove nothing;
+    - ``own_ids``: A's ids by parameter name, optional. When a route takes
+      several ids and A's are known, each id is probed on its own with the
+      others set to A's (A's source, B's target);
+    - ``shared_values``: values for parameters that are not workspace ids
+      (``{"year": "2026"}``);
+    - ``bodies``: request bodies by route key (``"POST /api/x/{id}/merge"``),
+      a value or a callable that receives the ids of the request. A route
+      with a required body and none given is a problem, since a 422 for the
+      missing body proves nothing. A non-GET route without URL ids is
+      probed only when it has an entry here: its callable then gets B's ids,
+      and never-existing ones for the comparison;
+    - ``excluded``: route keys to skip, each with a non-empty reason.
+
+    Checks, each reported as one problem string:
+
+    - every path parameter, and every required query parameter, has a value
+      in ``foreign_ids`` or ``shared_values``, unless the route is excluded;
+    - as A, a request with B's id answers a status in ``refusal_statuses``
+      (403/404/422) and the same status and body (ids replaced by
+      placeholders, then ``normalize``) as the same request with an id that
+      never existed. A route that tells B's ids apart from absent ones leaks
+      their existence even when it returns no data;
+    - for GET routes, B gets a 2xx with its own ids, so a 404 for A is not a
+      typo in ``foreign_ids``;
+    - every GET route without ids (lists, reports, dashboards) answers A
+      below 500 and without a B marker; so does every probe;
+    - B's GET responses are the same after A's probes as before: A's
+      writes with B's ids changed nothing of B's.
+
+    Use a database that only this test writes to. The runner sends real
+    writes (PATCH, DELETE, POST) with B's ids; A's own rows named in
+    ``own_ids`` may change if a route leaks.
+    """
+
+    own = dict(own_ids or {})
+    shared = dict(shared_values or {})
+    bodies = dict(bodies or {})
+    excluded = dict(excluded or {})
+    refusals = frozenset(refusal_statuses)
+    markers = [marker for marker in foreign_markers if marker]
+    make_absent = absent_id or (lambda _name: str(uuid7()))
+    clean = normalize or (lambda text: text)
+
+    problems: list[str] = []
+    probed: list[str] = []
+    listed: list[str] = []
+    skipped: list[str] = []
+    routes = _routes(openapi)
+    known = {route.key for route in routes}
+
+    for key, reason in sorted(excluded.items()):
+        if key not in known:
+            problems.append(f"{key}: excluded but not in the OpenAPI document")
+        elif not reason or not reason.strip():
+            problems.append(f"{key}: excluded without a reason")
+    for key in sorted(set(bodies) - known):
+        problems.append(f"{key}: has a body but is not in the OpenAPI document")
+
+    def leaked(text: str) -> list[str]:
+        return [marker for marker in markers if marker in text]
+
+    def body_for(route: _Route, ids: Mapping[str, str]) -> Any:
+        body = bodies.get(route.key)
+        return body(ids) if callable(body) else body
+
+    # Requests B sends with its own ids: the controls and the snapshot.
+    b_reads: list[tuple[str, ProbeRequest, bool]] = []
+    plans: list[tuple[_Route, list[str], list[str]]] = []
+    for route in routes:
+        if route.key in excluded:
+            skipped.append(route.key)
+            continue
+        missing = [
+            name
+            for name in (*route.path_params, *route.required_query)
+            if name not in foreign_ids and name not in shared
+        ]
+        if missing:
+            problems.append(
+                f"{route.key}: no value for {', '.join(missing)}: add B's id "
+                "to foreign_ids, a value to shared_values, or exclude the "
+                "route with a reason"
+            )
+            continue
+        required_ids = [
+            name
+            for name in (*route.path_params, *route.required_query)
+            if name in foreign_ids
+        ]
+        optional_ids = [name for name in route.optional_query if name in foreign_ids]
+        url_ids = required_ids + optional_ids
+        if route.body_required and route.key not in bodies:
+            if url_ids or route.method == "GET":
+                problems.append(
+                    f"{route.key}: takes a required body; give one in bodies "
+                    "(a 422 for a missing body proves nothing) or exclude it"
+                )
+            continue
+        query_names = [name for name in route.required_query if name not in foreign_ids]
+        if route.method == "GET" and not required_ids:
+            # A list, report or dashboard: no B data in A's answer.
+            request = _request(route, shared, query_names, body_for(route, {}))
+            b_reads.append((route.key, request, False))
+            response = await client_a(request)
+            listed.append(route.key)
+            if response.status >= 500:
+                problems.append(f"{route.key}: A got {response.status}")
+            if found := leaked(response.text):
+                problems.append(f"{route.key}: A's response carries B's {found}")
+        if url_ids or (route.method != "GET" and route.key in bodies):
+            plans.append((route, url_ids, query_names))
+            if route.method == "GET" and url_ids:
+                values = {**shared, **foreign_ids}
+                request = _request(
+                    route,
+                    values,
+                    query_names
+                    + [n for n in route.required_query if n in url_ids]
+                    + optional_ids,
+                    body_for(route, values),
+                )
+                b_reads.append((route.key, request, True))
+
+    b_before: dict[tuple[str, str], ProbeResponse] = {}
+    for key, request, is_control in b_reads:
+        response = await client_b(request)
+        b_before[(key, request.url)] = response
+        if is_control and not 200 <= response.status < 300:
+            problems.append(
+                f"{key} ({request.url}): B got {response.status} for its own "
+                "ids, so A's refusal proves nothing; check foreign_ids"
+            )
+    seen_by_b = "\n".join(response.text for response in b_before.values())
+    if not markers:
+        problems.append("no foreign_markers given")
+    for marker in markers:
+        if marker not in seen_by_b:
+            problems.append(
+                f"marker {marker!r} is in no response B gets, so its absence "
+                "from A's responses proves nothing"
+            )
+
+    for route, url_ids, query_names in plans:
+        probed.append(route.key)
+        if len(url_ids) > 1 and all(name in own for name in url_ids):
+            groups = [[name] for name in url_ids]
+        else:
+            groups = [url_ids] if url_ids else [list(foreign_ids)]
+        names = (
+            query_names
+            + [n for n in route.required_query if n in url_ids]
+            + [n for n in route.optional_query if n in url_ids]
+        )
+        base = {**shared, **foreign_ids, **{n: own[n] for n in url_ids if n in own}}
+        for varied in groups:
+            foreign_values = {**base, **{n: foreign_ids[n] for n in varied}}
+            absent_values = {**base, **{n: make_absent(n) for n in varied}}
+            label = f"{route.key} [{', '.join(varied)} = B's]"
+            absent_response = await client_a(
+                _request(route, absent_values, names, body_for(route, absent_values))
+            )
+            foreign_response = await client_a(
+                _request(route, foreign_values, names, body_for(route, foreign_values))
+            )
+            if found := leaked(foreign_response.text):
+                problems.append(f"{label}: A's response carries B's {found}")
+            if foreign_response.status not in refusals:
+                problems.append(
+                    f"{label}: A got {foreign_response.status}, expected one "
+                    f"of {sorted(refusals)}"
+                )
+            foreign_seen = (
+                foreign_response.status,
+                _placeholders(foreign_response.text, foreign_values, varied, clean),
+            )
+            absent_seen = (
+                absent_response.status,
+                _placeholders(absent_response.text, absent_values, varied, clean),
+            )
+            if foreign_seen != absent_seen:
+                problems.append(
+                    f"{label}: A can tell B's id from one that never existed "
+                    f"({foreign_response.status} {_excerpt(foreign_response.text)}"
+                    f" vs {absent_response.status} "
+                    f"{_excerpt(absent_response.text)})"
+                )
+
+    for key, request, _control in b_reads:
+        before = b_before[(key, request.url)]
+        after = await client_b(request)
+        if (before.status, clean(before.text)) != (after.status, clean(after.text)):
+            problems.append(
+                f"{key} ({request.url}): B's response changed while A probed "
+                "with B's ids"
+            )
+
+    return CrossWorkspaceProbeReport(
+        problems=tuple(problems),
+        probed=tuple(probed),
+        listed=tuple(listed),
+        excluded=tuple(skipped),
+    )
+
+
+def _placeholders(
+    text: str,
+    values: Mapping[str, str],
+    varied: Iterable[str],
+    normalize: Callable[[str], str],
+) -> str:
+    for name in varied:
+        text = text.replace(str(values[name]), "<" + name + ">")
+    return normalize(text)
+
+
+def _excerpt(text: str, limit: int = 120) -> str:
+    text = re.sub(r"\s+", " ", text)
+    return text if len(text) <= limit else text[: limit - 1] + "…"

@@ -1303,6 +1303,76 @@ named with a non-empty reason. Core tables without a model are reported too:
 the scope never filters them. A declaration that names a missing table, or a
 table that is scoped after all, is reported as stale.
 
+The scope covers ORM statements only; a raw SQL report, a Core query or a
+membership lookup can still leak. `run_cross_workspace_probes` checks the
+HTTP surface instead. The test seeds two workspaces, A and B, where B holds a
+twin of every entity a route can name, and gives the runner the app's OpenAPI
+document, a client for each workspace and B's ids keyed by parameter name:
+
+```python
+from inator_backend_kit.workspace_testing import (
+    asgi_probe_client,
+    run_cross_workspace_probes,
+)
+
+
+async def test_workspace_a_cannot_reach_workspace_b(two_workspaces):
+    a, b = two_workspaces  # tokens, workspace ids and B's seeded rows
+    report = await run_cross_workspace_probes(
+        app.openapi(),
+        client_a=asgi_probe_client(app, headers=a.headers),
+        client_b=asgi_probe_client(app, headers=b.headers),
+        foreign_ids={"envelope_id": b.wallet_id, "transaction_id": b.tx_id,
+                     "category_id": b.category_id, "target_id": b.wallet2_id},
+        own_ids={"envelope_id": a.wallet_id, "target_id": a.wallet2_id},
+        shared_values={"year": "2026", "month": "2026-09"},
+        foreign_markers=["B wallet", "B food", "B person"],
+        bodies={
+            "PATCH /api/transactions/{transaction_id}": {"note": "probe"},
+            "POST /api/envelopes/{envelope_id}/merge":
+                lambda ids: {"target_envelope_id": ids["target_id"]},
+        },
+        excluded={"GET /api/users/{username}": "covered by test_user_lookup"},
+    )
+    report.assert_clean()
+```
+
+What it checks, each failure as one line of the report:
+
+- **Every id route is probed.** A path parameter or required query
+  parameter with no value in `foreign_ids` or `shared_values` fails unless
+  the route is in `excluded` with a reason. Optional query parameters named
+  in `foreign_ids` (filters such as `?envelope_id=`) are probed too.
+- **B's id looks like no id at all.** As A, the request with B's id must
+  answer 403, 404 or 422 (`refusal_statuses=`), and the same status and body
+  as the request with an id that never existed (the ids replaced by
+  placeholders, then `normalize=`). A filter that answers 200 with B's
+  totals, or a 403 that confirms B's id exists, fails here even though no B
+  name appears.
+- **With `own_ids`, each id is probed alone.** A route with several ids
+  (merge A's envelope into B's) is called once per id with the others set to
+  A's. Without them all ids are B's, and the first lookup can hide a leak in
+  the second.
+- **The probe is real.** For GET routes B must get a 2xx with its own ids,
+  and every marker must appear in some response B gets; otherwise a typo
+  would pass as isolation.
+- **Lists carry no B data.** Every GET route without ids (lists, reports,
+  dashboards, search) answers A below 500 and with no B marker. A sum over B
+  carries no marker; aggregates still need the app's own tests.
+- **A's writes change nothing of B's.** B's GET responses are compared
+  before and after the probes, which catches a handler that writes first and
+  answers 404 after.
+- **Bodies.** A route with a required body needs one in `bodies` (a value,
+  or a callable that receives the request's ids), since a 422 for a missing
+  body proves nothing. A non-GET route with ids only in its body is probed
+  when it has an entry there.
+
+The runner sends real writes with B's ids: give it a database of its own.
+`asgi_probe_client` calls the ASGI app in process with no HTTP library; any
+`async (ProbeRequest) -> ProbeResponse` callable works instead. Ids default
+to fresh UUIDv7 strings for the never-existing variant; pass `absent_id=`
+for integer ids.
+
 ## Cursor pagination
 
 Define a codec per endpoint and sort. Its namespace, sort, version and key
