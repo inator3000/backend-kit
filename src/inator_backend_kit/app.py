@@ -18,7 +18,8 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import Match
-from starlette.types import Scope
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .delivery import DeliveryConfig, install_delivery_hardening
 from .http_errors import request_validation_error_handler
@@ -116,6 +117,30 @@ def _static_directory_within(root: Path, requested_path: str) -> Path | None:
     return candidate if candidate.is_dir() else None
 
 
+class _ApiCacheControlMiddleware:
+    """Give API responses a ``Cache-Control`` unless the route set one."""
+
+    def __init__(self, app: ASGIApp, *, api_prefix: str, value: str) -> None:
+        self.app = app
+        self.api_prefix = api_prefix.rstrip("/")
+        self.value = value
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = scope.get("path", "") if scope["type"] == "http" else None
+        if path is None or not (
+            path == self.api_prefix or path.startswith(f"{self.api_prefix}/")
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_cache_control(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message).setdefault("Cache-Control", self.value)
+            await send(message)
+
+        await self.app(scope, receive, send_with_cache_control)
+
+
 def setup_inator_app(
     app: FastAPI,
     *,
@@ -130,8 +155,14 @@ def setup_inator_app(
     delivery: DeliveryConfig | None = None,
     readiness_checks: Sequence[ReadinessCheck] = (),
     request_body_limits: RequestBodyLimits | None = RequestBodyLimits(),
+    api_cache_control: str | None = "no-store",
 ) -> None:
     """Install shared middleware, system/auth routes, invite seed and SPA.
+
+    Every response under ``api_prefix`` carries ``Cache-Control: no-store``
+    unless its route set a ``Cache-Control`` of its own: API answers hold a
+    user's data, which a shared browser's disk cache or a proxy must not
+    keep. ``api_cache_control`` picks another value; ``None`` sets none.
 
     Every request body is capped before it is parsed: 1 MiB unless a route
     carries ``@request_body_limit(...)``, or ``request_body_limits`` names
@@ -156,6 +187,13 @@ def setup_inator_app(
         )
     if delivery is not None:
         install_delivery_hardening(app, delivery)
+    # Outermost, so the kit's own refusals (413, CORS) are covered too.
+    if api_cache_control is not None:
+        app.add_middleware(
+            _ApiCacheControlMiddleware,
+            api_prefix=api_prefix,
+            value=api_cache_control,
+        )
     app.add_exception_handler(RequestValidationError, request_validation_error_handler)
 
     @app.get(f"{api_prefix}/health", response_model=HealthResponse)

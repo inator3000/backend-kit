@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException, Response
 from pydantic import Field
 import httpx
 import pytest
@@ -780,3 +780,82 @@ async def test_non_finite_json_numbers_are_a_422_not_a_500(literal: str) -> None
     assert [error["loc"] for error in response.json()["detail"]] == [
         ["body", "rating"]
     ]
+
+
+@pytest.mark.asyncio
+async def test_api_responses_are_not_stored_by_browsers_or_proxies(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "static"
+    root.mkdir()
+    (root / "index.html").write_text("<!doctype html>SPA", encoding="utf-8")
+    empty_router = APIRouter()
+
+    async def get_db():
+        yield None
+
+    app = FastAPI()
+
+    @app.get("/api/balances")
+    async def balances() -> dict[str, int]:
+        return {"usd": 1200}
+
+    @app.get("/api/public-rates")
+    async def public_rates(response: Response) -> dict[str, int]:
+        response.headers["Cache-Control"] = "public, max-age=60"
+        return {"eur": 1}
+
+    @app.post("/api/echo")
+    async def echo(payload: list[int]) -> dict[str, int]:
+        return {"items": len(payload)}
+
+    setup_inator_app(
+        app,
+        auth=AuthBundle(empty_router, empty_router, empty_router),
+        get_db=get_db,
+        invite_model=object,
+        log_prefix="[test]",
+        static_dir=root,
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        data = await client.get("/api/balances")
+        missing = await client.get("/api/not-a-route")
+        too_large = await client.post(
+            "/api/echo",
+            content=b"[" + b"1," * (1024 * 1024) + b"1]",
+            headers={"Content-Type": "application/json"},
+        )
+        own_policy = await client.get("/api/public-rates")
+        spa = await client.get("/settings")
+
+    assert data.headers["cache-control"] == "no-store"
+    assert missing.headers["cache-control"] == "no-store"
+    assert too_large.status_code == 413
+    assert too_large.headers["cache-control"] == "no-store"
+    # A route that chose its own policy keeps it; the SPA is not API.
+    assert own_policy.headers["cache-control"] == "public, max-age=60"
+    assert "cache-control" not in spa.headers
+
+
+@pytest.mark.asyncio
+async def test_api_cache_control_can_be_turned_off() -> None:
+    async def get_db():
+        if False:
+            yield None
+
+    app = FastAPI()
+    setup_inator_app(
+        app,
+        auth=AuthBundle(APIRouter(), APIRouter(), APIRouter()),
+        get_db=get_db,
+        invite_model=object,
+        log_prefix="[test]",
+        api_cache_control=None,
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/api/health")
+
+    assert "cache-control" not in response.headers
