@@ -105,4 +105,3 @@ def test_an_unknown_username_takes_as_long_as_a_wrong_password() -> None:
         known,
         unknown,
     )
-
