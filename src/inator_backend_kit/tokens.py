@@ -138,7 +138,8 @@ class _CreateTokenIn(BaseModel):
 
 
 class _CreateTokenWithPasswordIn(_CreateTokenIn):
-    current_password: _LoginPassword
+    # camelCase like ``expiresIn``: the UI kit's panel payload is sent as is.
+    current_password: _LoginPassword = Field(alias="currentPassword")
 
 
 def _token_error(

@@ -16,8 +16,9 @@ Optional adoption:
   in the same change, pass `require-current-password` to the UI kit's
   `TokenSettingsPanel` (`@inator/ui-kit` with that prop), then regenerate
   `docs/openapi.json` and the frontend types: `POST /api/tokens` gains the
-  required `current_password` field. A backend with the option and a panel
-  without the prop answers every create with 422.
+  required `currentPassword` field (`current_password` is accepted too). A
+  backend with the option and a panel without the prop answers every create
+  with 422.
 - **Every app with API tokens** may do the same.
 
 ### Added

@@ -111,10 +111,13 @@ async def test_minting_with_the_current_password_returns_a_token(
             token = await sign_in(tab)
 
             minted = await mint(tab, token, current_password=PASSWORD)
+            # The UI kit's panel sends its payload as is, in camelCase.
+            panel = await mint(tab, token, currentPassword=PASSWORD)
 
             assert minted.status_code == 200
             assert minted.json()["plaintext"].startswith("test_")
-            assert [row["name"] for row in await listed(tab, token)] == ["cli"]
+            assert panel.status_code == 200
+            assert [row["name"] for row in await listed(tab, token)] == ["cli", "cli"]
     finally:
         await deployment.engine.dispose()
 
@@ -187,7 +190,7 @@ async def test_without_the_option_minting_needs_no_password(tmp_path: Path) -> N
             minted = await mint(tab, token)
 
             assert minted.status_code == 200
-        assert "current_password" not in token_request_schema(deployment)["properties"]
+        assert "currentPassword" not in token_request_schema(deployment)["properties"]
     finally:
         await deployment.engine.dispose()
 
@@ -197,7 +200,7 @@ async def test_the_contract_asks_for_the_current_password(tmp_path: Path) -> Non
     # Generated clients must send it: it is a required field of the body.
     deployment = await deploy(tmp_path, token_requires_password=True)
     try:
-        assert "current_password" in token_request_schema(deployment)["required"]
+        assert "currentPassword" in token_request_schema(deployment)["required"]
     finally:
         await deployment.engine.dispose()
 
