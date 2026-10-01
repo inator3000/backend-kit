@@ -313,10 +313,10 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
             row = (
                 await db.execute(select(Invite).where(Invite.code == code))
             ).scalar_one_or_none()
-            if row is None:
+            # Another user's code answers exactly as a missing one: a 403
+            # would confirm that a guessed code exists.
+            if row is None or (row.created_by_user_id != user.id and not is_admin):
                 raise HTTPException(404, "Invite not found")
-            if row.created_by_user_id != user.id and not is_admin:
-                raise HTTPException(403, "Forbidden")
             if row.used_at is not None:
                 raise HTTPException(400, "Invite already redeemed")
             raise HTTPException(400, "Invite already revoked")

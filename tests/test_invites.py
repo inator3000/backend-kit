@@ -112,3 +112,32 @@ async def test_revoke_reports_redeemed_invite_after_lost_race() -> None:
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "Invite already redeemed"
     assert db.commit_calls == 0
+
+
+async def _revoke_error(row: Invite | None) -> HTTPException:
+    db = FakeSession([None, row])
+    with pytest.raises(HTTPException) as exc_info:
+        await delete_endpoint()(
+            "invite",
+            user=User(id=3, is_admin=False),
+            db=db,
+        )
+    assert db.commit_calls == 0
+    return exc_info.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "used_at", [None, datetime(2026, 7, 17)], ids=["live", "redeemed"]
+)
+async def test_another_users_invite_looks_like_no_invite(used_at) -> None:
+    # A 403 confirmed that a guessed code exists; the answer must be the
+    # one a code that never existed gets.
+    other = Invite(
+        id=8, code="invite", created_by_user_id=4, used_at=used_at, revoked_at=None
+    )
+    error = await _revoke_error(other)
+    missing = await _revoke_error(None)
+
+    assert (error.status_code, error.detail) == (404, "Invite not found")
+    assert (error.status_code, error.detail) == (missing.status_code, missing.detail)
