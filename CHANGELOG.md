@@ -3,6 +3,67 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 0.11.0 — 2026-10-01
+
+A minor release on 0.x: three opt-in isolation tools, a fail-closed option
+for the workspace statement scope and two test helpers. Nothing an
+application already calls changes. From 0.9.x, read the 0.10.0 section as
+well.
+
+### Upgrading
+
+- **No edit needed** for any application: `require_workspace` defaults to
+  off, and `inator_backend_kit.workspace_testing` does nothing until a test
+  imports it. `clear_audit_context` now also removes the new
+  `declare_all_workspaces` declaration, which no existing session carries.
+
+Optional adoption:
+
+- **Moneyinator** (first; its audit asked for all three): install the scope
+  with `install_workspace_statement_scope(models=Base,
+  require_workspace=True)` and fix each `UnscopedWorkspaceStatementError`
+  the suite raises. Tests that call use cases with a session they never
+  bound bind it as the request dependency does; `scripts/repair_fx_rates.py`,
+  which reads every workspace's `Transaction`, declares it with
+  `declare_all_workspaces(db, reason=...)` or `include_all_workspaces=True`
+  on its statements. Add a `find_unscoped_workspace_tables(Base,
+  global_tables={...})` test that declares the kit's membership and token
+  tables and `release_canary_identities` with their reasons, and a
+  `run_cross_workspace_probes` test with a two-workspace fixture whose B
+  holds a twin of every entity. Keep the manual `workspace_id` filters, and
+  the membership filter in `_resolve_user`, as the second layer: the scope
+  does not cover memberships.
+- **Any app on the statement scope** (Steaminator) may turn on
+  `require_workspace` the same way; its jobs that set a workspace without
+  an actor are already scoped, every other unbound statement raises.
+- **Any app with workspaces** may add both test helpers without the scope:
+  the probe runner tests the HTTP surface whatever filters the reads.
+
+### Added
+
+- `install_workspace_statement_scope(..., require_workspace=True)` (and
+  `make_workspace_statement_scope`): in a session with no workspace, an ORM
+  statement the scope would filter raises `UnscopedWorkspaceStatementError`
+  instead of running unfiltered, subqueries, aliases, `session.get`, lazy
+  loads and bulk `update()`/`delete()` included. Statements on models
+  outside the scope run as before. A deliberate cross-workspace read sets
+  `include_all_workspaces=True` on the statement or calls
+  `declare_all_workspaces(session, reason=...)` (`ALL_WORKSPACES_INFO_KEY`),
+  which needs a reason and refuses a bound session.
+- `inator_backend_kit.workspace_testing.find_unscoped_workspace_tables`:
+  every table with a workspace column must be mapped only by the owned
+  mixin or be declared global with a reason; Core tables without a model
+  and stale declarations are reported.
+- `inator_backend_kit.workspace_testing.run_cross_workspace_probes` with
+  `asgi_probe_client`, `ProbeRequest`, `ProbeResponse` and
+  `CrossWorkspaceProbeReport`: walks the OpenAPI document and calls every
+  id-taking route as workspace A with B's ids. B's id must be
+  indistinguishable from one that never existed (and refused where the
+  route needs it), lists and reports must carry no B marker, B's reads must
+  be unchanged by A's probes, and every id route must be probed or excluded
+  with a reason. Run against Moneyinator's API it finds a single removed
+  `workspace_id` predicate in the transaction read.
+
 ## 0.10.0 — 2026-09-30
 
 A minor release on 0.x: one new, opt-in audit-guard option, and the guard's
