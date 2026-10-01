@@ -209,6 +209,8 @@ def test_runtime_config_rejects_invalid_retry_and_lock_values() -> None:
         MigrationRuntimeConfig(**base, connect_interval_seconds=-0.1)
     with pytest.raises(ValueError, match="advisory_lock_timeout_seconds"):
         MigrationRuntimeConfig(**base, advisory_lock_timeout_seconds=0)
+    with pytest.raises(ValueError, match="statement_lock_timeout_seconds"):
+        MigrationRuntimeConfig(**base, statement_lock_timeout_seconds=0)
     with pytest.raises(ValueError, match="connect_attempts"):
         MigrationRuntimeConfig(**base, connect_attempts=True)
     with pytest.raises(ValueError, match="connect_interval_seconds"):
@@ -230,6 +232,24 @@ def test_runtime_config_reads_strict_environment_tuning() -> None:
     assert config.connect_attempts == 7
     assert config.connect_interval_seconds == 0.5
     assert config.advisory_lock_timeout_seconds == 45
+    # Unset keeps the advisory-lock timeout for every statement.
+    assert config.statement_lock_timeout_seconds is None
+    assert (
+        MigrationRuntimeConfig.from_env(
+            app_namespace="app",
+            database_url="sqlite://",
+            alembic_ini_path="alembic.ini",
+            environ={"MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS": "5"},
+        ).statement_lock_timeout_seconds
+        == 5
+    )
+    with pytest.raises(RuntimeError, match="MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS"):
+        MigrationRuntimeConfig.from_env(
+            app_namespace="app",
+            database_url="sqlite://",
+            alembic_ini_path="alembic.ini",
+            environ={"MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS": "0"},
+        )
 
     with pytest.raises(RuntimeError, match="MIGRATION_CONNECT_ATTEMPTS"):
         MigrationRuntimeConfig.from_env(

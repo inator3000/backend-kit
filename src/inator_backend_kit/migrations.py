@@ -58,6 +58,7 @@ class MigrationRuntimeConfig:
     connect_attempts: int = 30
     connect_interval_seconds: float = 2.0
     advisory_lock_timeout_seconds: int = 300
+    statement_lock_timeout_seconds: int | None = None
 
     def __post_init__(self) -> None:
         _validated_app_namespace(self.app_namespace)
@@ -80,6 +81,14 @@ class MigrationRuntimeConfig:
             or self.advisory_lock_timeout_seconds < 1
         ):
             raise ValueError("advisory_lock_timeout_seconds must be at least 1")
+        if self.statement_lock_timeout_seconds is not None and (
+            isinstance(self.statement_lock_timeout_seconds, bool)
+            or not isinstance(self.statement_lock_timeout_seconds, int)
+            or self.statement_lock_timeout_seconds < 1
+        ):
+            raise ValueError(
+                "statement_lock_timeout_seconds must be at least 1, or None"
+            )
 
     @classmethod
     def from_env(
@@ -111,6 +120,13 @@ class MigrationRuntimeConfig:
                 source,
                 "MIGRATION_LOCK_TIMEOUT_SECONDS",
                 300,
+            ),
+            statement_lock_timeout_seconds=(
+                _positive_int_setting(
+                    source, "MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS", 1
+                )
+                if source.get("MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS")
+                else None
             ),
         )
 
@@ -455,6 +471,14 @@ class AlembicMigrationRuntime:
             sa.text("SELECT pg_advisory_xact_lock(:lock_id)"),
             {"lock_id": self.advisory_lock_id},
         )
+        # Every migration statement after the advisory lock inherits its
+        # timeout unless the app asks for a shorter one: an ALTER TABLE that
+        # waits for a table lock queues every later query on that table.
+        statement_timeout = self.config.statement_lock_timeout_seconds
+        if statement_timeout is not None:
+            connection.exec_driver_sql(
+                f"SET LOCAL lock_timeout = '{statement_timeout}s'"
+            )
 
     @staticmethod
     def _make_transaction_read_only(connection: Connection) -> None:

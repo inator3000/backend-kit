@@ -593,8 +593,22 @@ def run_migrations_online() -> None:
 `SET TRANSACTION READ ONLY`; SQLite uses `PRAGMA query_only=ON`. Connectivity
 retries are controlled by `MIGRATION_CONNECT_ATTEMPTS` and
 `MIGRATION_CONNECT_INTERVAL_SECONDS`; migration or validator failures are
-never retried. `MIGRATION_LOCK_TIMEOUT_SECONDS` bounds PostgreSQL advisory-lock
-waiting. All three settings are parsed strictly.
+never retried. `MIGRATION_LOCK_TIMEOUT_SECONDS` (default 300) bounds PostgreSQL
+advisory-lock waiting, and every migration statement after it inherits the
+same `lock_timeout`. An `ALTER TABLE` that waits for a table lock queues every
+later query on that table, and a deploy has stopped the writer while it
+migrates, so the wait is downtime. `MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS`
+(`statement_lock_timeout_seconds=`, unset by default) gives the statements a
+shorter limit while a second migrator still waits the full advisory-lock
+time: a statement over it fails with SQLSTATE 55P03, the migration is rolled
+back and not retried, and the deploy restores the previous release. All four
+settings are parsed strictly.
+
+`runtime.schema_at_head_readiness_check()` is a `readiness_checks=` entry for
+`setup_inator_app`: `/api/ready` answers 503 with `schema_not_at_head` while
+`alembic_version` is not this image's head (a restore from backup, a manual
+downgrade, another release that migrated under the running app). It costs one
+SELECT per readiness request.
 
 Alembic is a kit runtime dependency. The synchronous DBAPI remains app-owned:
 PostgreSQL consumers install `psycopg2`/`psycopg2-binary`, while SQLite uses
