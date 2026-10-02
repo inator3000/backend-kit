@@ -65,7 +65,15 @@ def reason(result: NotReady | None) -> str | None:
 async def test_every_worker_runs_until_stop_and_the_instance_is_ready() -> None:
     started: list[str] = []
     stopped: set[str] = set()
-    workers = SupervisedWorkers()
+    restarts: list[float] = []
+
+    async def no_restart(seconds: float) -> None:
+        # A restart here means stop() did not end the worker; raising ends the
+        # supervisor so the test fails by name instead of hanging in stop().
+        restarts.append(seconds)
+        raise RuntimeError("a worker was restarted after stop()")
+
+    workers = SupervisedWorkers(sleep=no_restart)
 
     await workers.start(
         {
@@ -81,15 +89,17 @@ async def test_every_worker_runs_until_stop_and_the_instance_is_ready() -> None:
         with pytest.raises(RuntimeError, match="already running"):
             await workers.start({"other": lambda: block_forever(started, stopped, "x")})
     finally:
-        await workers.stop()
+        await asyncio.wait_for(workers.stop(), timeout=5)
 
     assert stopped == {"feed", "mailer"}
+    assert restarts == []
     # Stopping twice is harmless, and a stopped supervisor can start again.
-    await workers.stop()
+    await asyncio.wait_for(workers.stop(), timeout=5)
     await workers.start({"feed": lambda: block_forever(started, stopped, "feed")})
     await settle()
-    await workers.stop()
+    await asyncio.wait_for(workers.stop(), timeout=5)
     assert started.count("feed") == 2
+    assert restarts == []
 
 
 @pytest.mark.asyncio
@@ -141,7 +151,7 @@ async def test_a_failed_worker_is_logged_reported_and_restarted_with_backoff(
         assert await workers.readiness_check(None) is None
         assert workers.down == ()
     finally:
-        await workers.stop()
+        await asyncio.wait_for(workers.stop(), timeout=5)
 
 
 @pytest.mark.asyncio
@@ -169,7 +179,7 @@ async def test_a_worker_that_returns_is_restarted_like_one_that_failed(
         assert runs == 2
         assert workers.down == ()
     finally:
-        await workers.stop()
+        await asyncio.wait_for(workers.stop(), timeout=5)
 
 
 @pytest.mark.asyncio
@@ -211,7 +221,7 @@ async def test_the_backoff_starts_over_after_a_healthy_run() -> None:
         assert runs == 5
         assert sleep.delays == [1.0, 2.0, 1.0, 2.0]
     finally:
-        await workers.stop()
+        await asyncio.wait_for(workers.stop(), timeout=5)
 
 
 @pytest.mark.asyncio
@@ -229,7 +239,7 @@ async def test_every_down_worker_is_named_in_the_reason() -> None:
             "background_worker_down: feed, telegram"
         )
     finally:
-        await workers.stop()
+        await asyncio.wait_for(workers.stop(), timeout=5)
     # Stopped workers are not down: there is nothing left to report.
     assert await workers.readiness_check(None) is None
 
