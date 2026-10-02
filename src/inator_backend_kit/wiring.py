@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field, create_model
 
 from .auth import (
     AUTH_PROFILE_FIELD_MAX_LENGTHS,
+    DEFAULT_INVITE_FAILURE_LIMIT,
+    DEFAULT_INVITE_FAILURE_WINDOW_SECONDS,
     AuthConfig,
     BrowserSessionConfig,
     create_auth_router,
@@ -266,6 +268,8 @@ def create_auth_bundle(
     invite_max_expires_in: str | None = DEFAULT_INVITE_MAX_EXPIRES_IN,
     invite_max_unused_per_user: int | None = DEFAULT_INVITE_MAX_UNUSED_PER_USER,
     token_requires_password: bool = False,
+    invite_failure_limit: int | None = DEFAULT_INVITE_FAILURE_LIMIT,
+    invite_failure_window_seconds: float = DEFAULT_INVITE_FAILURE_WINDOW_SECONDS,
 ) -> AuthBundle:
     """Create auth, API-token and invite routers with standard profile CRUD.
 
@@ -276,7 +280,9 @@ def create_auth_bundle(
     ``invite_default_expires_in``, ``invite_max_expires_in`` and
     ``invite_max_unused_per_user`` become the invites router's
     ``InvitesConfig.default_expires_in``, ``max_expires_in`` and
-    ``max_unused_per_user``.
+    ``max_unused_per_user``. ``invite_failure_limit`` and
+    ``invite_failure_window_seconds`` cap failed invite redemptions from all
+    clients together (``AuthConfig`` describes them and their trade-off).
 
     ``token_requires_password=True`` makes ``POST /tokens`` require the
     current password (``current_password`` in the body), checked like
@@ -382,6 +388,8 @@ def create_auth_bundle(
                 rate_limit_client_key=rate_limit_client_key,
                 password_work_limiter=resolved_password_work_limiter,
                 login_limiter=shared_login_limiter,
+                invite_failure_limit=invite_failure_limit,
+                invite_failure_window_seconds=invite_failure_window_seconds,
             ),
             prefix="/auth",
         ),

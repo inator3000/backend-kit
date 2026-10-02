@@ -34,6 +34,7 @@ from inator_backend_kit import (
     create_backend_dependencies,
     uuid7_foreign_key,
 )
+from inator_backend_kit import auth as auth_module
 
 
 class Base(DeclarativeBase):
@@ -97,19 +98,23 @@ async def deploy(tmp_path: Path, **bundle_options) -> Deployment:
         security=SecurityConfig(secret=SECRET),
         browser_session_model=BrowserSession,
     )
-    bundle = create_auth_bundle(
-        user_model=User,
-        invite_model=Invite,
-        token_model=ApiToken,
-        dependencies=dependencies,
-        token_prefix="test_",
-        browser_session=BrowserSessionConfig(
-            cookie_path="/auth",
-            public_origin=ORIGIN,
-            session_model=BrowserSession,
-        ),
-        **bundle_options,
-    )
+    try:
+        bundle = create_auth_bundle(
+            user_model=User,
+            invite_model=Invite,
+            token_model=ApiToken,
+            dependencies=dependencies,
+            token_prefix="test_",
+            browser_session=BrowserSessionConfig(
+                cookie_path="/auth",
+                public_origin=ORIGIN,
+                session_model=BrowserSession,
+            ),
+            **bundle_options,
+        )
+    except BaseException:
+        await engine.dispose()
+        raise
     app = FastAPI()
     app.include_router(bundle.auth_router)
     app.include_router(bundle.invites_router)
@@ -192,3 +197,119 @@ async def test_a_new_code_carries_sixty_bits_and_redeems(
     assert redeemed.status_code == 200, redeemed.text
     assert await invite_used_by(deployment, code) is not None
 
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The auth router's monotonic clock, moved by hand."""
+    now = [10_000.0]
+    monkeypatch.setattr(auth_module, "monotonic", lambda: now[0])
+    return now
+
+
+async def guess_from_new_addresses(
+    deployment: Deployment, count: int, *, first: int = 1
+) -> list[Response]:
+    """Wrong codes, each from an address the per-client limit has not seen."""
+    responses = []
+    for index in range(first, first + count):
+        async with peer(deployment.app, f"198.51.100.{index}") as client:
+            responses.append(
+                await register(client, f"WI-GUES-S{index:03d}", f"guesser{index}")
+            )
+    return responses
+
+
+@pytest.mark.asyncio
+async def test_wrong_codes_from_many_addresses_spend_a_shared_budget(
+    tmp_path: Path, clock: list[float]
+) -> None:
+    deployment = await deploy(
+        tmp_path, invite_failure_limit=3, invite_failure_window_seconds=600
+    )
+    try:
+        await add_invite(deployment, "WI-LIVE-CODE-AAAA")
+
+        refused = await guess_from_new_addresses(deployment, 3)
+        assert [response.status_code for response in refused] == [400, 400, 400]
+
+        clock[0] += 100
+        [limited] = await guess_from_new_addresses(deployment, 1, first=4)
+        assert limited.status_code == 429
+        assert limited.headers["Retry-After"] == "500"
+
+        # While the budget is spent nobody can test a code, so a live one is
+        # refused too and stays unused: a 429 for wrong codes next to a 200
+        # for the right one would let guessing go on.
+        async with peer(deployment.app, "192.0.2.50") as invitee:
+            held_off = await register(invitee, "WI-LIVE-CODE-AAAA", "misaka")
+        assert held_off.status_code == 429
+        assert await invite_used_by(deployment, "WI-LIVE-CODE-AAAA") is None
+
+        clock[0] += 500
+        async with peer(deployment.app, "192.0.2.50") as invitee:
+            redeemed = await register(invitee, "WI-LIVE-CODE-AAAA", "misaka")
+        assert redeemed.status_code == 200, redeemed.text
+    finally:
+        await deployment.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_the_shared_budget_is_on_by_default(
+    deployment: Deployment, clock: list[float]
+) -> None:
+    allowed = await guess_from_new_addresses(deployment, 25)
+    assert {response.status_code for response in allowed} == {400}
+
+    [limited] = await guess_from_new_addresses(deployment, 1, first=26)
+    assert limited.status_code == 429
+    assert int(limited.headers["Retry-After"]) <= 15 * 60
+
+
+@pytest.mark.asyncio
+async def test_redeemed_codes_do_not_spend_the_shared_budget(
+    tmp_path: Path, clock: list[float]
+) -> None:
+    deployment = await deploy(tmp_path, invite_failure_limit=1)
+    try:
+        for index in range(3):
+            await add_invite(deployment, f"WI-GOOD-CODE-000{index}")
+            async with peer(deployment.app, f"192.0.2.{index + 1}") as client:
+                response = await register(
+                    client, f"WI-GOOD-CODE-000{index}", f"friend{index}"
+                )
+            assert response.status_code == 200, response.text
+
+        guesses = await guess_from_new_addresses(deployment, 2)
+        assert [response.status_code for response in guesses] == [400, 429]
+    finally:
+        await deployment.engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disabled", [None, 0])
+async def test_the_shared_budget_can_be_switched_off(
+    tmp_path: Path, clock: list[float], disabled: int | None
+) -> None:
+    deployment = await deploy(tmp_path, invite_failure_limit=disabled)
+    try:
+        guesses = await guess_from_new_addresses(deployment, 30)
+        assert {response.status_code for response in guesses} == {400}
+    finally:
+        await deployment.engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"invite_failure_limit": -1},
+        {"invite_failure_limit": True},
+        {"invite_failure_window_seconds": 0},
+    ],
+)
+async def test_wiring_refuses_a_budget_that_is_not_one(
+    tmp_path: Path, options: dict
+) -> None:
+    with pytest.raises(ValueError, match="invite_failure"):
+        await deploy(tmp_path, **options)

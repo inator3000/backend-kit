@@ -1955,6 +1955,31 @@ Multi-process or public deployments should keep an edge rate limit as the
 shared first line of defense. `create_auth_bundle()` forwards both rate-limit
 options to `AuthConfig`.
 
+### Invite codes and the failed-redemption budget
+
+Generated invite codes look like `WI-7HX9-AS3K-M2QD`: twelve characters of an
+alphabet without `0`/`O`/`1`/`I`, 60 bits. Codes from older kits
+(`WI-7HX9-AS`, 30 bits) still redeem until they expire; redemption compares the
+stored code, not its shape. The bootstrap invite stays a
+`secrets.token_urlsafe(16)` string.
+
+The per-client register limit cannot stop a guesser with many addresses (a
+proxy pool, an IPv6 range). A second, global budget counts failed invite
+redemptions from all clients together: by default 25 in a rolling 15 minutes
+(100 an hour). Once it is spent, every `POST /auth/register` with an invite
+answers 429 `Too many invalid invite codes. Try again later.` with
+`Retry-After`, before the code is looked up, valid codes included: answering
+a valid code while refusing wrong ones would let the guessing go on. At that
+rate a 60-bit code is out of reach, and even 25 live 30-bit codes left from an
+older kit have under a 0.2 % chance of being hit in 30 days.
+
+The trade-off: whoever can send wrong codes can spend the budget on purpose
+and hold real sign-ups off. Keep the window short so it clears within
+minutes; a longer window at the same rate only makes that lockout longer.
+Tune it with `invite_failure_limit` and `invite_failure_window_seconds` on
+`create_auth_bundle()` or `AuthConfig`; `None` or `0` turns it off. Like the
+other limits it is counted per process, so N workers allow N budgets.
+
 ## Secure browser sessions
 
 The default auth contract remains the legacy stateless JSON token pair, so

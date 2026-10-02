@@ -21,10 +21,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
+from math import ceil
+from threading import Lock
 from time import monotonic
 from typing import Any, Callable, Optional
 
@@ -83,6 +86,11 @@ from ._auth_models import (
 
 
 REGISTRATION_RATE_LIMIT_WINDOW_SECONDS = 60.0
+# Failed invite redemptions accepted from all clients together in one window:
+# 25 per 15 minutes is 100 an hour, and a spent budget clears within minutes.
+DEFAULT_INVITE_FAILURE_LIMIT = 25
+DEFAULT_INVITE_FAILURE_WINDOW_SECONDS = 900.0
+INVITE_FAILURES_EXHAUSTED = "Too many invalid invite codes. Try again later."
 # Stable ``detail.code`` values of ``POST /auth/password`` refusals.
 CURRENT_PASSWORD_INVALID = "current_password_invalid"
 PASSWORD_POLICY_VIOLATION = "password_policy_violation"
@@ -139,6 +147,20 @@ class AuthConfig:
                        routes that check the password (``create_auth_bundle``
                        passes it to the tokens router). When set,
                        ``login_rate_limit_per_minute`` is not read.
+    invite_failure_limit:
+                       failed invite redemptions accepted from all clients
+                       together within ``invite_failure_window_seconds``.
+                       Once spent, every registration with an invite answers
+                       429 with ``Retry-After`` before its code is looked up,
+                       valid codes included, until the oldest failure leaves
+                       the window. The per-client register limit cannot stop
+                       a guesser with many addresses; this can. An attacker
+                       can also spend it on purpose and hold sign-ups off,
+                       so keep the window short: the default is 25 in 15
+                       minutes. Set to `None` or `0` to disable. Counted per
+                       process, like the other limits.
+    invite_failure_window_seconds:
+                       the window of ``invite_failure_limit``.
     """
 
     user_model: type
@@ -166,6 +188,8 @@ class AuthConfig:
         default_factory=PasswordWorkLimiter
     )
     login_limiter: SlidingWindowRateLimiter | None = None
+    invite_failure_limit: int | None = DEFAULT_INVITE_FAILURE_LIMIT
+    invite_failure_window_seconds: float = DEFAULT_INVITE_FAILURE_WINDOW_SECONDS
 
 
 _AccessTokenOut = AuthAccessTokenOut
@@ -190,6 +214,47 @@ class _RegistrationRateLimiter(SlidingWindowRateLimiter):
             detail="Too many registration attempts",
             clock=lambda: monotonic(),
         )
+
+
+class _InviteFailureBudget:
+    """Failed invite redemptions of all clients in one sliding window."""
+
+    def __init__(self, *, limit: int, window_seconds: float) -> None:
+        self._limit = limit
+        self._window_seconds = window_seconds
+        self._failures: deque[float] = deque()
+        self._lock = Lock()
+
+    def _prune(self, now: float) -> None:
+        cutoff = now - self._window_seconds
+        while self._failures and self._failures[0] <= cutoff:
+            self._failures.popleft()
+
+    def check(self) -> None:
+        """Raise 429 with ``Retry-After`` while the budget is spent."""
+
+        now = monotonic()
+        with self._lock:
+            self._prune(now)
+            if len(self._failures) < self._limit:
+                return
+            retry_after = max(
+                1,
+                ceil(
+                    self._failures[-self._limit] + self._window_seconds - now
+                ),
+            )
+        raise HTTPException(
+            429,
+            INVITE_FAILURES_EXHAUSTED,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    def record_failure(self) -> None:
+        now = monotonic()
+        with self._lock:
+            self._prune(now)
+            self._failures.append(now)
 
 
 def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
@@ -234,6 +299,26 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         cfg.refresh_rate_limit_per_minute,
         config_name="refresh_rate_limit_per_minute",
         detail="Too many refresh attempts",
+    )
+    invite_failure_limit = cfg.invite_failure_limit
+    if invite_failure_limit is not None and (
+        isinstance(invite_failure_limit, bool)
+        or not isinstance(invite_failure_limit, int)
+        or invite_failure_limit < 0
+    ):
+        raise ValueError(
+            f"invite_failure_limit={invite_failure_limit!r} must be a "
+            "non-negative integer or None"
+        )
+    if not cfg.invite_failure_window_seconds > 0:
+        raise ValueError("invite_failure_window_seconds must be positive")
+    invite_failures = (
+        _InviteFailureBudget(
+            limit=invite_failure_limit,
+            window_seconds=cfg.invite_failure_window_seconds,
+        )
+        if invite_failure_limit and cfg.invite_model is not None
+        else None
     )
     RegisterIn = _build_register_schema(
         cfg.extra_register_fields, invite_required=cfg.invite_model is not None
@@ -470,6 +555,8 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         invite = None
         invite_conditions = None
         if Invite is not None:
+            if invite_failures is not None:
+                invite_failures.check()
             invite_conditions = [
                 Invite.code == payload.invite_code,
                 Invite.used_at.is_(None),
@@ -489,6 +576,8 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             ).scalar_one_or_none()
             await db.rollback()
             if invite_available is None:
+                if invite_failures is not None:
+                    invite_failures.record_failure()
                 raise HTTPException(400, "Invalid or unavailable invite code")
 
         # Hash outside the invite claim transaction. A racing registration can
