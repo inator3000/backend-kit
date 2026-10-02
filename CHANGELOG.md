@@ -3,6 +3,52 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 0.16.0 — 2026-10-02
+
+A minor release on 0.x, additive: nothing an application already calls
+changes. From 0.13.x, read the 0.14.0 section as well.
+
+### Upgrading
+
+- **No code edit needed.** The `POST /auth/password` request schema gains an
+  optional field, so an application that tracks its OpenAPI document
+  regenerates it (and its generated client types) with the bump. Checked by
+  running netruninator3000's backend suite (`origin/main`, on 0.13.1)
+  against this release: 286 passed; the 2 that failed are its OpenAPI
+  freeze tests, which pass once the document is regenerated.
+
+Optional adoption:
+
+- **netruninator3000** first (its kit bump after the 10-02 fixes), then
+  any app with API tokens: let the user end every API token with a password
+  change. Nothing to set in the backend (`create_auth_bundle` already has the
+  token model); turn on the UI kit's `PasswordChangeButton`
+  `offer-token-revocation` (UI kit 0.5.12) together with this release, never
+  with an older backend kit, which ignores the field.
+- **netruninator3000** first: replace its `BackgroundWorkerRuntime` with
+  `SupervisedWorkers` (same backoff, the same `background_worker_down: <names>`
+  readiness reason). Any app that starts long-lived loops with a bare
+  `asyncio.create_task` can do the same; see "Supervised background workers"
+  in the README.
+
+### Added
+
+- `POST /auth/password` accepts `"revoke_api_tokens": true`: the user's
+  choice to delete every API token of the account in the transaction that
+  stores the new hash, the same delete as `token_revoked_on_password_change`,
+  which still forces it on every change. Default `false`; only a JSON
+  boolean is accepted. A router built without `token_model` refuses it with
+  422 `api_token_revocation_unavailable` (`API_TOKEN_REVOCATION_UNAVAILABLE`)
+  and changes nothing.
+- `SupervisedWorkers` (`inator_backend_kit.background_workers`, also
+  `BackgroundWorker` and `BACKGROUND_WORKER_DOWN`): named long-lived
+  background tasks for one process. A worker that raises or returns is
+  logged and restarted after a delay that doubles up to a cap (1 s to 60 s by
+  default) and starts over after a healthy run; while one waits for its
+  restart, `readiness_check` answers `NotReady("background_worker_down:
+  <names>")`. `start(workers)` / `stop()` fit FastAPI startup and shutdown
+  handlers.
+
 ## 0.15.0 — 2026-10-02
 
 A minor release on 0.x, additive: nothing an application already calls
