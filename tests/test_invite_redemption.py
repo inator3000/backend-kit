@@ -199,6 +199,46 @@ async def test_a_new_code_carries_sixty_bits_and_redeems(
 
 
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "typed"),
+    [
+        ("WI-7HX9-AS3K-M2QD", " wi-7hx9-as3k-m2qd\n"),
+        ("WI-7HX9-AS3K-M2QD", "WI-7HX9-AS3K-M2QD "),
+        ("WI-7HX9-AS", "wi-7Hx9-as"),
+    ],
+    ids=["lower-case-and-spaces", "trailing-space", "old-format-lower-case"],
+)
+async def test_a_kit_code_redeems_despite_case_and_surrounding_spaces(
+    deployment: Deployment, clock: list[float], stored: str, typed: str
+) -> None:
+    """Pasting or retyping a code is not guessing: it neither fails nor
+    spends the shared budget of wrong codes."""
+    await add_invite(deployment, stored)
+
+    async with peer(deployment.app) as client:
+        response = await register(client, typed, "asuka")
+
+    assert response.status_code == 200, response.text
+    assert await invite_used_by(deployment, stored) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_code_the_kit_did_not_generate_still_matches_case_exactly(
+    deployment: Deployment, clock: list[float]
+) -> None:
+    # The bootstrap invite is secrets.token_urlsafe(16): mixed case matters.
+    await add_invite(deployment, "Xq3-bootstrap_Code")
+
+    async with peer(deployment.app, "203.0.113.1") as client:
+        wrong_case = await register(client, "xq3-bootstrap_code", "asuka")
+    async with peer(deployment.app, "203.0.113.2") as client:
+        exact = await register(client, " Xq3-bootstrap_Code ", "misaka")
+
+    assert wrong_case.status_code == 400
+    assert exact.status_code == 200, exact.text
+
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """The auth router's monotonic clock, moved by hand."""

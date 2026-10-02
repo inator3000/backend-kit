@@ -16,6 +16,7 @@ an expiry is configured for a model without it.
 """
 from __future__ import annotations
 
+import re
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -138,6 +139,26 @@ def _generate_code() -> str:
         for _ in range(INVITE_CODE_GROUPS)
     )
     return "WI-" + "-".join(groups)
+
+
+# A code this kit generated, in any case: WI-XXXX-XX (older kits) or
+# WI-XXXX-XXXX-XXXX.
+_KIT_CODE_RE = re.compile(
+    rf"WI-[{INVITE_CODE_ALPHABET}]{{4}}-[{INVITE_CODE_ALPHABET}]{{2}}"
+    rf"|WI-[{INVITE_CODE_ALPHABET}]{{4}}(?:-[{INVITE_CODE_ALPHABET}]{{4}}){{2}}"
+)
+
+
+def _normalize_invite_code(typed: str) -> str:
+    """The code a person meant: without surrounding whitespace, and upper
+    case when it has the shape of a kit-generated code.
+
+    Other codes, such as the mixed-case bootstrap invite or codes an
+    application inserts itself, keep their case.
+    """
+    code = typed.strip()
+    upper = code.upper()
+    return upper if _KIT_CODE_RE.fullmatch(upper) else code
 
 
 def _status(inv: Any) -> str:

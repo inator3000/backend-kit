@@ -55,6 +55,7 @@ from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for
 from .database_errors import is_unique_violation
 from .persistence import commit_or_409
 from .request_auth import get_request_auth_context
+from .invites import _normalize_invite_code
 from .rate_limit import (
     ClientKeyResolver,
     SlidingWindowRateLimiter,
@@ -593,7 +594,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             if invite_failures is not None:
                 invite_failures.check()
             invite_conditions = [
-                Invite.code == payload.invite_code,
+                Invite.code == _normalize_invite_code(payload.invite_code),
                 Invite.used_at.is_(None),
             ]
             if hasattr(Invite, "revoked_at"):
