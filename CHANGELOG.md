@@ -3,9 +3,10 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.15.0 — 2026-10-02
 
-An additive release: nothing an application already calls changes.
+A minor release on 0.x, additive: nothing an application already calls
+changes. From 0.13.x, read the 0.14.0 section as well.
 
 ### Upgrading
 
@@ -35,6 +36,7 @@ Optional adoption, with ci-kit's kit-owned tagged-release files:
 - `BackendDependencies.session_factory`: the session factory
   `create_backend_dependencies` was given (default `None` for dependencies
   assembled by hand, which then get no `release_canary`).
+
 ## 0.14.0 — 2026-10-02
 
 A minor release on 0.x from the Movieinator audit of 10-02: stronger invite
