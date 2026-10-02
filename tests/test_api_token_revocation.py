@@ -14,6 +14,8 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from fastapi import FastAPI
+
 from inator_backend_kit import (
     AuthConfig,
     BackendDependencies,
@@ -23,7 +25,10 @@ from inator_backend_kit import (
     create_backend_dependencies,
     hash_token,
 )
+from inator_backend_kit.auth import API_TOKEN_REVOCATION_UNAVAILABLE
 from test_password_change import (
+    NEW_PASSWORD,
+    PASSWORD,
     SECRET,
     ApiToken,
     BrowserSession,
@@ -36,8 +41,10 @@ from test_password_change import (
     browser_session_config,
     change_password,
     deploy,
+    error_code,
     me_status,
     sign_in,
+    stored_hash,
 )
 
 OTHER_TOKEN = "test_someone_elses"
@@ -90,10 +97,10 @@ async def revoke_all(deployment: Deployment) -> None:
         assert await me_status(tab, token) == 401
 
 
-async def password_change(deployment: Deployment) -> None:
+async def password_change(deployment: Deployment, **fields) -> None:
     async with browser(deployment.app) as tab:
         token = await sign_in(tab)
-        assert (await change_password(tab, token)).status_code == 204
+        assert (await change_password(tab, token, **fields)).status_code == 204
 
 
 @pytest.mark.asyncio
@@ -149,6 +156,155 @@ async def test_a_refused_password_change_keeps_the_api_tokens(tmp_path: Path) ->
         assert refused.status_code == 400
 
         assert await script_status(deployment, "test_laptop_cli") == 200
+        assert await tokens_of(deployment, user_id) == 2
+    finally:
+        await deployment.engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields",
+    [{}, {"revoke_api_tokens": False}],
+    ids=["field-absent", "field-false"],
+)
+async def test_api_tokens_survive_a_password_change_the_user_did_not_extend(
+    tmp_path: Path, fields: dict
+) -> None:
+    deployment = await deploy(tmp_path)
+    try:
+        user_id, _ = await accounts_with_tokens(deployment)
+
+        await password_change(deployment, **fields)
+
+        assert await script_status(deployment, "test_laptop_cli") == 200
+        assert await tokens_of(deployment, user_id) == 2
+    finally:
+        await deployment.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_the_user_can_end_every_api_token_with_the_password_change(
+    tmp_path: Path,
+) -> None:
+    """The per-request choice, on an app that leaves the option off."""
+    deployment = await deploy(tmp_path)
+    try:
+        user_id, other_id = await accounts_with_tokens(deployment)
+
+        await password_change(deployment, revoke_api_tokens=True)
+
+        assert await script_status(deployment, "test_laptop_cli") == 401
+        assert await script_status(deployment, "test_backup_job") == 401
+        assert await tokens_of(deployment, user_id) == 0
+        assert await script_status(deployment, OTHER_TOKEN) == 200
+        assert await tokens_of(deployment, other_id) == 1
+    finally:
+        await deployment.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_the_application_option_ends_the_tokens_even_when_the_user_says_no(
+    tmp_path: Path,
+) -> None:
+    deployment = await deploy(tmp_path, token_revoked_on_password_change=True)
+    try:
+        user_id, _ = await accounts_with_tokens(deployment)
+
+        await password_change(deployment, revoke_api_tokens=False)
+
+        assert await script_status(deployment, "test_laptop_cli") == 401
+        assert await tokens_of(deployment, user_id) == 0
+    finally:
+        await deployment.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_password_change_keeps_the_tokens_the_user_asked_to_end(
+    tmp_path: Path,
+) -> None:
+    deployment = await deploy(tmp_path)
+    try:
+        user_id, _ = await accounts_with_tokens(deployment)
+
+        async with browser(deployment.app) as tab:
+            token = await sign_in(tab)
+            refused = await change_password(
+                tab, token, current="not my password", revoke_api_tokens=True
+            )
+        assert refused.status_code == 400
+
+        assert await script_status(deployment, "test_laptop_cli") == 200
+        assert await tokens_of(deployment, user_id) == 2
+    finally:
+        await deployment.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_request_to_end_tokens_the_router_cannot_reach_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    """An ``AuthConfig`` without ``token_model`` cannot delete API tokens.
+
+    The user asked for the tokens to end with the change; doing only half of
+    it would leave them believing their tokens are gone.
+    """
+    deployment = await deploy(tmp_path)
+    try:
+        user_id, _ = await accounts_with_tokens(deployment)
+        before = await stored_hash(deployment, user_id)
+        dependencies = deployment.dependencies
+        app = FastAPI()
+        app.include_router(
+            create_auth_router(
+                AuthConfig(
+                    user_model=User,
+                    get_db=dependencies.get_db,
+                    get_current_user=dependencies.get_jwt_user,
+                    security=dependencies.security,
+                    user_out_fn=lambda user: {"id": str(user.id)},
+                    update_me_schema=UpdateMe,
+                    apply_update_fn=lambda _user, _payload: None,
+                    browser_session=browser_session_config(),
+                )
+            )
+        )
+
+        async with browser(app) as tab:
+            token = await sign_in(tab)
+            refused = await change_password(tab, token, revoke_api_tokens=True)
+
+        assert refused.status_code == 422
+        assert error_code(refused) == API_TOKEN_REVOCATION_UNAVAILABLE
+        assert await stored_hash(deployment, user_id) == before
+        assert await tokens_of(deployment, user_id) == 2
+    finally:
+        await deployment.engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["yes", 1, None])
+async def test_only_a_json_boolean_asks_to_end_the_tokens(
+    tmp_path: Path, value: object
+) -> None:
+    deployment = await deploy(tmp_path)
+    try:
+        user_id, _ = await accounts_with_tokens(deployment)
+        before = await stored_hash(deployment, user_id)
+
+        async with browser(deployment.app) as tab:
+            token = await sign_in(tab)
+            refused = await tab.post(
+                "/auth/password",
+                json={
+                    "current_password": PASSWORD,
+                    "new_password": NEW_PASSWORD,
+                    "revoke_api_tokens": value,
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+
+        assert refused.status_code == 422
+        assert await stored_hash(deployment, user_id) == before
         assert await tokens_of(deployment, user_id) == 2
     finally:
         await deployment.engine.dispose()

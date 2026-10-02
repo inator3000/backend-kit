@@ -403,11 +403,13 @@ class _BrowserAuthRuntime:
         verified_hash: str,
         new_hash: str,
         db: AsyncSession,
+        revoke_api_tokens: bool = False,
     ) -> bool:
         """Store ``new_hash`` and revoke the user's other sessions atomically.
 
-        With ``revoke_tokens_on_password_change`` the user's API tokens are
-        deleted in the same transaction.
+        With ``revoke_api_tokens`` (the user's choice for this change) or
+        ``revoke_tokens_on_password_change`` (the application's) the user's
+        API tokens are deleted in the same transaction.
 
         The password is replaced only while it still is ``verified_hash`` and
         the calling session is still live, both checked by the ``UPDATE``
@@ -450,7 +452,7 @@ class _BrowserAuthRuntime:
                 )
                 .values(revoked_at=now, updated_at=now)
             )
-            if self.revoke_tokens_on_password_change:
+            if revoke_api_tokens or self.revoke_tokens_on_password_change:
                 await self._revoke_api_tokens(user_id, db)
             await db.commit()
         except BaseException:

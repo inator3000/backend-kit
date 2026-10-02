@@ -97,6 +97,7 @@ CURRENT_PASSWORD_INVALID = "current_password_invalid"
 PASSWORD_POLICY_VIOLATION = "password_policy_violation"
 PASSWORD_CHANGE_RATE_LIMITED = "password_change_rate_limited"
 PASSWORD_CHANGE_REQUIRES_BROWSER_SESSION = "password_change_requires_browser_session"
+API_TOKEN_REVOCATION_UNAVAILABLE = "api_token_revocation_unavailable"
 logger = logging.getLogger(__name__)
 
 
@@ -168,7 +169,10 @@ class AuthConfig:
                        ``POST /auth/password`` also deletes every API token
                        of the user, in the transaction that stores the new
                        hash. Off by default: API tokens survive a password
-                       change. Needs ``browser_session`` and ``token_model``.
+                       change unless the request sends
+                       ``"revoke_api_tokens": true`` (the user's choice; needs
+                       ``token_model``). Needs ``browser_session`` and
+                       ``token_model``.
     token_revoked_on_revoke_all:
                        ``POST /auth/revoke-all`` also deletes every API token
                        of the user, in the transaction that revokes the
@@ -933,6 +937,14 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
                         "max_bytes": BCRYPT_PASSWORD_MAX_BYTES,
                     },
                 )
+            if payload.revoke_api_tokens and browser_runtime.token_model is None:
+                # Changing the password alone would let the user believe their
+                # tokens are gone.
+                raise _password_change_error(
+                    422,
+                    API_TOKEN_REVOCATION_UNAVAILABLE,
+                    "This server cannot revoke API tokens with a password change",
+                )
             user_id, verified_hash = user.id, user.password_hash
             # Release the connection before bcrypt, as login does; ``user`` is
             # expired from here on and is not read again.
@@ -958,6 +970,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
                 verified_hash=verified_hash,
                 new_hash=new_hash,
                 db=db,
+                revoke_api_tokens=payload.revoke_api_tokens,
             ):
                 if not await browser_runtime.session_is_live(user_id, session_id, db):
                     raise HTTPException(401, "Browser session expired or revoked")

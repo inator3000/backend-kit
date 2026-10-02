@@ -2200,8 +2200,10 @@ Authorization: Bearer <access token>
 Origin: https://app.example
 Content-Type: application/json
 
-{"current_password": "...", "new_password": "..."}
+{"current_password": "...", "new_password": "...", "revoke_api_tokens": false}
 ```
+
+`revoke_api_tokens` is optional and defaults to `false`; see the next section.
 
 On success it answers `204 No Content`, stores the new hash, and in the same
 transaction revokes every other browser session of the user: their access
@@ -2214,14 +2216,29 @@ then ends it, or sees the new hash. By default API tokens are not
 touched: they are separate credentials the user creates and revokes on the
 tokens page. Someone who held a stolen session could have created one, and it
 survives the change, so the application points the user to the tokens page
-after a change to revoke any they do not recognise, or opts in to revoking
-them with the change (next section).
+after a change to revoke any they do not recognise, lets the user end them
+with the change, or ends them on every change (next section).
 
 ### Revoking API tokens with the sessions (opt-in)
 
+The user can ask for it on one password change: `"revoke_api_tokens": true`
+in the `POST /auth/password` body deletes every API token of the user in the
+transaction that stores the new hash, exactly as the application-wide option
+below does. Without the field, or with `false`, the tokens stay (unless the
+application option is on). Only a JSON boolean is accepted; anything else is
+FastAPI's 422 validation list, and nothing changes. The router needs
+`token_model` for it, which `create_auth_bundle()` always passes; an
+`AuthConfig` without one refuses the request with 422
+`api_token_revocation_unavailable` before it changes the password, so the
+user is never told their tokens ended when they did not. The UI kit's
+`PasswordChangeButton` offers it as an unchecked "Also revoke all API tokens"
+checkbox with `offer-token-revocation`. An older backend kit ignores the
+field and keeps the tokens, so turn that UI option on only together with a
+backend kit that has it (0.16.0 or newer).
+
 Two independent options of `create_auth_bundle()` (and `AuthConfig`, which
-also needs `token_model`) make a session-ending action end the account's API
-tokens too:
+also needs `token_model`) make a session-ending action always end the
+account's API tokens, whatever the request says:
 
 | Option | Effect |
 | --- | --- |
@@ -2248,6 +2265,7 @@ these codes, exported from `inator_backend_kit.auth`:
 | 400 | `current_password_invalid` (`CURRENT_PASSWORD_INVALID`) | the current password is wrong, or it was changed by another request meanwhile |
 | 403 | `password_change_requires_browser_session` (`PASSWORD_CHANGE_REQUIRES_BROWSER_SESSION`) | the request did not authenticate with a browser session's access token, e.g. an `X-API-Token`, when the router's user dependency admits one |
 | 422 | `password_policy_violation` (`PASSWORD_POLICY_VIOLATION`) | registration would refuse the new password; `params` carries `min_length` and `max_bytes` |
+| 422 | `api_token_revocation_unavailable` (`API_TOKEN_REVOCATION_UNAVAILABLE`) | `revoke_api_tokens` is `true`, but the router was built without `token_model`; nothing changed |
 | 429 | `password_change_rate_limited` (`PASSWORD_CHANGE_RATE_LIMITED`) | the client is over its login limit; `Retry-After` says for how long |
 
 A wrong current password is a 400, not a 401, so the UI kit's client does not

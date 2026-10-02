@@ -305,7 +305,9 @@ def create_auth_bundle(
     also delete every API token of the user; ``token_revoked_on_revoke_all
     =True`` does the same for ``POST /auth/revoke-all`` ("sign out
     everywhere"). Both are off by default, so tokens survive either, and both
-    need ``browser_session``. Tell the user in the matching UI copy.
+    need ``browser_session``. Tell the user in the matching UI copy. With both
+    off, the user may still end the tokens on one password change by sending
+    ``"revoke_api_tokens": true`` (the UI kit's checkbox).
     """
     fields = tuple(profile_fields)
     nullable = frozenset(

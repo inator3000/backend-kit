@@ -12,6 +12,7 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     Field,
+    StrictBool,
     TypeAdapter,
     ValidationError,
     create_model,
@@ -128,6 +129,9 @@ class _PasswordChangeIn(BaseModel):
     # Checked against the registration policy in the route, so a refusal
     # carries the kit's stable error code instead of a validation list.
     new_password: str
+    # The user's choice to end every API token with the change. Strict: only
+    # a JSON boolean, never a string such as "false", decides a deletion.
+    revoke_api_tokens: StrictBool = False
 
 
 _REGISTER_PASSWORD_POLICY: TypeAdapter[str] = TypeAdapter(_RegisterPassword)

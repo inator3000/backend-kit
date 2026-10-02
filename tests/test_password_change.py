@@ -219,11 +219,12 @@ async def change_password(
     token: str | None,
     current: str = PASSWORD,
     new: str = NEW_PASSWORD,
+    **fields,
 ):
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     return await client.post(
         "/auth/password",
-        json={"current_password": current, "new_password": new},
+        json={"current_password": current, "new_password": new, **fields},
         headers=headers,
     )
 
