@@ -16,7 +16,7 @@ from uuid import UUID
 
 import pytest
 import pytest_asyncio
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import DateTime, String, select
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
@@ -353,3 +353,35 @@ async def test_wiring_refuses_a_budget_that_is_not_one(
 ) -> None:
     with pytest.raises(ValueError, match="invite_failure"):
         await deploy(tmp_path, **options)
+
+
+def test_retry_after_counts_failures_recorded_past_the_budget(
+    clock: list[float],
+) -> None:
+    """Concurrent wrong codes can all pass the check before any of them is
+    recorded, so the budget can hold more failures than its limit. Then it
+    reopens only when enough of them have left the window, and Retry-After
+    must say so rather than name the oldest one.
+
+    The interleaving cannot be forced through HTTP, so this drives the
+    router's budget directly.
+    """
+    budget = auth_module._InviteFailureBudget(limit=2, window_seconds=100)
+    for _ in range(4):  # two over the limit: the overshoot
+        budget.check()
+        clock[0] += 10
+    for _ in range(4):
+        budget.record_failure()
+        clock[0] += 10
+    # Failures at 40, 50, 60 and 70 s; now is 80 s. Two must leave the
+    # window before fewer than two remain: the one at 60 s, at 160 s.
+    with pytest.raises(HTTPException) as refused:
+        budget.check()
+    assert refused.value.status_code == 429
+    assert refused.value.headers["Retry-After"] == "80"
+
+    clock[0] += 79
+    with pytest.raises(HTTPException):
+        budget.check()
+    clock[0] += 1
+    budget.check()
