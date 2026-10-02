@@ -3,6 +3,38 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+An additive release: nothing an application already calls changes.
+
+### Upgrading
+
+- **No edit needed.**
+
+Optional adoption, with ci-kit's kit-owned tagged-release files:
+
+- **Any public application** (Movie first, in its wave-2 kit bump): set
+  `"tagged_release": {"canary": {"auth": "app.main:auth"}}` in
+  `.ci/app.json` and `"sign_in": {"refresh_cookie": "<its cookie name>"}` in
+  `.ci/smoke.json` (Movie: `movieinator_refresh_token`). The release smoke then
+  seeds the canary with `python -m inator_backend_kit.release_canary
+  app.main:auth` and signs in with it before the image is published.
+  `app.main:auth` is whatever name the application gives its
+  `create_auth_bundle(...)` result.
+
+### Added
+
+- `python -m inator_backend_kit.release_canary <module>:<attribute>`, and
+  `AuthBundle.release_canary` (a `ReleaseCanary`) behind it: seeds the
+  release canary account from `RELEASE_CANARY_USERNAME` and
+  `RELEASE_CANARY_PASSWORD` through the application's own auth wiring (user
+  model, registration rules, `after_register_fn`, one unit of work), without
+  an invite. Idempotent; refuses, untouched, an existing account the canary
+  password does not sign in to; prints the user id and whether it was
+  created, never a credential.
+- `BackendDependencies.session_factory`: the session factory
+  `create_backend_dependencies` was given (default `None` for dependencies
+  assembled by hand, which then get no `release_canary`).
 ## 0.14.0 — 2026-10-02
 
 A minor release on 0.x from the Movieinator audit of 10-02: stronger invite

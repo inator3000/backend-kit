@@ -705,6 +705,31 @@ assertions stay in the app as `Step`s. See
 [docs/release-gate-runner.md](docs/release-gate-runner.md) for the API and
 for how an application moves its gate onto the runner.
 
+### Release canary account
+
+ci-kit's tagged-release smoke can sign in to the image under release before it
+is published. It seeds the account into the disposable database of its own
+stack with
+
+```bash
+RELEASE_CANARY_USERNAME=release-canary RELEASE_CANARY_PASSWORD=... \
+  python -m inator_backend_kit.release_canary app.main:auth
+```
+
+where `app.main:auth` is the application's `create_auth_bundle(...)` result.
+`AuthBundle.release_canary` (set whenever the dependencies come from
+`create_backend_dependencies`, which now keeps its `session_factory`) creates
+the account the way registration does, without an invite: the bundle's user
+model, the registration username and password rules, `after_register_fn` (the
+personal workspace, for example) and the user in one unit of work, so a
+failing hook leaves no account. Running it again changes nothing. An account
+that already answers to the username is accepted only if the password signs in
+to it; any other is refused untouched. It prints
+`{"user_id": ..., "created": true|false}` and never a credential. In ci-kit,
+set `.ci/app.json` `tagged_release.canary.auth` and `.ci/smoke.json`
+`sign_in` (ci-kit README, "Authenticated release canary"); nothing else in the
+application changes.
+
 ### Privileged runtime launchers
 
 `prepare_fd_pinned_ownership()` provides the common privileged storage

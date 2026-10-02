@@ -28,6 +28,7 @@ from .invites import (
 from .ids import EntityIdParser, entity_id_parser_for_model, parse_entity_id
 from .security import PasswordWorkLimiter, SecurityConfig, security_config_from_env
 from .rate_limit import ClientKeyResolver, SlidingWindowRateLimiter, request_client_host
+from .release_canary import ReleaseCanary
 from .tokens import (
     TokensConfig,
     create_tokens_router,
@@ -52,6 +53,10 @@ class BackendDependencies:
     get_current_user: Callable[..., Any]
     get_api_token_user: Callable[..., Any]
     user_id_parser: EntityIdParser = parse_entity_id
+    # The session factory ``get_db`` opens sessions from, for work outside a
+    # request such as seeding the release canary. ``None`` when the
+    # dependencies were assembled by hand.
+    session_factory: Callable[[], Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -161,6 +166,7 @@ def create_backend_dependencies(
         get_current_user=get_current_user,
         get_api_token_user=get_api_token_user,
         user_id_parser=resolved_id_parser,
+        session_factory=session_factory,
     )
 
 
@@ -170,6 +176,9 @@ class AuthBundle:
     tokens_router: Any
     invites_router: Any
     password_work_limiter: PasswordWorkLimiter | None = None
+    # Creates the release canary account as registration would
+    # (``python -m inator_backend_kit.release_canary <module>:<bundle>``).
+    release_canary: ReleaseCanary | None = None
 
 
 def _apply_profile_update(
@@ -352,6 +361,8 @@ def create_auth_bundle(
             ),
         )
     resolved_password_work_limiter = password_work_limiter or PasswordWorkLimiter()
+    # Dependencies built by hand (or by an older caller) may not carry one.
+    session_factory = getattr(deps, "session_factory", None)
     if token_requires_password and not login_rate_limit_per_minute:
         raise ValueError(
             "token_requires_password needs login_rate_limit_per_minute: minting "
@@ -432,4 +443,14 @@ def create_auth_bundle(
             )
         ),
         password_work_limiter=resolved_password_work_limiter,
+        release_canary=(
+            ReleaseCanary(
+                user_model=user_model,
+                session_factory=session_factory,
+                after_register_fn=after_register_fn,
+                password_work_limiter=resolved_password_work_limiter,
+            )
+            if session_factory is not None
+            else None
+        ),
     )
