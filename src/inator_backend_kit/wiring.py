@@ -270,6 +270,8 @@ def create_auth_bundle(
     token_requires_password: bool = False,
     invite_failure_limit: int | None = DEFAULT_INVITE_FAILURE_LIMIT,
     invite_failure_window_seconds: float = DEFAULT_INVITE_FAILURE_WINDOW_SECONDS,
+    token_revoked_on_password_change: bool = False,
+    token_revoked_on_revoke_all: bool = False,
 ) -> AuthBundle:
     """Create auth, API-token and invite routers with standard profile CRUD.
 
@@ -289,6 +291,12 @@ def create_auth_bundle(
     ``POST /auth/password``: same 400 for a wrong one, same login budget.
     The UI kit's token panel must send it (``requireCurrentPassword``).
     It needs a login limit (``login_rate_limit_per_minute``).
+
+    ``token_revoked_on_password_change=True`` makes ``POST /auth/password``
+    also delete every API token of the user; ``token_revoked_on_revoke_all
+    =True`` does the same for ``POST /auth/revoke-all`` ("sign out
+    everywhere"). Both are off by default, so tokens survive either, and both
+    need ``browser_session``. Tell the user in the matching UI copy.
     """
     fields = tuple(profile_fields)
     nullable = frozenset(
@@ -390,6 +398,9 @@ def create_auth_bundle(
                 login_limiter=shared_login_limiter,
                 invite_failure_limit=invite_failure_limit,
                 invite_failure_window_seconds=invite_failure_window_seconds,
+                token_model=token_model,
+                token_revoked_on_password_change=token_revoked_on_password_change,
+                token_revoked_on_revoke_all=token_revoked_on_revoke_all,
             ),
             prefix="/auth",
         ),

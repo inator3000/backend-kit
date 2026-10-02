@@ -17,10 +17,11 @@ from math import ceil
 from typing import Any
 
 from fastapi import HTTPException, Request, Response
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ._auth_browser import BrowserSessionConfig, _normalize_browser_origin
+from .audit import INCLUDE_ALL_WORKSPACES_OPTION
 from .api_models import AuthAccessTokenOut
 from .ids import EntityId, EntityIdParser, InvalidEntityId
 from .security import (
@@ -45,6 +46,29 @@ class _BrowserAuthRuntime:
     get_db: Callable[..., Any]
     cleanup_sessions: Callable[..., Awaitable[int]]
     refresh_token_max_length: int
+    # API tokens deleted together with the sessions, when the app opts in.
+    token_model: type | None = None
+    revoke_tokens_on_password_change: bool = False
+    revoke_tokens_on_revoke_all: bool = False
+
+    async def _revoke_api_tokens(self, user_id: EntityId, db: AsyncSession) -> None:
+        """Delete every API token of the user, in the caller's transaction.
+
+        The account's tokens in every workspace: the workspace statement scope
+        is lifted for this one statement.
+        """
+
+        tokens = self.token_model
+        if tokens is None:
+            raise RuntimeError("API-token revocation needs the token model")
+        await db.execute(
+            delete(tokens)
+            .where(tokens.user_id == user_id)
+            .execution_options(
+                synchronize_session=False,
+                **{INCLUDE_ALL_WORKSPACES_OPTION: True},
+            )
+        )
 
     async def cleanup_batch(self) -> None:
         dependency = self.get_db()
@@ -382,6 +406,9 @@ class _BrowserAuthRuntime:
     ) -> bool:
         """Store ``new_hash`` and revoke the user's other sessions atomically.
 
+        With ``revoke_tokens_on_password_change`` the user's API tokens are
+        deleted in the same transaction.
+
         The password is replaced only while it still is ``verified_hash`` and
         the calling session is still live, both checked by the ``UPDATE``
         itself: a session revoked, or a password changed, while the new hash
@@ -423,6 +450,8 @@ class _BrowserAuthRuntime:
                 )
                 .values(revoked_at=now, updated_at=now)
             )
+            if self.revoke_tokens_on_password_change:
+                await self._revoke_api_tokens(user_id, db)
             await db.commit()
         except BaseException:
             await db.rollback()
@@ -463,4 +492,6 @@ class _BrowserAuthRuntime:
             )
             .values(revoked_at=now, updated_at=now)
         )
+        if self.revoke_tokens_on_revoke_all:
+            await self._revoke_api_tokens(user_id, db)
         await db.commit()

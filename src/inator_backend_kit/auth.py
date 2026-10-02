@@ -161,6 +161,18 @@ class AuthConfig:
                        process, like the other limits.
     invite_failure_window_seconds:
                        the window of ``invite_failure_limit``.
+    token_model:       the application's API-token model, needed by the two
+                       options below; its rows must carry ``user_id``.
+    token_revoked_on_password_change:
+                       ``POST /auth/password`` also deletes every API token
+                       of the user, in the transaction that stores the new
+                       hash. Off by default: API tokens survive a password
+                       change. Needs ``browser_session`` and ``token_model``.
+    token_revoked_on_revoke_all:
+                       ``POST /auth/revoke-all`` also deletes every API token
+                       of the user, in the transaction that revokes the
+                       sessions. Off by default. Needs ``browser_session``
+                       and ``token_model``.
     """
 
     user_model: type
@@ -190,6 +202,9 @@ class AuthConfig:
     login_limiter: SlidingWindowRateLimiter | None = None
     invite_failure_limit: int | None = DEFAULT_INVITE_FAILURE_LIMIT
     invite_failure_window_seconds: float = DEFAULT_INVITE_FAILURE_WINDOW_SECONDS
+    token_model: type | None = None
+    token_revoked_on_password_change: bool = False
+    token_revoked_on_revoke_all: bool = False
 
 
 _AccessTokenOut = AuthAccessTokenOut
@@ -372,6 +387,23 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         ),
     )
 
+    revoked_token_options = [
+        name
+        for name in ("token_revoked_on_password_change", "token_revoked_on_revoke_all")
+        if getattr(cfg, name)
+    ]
+    if revoked_token_options:
+        options = " and ".join(revoked_token_options)
+        if browser_session is None:
+            raise ValueError(
+                f"{options} needs browser_session: the legacy token contract "
+                "has no password change or revoke-all route"
+            )
+        if cfg.token_model is None or not hasattr(cfg.token_model, "user_id"):
+            raise ValueError(
+                f"{options} needs token_model, an API-token model with user_id"
+            )
+
     password_work_limiter = cfg.password_work_limiter
     if not isinstance(password_work_limiter, PasswordWorkLimiter):
         raise TypeError("password_work_limiter must be a PasswordWorkLimiter")
@@ -389,6 +421,9 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             # application tests can continue monkeypatching ``auth``.
             cleanup_sessions=cleanup_browser_sessions,
             refresh_token_max_length=REFRESH_TOKEN_MAX_LENGTH,
+            token_model=cfg.token_model,
+            revoke_tokens_on_password_change=cfg.token_revoked_on_password_change,
+            revoke_tokens_on_revoke_all=cfg.token_revoked_on_revoke_all,
         )
         if browser_session is not None
         and BrowserSession is not None

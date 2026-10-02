@@ -1719,7 +1719,8 @@ request's read transaction is released. The option needs that budget:
 `password_attempt_limiter` (and the same `AuthConfig.login_limiter`), or it
 raises. An account deleted while its password is checked gets 401. Existing
 tokens, their lifetimes (`90d` default, `never`) and revocation are
-unchanged; a password change does not revoke API tokens.
+unchanged; a password change does not revoke API tokens unless the
+application opts in (see "Revoking API tokens with the sessions" below).
 
 Turn it on together with the UI kit's token panel prop
 `requireCurrentPassword`: the backend option makes `currentPassword` a
@@ -2078,7 +2079,8 @@ In this mode:
 - `POST /auth/logout` revokes the presented refresh family (falling back to
   the family hint) and expires both cookies with matching path attributes;
 - authenticated `POST /auth/revoke-all` revokes every browser-session family
-  for the bearer user and expires both cookies on the current browser;
+  for the bearer user and expires both cookies on the current browser (and,
+  opt-in, deletes the user's API tokens: see below);
 - every access token names the browser session it was issued for (`sid`).
   Dependencies built with `browser_session_model` (`create_backend_dependencies`,
   `make_get_current_user`, `make_jwt_or_token_auth`) accept it only while that
@@ -2179,11 +2181,35 @@ that made the request stays signed in and keeps refreshing. A sign-in with the
 old password that was still checking it when the change committed gets 401:
 login locks the user row while the verified hash is still current before it
 creates a session, so it either finishes before the change, whose revocation
-then ends it, or sees the new hash. API tokens are not
+then ends it, or sees the new hash. By default API tokens are not
 touched: they are separate credentials the user creates and revokes on the
 tokens page. Someone who held a stolen session could have created one, and it
 survives the change, so the application points the user to the tokens page
-after a change to revoke any they do not recognise.
+after a change to revoke any they do not recognise, or opts in to revoking
+them with the change (next section).
+
+### Revoking API tokens with the sessions (opt-in)
+
+Two independent options of `create_auth_bundle()` (and `AuthConfig`, which
+also needs `token_model`) make a session-ending action end the account's API
+tokens too:
+
+| Option | Effect |
+| --- | --- |
+| `token_revoked_on_password_change=True` | a successful `POST /auth/password` deletes every API token of the user, in the transaction that stores the new hash |
+| `token_revoked_on_revoke_all=True` | `POST /auth/revoke-all` ("sign out everywhere") deletes every API token of the user, in the transaction that revokes the sessions |
+
+Both default to `False`, so an application that upgrades without setting them
+keeps its tokens across both actions, as before. Either needs
+`browser_session`: the legacy token contract has neither route, and the
+bundle refuses the option without it. The deletion covers the user's tokens
+in every workspace, also when the request session is bound to one or the
+workspace statement scope fails closed. A refused password change deletes
+nothing. A script holding a deleted token gets 401 on its next request.
+
+Turning one on changes what the user should be told: the UI kit's password
+dialog says by default that API tokens keep working, so set the UI kit's
+matching copy option together with the backend one.
 
 Refusals carry the kit's error shape, `{"detail": {"code", "message"}}`, with
 these codes, exported from `inator_backend_kit.auth`:
