@@ -161,6 +161,11 @@ PURE_MODULE_EXPORTS = {
         "NotReady",
         "ReadinessCheck",
     ),
+    "background_workers": (
+        "BACKGROUND_WORKER_DOWN",
+        "BackgroundWorker",
+        "SupervisedWorkers",
+    ),
     "disk_space": (
         "DEFAULT_DISK_RESERVE_BYTES",
         "DISK_RESERVE_BYTES_ENV",
@@ -227,6 +232,7 @@ PURE_MODULE_DEPENDENCIES = {
     "models": ("ids",),
     "application_models": ("api_models", "ids", "validation"),
     "context": ("ids",),
+    "background_workers": ("readiness",),
     "disk_space": ("errors", "readiness"),
     "database": ("database_observability",),
     "postgres_release_gate": ("postgres_release",),

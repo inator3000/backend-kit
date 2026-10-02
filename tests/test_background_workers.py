@@ -1,0 +1,277 @@
+"""``SupervisedWorkers``: long-lived tasks that come back after they fail.
+
+Every test drives the supervisor through its public API with a sleep it can
+hold and release, so a restart happens exactly when the test says.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+import pytest
+
+from inator_backend_kit import NotReady, SupervisedWorkers
+
+
+class GatedSleep:
+    """Stands in for ``asyncio.sleep``: records each delay and waits for a release."""
+
+    def __init__(self) -> None:
+        self.delays: list[float] = []
+        self._release = asyncio.Event()
+        self.waiting = asyncio.Event()
+
+    async def __call__(self, seconds: float) -> None:
+        self.delays.append(seconds)
+        self.waiting.set()
+        await self._release.wait()
+        self._release.clear()
+
+    async def release(self) -> None:
+        """Let one waiting restart through, then let the restarted worker run."""
+        self.waiting.clear()
+        self._release.set()
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def settle() -> None:
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def block_forever(started: list[str], stopped: set[str], name: str) -> None:
+    started.append(name)
+    try:
+        await asyncio.Event().wait()
+    finally:
+        stopped.add(name)
+
+
+def reason(result: NotReady | None) -> str | None:
+    return None if result is None else result.reason
+
+
+@pytest.mark.asyncio
+async def test_every_worker_runs_until_stop_and_the_instance_is_ready() -> None:
+    started: list[str] = []
+    stopped: set[str] = set()
+    workers = SupervisedWorkers()
+
+    await workers.start(
+        {
+            "feed": lambda: block_forever(started, stopped, "feed"),
+            "mailer": lambda: block_forever(started, stopped, "mailer"),
+        }
+    )
+    await settle()
+    try:
+        assert sorted(started) == ["feed", "mailer"]
+        assert await workers.readiness_check(None) is None
+        assert workers.down == ()
+        with pytest.raises(RuntimeError, match="already running"):
+            await workers.start({"other": lambda: block_forever(started, stopped, "x")})
+    finally:
+        await workers.stop()
+
+    assert stopped == {"feed", "mailer"}
+    # Stopping twice is harmless, and a stopped supervisor can start again.
+    await workers.stop()
+    await workers.start({"feed": lambda: block_forever(started, stopped, "feed")})
+    await settle()
+    await workers.stop()
+    assert started.count("feed") == 2
+
+
+@pytest.mark.asyncio
+async def test_a_failed_worker_is_logged_reported_and_restarted_with_backoff(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sleep = GatedSleep()
+    started: list[str] = []
+    stopped: set[str] = set()
+    attempts = 0
+
+    async def flaky() -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 3:
+            raise OSError("scanner crashed")
+        await block_forever(started, stopped, "scanner")
+
+    workers = SupervisedWorkers(
+        restart_delay_seconds=1.0,
+        max_restart_delay_seconds=3.0,
+        sleep=sleep,
+    )
+    caplog.set_level(logging.WARNING, logger="inator_backend_kit.background_workers")
+    await workers.start(
+        {
+            "scanner": flaky,
+            "feed": lambda: block_forever(started, stopped, "feed"),
+        }
+    )
+    try:
+        await settle()
+        assert "scanner crashed" in caplog.text
+        assert reason(await workers.readiness_check(None)) == (
+            "background_worker_down: scanner"
+        )
+        assert workers.down == ("scanner",)
+
+        await sleep.release()
+        assert reason(await workers.readiness_check(None)) is not None
+        await sleep.release()
+        assert reason(await workers.readiness_check(None)) is not None
+        await sleep.release()
+
+        assert attempts == 4
+        assert "scanner" in started
+        # Doubling, capped at the maximum.
+        assert sleep.delays == [1.0, 2.0, 3.0]
+        assert await workers.readiness_check(None) is None
+        assert workers.down == ()
+    finally:
+        await workers.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_returns_is_restarted_like_one_that_failed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sleep = GatedSleep()
+    runs = 0
+
+    async def returns_once() -> None:
+        nonlocal runs
+        runs += 1
+        if runs > 1:
+            await asyncio.Event().wait()
+
+    workers = SupervisedWorkers(sleep=sleep)
+    caplog.set_level(logging.WARNING, logger="inator_backend_kit.background_workers")
+    await workers.start({"poller": returns_once})
+    try:
+        await settle()
+        assert workers.down == ("poller",)
+        assert "poller returned" in caplog.text
+
+        await sleep.release()
+        assert runs == 2
+        assert workers.down == ()
+    finally:
+        await workers.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_backoff_starts_over_after_a_healthy_run() -> None:
+    sleep = GatedSleep()
+    clock = Clock()
+    runs = 0
+    healthy_run = asyncio.Event()
+
+    async def worker() -> None:
+        nonlocal runs
+        runs += 1
+        if runs == 3:
+            # Ran long enough to count as healthy before it failed.
+            await healthy_run.wait()
+            clock.now += 30.0
+        if runs >= 5:
+            await asyncio.Event().wait()
+        raise RuntimeError("lost the upstream")
+
+    workers = SupervisedWorkers(
+        restart_delay_seconds=1.0,
+        max_restart_delay_seconds=16.0,
+        healthy_after_seconds=30.0,
+        clock=clock,
+        sleep=sleep,
+    )
+    await workers.start({"feed": worker})
+    try:
+        await settle()
+        await sleep.release()  # after run 1 (1 s)
+        await sleep.release()  # after run 2 (2 s); run 3 is now running
+        assert workers.down == ()
+        healthy_run.set()
+        await settle()
+        await sleep.release()  # after the healthy run 3
+        await sleep.release()  # after run 4
+
+        assert runs == 5
+        assert sleep.delays == [1.0, 2.0, 1.0, 2.0]
+    finally:
+        await workers.stop()
+
+
+@pytest.mark.asyncio
+async def test_every_down_worker_is_named_in_the_reason() -> None:
+    sleep = GatedSleep()
+
+    async def broken() -> None:
+        raise RuntimeError("no")
+
+    workers = SupervisedWorkers(sleep=sleep)
+    await workers.start({"telegram": broken, "feed": broken})
+    try:
+        await settle()
+        assert reason(await workers.readiness_check(None)) == (
+            "background_worker_down: feed, telegram"
+        )
+    finally:
+        await workers.stop()
+    # Stopped workers are not down: there is nothing left to report.
+    assert await workers.readiness_check(None) is None
+
+
+@pytest.mark.asyncio
+async def test_stop_ends_a_worker_waiting_to_restart() -> None:
+    sleep = GatedSleep()
+
+    async def broken() -> None:
+        raise RuntimeError("no")
+
+    workers = SupervisedWorkers(sleep=sleep)
+    await workers.start({"feed": broken})
+    await asyncio.wait_for(sleep.waiting.wait(), timeout=5)
+
+    await asyncio.wait_for(workers.stop(), timeout=5)
+
+    assert workers.down == ()
+    assert await workers.readiness_check(None) is None
+
+
+@pytest.mark.asyncio
+async def test_a_name_unfit_for_the_public_reason_is_refused() -> None:
+    workers = SupervisedWorkers()
+
+    async def idle() -> None:
+        await asyncio.Event().wait()
+
+    for name in ("", " feed", "feed,mail"):
+        with pytest.raises(ValueError, match="worker name"):
+            await workers.start({name: idle})
+    assert workers.down == ()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"restart_delay_seconds": 0},
+        {"restart_delay_seconds": 5.0, "max_restart_delay_seconds": 1.0},
+        {"healthy_after_seconds": -1.0},
+    ],
+)
+def test_delays_that_cannot_back_off_are_refused(options: dict) -> None:
+    with pytest.raises(ValueError):
+        SupervisedWorkers(**options)

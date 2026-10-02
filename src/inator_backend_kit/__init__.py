@@ -116,6 +116,11 @@ if TYPE_CHECKING:
         disk_reserve_bytes_from_env,
     )
     from .readiness import NotReady, ReadinessCheck
+    from .background_workers import (
+        BACKGROUND_WORKER_DOWN,
+        BackgroundWorker,
+        SupervisedWorkers,
+    )
     from .delivery import (
         DEFAULT_INATOR_SPA_CONTENT_SECURITY_POLICY,
         DEFAULT_INATOR_SPA_PERMISSIONS_POLICY,
@@ -736,6 +741,9 @@ __all__ = [
     "setup_inator_app",
     "NotReady",
     "ReadinessCheck",
+    "BACKGROUND_WORKER_DOWN",
+    "BackgroundWorker",
+    "SupervisedWorkers",
     "DEFAULT_DISK_RESERVE_BYTES",
     "DISK_RESERVE_BYTES_ENV",
     "INSUFFICIENT_STORAGE",
@@ -868,6 +876,11 @@ _MODULE_EXPORTS = {
     "readiness": (
         "NotReady",
         "ReadinessCheck",
+    ),
+    "background_workers": (
+        "BACKGROUND_WORKER_DOWN",
+        "BackgroundWorker",
+        "SupervisedWorkers",
     ),
     "disk_space": (
         "DEFAULT_DISK_RESERVE_BYTES",

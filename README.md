@@ -291,6 +291,7 @@ user has stored.
 | `OutboundTargetPolicy` | refuses loopback, private, link-local, metadata and other internal targets for user-supplied URLs and hosts (SSRF) |
 | `DiskSpaceGuard` / `disk_reserve_bytes_from_env` | 507 on writes and 503 readiness while a file store's disk is below `DISK_RESERVE_BYTES` |
 | `NotReady` | readiness contributor result that puts a public reason in the 503 body |
+| `SupervisedWorkers` | long-lived background tasks restarted with backoff after they fail, and 503 readiness while one is down |
 | `EngineConfig` / `create_async_session_bundle` | bounded async DB pool, session factory and optional PostgreSQL session timeouts |
 | `PoolPressureConfig` | optional low-noise high/exhausted/recovered pool logging |
 | `AlembicMigrationRuntime` | locked one-shot upgrade and read-only revision preflight |
@@ -424,6 +425,54 @@ operator-facing sentence without paths or hostnames. Liveness never runs the
 contributors: a not-ready instance keeps running and serving what it can.
 `AlembicMigrationRuntime.schema_at_head_readiness_check()` is one such
 contributor (see the migration runtime below).
+
+### Supervised background workers
+
+A feed reader, a delivery loop or a scheduler that runs next to the routes
+should not be a bare `asyncio.create_task`: when it raises, the task ends,
+the work stops, and `/api/ready` stays green. `SupervisedWorkers` owns such
+tasks for one process:
+
+```python
+from inator_backend_kit import SupervisedWorkers
+
+workers = SupervisedWorkers()
+
+
+async def start_background_workers() -> None:
+    # The factories are called again for every restart.
+    await workers.start(
+        {
+            "feed_reader": lambda: feed.run(session_factory),
+            "telegram_sender": lambda: outbox.deliver_forever(session_factory),
+        }
+    )
+
+
+setup_inator_app(app, ..., readiness_checks=(workers.readiness_check,))
+app.router.add_event_handler("startup", start_background_workers)
+app.router.add_event_handler("shutdown", workers.stop)
+```
+
+- A worker that raises is logged with its traceback; one that returns is
+  logged as an error. Either is started again after `restart_delay_seconds`
+  (default 1 s), doubling for every stop in a row up to
+  `max_restart_delay_seconds` (default 60 s). A run that lasted
+  `healthy_after_seconds` (default: the maximum delay) starts the delay over,
+  so a worker that fails once a day restarts after 1 s, not 60.
+- While a worker waits for its restart, `readiness_check` answers
+  `NotReady("background_worker_down: <names>")`, sorted and comma-separated,
+  so the instance leaves the load balancer until every worker runs again.
+  Names are 1–64 letters, digits, `_`, `.` or `-`; `start` refuses others,
+  because they are public in that reason.
+- `start` refuses while workers run; `stop` cancels every worker, waits for
+  them (cleanup in their `finally` runs), and may be called twice. A stopped
+  supervisor can start again.
+- `logger=` keeps the application's logger name in the log lines; `clock=`
+  and `sleep=` are for tests.
+- The workers are process-local: with several replicas every replica runs
+  each worker, so one that must run once per deployment claims its work
+  with a lease of its own.
 
 Every response under `api_prefix` carries `Cache-Control: no-store` unless
 its route set a `Cache-Control` of its own, the kit's own 404 and 413 refusals
