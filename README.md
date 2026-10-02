@@ -1962,7 +1962,11 @@ Generated invite codes look like `WI-7HX9-AS3K-M2QD`: twelve characters of an
 alphabet without `0`/`O`/`1`/`I`, 60 bits. Codes from older kits
 (`WI-7HX9-AS`, 30 bits) still redeem until they expire; redemption compares the
 stored code, not its shape. The bootstrap invite stays a
-`secrets.token_urlsafe(16)` string.
+`secrets.token_urlsafe(16)` string. Registration strips whitespace around the
+typed code and upper-cases it when it has the shape of a kit-generated code,
+so a pasted trailing space or a code retyped in lower case is not a wrong
+code; any other code (the bootstrap one, codes an app inserts) must match its
+case exactly.
 
 The per-client register limit cannot stop a guesser with many addresses (a
 proxy pool, an IPv6 range). A second, global budget counts failed invite

@@ -71,6 +71,12 @@ Optional adoption:
   32-letter alphabet in three groups (`WI-XXXX-XXXX-XXXX`), up from six
   (30 bits). Redemption compares the stored code, so older codes keep
   working until they expire (Movie audit A-P3-1).
+- `POST /auth/register` strips whitespace around `invite_code` and
+  upper-cases a code with the shape of a kit-generated one
+  (`WI-XXXX-XX`, `WI-XXXX-XXXX-XXXX`, any case), so a paste with a trailing
+  space or a code retyped in lower case redeems instead of spending the
+  shared budget. Other codes, such as the mixed-case bootstrap invite, still
+  match their case exactly.
 - `SlidingWindowRateLimiter` keeps its keys in last-accepted order, so a
   request from a new client no longer scans every bucket twice under the
   lock: at 4,096 live keys a new key cost about 545 µs and now about 0.9 µs,
