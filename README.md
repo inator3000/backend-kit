@@ -460,6 +460,10 @@ app.router.add_event_handler("shutdown", workers.stop)
   `max_restart_delay_seconds` (default 60 s). A run that lasted
   `healthy_after_seconds` (default: the maximum delay) starts the delay over,
   so a worker that fails once a day restarts after 1 s, not 60.
+- Only `stop` ends a worker for good. A `CancelledError` that reaches the
+  supervisor while nobody cancelled it (it came from a task or future the
+  worker awaited, cancelled by its owner) is a failure like any other:
+  logged and restarted.
 - While a worker waits for its restart, `readiness_check` answers
   `NotReady("background_worker_down: <names>")`, sorted and comma-separated,
   so the instance leaves the load balancer until every worker runs again.

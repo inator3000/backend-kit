@@ -275,3 +275,40 @@ async def test_a_name_unfit_for_the_public_reason_is_refused() -> None:
 def test_delays_that_cannot_back_off_are_refused(options: dict) -> None:
     with pytest.raises(ValueError):
         SupervisedWorkers(**options)
+
+
+@pytest.mark.asyncio
+async def test_a_worker_cancelled_by_someone_else_is_restarted(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Only stop() ends a worker for good.
+
+    A worker that awaits a future another owner cancels (a library's inner
+    task) gets ``CancelledError`` though nobody cancelled the supervisor.
+    """
+    sleep = GatedSleep()
+    runs = 0
+
+    async def awaits_a_cancelled_future() -> None:
+        nonlocal runs
+        runs += 1
+        if runs > 1:
+            await asyncio.Event().wait()
+        future = asyncio.get_running_loop().create_future()
+        asyncio.get_running_loop().call_soon(future.cancel)
+        await future
+
+    workers = SupervisedWorkers(sleep=sleep)
+    caplog.set_level(logging.WARNING, logger="inator_backend_kit.background_workers")
+    await workers.start({"feed": awaits_a_cancelled_future})
+    try:
+        await asyncio.wait_for(sleep.waiting.wait(), timeout=5)
+        assert workers.down == ("feed",)
+        assert "Background worker feed failed" in caplog.text
+
+        await sleep.release()
+        assert runs == 2
+        assert workers.down == ()
+    finally:
+        await asyncio.wait_for(workers.stop(), timeout=5)
+    assert workers.down == ()

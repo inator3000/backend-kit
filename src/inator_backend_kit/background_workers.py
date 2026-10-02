@@ -131,7 +131,13 @@ class SupervisedWorkers:
             try:
                 await worker()
             except asyncio.CancelledError:
-                raise
+                # Only stop() ends a worker for good. A CancelledError while
+                # nobody cancels this task came from something the worker
+                # awaited (a library's inner task): a failure like any other.
+                task = asyncio.current_task()
+                if task is None or task.cancelling():
+                    raise
+                self._logger.exception("Background worker %s failed", name)
             except Exception:
                 self._logger.exception("Background worker %s failed", name)
             else:
