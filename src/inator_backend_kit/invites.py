@@ -118,12 +118,26 @@ def _lifetime_label(value: str) -> str:
     return f"{int(count)} {noun}" + ("" if int(count) == 1 else "s")
 
 
+INVITE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
+INVITE_CODE_GROUPS = 3
+INVITE_CODE_GROUP_LENGTH = 4
+
+
 def _generate_code() -> str:
-    """4-char + 2-char dash format: WI-7HX9-AS — easy to type, hard to typo."""
-    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
-    a = "".join(secrets.choice(alphabet) for _ in range(4))
-    b = "".join(secrets.choice(alphabet) for _ in range(2))
-    return f"WI-{a}-{b}"
+    """``WI-7HX9-AS3K-M2QD``: 12 characters of a 32-letter alphabet, 60 bits.
+
+    Grouped by four for reading aloud and typing. Codes from older kits
+    (``WI-7HX9-AS``, 30 bits) still redeem: redemption compares the stored
+    code, never its shape.
+    """
+    groups = (
+        "".join(
+            secrets.choice(INVITE_CODE_ALPHABET)
+            for _ in range(INVITE_CODE_GROUP_LENGTH)
+        )
+        for _ in range(INVITE_CODE_GROUPS)
+    )
+    return "WI-" + "-".join(groups)
 
 
 def _status(inv: Any) -> str:
