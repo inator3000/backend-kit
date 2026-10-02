@@ -32,9 +32,11 @@ from inator_backend_kit import (
 from inator_backend_kit.release_canary import (
     PASSWORD_ENV,
     USERNAME_ENV,
+    ReleaseCanary,
     ReleaseCanaryError,
     main,
 )
+from inator_backend_kit.security import hash_password
 from test_password_change import (
     PASSWORD,
     PASSWORD_HASH,
@@ -148,6 +150,55 @@ async def test_an_account_the_canary_password_does_not_open_is_left_alone(
         assert await users(deployment) == before
         async with browser(deployment.app) as tab:
             assert (await login(tab, PASSWORD, username="release-canary")).status_code == 200
+    finally:
+        await deployment.engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rival_password", "outcome"),
+    [(CANARY_PASSWORD, "kept"), ("someone-elses-password", "refused")],
+)
+async def test_an_account_made_meanwhile_is_judged_like_any_existing_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rival_password: str, outcome: str
+) -> None:
+    """Another seed or a registration takes the name between lookup and insert."""
+    deployment = await deploy(tmp_path)
+    create = ReleaseCanary._create
+
+    async def create_after_a_rival(self, normalized: str, password_hash: str):
+        async with deployment.sessions() as db:
+            db.add(User(username=normalized, password_hash=hash_password(rival_password)))
+            await db.commit()
+        return await create(self, normalized, password_hash)
+
+    monkeypatch.setattr(ReleaseCanary, "_create", create_after_a_rival)
+    try:
+        if outcome == "kept":
+            seeded = await deployment.bundle.release_canary.seed("release-canary", CANARY_PASSWORD)
+            assert seeded.created is False
+        else:
+            with pytest.raises(ReleaseCanaryError, match="nothing was changed"):
+                await deployment.bundle.release_canary.seed("release-canary", CANARY_PASSWORD)
+        assert len(await users(deployment)) == 1
+    finally:
+        await deployment.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_two_accounts_answering_to_the_name_are_refused(tmp_path: Path) -> None:
+    deployment = await deploy(tmp_path)
+    try:
+        async with deployment.sessions() as db:
+            for username in ("release-canary", "Release-Canary"):
+                db.add(User(username=username, password_hash=hash_password(CANARY_PASSWORD)))
+            await db.commit()
+        before = await users(deployment)
+
+        with pytest.raises(ReleaseCanaryError, match="more than one account"):
+            await deployment.bundle.release_canary.seed("release-canary", CANARY_PASSWORD)
+
+        assert await users(deployment) == before
     finally:
         await deployment.engine.dispose()
 
