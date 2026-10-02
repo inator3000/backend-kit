@@ -3,6 +3,80 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 0.14.0 — 2026-10-02
+
+A minor release on 0.x from the Movieinator audit of 10-02: stronger invite
+codes with a global budget for wrong ones, an opt-in to end API tokens with
+the sessions, and a faster rate limiter. Nothing an application calls
+changes.
+
+### Upgrading
+
+- **No edit needed.** Checked by running Movieinator's backend suite
+  (`origin/main`) against this release: 198 passed, as on 0.13.1.
+
+What an upgrade changes without an edit:
+
+- New invite codes are longer: `WI-7HX9-AS3K-M2QD` instead of `WI-7HX9-AS`.
+  Codes already handed out still redeem. The invites list shows the longer
+  code; the UI kit's `SignUpForm` placeholder still reads `WI-XXXX-XX` until
+  an app passes `invite-placeholder` or the UI kit changes its default.
+- After 25 wrong invite codes in 15 minutes, from any clients together,
+  `POST /auth/register` with an invite answers 429 for everyone until the
+  window moves on (see Added). To keep the old behaviour, pass
+  `invite_failure_limit=None`.
+
+Optional adoption:
+
+- **Movieinator** (wave 2 of the audit fixes, once it is decided whether
+  "Sign out everywhere" also ends API tokens):
+
+  ```python
+  auth = create_auth_bundle(
+      # ...
+      token_requires_password=True,
+      token_revoked_on_revoke_all=True,  # if that is decided
+  )
+  ```
+
+  together with the UI kit's matching copy option, so the dialogs stop
+  saying that API tokens keep working.
+- **Every app with API tokens** may set either option; they are independent.
+
+### Added
+
+- `create_auth_bundle(token_revoked_on_password_change=True)` and
+  `create_auth_bundle(token_revoked_on_revoke_all=True)` (also on
+  `AuthConfig`, with `token_model`): a successful `POST /auth/password`,
+  respectively `POST /auth/revoke-all`, also deletes every API token of the
+  user, in the same transaction as the session revocation and in every
+  workspace (the statement scope is lifted for that delete). Both default to
+  off, so tokens survive either action as before. Both need
+  `browser_session`; the bundle refuses them without it (Movie audit A-P3-2,
+  Money A-P2-1).
+- `invite_failure_limit` / `invite_failure_window_seconds` on
+  `create_auth_bundle` and `AuthConfig`: a budget for failed invite
+  redemptions from all clients together, next to the per-client register
+  limit, which a guesser with many addresses gets once per address. Default
+  25 per 900 seconds (100 an hour); `None` or `0` turns it off. While it is
+  spent, every registration with an invite gets 429 `Too many invalid invite
+  codes. Try again later.` with `Retry-After`, before its code is looked up,
+  valid codes included, so the answer is no oracle. Trade-off: whoever sends
+  wrong codes can spend it on purpose and hold sign-ups off; keep the window
+  short, which bounds that to minutes (Movie audit A-P3-1).
+
+### Changed
+
+- New invite codes carry 60 bits: twelve characters of the unambiguous
+  32-letter alphabet in three groups (`WI-XXXX-XXXX-XXXX`), up from six
+  (30 bits). Redemption compares the stored code, so older codes keep
+  working until they expire (Movie audit A-P3-1).
+- `SlidingWindowRateLimiter` keeps its keys in last-accepted order, so a
+  request from a new client no longer scans every bucket twice under the
+  lock: at 4,096 live keys a new key cost about 545 µs and now about 0.9 µs,
+  flat with the table size. Which key a full table evicts is unchanged: the
+  one whose last accepted request is oldest.
+
 ## 0.13.1 — 2026-10-01
 
 A patch: one fix, nothing to change in an application.
