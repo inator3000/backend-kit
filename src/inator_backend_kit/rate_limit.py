@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from math import ceil
 from threading import Lock
@@ -27,7 +27,11 @@ def request_client_host(request: Request) -> str:
 
 
 class SlidingWindowRateLimiter:
-    """Thread-safe in-process limiter with bounded client-key storage."""
+    """Thread-safe in-process limiter with bounded client-key storage.
+
+    When the key table is full, a new key evicts the key whose last accepted
+    request is the oldest; a refused request does not count as use.
+    """
 
     def __init__(
         self,
@@ -53,8 +57,15 @@ class SlidingWindowRateLimiter:
         self._key_resolver = key_resolver
         self._detail = detail
         self._clock = clock
-        self._buckets: dict[str, deque[float]] = {}
+        # Ordered by each bucket's last accepted request, oldest first: an
+        # accepted request moves its key to the end. With a non-decreasing
+        # clock, expired keys and the eviction candidate are always at the
+        # front, so pruning and eviction never walk the whole table.
+        self._buckets: OrderedDict[str, deque[float]] = OrderedDict()
         self._lock = Lock()
+        # Calls to check(); no longer read here. Kept because application
+        # tests read it (Movie's image-proxy test), so dropping it would make
+        # a kit bump need an app edit.
         self._checks = 0
 
     @staticmethod
@@ -63,10 +74,14 @@ class SlidingWindowRateLimiter:
             bucket.popleft()
 
     def _prune_keys(self, cutoff: float) -> None:
-        for key, bucket in tuple(self._buckets.items()):
-            self._prune_bucket(bucket, cutoff)
-            if not bucket:
-                del self._buckets[key]
+        """Drop keys whose newest request has left the window."""
+
+        buckets = self._buckets
+        while buckets:
+            key, bucket = next(iter(buckets.items()))
+            if bucket and bucket[-1] > cutoff:
+                return
+            del buckets[key]
 
     def check(self, request: Request) -> None:
         """Record one request or raise HTTP 429 with ``Retry-After``."""
@@ -77,17 +92,12 @@ class SlidingWindowRateLimiter:
 
         with self._lock:
             self._checks += 1
-            if self._checks % 64 == 0 or key not in self._buckets:
-                self._prune_keys(cutoff)
+            self._prune_keys(cutoff)
 
             bucket = self._buckets.get(key)
             if bucket is None:
                 if len(self._buckets) >= self._max_keys:
-                    oldest_key = min(
-                        self._buckets,
-                        key=lambda candidate: self._buckets[candidate][-1],
-                    )
-                    del self._buckets[oldest_key]
+                    self._buckets.popitem(last=False)
                 bucket = deque()
                 self._buckets[key] = bucket
             else:
@@ -104,6 +114,7 @@ class SlidingWindowRateLimiter:
                     headers={"Retry-After": str(retry_after)},
                 )
             bucket.append(now)
+            self._buckets.move_to_end(key)
 
     def __call__(self, request: Request) -> None:
         """Allow the limiter to be used directly as a FastAPI dependency."""

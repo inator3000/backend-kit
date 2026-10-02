@@ -71,6 +71,61 @@ def test_sliding_window_limiter_bounds_and_prunes_keys() -> None:
     assert list(limiter._buckets) == ["203.0.113.4"]
 
 
+def test_a_full_limiter_evicts_the_least_recently_accepted_client() -> None:
+    now = [1_000.0]
+    limiter = SlidingWindowRateLimiter(
+        limit=2,
+        window_seconds=60,
+        max_keys=2,
+        clock=lambda: now[0],
+    )
+
+    def tick() -> None:
+        now[0] += 1
+
+    limiter.check(_request("203.0.113.1"))  # A
+    tick()
+    limiter.check(_request("203.0.113.2"))  # B: one request left
+    tick()
+    limiter.check(_request("203.0.113.1"))  # A is used again, now spent
+    tick()
+    limiter.check(_request("203.0.113.3"))  # C pushes B out, not A
+    tick()
+
+    with pytest.raises(HTTPException) as refused:
+        limiter.check(_request("203.0.113.1"))
+    assert refused.value.status_code == 429
+    tick()
+    # B starts over with a full budget, so it was forgotten. A refused
+    # request does not count as use: A is now the oldest and makes room.
+    limiter.check(_request("203.0.113.2"))
+    tick()
+    limiter.check(_request("203.0.113.2"))
+    tick()
+    with pytest.raises(HTTPException):
+        limiter.check(_request("203.0.113.2"))
+
+
+def test_an_idle_client_frees_its_slot_when_its_window_ends() -> None:
+    now = [1_000.0]
+    limiter = SlidingWindowRateLimiter(
+        limit=1,
+        window_seconds=10,
+        max_keys=2,
+        clock=lambda: now[0],
+    )
+
+    limiter.check(_request("203.0.113.1"))
+    now[0] += 5
+    limiter.check(_request("203.0.113.2"))
+    now[0] += 6  # A's window is over, B's is not
+    limiter.check(_request("203.0.113.3"))
+
+    # C took A's freed slot instead of evicting B, so B is still limited.
+    with pytest.raises(HTTPException):
+        limiter.check(_request("203.0.113.2"))
+
+
 def test_sliding_window_limiter_is_thread_safe() -> None:
     limiter = SlidingWindowRateLimiter(limit=10)
 
