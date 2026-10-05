@@ -202,6 +202,100 @@ def _openapi_response(responses: list[DependencyErrorResponse]) -> dict[str, Any
     return rendered
 
 
+def _detail_envelope(schema: Any) -> list[dict[str, Any]] | None:
+    """The ``detail`` alternatives of a ``{"detail": ...}`` body schema.
+
+    None for any other schema (a ``$ref`` to the application's own model, a
+    body with more properties): that one is kept whole.
+    """
+
+    if not isinstance(schema, dict) or set(schema) != {"type", "required", "properties"}:
+        return None
+    properties = schema["properties"]
+    if schema["type"] != "object" or schema["required"] != ["detail"]:
+        return None
+    if not isinstance(properties, dict) or set(properties) != {"detail"}:
+        return None
+    detail = properties["detail"]
+    if not isinstance(detail, dict):
+        return None
+    alternatives = detail.get("anyOf") if set(detail) == {"anyOf"} else [detail]
+    return list(alternatives) if isinstance(alternatives, list) else None
+
+
+def _canonical_codes(detail: dict[str, Any]) -> list[str] | None:
+    """The codes of a canonical ``{"code", "message", "params"}`` detail."""
+
+    try:
+        codes = detail["properties"]["code"]["enum"]
+    except (KeyError, TypeError):
+        return None
+    if not isinstance(codes, list) or detail != _canonical_detail_schema(codes):
+        return None
+    return codes
+
+
+def _merged_details(details: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One of each alternative; canonical details become one with every code."""
+
+    codes: set[str] = set()
+    merged: list[dict[str, Any]] = []
+    canonical_at: int | None = None
+    for detail in details:
+        detail_codes = _canonical_codes(detail)
+        if detail_codes is not None:
+            codes.update(detail_codes)
+            if canonical_at is None:
+                canonical_at = len(merged)
+                merged.append(detail)
+        elif detail not in merged:
+            merged.append(detail)
+    if canonical_at is not None:
+        merged[canonical_at] = _canonical_detail_schema(sorted(codes))
+    return merged
+
+
+def _add_to_documented_response(
+    existing: dict[str, Any],
+    rendered: dict[str, Any],
+    responses: list[DependencyErrorResponse],
+) -> None:
+    """List the dependency refusals in an entry the application documented.
+
+    The application's description and body schema stay; the refusals become
+    an alternative next to them. An entry that describes no JSON body gets
+    none: the document would otherwise claim the dependency's shape for the
+    application's own answers with that status. Adding twice changes nothing.
+    """
+
+    codes = sorted({code for response in responses for code in response.codes})
+    addition = rendered["description"] + (f" ({', '.join(codes)})" if codes else "")
+    description = existing.get("description") or ""
+    if addition in description:
+        return
+    existing["description"] = f"{description}; {addition}" if description else addition
+
+    for name, header in rendered.get("headers", {}).items():
+        existing.setdefault("headers", {}).setdefault(name, header)
+
+    content = existing.get("content")
+    media = content.get("application/json") if isinstance(content, dict) else None
+    schema = media.get("schema") if isinstance(media, dict) else None
+    if not isinstance(schema, dict):
+        return
+    refusal = rendered["content"]["application/json"]["schema"]
+    own_details = _detail_envelope(schema)
+    if own_details is not None:
+        details = _merged_details(own_details + (_detail_envelope(refusal) or []))
+        merged = dict(refusal)
+        merged["properties"] = {"detail": details[0] if len(details) == 1 else {"anyOf": details}}
+        media["schema"] = merged
+    elif set(schema) == {"anyOf"} and isinstance(schema["anyOf"], list):
+        media["schema"] = {"anyOf": [*schema["anyOf"], refusal]}
+    else:
+        media["schema"] = {"anyOf": [schema, refusal]}
+
+
 def publish_dependency_error_responses(
     app: FastAPI,
     document: dict[str, Any],
@@ -213,8 +307,8 @@ def publish_dependency_error_responses(
     ``request_body_limits`` is the policy installed on ``app``; with it, an
     operation that reads a request body also lists the body cap's 413 (with
     the route's own limit) and, when a body timeout is set, its 408. A status
-    the operation already documents is not touched, so running this twice
-    changes nothing.
+    the operation already documents keeps its description and body schema
+    and lists the refusals next to them. Running this twice changes nothing.
     """
 
     paths = document.get("paths")
@@ -239,7 +333,10 @@ def publish_dependency_error_responses(
                 by_status.setdefault(response.status_code, []).append(response)
         documented = operation.setdefault("responses", {})
         for status, responses in sorted(by_status.items()):
-            documented.setdefault(str(status), _openapi_response(responses))
+            rendered = _openapi_response(responses)
+            existing = documented.setdefault(str(status), rendered)
+            if isinstance(existing, dict) and existing != rendered:
+                _add_to_documented_response(existing, rendered, responses)
 
 
 def install_dependency_error_responses(

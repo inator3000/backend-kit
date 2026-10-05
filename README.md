@@ -216,17 +216,29 @@ Only what a route can really answer is listed:
 | `get_jwt_user`, `get_api_token_user`, `get_current_user` (`make_get_current_user`, `make_api_token_auth`, `make_jwt_or_token_auth`) | 401 |
 | `make_get_current_workspace` | 400 `workspace_id_invalid` / `workspace_required`, 401 `api_token_workspace_missing`, 403 `workspace_mismatch` / `workspace_unavailable`, 404 `workspace_not_found` |
 | `make_require_workspace_roles` | 403 `workspace_read_only` / `workspace_role_invalid` |
-| `make_workspace_operation_dependency` | the same 403, on every method except its `read_methods` |
+| `make_workspace_operation_dependency` | 403 `workspace_role_invalid`, and 403 `workspace_read_only` on every method except its `read_methods` |
 | a `SlidingWindowRateLimiter` as a dependency (`Depends(limiter)`) | 429 with `Retry-After` |
 | a request body, while `request_body_limits` is installed | 413 `request_body_too_large` with the route's limit in the text; 408 `request_body_timeout` when a body timeout is set |
 
 A dependency counts wherever it is declared: on the route, on its router, in
-`include_router(dependencies=...)`, or inside another dependency. A status the
-route documents itself (`responses=`, `application_error_responses`) is left
-exactly as written, so the kit's codes are not added to an entry the
-application owns. A handler that calls `limiter.check(request)` itself, and
-the kit's own sign-in and registration handlers, are not covered: they raise
-inside the handler.
+`include_router(dependencies=...)`, or inside another dependency.
+
+A status the route documents itself (`responses=`,
+`application_error_responses`) keeps what the application wrote and lists the
+refusal next to it: the description gains the refusal's text and codes, and
+the body schema gains the refusal as an alternative. Two canonical
+`{"detail": {"code", ...}}` bodies become one whose `code` enum has the
+application's codes and the kit's; a body of another shape (the
+application's own model) stays under `anyOf` with the refusal. An entry
+without a JSON body gets the description only, because the document would
+otherwise claim the refusal's shape for the application's own answers.
+
+Not covered, because nothing in the route's declaration shows it: a handler
+that calls `limiter.check(request)` itself, the kit's own sign-in and
+registration handlers (they raise inside the handler), and the body cap on a
+handler that reads the body from `Request` (`await request.body()`,
+`request.stream()`) instead of declaring a body parameter. Such a handler is
+still capped and answers 413; document it on the route.
 
 An application's own dependency declares its refusal the same way:
 

@@ -350,6 +350,13 @@ code missing from the catalog raises `ValueError`.
 )
 ```
 
+A route lists only its own codes there. The statuses its dependencies
+refuse with (credentials, workspace, role, rate limit, body cap) are added
+by `setup_inator_app`; on a status the route documents itself they join the
+same entry, so `workspace_not_found` appears next to the application's own
+404 code without the route naming it (README, "Refusals before the handler
+in the OpenAPI document").
+
 `ServiceError(status_code, detail, headers)` and
 `install_service_error_handler()` are migration-only compatibility. They
 preserve the existing `{"detail": ...}` response exactly and accept both the

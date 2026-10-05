@@ -8,8 +8,11 @@ cases keep a status off an operation that cannot answer it.
 
 from __future__ import annotations
 
+import copy
 from types import SimpleNamespace
 from typing import Any
+
+from pydantic import BaseModel
 
 from fastapi import APIRouter, Depends, FastAPI
 import httpx
@@ -29,9 +32,13 @@ from inator_backend_kit import (
     make_workspace_operation_dependency,
     operation_context_from_workspace,
     uuid7,
+    publish_dependency_error_responses,
 )
 from inator_backend_kit.app import setup_inator_app
-from inator_backend_kit.deps import make_get_current_user
+from inator_backend_kit.errors import ErrorKind
+from inator_backend_kit.http_errors import ApplicationErrorHttpSpec
+from inator_backend_kit.http_error_responses import application_error_responses
+from inator_backend_kit.deps import ACCESS_TOKEN_REFUSED, make_get_current_user
 from inator_backend_kit.models import ApiTokenMixin
 from inator_backend_kit.rate_limit import SlidingWindowRateLimiter
 from inator_backend_kit.request_body_limits import RequestBodyLimits, request_body_limit
@@ -85,6 +92,15 @@ class _Memberships:
 
     async def execute(self, _statement: object) -> _Result:
         return _Result(self.rows)
+
+
+_THING_CATALOG = {
+    "thing_not_found": ApplicationErrorHttpSpec(ErrorKind.NOT_FOUND, 404),
+}
+
+
+class _LegacyError(BaseModel):
+    detail: str
 
 
 def _membership(role: str) -> tuple[Workspace, Membership]:
@@ -193,6 +209,22 @@ def _application(
         responses={401: {"description": "The application's own words"}},
     )
     async def own_401() -> dict[str, bool]:
+        return {"ok": True}
+
+    @router.get(
+        "/things/{thing_id}",
+        dependencies=[Depends(workspace)],
+        responses=application_error_responses(_THING_CATALOG, "thing_not_found"),
+    )
+    async def thing(thing_id: int) -> dict[str, bool]:
+        return {"ok": True}
+
+    @router.get(
+        "/legacy-things/{thing_id}",
+        dependencies=[Depends(workspace)],
+        responses={404: {"model": _LegacyError, "description": "No such thing"}},
+    )
+    async def legacy_thing(thing_id: int) -> dict[str, bool]:
         return {"ok": True}
 
     @router.get("/feature", dependencies=[Depends(feature_enabled)])
@@ -414,11 +446,56 @@ async def test_body_statuses_follow_the_installed_policy() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_status_the_route_documents_itself_is_left_as_written() -> None:
+async def test_a_status_the_route_documents_itself_also_lists_the_dependency_refusal() -> None:
+    # A route that follows the contract and documents its own 404 would
+    # otherwise publish half: its own code, not the workspace's.
+    app, _memberships = _application()
+    async with _client(app) as client:
+        responses = await _documented(client, "get", "/api/things/{thing_id}")
+        foreign = await client.get("/api/things/1", headers={"X-Workspace-ID": str(uuid7())})
+
+    assert foreign.status_code == 404
+    assert foreign.json()["detail"]["code"] == "workspace_not_found"
+    _assert_answer_is_documented(foreign, responses)
+    listed = {
+        code
+        for schema in _detail_schemas(responses["404"])
+        for code in schema["properties"]["code"]["enum"]
+    }
+    assert listed == {"thing_not_found", "workspace_not_found"}
+    assert "thing_not_found" in responses["404"]["description"]
+    assert "workspace_not_found" in responses["404"]["description"]
+
+
+@pytest.mark.asyncio
+async def test_a_documented_body_of_another_shape_stays_next_to_the_dependency_refusal() -> None:
+    app, _memberships = _application()
+    async with _client(app) as client:
+        document = (await client.get("/openapi.json")).json()
+        foreign = await client.get(
+            "/api/legacy-things/1", headers={"X-Workspace-ID": str(uuid7())}
+        )
+
+    documented = document["paths"]["/api/legacy-things/{thing_id}"]["get"]["responses"]["404"]
+    own, refusal = documented["content"]["application/json"]["schema"]["anyOf"]
+    assert own == {"$ref": "#/components/schemas/_LegacyError"}
+    assert foreign.status_code == 404
+    assert foreign.json()["detail"]["code"] in refusal["properties"]["detail"]["properties"]["code"]["enum"]
+    assert documented["description"].startswith("No such thing")
+    assert "workspace_not_found" in documented["description"]
+
+
+@pytest.mark.asyncio
+async def test_a_status_documented_without_a_body_keeps_its_words_and_names_the_refusal() -> None:
+    # The application said nothing about its own body, so the document must
+    # not claim every 401 of the route has the dependency's shape.
     app, _memberships = _application()
     async with _client(app) as client:
         responses = await _documented(client, "get", "/api/own-401")
-        assert responses["401"] == {"description": "The application's own words"}
+
+    assert set(responses["401"]) == {"description"}
+    assert responses["401"]["description"].startswith("The application's own words")
+    assert ACCESS_TOKEN_REFUSED.description in responses["401"]["description"]
 
 
 @pytest.mark.asyncio
@@ -443,6 +520,19 @@ def test_the_exported_document_matches_the_served_one_and_survives_a_rebuild() -
     rebuilt = app.openapi()
     assert rebuilt is not first
     assert rebuilt == first
+
+
+def test_publishing_into_a_completed_document_changes_nothing() -> None:
+    # An application that builds its document itself may run the hook's
+    # function on a document that already went through it.
+    limits = RequestBodyLimits()
+    app, _memberships = _application(request_body_limits=limits)
+    document = app.openapi()
+    before = copy.deepcopy(document)
+
+    publish_dependency_error_responses(app, document, request_body_limits=limits)
+
+    assert document == before
 
 
 def test_a_declaration_needs_a_real_error_status_and_a_description() -> None:
