@@ -22,7 +22,7 @@ import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, unquote, urlencode
 
 from sqlalchemy import Table
 from sqlalchemy.orm import DeclarativeBase, registry as Registry
@@ -218,8 +218,10 @@ def asgi_probe_client(
             "http_version": "1.1",
             "method": request.method,
             "scheme": scheme,
-            "path": request.path,
-            "raw_path": quote(request.path).encode(),
+            # The runner's path is the encoded form a client sends; a server
+            # hands the application the decoded one.
+            "path": unquote(request.path),
+            "raw_path": request.path.encode(),
             "query_string": urlencode(request.query).encode(),
             "root_path": "",
             "headers": [

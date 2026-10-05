@@ -7,15 +7,17 @@ can be switched to each kind of leak the runner exists to catch.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any, Literal
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
 
 from inator_backend_kit.workspace_testing import (
     BodyVariants,
     CrossWorkspaceProbeReport,
     RouteIds,
+    ProbeRequest,
     asgi_probe_client,
     run_cross_workspace_probes,
 )
@@ -628,3 +630,23 @@ def test_a_free_form_id_beside_a_schema_id_is_probed_too() -> None:
 
     _only(report, "POST /pins [item_id = B's]")
     assert _problems_about(report, "carries B's ['B secret note']")
+
+
+def test_the_in_process_client_hands_the_route_the_id_a_server_would() -> None:
+    # The runner percent-encodes ids into the path. A server decodes the path
+    # before routing, so an id such as a mail address must reach the handler
+    # as it is stored, or the owner's own request already misses its row.
+    app = FastAPI()
+
+    @app.get("/accounts/{account_id}")
+    async def account(account_id: str, request: Request) -> dict[str, str]:
+        return {"id": account_id, "sent": request.scope["raw_path"].decode()}
+
+    client = asgi_probe_client(app, headers={})
+    response = asyncio.run(client(ProbeRequest("GET", "/accounts/a%40example.test%20x")))
+
+    assert response.status == 200
+    assert json.loads(response.text) == {
+        "id": "a@example.test x",
+        "sent": "/accounts/a%40example.test%20x",
+    }
