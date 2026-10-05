@@ -376,6 +376,21 @@ async def test_a_write_only_role_check_is_not_listed_on_the_read_method() -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_role_the_kit_does_not_know_is_a_documented_403_on_the_read_method_too() -> None:
+    # Only the read-only refusal depends on the method; a membership whose
+    # role is not one of the kit's is refused on every method.
+    app, memberships = _application()
+    memberships.rows = [_membership("janitor")]
+    async with _client(app) as client:
+        refused = await client.get("/api/workspace/operation")
+        read = await _documented(client, "get", "/api/workspace/operation")
+
+    assert refused.status_code == 403
+    assert refused.json()["detail"]["code"] == "workspace_role_invalid"
+    _assert_answer_is_documented(refused, read)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["/api/limited", "/api/limited-check"])
 async def test_a_rate_limited_route_answers_a_documented_429(path: str) -> None:
     app, _memberships = _application()

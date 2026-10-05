@@ -207,12 +207,15 @@ def make_workspace_operation_dependency(
 
     declare_dependency_error_responses(
         get_workspace_operation,
+        # A read method is never refused for being read-only; a role the kit
+        # does not know is refused on every method.
         DependencyErrorResponse(
             403,
             _ROLE_REFUSAL,
-            codes=_ROLE_REFUSAL_CODES,
+            codes=("workspace_read_only",),
             except_methods=frozenset(normalized_read_methods),
         ),
+        DependencyErrorResponse(403, _ROLE_REFUSAL, codes=("workspace_role_invalid",)),
     )
     return get_workspace_operation
 
