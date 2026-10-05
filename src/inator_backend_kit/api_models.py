@@ -69,7 +69,8 @@ class OperationOkOut(BaseModel):
 class WorkspaceOut(BaseModel):
     id: UUID
     name: str
-    kind: str
+    # The two kinds every application's workspaces table allows.
+    kind: Literal["personal", "shared"]
     role: Literal["owner", "editor", "viewer"]
 
 

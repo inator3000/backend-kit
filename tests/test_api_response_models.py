@@ -18,9 +18,11 @@ from inator_backend_kit import (
     InviteCodeMixin,
     SecurityConfig,
     WorkspaceConfig,
+    WorkspaceListOut,
     create_auth_bundle,
     create_workspaces_router,
     make_workspace_me_extra,
+    uuid7,
 )
 
 
@@ -204,6 +206,50 @@ def test_shared_routes_publish_concrete_openapi_response_contracts() -> None:
         target = schema["items"] if schema.get("type") == "array" else schema
         resolved = resolve_schema(document, target)
         assert resolved.get("properties"), (path, method, resolved)
+
+
+def test_the_workspace_kind_is_published_as_its_two_values() -> None:
+    # A client generated from the document gets 'personal' | 'shared' for
+    # every workspace it is handed, in the list and in /auth/me, instead of
+    # a string it has to narrow by hand.
+    bundle = create_auth_bundle(
+        user_model=User,
+        invite_model=Invite,
+        token_model=ApiToken,
+        dependencies=dependencies(),
+        token_prefix="mv_",
+        me_extra_fn=make_workspace_me_extra(Workspace, Membership),
+        get_current_workspace=current_workspace,
+    )
+    app = FastAPI()
+    app.include_router(bundle.auth_router)
+    app.include_router(
+        create_workspaces_router(
+            WorkspaceConfig(
+                workspace_model=Workspace,
+                membership_model=Membership,
+                get_db=unused_db,
+                get_current_user=current_user,
+            )
+        )
+    )
+    document = app.openapi()
+
+    for path in ("/workspaces", "/auth/me"):
+        listing = resolve_schema(document, response_schema(document, path, "get"))
+        workspace = resolve_schema(document, listing["properties"]["workspaces"]["items"])
+        assert workspace["properties"]["kind"]["enum"] == ["personal", "shared"], path
+
+    listed = WorkspaceListOut.model_validate(
+        {
+            "workspaces": [
+                {"id": str(uuid7()), "name": "Mine", "kind": "personal", "role": "owner"},
+                {"id": str(uuid7()), "name": "Team", "kind": "shared", "role": "viewer"},
+            ],
+            "default_workspace_id": None,
+        }
+    )
+    assert [workspace.kind for workspace in listed.workspaces] == ["personal", "shared"]
 
 
 @pytest.mark.asyncio
