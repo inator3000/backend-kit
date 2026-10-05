@@ -18,6 +18,10 @@ from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .context import OperationAuthKind, OperationContext
 from .request_auth import RequestAuthContext, get_request_auth_context
 from .api_models import WorkspaceListOut
+from .dependency_error_responses import (
+    DependencyErrorResponse,
+    declare_dependency_error_responses,
+)
 from .uow import close_clean_read_transaction
 
 
@@ -201,7 +205,48 @@ def make_workspace_operation_dependency(
                 await result
         return operation
 
+    declare_dependency_error_responses(
+        get_workspace_operation,
+        DependencyErrorResponse(
+            403,
+            _ROLE_REFUSAL,
+            codes=_ROLE_REFUSAL_CODES,
+            except_methods=frozenset(normalized_read_methods),
+        ),
+    )
     return get_workspace_operation
+
+
+# What the two dependencies below raise, for the OpenAPI document.
+WORKSPACE_REFUSALS = (
+    DependencyErrorResponse(
+        400,
+        "The workspace header is not a workspace ID, or it is missing while the "
+        "user belongs to several workspaces",
+        codes=("workspace_id_invalid", "workspace_required"),
+    ),
+    DependencyErrorResponse(
+        401,
+        "The API token is not bound to a workspace",
+        codes=("api_token_workspace_missing",),
+    ),
+    DependencyErrorResponse(
+        403,
+        "The user has no workspace, or the workspace header names another "
+        "workspace than the API token's",
+        codes=("workspace_mismatch", "workspace_unavailable"),
+    ),
+    DependencyErrorResponse(
+        404,
+        "The workspace does not exist or the user is not a member of it",
+        codes=("workspace_not_found",),
+    ),
+)
+_ROLE_REFUSAL = "The user's role in the workspace does not permit this operation"
+_ROLE_REFUSAL_CODES = ("workspace_read_only", "workspace_role_invalid")
+WORKSPACE_ROLE_REFUSED = DependencyErrorResponse(
+    403, _ROLE_REFUSAL, codes=_ROLE_REFUSAL_CODES
+)
 
 
 def _workspace_error(status_code: int, code: str, message: str) -> HTTPException:
@@ -327,6 +372,7 @@ def make_get_current_workspace(cfg: WorkspaceConfig):
             auth=auth,
         )
 
+    declare_dependency_error_responses(get_current_workspace, *WORKSPACE_REFUSALS)
     return get_current_workspace
 
 
@@ -351,6 +397,7 @@ def make_require_workspace_roles(
             )
         return context
 
+    declare_dependency_error_responses(require_workspace_role, WORKSPACE_ROLE_REFUSED)
     return require_workspace_role
 
 

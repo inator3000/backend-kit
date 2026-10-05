@@ -22,6 +22,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .delivery import DeliveryConfig, install_delivery_hardening
+from .dependency_error_responses import install_dependency_error_responses
 from .http_errors import request_validation_error_handler
 from .invites import ensure_first_invite
 from .readiness import NotReady, ReadinessCheck
@@ -168,9 +169,16 @@ def setup_inator_app(
     carries ``@request_body_limit(...)``, or ``request_body_limits`` names
     another policy. ``request_body_limits=None`` installs no cap, for an
     application that enforces its own admission before the kit's routes.
+
+    The OpenAPI document lists, per operation, the refusals of the kit
+    dependencies the route runs and of the body cap; see
+    ``dependency_error_responses``.
     """
     app.version = get_app_version(version_file)
     app.openapi_schema = None
+    # The document also lists what the kit's dependencies and the body cap
+    # answer before a handler runs (401, 403, 413, 429 and so on).
+    install_dependency_error_responses(app, request_body_limits=request_body_limits)
 
     # Added first so it sits inside CORS and delivery hardening: its 413/408
     # refusals still get their CORS and security headers.

@@ -10,6 +10,11 @@ from time import monotonic
 
 from fastapi import HTTPException, Request
 
+from .dependency_error_responses import (
+    DependencyErrorResponse,
+    declare_dependency_error_responses,
+)
+
 
 ClientKeyResolver = Callable[[Request], str]
 
@@ -120,3 +125,15 @@ class SlidingWindowRateLimiter:
         """Allow the limiter to be used directly as a FastAPI dependency."""
 
         self.check(request)
+
+
+RATE_LIMITED = DependencyErrorResponse(
+    429,
+    "Too many requests from this client; retry after the Retry-After delay",
+    headers={"Retry-After": "Seconds until the next request can be accepted"},
+)
+# A limiter used as a dependency, ``Depends(limiter)`` or
+# ``Depends(limiter.check)``; a handler that calls ``check`` itself documents
+# its own 429.
+declare_dependency_error_responses(SlidingWindowRateLimiter, RATE_LIMITED)
+declare_dependency_error_responses(SlidingWindowRateLimiter.check, RATE_LIMITED)

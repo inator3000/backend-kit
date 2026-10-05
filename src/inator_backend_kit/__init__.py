@@ -174,6 +174,12 @@ if TYPE_CHECKING:
         render_application_error_detail,
         render_application_error_message,
     )
+    from .dependency_error_responses import (
+        DependencyErrorResponse,
+        declare_dependency_error_responses,
+        install_dependency_error_responses,
+        publish_dependency_error_responses,
+    )
     from .http_error_responses import application_error_responses
     from .ids import (
         EntityId,
@@ -474,6 +480,10 @@ __all__ = [
     "ServiceErrorHandler",
     "application_error_http_spec",
     "application_error_responses",
+    "DependencyErrorResponse",
+    "declare_dependency_error_responses",
+    "install_dependency_error_responses",
+    "publish_dependency_error_responses",
     "install_application_error_handler",
     "install_service_error_handler",
     "make_application_error_handler",
@@ -1071,6 +1081,12 @@ _MODULE_EXPORTS = {
         "parse_networks",
     ),
     "http_error_responses": ("application_error_responses",),
+    "dependency_error_responses": (
+        "DependencyErrorResponse",
+        "declare_dependency_error_responses",
+        "install_dependency_error_responses",
+        "publish_dependency_error_responses",
+    ),
     "request_body_limits": (
         "DEFAULT_REQUEST_BODY_IDLE_TIMEOUT_SECONDS",
         "DEFAULT_REQUEST_BODY_MAX_BYTES",

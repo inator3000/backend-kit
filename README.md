@@ -198,6 +198,54 @@ runs its own admission layer (healthinator's per-media-type admission).
 Keep a body cap on the public reverse proxy as well (`client_max_body_size`)
 at or above the largest route cap.
 
+### Refusals before the handler in the OpenAPI document
+
+A route's handler is not the first thing that can answer. The dependency that
+authenticates the caller answers 401, the one that resolves the workspace and
+role answers 400, 403 or 404, a rate limiter answers 429, and the body cap
+answers 413 or 408. `setup_inator_app` lists these on each operation of
+`app.openapi()` and the served `/openapi.json`, so a client that decides by
+status (stop on a 4xx, retry later on a 429) can read them from the contract.
+An application writes nothing for it; it regenerates its tracked document
+after the bump.
+
+Only what a route can really answer is listed:
+
+| the route runs | listed |
+|---|---|
+| `get_jwt_user`, `get_api_token_user`, `get_current_user` (`make_get_current_user`, `make_api_token_auth`, `make_jwt_or_token_auth`) | 401 |
+| `make_get_current_workspace` | 400 `workspace_id_invalid` / `workspace_required`, 401 `api_token_workspace_missing`, 403 `workspace_mismatch` / `workspace_unavailable`, 404 `workspace_not_found` |
+| `make_require_workspace_roles` | 403 `workspace_read_only` / `workspace_role_invalid` |
+| `make_workspace_operation_dependency` | the same 403, on every method except its `read_methods` |
+| a `SlidingWindowRateLimiter` as a dependency (`Depends(limiter)`) | 429 with `Retry-After` |
+| a request body, while `request_body_limits` is installed | 413 `request_body_too_large` with the route's limit in the text; 408 `request_body_timeout` when a body timeout is set |
+
+A dependency counts wherever it is declared: on the route, on its router, in
+`include_router(dependencies=...)`, or inside another dependency. A status the
+route documents itself (`responses=`, `application_error_responses`) is left
+exactly as written, so the kit's codes are not added to an entry the
+application owns. A handler that calls `limiter.check(request)` itself, and
+the kit's own sign-in and registration handlers, are not covered: they raise
+inside the handler.
+
+An application's own dependency declares its refusal the same way:
+
+```python
+from inator_backend_kit import DependencyErrorResponse, declare_dependency_error_responses
+
+declare_dependency_error_responses(
+    require_enabled_feature,
+    DependencyErrorResponse(403, "The feature is disabled", codes=("feature_disabled",)),
+)
+```
+
+`codes` are the `detail.code` values of the canonical
+`{"detail": {"code", "message", "params"}}` body; without codes the body is
+`{"detail": "<message>"}`. `except_methods` keeps a write-only check off the
+read methods. An application that builds its document without
+`setup_inator_app` calls `install_dependency_error_responses(app,
+request_body_limits=...)` once.
+
 ### Disk-space guard for file stores
 
 An application that writes files (replay chunks, uploaded documents) gets no
@@ -305,6 +353,7 @@ user has stored.
 | `StrictRequestModel` / bounded validators | reject extra fields and cap strings, collections, URLs and JSON |
 | application errors / HTTP adapters | transport-neutral failures with an explicit fail-closed app catalog |
 | `application_error_responses` | a route's OpenAPI `responses=` built from the codes it raises and the app's error catalog |
+| `DependencyErrorResponse` / `declare_dependency_error_responses` | the refusals a dependency answers before the handler (401, 403, 429, …), listed in OpenAPI by `setup_inator_app` |
 | semantic response models | strict computed/ORM projections plus explicit extensible responses |
 | `OperationContext` | verified scalar actor/workspace context for commands and queries |
 | `UnitOfWork` / `SQLAlchemyUnitOfWork` | top-level transaction contract and async-session adapter |

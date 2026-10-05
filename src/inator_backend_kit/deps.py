@@ -19,6 +19,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .dependency_error_responses import (
+    DependencyErrorResponse,
+    declare_dependency_error_responses,
+)
 from .security import SecurityConfig, decode_token
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .request_auth import set_request_auth_context
@@ -34,6 +38,10 @@ _ACCESS_TOKEN_DEPENDENCIES: WeakKeyDictionary[Callable[..., Any], type | None] =
     WeakKeyDictionary()
 )
 _NOT_BUILT_BY_THE_KIT = object()
+ACCESS_TOKEN_REFUSED = DependencyErrorResponse(
+    401,
+    "The access token is missing, invalid or expired, or its session has ended",
+)
 
 
 def _unauthorized(detail: str) -> HTTPException:
@@ -197,4 +205,5 @@ def make_get_current_user(
         return user
 
     _register_access_token_dependency(get_current_user, browser_session_model)
+    declare_dependency_error_responses(get_current_user, ACCESS_TOKEN_REFUSED)
     return get_current_user

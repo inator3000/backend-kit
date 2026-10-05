@@ -37,6 +37,10 @@ from ._auth_models import _LoginPassword
 from ._lifetimes import expires_at_after, parse_expires_in
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .datetimes import as_utc, is_expired
+from .dependency_error_responses import (
+    DependencyErrorResponse,
+    declare_dependency_error_responses,
+)
 from .deps import _access_token_user_loader, _register_access_token_dependency
 from .request_auth import set_request_auth_context
 from .api_models import ApiTokenCreatedOut, ApiTokenOut, OperationOkOut
@@ -338,6 +342,16 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
     return router
 
 
+API_TOKEN_REFUSED = DependencyErrorResponse(
+    401,
+    "The API token is missing, unknown, revoked or expired",
+)
+CREDENTIALS_REFUSED = DependencyErrorResponse(
+    401,
+    "The access token or API token is missing, invalid, revoked or expired",
+)
+
+
 def make_api_token_auth(
     token_model: type,
     user_model: type,
@@ -390,6 +404,7 @@ def make_api_token_auth(
         )
         return user
 
+    declare_dependency_error_responses(dep, API_TOKEN_REFUSED)
     return dep
 
 
@@ -465,4 +480,5 @@ def make_jwt_or_token_auth(
         return user
 
     _register_access_token_dependency(dep, browser_session_model)
+    declare_dependency_error_responses(dep, CREDENTIALS_REFUSED)
     return dep
