@@ -3,6 +3,119 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 0.17.0 — 2026-10-05
+
+A minor release on 0.x from the Mailinator audit of 10-05, additive: nothing
+an application already calls changes. From 0.13.x, read the 0.14.0 section as
+well.
+
+### Upgrading
+
+- **No code edit needed.** The OpenAPI document changes, so an application
+  that tracks it regenerates it (and its generated client types) with the
+  bump: operations gain the responses listed under Added,
+  `WorkspaceOut.kind` becomes `"personal" | "shared"`, and `GET /version`
+  answers the named `VersionResponse`. Checked by running
+  netruninator3000's backend suite (`origin/main`, on 0.16.0) against this
+  release: 336 passed, unchanged; its `export_openapi --check` reports the
+  stale document until it is regenerated (36 of its 40 operations gain
+  responses; the only existing response entry that changes is the 200 of
+  `GET /api/version`; `WorkspaceOut` changes and `VersionResponse` is new).
+- A status a route documents itself (`responses=`,
+  `application_error_responses`) gains the kit's refusal next to what the
+  application wrote; see Added. Generated error types for such a status
+  become wider (more codes in the `code` enum, or a union with the
+  application's own model). No application reads generated error types
+  today (grep of the ten frontends).
+
+Optional adoption:
+
+- **Every application**, after regenerating: delete sentences and comments
+  that say the 400, 401, 403, 404, 413 or 429 of the kit are "not in the
+  contract yet", and a hand-written override of the generated `User.workspaces` type
+  that existed only to narrow `kind` (mailinator3000
+  `frontend/src/api/contracts.ts`).
+- **mailinator3000** first, then any application with a `lower()` unique
+  index or lookup: pass `require_unicode_case_folding=True` to its
+  `AlembicMigrationRuntime` (or subclass) and to its `PostgresReleaseGate`,
+  and name the requirement in its self-hosting notes. Before turning it on,
+  check the production database once: `SELECT lower(chr(196)) = chr(228)`
+  must answer true, otherwise the next deploy's preflight refuses it.
+- **mailinator3000** (proxy URLs), **steaminator3000** (IMAP hosts and
+  identity URLs): replace check-then-dial with
+  `OutboundTargetPolicy.require_checked_url` / `checked_host` and dial
+  `target.addresses`, never the name; see "Outbound targets (SSRF)" in the
+  README.
+- A second release-gate server next to one on 5432:
+  `release_gate_harness(..., allowed_ports=(5433,))`.
+- **mailinator3000**: `asgi_probe_client` now works for ids that need
+  percent-encoding (mail addresses); delete the wrapper around its own
+  client in `backend/tests/test_workspace_isolation.py`.
+
+### Added
+
+- The OpenAPI document of every application built with `setup_inator_app`
+  lists what a route answers before its handler runs: 401 from the kit's
+  authentication dependencies; 400, 401, 403 and 404 from the workspace
+  dependency; 403 from the role and operation dependencies
+  (`workspace_read_only` not on the read methods of an operation
+  dependency); 429 with `Retry-After` from a
+  `SlidingWindowRateLimiter` used as a dependency; 413 (with the route's own
+  limit in the text) and 408 on operations that read a request body, while
+  body limits are installed. A dependency counts on the route, on its router,
+  in `include_router(dependencies=...)` and inside another dependency. A
+  status the route documents itself keeps what the application wrote and
+  lists the refusal next to it: the description gains the refusal's text
+  and codes; two canonical `{"detail": {"code", ...}}` bodies become one
+  whose `code` enum has both sets of codes; a body of another shape stays
+  under `anyOf` with the refusal; an entry without a JSON body gets the
+  description only.
+  `DependencyErrorResponse` and `declare_dependency_error_responses` let an
+  application declare the refusals of its own dependencies;
+  `install_dependency_error_responses` is for an application that does not
+  use `setup_inator_app`. Not covered: a handler that calls
+  `limiter.check(request)` itself; the kit's own sign-in, registration
+  and refresh handlers, which raise inside the handler; and the body cap on
+  a handler that reads the body from `Request` instead of declaring a body
+  parameter (it is capped and answers 413, but its operation has no
+  `requestBody` to tell).
+- `OutboundTargetPolicy.checked_host`, `checked_url` and
+  `require_checked_url`, returning a `CheckedTarget` (`host`, `port`,
+  `addresses`, `problem`): one resolution, every address judged, and the
+  accepted addresses handed to the caller, so a dial pinned to them cannot be
+  answered differently than the check was (DNS rebinding). The `resolved_*`
+  checks answer as before.
+- `AlembicMigrationRuntime(require_unicode_case_folding=True)`: `upgrade()`
+  and `preflight()` refuse, before the lock and any validator, a PostgreSQL
+  database whose `lower()` folds ASCII letters only (`LC_CTYPE=C`, a builtin
+  `C` locale, `SQL_ASCII`), naming the database, encoding, locale provider
+  and locale. `PostgresReleaseGate(require_unicode_case_folding=True)`
+  refuses a scenario database the same way before its first step.
+  `unicode_case_folding_problem(connection)` and
+  `case_folding_problem(query)` return the sentence. Off by default; SQLite
+  is never refused.
+- `release_gate_harness(allowed_ports=...)`, passed to the harness, which
+  already had it.
+
+### Changed
+
+- `WorkspaceOut.kind` is `Literal["personal", "shared"]` instead of `str`,
+  in `/auth/me` and `/workspaces`. Every application's workspaces table
+  already has `CHECK (kind IN ('personal', 'shared'))`; a row with another
+  kind would now fail response validation.
+- `GET <prefix>/version` (`make_version_router`) is published as the named
+  `VersionResponse` (`version: string`, required) instead of an anonymous
+  string map. The answer on the wire is the same.
+
+### Fixed
+
+- `workspace_testing.asgi_probe_client` hands the application the decoded
+  path, as a server does, and sends `raw_path` encoded once. An id that
+  needs percent-encoding (a mail address) reached the handler as
+  `a%40example.test`, so the owner's own request missed its row and the
+  sweep stopped at its positive control. Ids of unreserved characters are
+  unaffected.
+
 ## 0.16.0 — 2026-10-02
 
 A minor release on 0.x, additive: nothing an application already calls
