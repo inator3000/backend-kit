@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from fastapi import APIRouter
+from pydantic import BaseModel, Field
 
 DEFAULT_VERSION_FILE = Path("/app/VERSION")
 LOCAL_VERSION = "0.0.0+local"
@@ -54,6 +55,12 @@ def get_app_version(
     return LOCAL_VERSION
 
 
+class VersionResponse(BaseModel):
+    """The version payload shared by every Inator application."""
+
+    version: str = Field(description="The application's canonical SemVer string")
+
+
 def make_version_router(
     prefix: str = "/version",
     *,
@@ -65,8 +72,8 @@ def make_version_router(
     router = APIRouter(prefix=prefix, tags=["meta"])
 
     @router.get("")
-    async def version() -> dict[str, str]:
-        return {"version": app_version}
+    async def version() -> VersionResponse:
+        return VersionResponse(version=app_version)
 
     # Uptime monitors probe with HEAD, as on /health and /ready (the server
     # drops the body on the wire). HEAD stays out of the schema, where a

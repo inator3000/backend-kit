@@ -135,3 +135,28 @@ async def test_version_answers_head_like_get(
     )
     # HEAD stays out of the schema: a GET/HEAD pair would share one operationId.
     assert set(app.openapi()["paths"]["/version"]) == {"get"}
+
+
+@pytest.mark.asyncio
+async def test_the_contract_names_the_version_answer_and_requires_its_field(
+    tmp_path: Path,
+) -> None:
+    # A generated client reads `.version`; a bare string map would not say
+    # that the key exists.
+    version_file = tmp_path / "VERSION"
+    version_file.write_text("1.2.3\n", encoding="utf-8")
+    app = FastAPI()
+    app.include_router(make_version_router(version_file=version_file))
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        document = (await client.get("/openapi.json")).json()
+        answer = (await client.get("/version")).json()
+
+    listed = document["paths"]["/version"]["get"]["responses"]["200"]
+    reference = listed["content"]["application/json"]["schema"]["$ref"]
+    schema = document["components"]["schemas"][reference.rsplit("/", 1)[1]]
+    assert schema["required"] == ["version"]
+    assert schema["properties"]["version"]["type"] == "string"
+    assert set(answer) == set(schema["properties"])
