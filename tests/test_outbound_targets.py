@@ -370,3 +370,127 @@ def test_metadata_endpoints_stay_refused_when_private_targets_are_allowed(addres
     policy = OutboundTargetPolicy(allow_private=True, allowed_networks=parse_networks("fd00::/8 100.64.0.0/10"))
 
     assert policy.address_problem(_address(address)) == "a cloud metadata address"
+
+
+class _RebindingResolver:
+    """A name that answers a public address first and loopback afterwards."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def __call__(self, host: str, port: int) -> list[str]:
+        self.calls += 1
+        return ["93.184.215.14"] if self.calls == 1 else ["127.0.0.1"]
+
+
+def test_a_checked_target_hands_out_the_addresses_it_judged_from_one_resolution() -> None:
+    resolver = _RebindingResolver()
+
+    target = asyncio.run(
+        PROXY.checked_url("http://rebind.example.com:3128", resolve=resolver)
+    )
+
+    assert target.problem is None
+    assert target.addresses == (_address("93.184.215.14"),)
+    assert (target.host, target.port) == ("rebind.example.com", 3128)
+    # The caller dials target.addresses; the name is never asked again, so
+    # its second answer (loopback) cannot be reached.
+    assert resolver.calls == 1
+
+
+def test_one_refused_address_among_the_answers_refuses_the_target_and_returns_none() -> None:
+    resolver = _Resolver("93.184.215.14", "2606:4700::1111", "10.0.0.5")
+
+    target = asyncio.run(PROXY.checked_host("mixed.example.com", 1080, resolve=resolver))
+
+    assert target.problem == "mixed.example.com resolves to a private or special-purpose address"
+    assert target.addresses == ()
+
+
+def test_a_checked_target_lists_each_accepted_address_once_in_resolver_order() -> None:
+    resolver = _Resolver(
+        "2606:4700::1111", "93.184.215.14", "not-an-address", "93.184.215.14"
+    )
+
+    target = asyncio.run(PROXY.checked_host("dual.example.com", 443, resolve=resolver))
+
+    assert target.problem is None
+    assert target.addresses == (_address("2606:4700::1111"), _address("93.184.215.14"))
+
+
+@pytest.mark.parametrize(
+    ("host", "address"),
+    [("8.8.8.8", "8.8.8.8"), ("134744072", "8.8.8.8"), ("[2606:4700::1111]", "2606:4700::1111")],
+)
+def test_a_typed_address_is_its_own_checked_address_without_dns(host: str, address: str) -> None:
+    resolver = _Resolver("127.0.0.1")
+
+    target = asyncio.run(PROXY.checked_url(f"http://{host}:3128", resolve=resolver))
+
+    assert target.problem is None
+    assert target.addresses == (_address(address),)
+    assert resolver.calls == []
+
+
+def test_a_refused_typed_address_has_a_problem_and_nothing_to_dial() -> None:
+    target = asyncio.run(PROXY.checked_host("127.1", 80, resolve=_Resolver("8.8.8.8")))
+
+    assert target.problem == "127.0.0.1 is a loopback address"
+    assert target.addresses == ()
+
+
+def test_a_name_that_does_not_resolve_leaves_nothing_to_dial() -> None:
+    failing = _Resolver(error=socket.gaierror("no such host"))
+
+    target = asyncio.run(PROXY.checked_host("gone.example.com", 80, resolve=failing))
+
+    assert target.problem is None
+    assert target.addresses == ()
+
+
+def test_a_checked_url_uses_the_scheme_default_port_and_reports_url_problems() -> None:
+    resolver = _Resolver("93.184.215.14")
+
+    target = asyncio.run(PROXY.checked_url("socks5://user:pw@proxy.example.com", resolve=resolver))
+    assert (target.host, target.port) == ("proxy.example.com", 1080)
+    assert resolver.calls == [("proxy.example.com", 1080)]
+
+    refused = asyncio.run(PROXY.checked_url("ftp://user:pw@proxy.example.com", resolve=resolver))
+    assert "scheme" in (refused.problem or "")
+    assert (refused.host, refused.port, refused.addresses) == ("", 0, ())
+    assert len(resolver.calls) == 1
+
+
+def test_an_operator_allowed_network_is_returned_as_dialable() -> None:
+    lan = OutboundTargetPolicy(
+        schemes=frozenset({"http"}), allowed_networks=parse_networks("10.20.0.0/16")
+    )
+
+    allowed = asyncio.run(lan.checked_host("nas.lan", 80, resolve=_Resolver("10.20.0.7")))
+    refused = asyncio.run(lan.checked_host("nas.lan", 80, resolve=_Resolver("10.30.0.7")))
+
+    assert allowed.addresses == (_address("10.20.0.7"),)
+    assert refused.problem and refused.addresses == ()
+
+
+def test_require_checked_url_returns_the_target_or_raises_the_application_code() -> None:
+    target = asyncio.run(
+        PROXY.require_checked_url(
+            "http://proxy.example.com:3128", code="x", resolve=_Resolver("93.184.215.14")
+        )
+    )
+    assert target.addresses == (_address("93.184.215.14"),)
+
+    with pytest.raises(InvalidInputError) as caught:
+        asyncio.run(
+            PROXY.require_checked_url(
+                "http://user:pw@db.internal:3128",
+                code="mail.proxy_refused",
+                label="Proxy",
+                resolve=_Resolver("10.0.0.5"),
+            )
+        )
+    assert caught.value.code == "mail.proxy_refused"
+    assert caught.value.message == (
+        "Proxy refused: db.internal resolves to a private or special-purpose address"
+    )

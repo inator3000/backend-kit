@@ -337,6 +337,7 @@ user has stored.
 | `inator_spa_delivery` | canonical Inator CSP, Permissions-Policy, HSTS and delivery |
 | `RequestBodyLimits` / `request_body_limit` | default-on 413/408 request-body caps enforced before parsing and auth |
 | `OutboundTargetPolicy` | refuses loopback, private, link-local, metadata and other internal targets for user-supplied URLs and hosts (SSRF) |
+| `CheckedTarget` | what `OutboundTargetPolicy.checked_url` / `checked_host` return: the addresses judged in one resolution, for a dial pinned to them |
 | `DiskSpaceGuard` / `disk_reserve_bytes_from_env` | 507 on writes and 503 readiness while a file store's disk is below `DISK_RESERVE_BYTES` |
 | `NotReady` | readiness contributor result that puts a public reason in the 503 body |
 | `SupervisedWorkers` | long-lived background tasks restarted with backoff after they fail, and 503 readiness while one is down |
@@ -1745,9 +1746,36 @@ Check at both points. The write-time check gives the user an immediate answer
 but cannot know what a name will resolve to later. The dial-time check
 (`resolved_url_problem`, `resolved_host_problem`) resolves the name with the
 system resolver or an injected `resolve(host, port)`. The client that dials
-resolves the name again, so this narrows DNS rebinding rather than closing it;
-a client pinned to the checked address closes it. A name that does not resolve
-is let through, and the dial then fails with the client's usual error.
+resolves the name again, so this narrows DNS rebinding rather than closing it:
+a name with a zero TTL can answer a public address to the check and
+`127.0.0.1` to the dial. A name that does not resolve is let through, and the
+dial then fails with the client's usual error.
+
+To close the window, dial the address that was checked. `checked_url` and
+`checked_host` resolve once, judge every address and return a
+`CheckedTarget`: `problem` (or `None`), the accepted `addresses` in the
+resolver's order, and the `host` and `port` as written.
+`require_checked_url` raises `InvalidInputError` like the other `require_*`.
+
+```python
+target = await proxy_targets.require_checked_url(
+    proxy_url, code="mail.proxy_refused", label="Proxy"
+)
+if not target.addresses:
+    raise ProxyUnreachable()      # the name did not resolve: never dial the name instead
+address = str(target.addresses[0])
+# a plain TCP endpoint (a proxy): connect to the address
+connector = ProxyConnector(proxy_type=..., host=address, port=target.port, ...)
+# a TLS endpoint: connect to the address, present the name
+reader, writer = await asyncio.open_connection(
+    address, target.port, ssl=context, server_hostname=target.host
+)
+```
+
+The kit hands out addresses and leaves the dial to the client library: it has
+no HTTP, SOCKS or IMAP dependency of its own. A typed IP address is its own
+checked address, in the form the policy read it (`127.1` is refused as
+`127.0.0.1`; `134744072` is dialled as `8.8.8.8`).
 
 ## API tokens
 

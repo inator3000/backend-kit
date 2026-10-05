@@ -237,6 +237,7 @@ if TYPE_CHECKING:
     )
     from .outbound_targets import (
         METADATA_ADDRESSES,
+        CheckedTarget,
         OutboundTargetPolicy,
         connected_ipv4_networks,
         parse_networks,
@@ -652,6 +653,7 @@ __all__ = [
     "install_delivery_hardening",
     "production_spa_delivery",
     "METADATA_ADDRESSES",
+    "CheckedTarget",
     "OutboundTargetPolicy",
     "connected_ipv4_networks",
     "parse_networks",
@@ -1076,6 +1078,7 @@ _MODULE_EXPORTS = {
     ),
     "outbound_targets": (
         "METADATA_ADDRESSES",
+        "CheckedTarget",
         "OutboundTargetPolicy",
         "connected_ipv4_networks",
         "parse_networks",

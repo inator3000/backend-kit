@@ -19,9 +19,13 @@ Check twice. Check what is written without DNS (``url_problem``,
 (``resolved_url_problem``, ``resolved_host_problem``), because a name can
 change what it resolves to after it was stored. The client that dials
 resolves the name once more, so the second check narrows DNS rebinding
-rather than closing it; a client pinned to the checked address closes it.
-A name that does not resolve at all is let through: the dial fails on its
-own with the client's usual error.
+rather than closing it: a name can answer a public address to the check and
+a loopback one to the dial. ``checked_url`` and ``checked_host`` close it.
+They resolve once, judge every address and return the addresses they
+judged (``CheckedTarget``), so the caller dials one of those and the name is
+never resolved again.
+A name that does not resolve at all is let through by the ``resolved_*``
+checks: the dial fails on its own with the client's usual error.
 
 Problems are sentences that name the host, never the URL, because proxy URLs
 carry credentials. For a name they say what kind of address it resolves to,
@@ -176,6 +180,28 @@ async def _system_addresses(host: str, port: int) -> list[str]:
 
 
 @dataclass(frozen=True, slots=True)
+class CheckedTarget:
+    """One resolution of a target, judged: dial ``addresses``, not ``host``.
+
+    - ``problem``: why the target is refused, or None. A refused target has
+      no addresses.
+    - ``addresses``: every address the host resolved to, in the resolver's
+      order, each accepted by the policy; the address itself for an IP
+      literal. Empty without a problem when the name did not resolve: there
+      is nothing to dial, and dialling the name instead would resolve it a
+      second time.
+    - ``host`` and ``port``: the target as written, for a TLS server name,
+      a ``Host`` header or a log line. Empty and 0 when a URL could not be
+      read as a target at all.
+    """
+
+    host: str
+    port: int
+    addresses: tuple[IPAddress, ...] = ()
+    problem: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class OutboundTargetPolicy:
     """Where the application may connect when a user chose the target.
 
@@ -314,6 +340,59 @@ class OutboundTargetPolicy:
             return target
         return self.host_problem(target[0])
 
+    async def checked_host(
+        self,
+        host: str,
+        port: int,
+        *,
+        resolve: AddressResolver | None = None,
+    ) -> CheckedTarget:
+        """Resolve ``host`` once, judge every address and return them.
+
+        The caller dials one of ``addresses`` and keeps ``host`` only as the
+        name it presents (TLS, ``Host``); the name is not resolved again, so
+        it cannot answer the dial differently than it answered the check.
+        """
+        name = host.strip()
+        problem = self.host_problem(host)
+        if problem is not None:
+            return CheckedTarget(name, port, problem=problem)
+        literal = _host_address(host)
+        if literal is not None:
+            return CheckedTarget(name, port, addresses=(literal,))
+        try:
+            async with asyncio.timeout(self.resolve_timeout_seconds):
+                answers = await (resolve or _system_addresses)(name, port)
+        except (OSError, TimeoutError, UnicodeError):
+            return CheckedTarget(name, port)
+        addresses: list[IPAddress] = []
+        for text in answers:
+            address = parse_ip_literal(text)
+            if address is None or address in addresses:
+                continue
+            problem = self.address_problem(address)
+            if problem is not None:
+                # Not the address: a user must not learn where an internal
+                # name (a compose service, a sibling backend) lives.
+                return CheckedTarget(
+                    name, port, problem=f"{name} resolves to {problem}"
+                )
+            addresses.append(address)
+        return CheckedTarget(name, port, addresses=tuple(addresses))
+
+    async def checked_url(
+        self,
+        url: str,
+        *,
+        resolve: AddressResolver | None = None,
+    ) -> CheckedTarget:
+        """``checked_host`` for the host and effective port of ``url``."""
+        target = self._url_target(url)
+        if isinstance(target, str):
+            return CheckedTarget("", 0, problem=target)
+        host, port = target
+        return await self.checked_host(host, port, resolve=resolve)
+
     async def resolved_host_problem(
         self,
         host: str,
@@ -322,25 +401,7 @@ class OutboundTargetPolicy:
         resolve: AddressResolver | None = None,
     ) -> str | None:
         """Like ``host_problem``, and also judges every address the name resolves to."""
-        problem = self.host_problem(host)
-        if problem is not None or _host_address(host) is not None:
-            return problem
-        name = host.strip()
-        try:
-            async with asyncio.timeout(self.resolve_timeout_seconds):
-                addresses = await (resolve or _system_addresses)(name, port)
-        except (OSError, TimeoutError, UnicodeError):
-            return None
-        for text in addresses:
-            address = parse_ip_literal(text)
-            if address is None:
-                continue
-            problem = self.address_problem(address)
-            if problem is not None:
-                # Not the address: a user must not learn where an internal
-                # name (a compose service, a sibling backend) lives.
-                return f"{name} resolves to {problem}"
-        return None
+        return (await self.checked_host(host, port, resolve=resolve)).problem
 
     async def resolved_url_problem(
         self,
@@ -349,11 +410,7 @@ class OutboundTargetPolicy:
         resolve: AddressResolver | None = None,
     ) -> str | None:
         """Like ``url_problem``, and also judges what the host resolves to."""
-        target = self._url_target(url)
-        if isinstance(target, str):
-            return target
-        host, port = target
-        return await self.resolved_host_problem(host, port, resolve=resolve)
+        return (await self.checked_url(url, resolve=resolve)).problem
 
     def require_url(self, url: str, *, code: str, label: str = "URL") -> str:
         """Return ``url``, or raise ``InvalidInputError(code)`` saying why it is refused."""
@@ -376,9 +433,24 @@ class OutboundTargetPolicy:
             raise InvalidInputError(code, f"{label} refused: {problem}")
         return url
 
+    async def require_checked_url(
+        self,
+        url: str,
+        *,
+        code: str,
+        label: str = "URL",
+        resolve: AddressResolver | None = None,
+    ) -> CheckedTarget:
+        """``checked_url``, raising ``InvalidInputError(code)`` for a refused URL."""
+        target = await self.checked_url(url, resolve=resolve)
+        if target.problem is not None:
+            raise InvalidInputError(code, f"{label} refused: {target.problem}")
+        return target
+
 
 __all__ = [
     "AddressResolver",
+    "CheckedTarget",
     "DEFAULT_PORTS_BY_SCHEME",
     "DEFAULT_RESOLVE_TIMEOUT_SECONDS",
     "HTTP_SCHEMES",
