@@ -26,6 +26,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
+from .database_locale import unicode_case_folding_problem
 from .readiness import NotReady, ReadinessCheck
 
 
@@ -257,10 +258,18 @@ class AlembicMigrationRuntime:
         *,
         head_schema_validator: HeadSchemaValidator | None = None,
         preflight_validator: PreflightValidator | None = None,
+        require_unicode_case_folding: bool = False,
     ) -> None:
+        """``require_unicode_case_folding`` is for an application whose
+        lookups or unique indexes rely on ``lower()``: ``upgrade`` and
+        ``preflight`` then refuse a PostgreSQL database that folds ASCII
+        letters only (``LC_CTYPE=C``), naming its locale, before anything
+        else happens to it.
+        """
         self.config = config
         self.head_schema_validator = head_schema_validator
         self.preflight_validator = preflight_validator
+        self.require_unicode_case_folding = require_unicode_case_folding
 
     @property
     def sync_database_url(self) -> URL:
@@ -365,6 +374,7 @@ class AlembicMigrationRuntime:
         engine = self._create_engine()
         try:
             with engine.begin() as connection:
+                self._refuse_ascii_only_case_folding(connection)
                 self._acquire_migration_lock(connection)
                 alembic_config.attributes["connection"] = connection
                 command.upgrade(alembic_config, "head")
@@ -394,6 +404,7 @@ class AlembicMigrationRuntime:
             with engine.connect() as connection:
                 transaction = connection.begin()
                 try:
+                    self._refuse_ascii_only_case_folding(connection)
                     self._make_transaction_read_only(connection)
                     table_names = frozenset(
                         str(name)
@@ -425,6 +436,15 @@ class AlembicMigrationRuntime:
                     transaction.rollback()
         finally:
             engine.dispose()
+
+    def _refuse_ascii_only_case_folding(self, connection: Connection) -> None:
+        # First, before the lock and any validator: a refused database is
+        # left exactly as it was found.
+        if not self.require_unicode_case_folding:
+            return
+        problem = unicode_case_folding_problem(connection)
+        if problem is not None:
+            raise RuntimeError(problem)
 
     def _preflight_revision(
         self,

@@ -77,6 +77,7 @@ if TYPE_CHECKING:
         create_async_session_bundle,
     )
     from .database_errors import is_unique_violation
+    from .database_locale import case_folding_problem, unicode_case_folding_problem
     from .database_observability import (
         PoolPressureConfig,
         PoolPressureMonitor,
@@ -784,6 +785,8 @@ __all__ = [
     "stamp_created",
     "stamp_updated",
     "is_unique_violation",
+    "case_folding_problem",
+    "unicode_case_folding_problem",
     "flush_or_409",
     "commit_or_409",
     "ensure_active",
@@ -1106,6 +1109,7 @@ _MODULE_EXPORTS = {
         "create_async_session_bundle",
     ),
     "database_errors": ("is_unique_violation",),
+    "database_locale": ("case_folding_problem", "unicode_case_folding_problem"),
     "database_observability": (
         "PoolPressureConfig",
         "PoolPressureMonitor",

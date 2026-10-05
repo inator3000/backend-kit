@@ -230,6 +230,7 @@ jobs:
         tests/test_workspace_scope_postgres.py
         tests/test_secret_columns_postgres.py
         tests/test_migration_lock_timeout_postgres.py
+        tests/test_database_locale_postgres.py
     steps:
       # actions/checkout v4.4.0
       - name: Checkout exact revision

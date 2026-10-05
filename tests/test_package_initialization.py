@@ -66,6 +66,7 @@ PURE_MODULE_EXPORTS = {
         "create_async_session_bundle",
     ),
     "database_errors": ("is_unique_violation",),
+    "database_locale": ("case_folding_problem", "unicode_case_folding_problem"),
     "database_observability": (
         "PoolPressureConfig",
         "PoolPressureMonitor",
@@ -235,7 +236,7 @@ PURE_MODULE_DEPENDENCIES = {
     "background_workers": ("readiness",),
     "disk_space": ("errors", "readiness"),
     "database": ("database_observability",),
-    "postgres_release_gate": ("postgres_release",),
+    "postgres_release_gate": ("database_locale", "postgres_release"),
     "secret_columns": ("secret_storage",),
 }
 

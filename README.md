@@ -724,6 +724,39 @@ settings are parsed strictly.
 downgrade, another release that migrated under the running app). It costs one
 SELECT per readiness request.
 
+`require_unicode_case_folding=True` is for an application whose lookups or
+unique indexes rely on `lower()` (case-insensitive logins, names, e-mail
+addresses). `lower()` follows the database's character type: in a database
+created with `LC_CTYPE=C` (`initdb --no-locale`, `--locale=C`, some managed
+defaults) it folds ASCII letters only, so `Änne` and `änne` are two values to
+a `lower(login)` unique index and a lookup by the other spelling finds
+nothing. Nothing fails; the data is simply wrong. With the option, `upgrade()`
+and `preflight()` refuse such a PostgreSQL database first, before the
+advisory lock and any validator, and leave it as it was:
+
+```python
+runtime = AlembicMigrationRuntime(
+    config,
+    head_schema_validator=validate_head_schema,
+    require_unicode_case_folding=True,
+)
+```
+
+```text
+PostgreSQL database "app" folds case for ASCII letters only (encoding UTF8,
+locale provider libc, LC_CTYPE "C"): lower('Ä') is not 'ä' there, so ...
+```
+
+The refusal names the database, its encoding, locale provider and locale, and
+says how to create a database that works: any libc `*.UTF-8` locale, ICU, or
+the builtin `C.UTF-8` of PostgreSQL 17 and newer. It is off by default,
+because an application without `lower()` semantics runs correctly on a `C`
+database and must keep migrating there. SQLite is never refused.
+`unicode_case_folding_problem(connection)` returns the same sentence (or
+`None`) for an application's own check. Say the requirement in the
+application's self-hosting notes as well: an operator fixes it by creating
+the database differently, which is easiest before the first start.
+
 Alembic is a kit runtime dependency. The synchronous DBAPI remains app-owned:
 PostgreSQL consumers install `psycopg2`/`psycopg2-binary`, while SQLite uses
 Python's built-in `pysqlite`. `resolve_sync_database_url()` converts the
@@ -792,13 +825,22 @@ PostgreSQL driver or contact a database during configuration.
 Administrator URLs must be query-free so driver-specific connection arguments
 cannot override the validated authority. The default port boundary accepts an
 omitted port or PostgreSQL's standard `5432`; consumers using another trusted
-port declare it explicitly with `allowed_ports`.
+port declare it explicitly with `allowed_ports`, on `PostgresReleaseHarness`
+or on `release_gate_harness(allowed_ports=(5433,))`. That is how a second
+release server runs next to one that already holds 5432.
 
 Applications continue to own migration fixtures, schema and data canaries,
 role/owner/locale setup, and product-specific rollback assertions. When a
 database needs custom creation options, pass app-owned `create_database` and
 `drop_database` callbacks to `temporary_databases()`; generated names remain
 bound to the shared `PostgresTemporaryDatabasePolicy`.
+
+`PostgresReleaseGate(harness, require_unicode_case_folding=True)` is the gate's
+half of the migration runtime's option of the same name. Before its first
+step the gate refuses a scenario database that folds ASCII letters only, with
+the same sentence. Without it, a gate on a server whose default locale is `C`
+fails much later, in whichever test first looks a non-ASCII value up by
+another spelling, and the failure reads like an application bug.
 
 `PostgresReleaseGate` runs a gate built on the harness from declared
 scenarios. Each scenario is one disposable database and its steps: Alembic

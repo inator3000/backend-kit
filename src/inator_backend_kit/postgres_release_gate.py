@@ -28,6 +28,7 @@ from typing import Protocol, cast
 
 from alembic.script import Script, ScriptDirectory
 
+from .database_locale import case_folding_problem
 from .postgres_release import (
     PostgresConnectionFactory,
     PostgresReleaseHarness,
@@ -85,12 +86,15 @@ def release_gate_harness(
     environ: Mapping[str, str] | None = None,
     alembic_ini: Path | None = None,
     process_runner: ProcessRunner = subprocess.run,
+    allowed_ports: Iterable[int | None] = (None, 5432),
 ) -> PostgresReleaseHarness:
     """Return the fleet's standard harness for the ``DATABASE_URL`` release server.
 
     The administrator is ``postgres`` with the release-gate password on one of
     the release hosts; anything else is refused by the harness.  A missing
     ``DATABASE_URL`` is an error rather than a silent local default.
+    ``allowed_ports`` names the ports ``DATABASE_URL`` may use, for a second
+    release server next to one that already holds 5432.
     """
 
     source = os.environ if environ is None else environ
@@ -114,6 +118,7 @@ def release_gate_harness(
         connection_factory=connection_factory,
         process_runner=process_runner,
         base_environment=environ,
+        allowed_ports=frozenset(allowed_ports),
     )
 
 
@@ -248,7 +253,13 @@ class PostgresReleaseGate:
         *,
         version_table: str = "alembic_version",
         report: Callable[[str], None] = print,
+        require_unicode_case_folding: bool = False,
     ) -> None:
+        """``require_unicode_case_folding`` is for an application whose
+        lookups or unique indexes rely on ``lower()``: the gate then refuses,
+        before its first step, a scenario database that folds ASCII letters
+        only, with the sentence the migration runtime uses.
+        """
         if (
             not isinstance(version_table, str)
             or _VERSION_TABLE.fullmatch(version_table) is None
@@ -257,6 +268,7 @@ class PostgresReleaseGate:
         self.harness = harness
         self.version_table = version_table
         self._report = report
+        self._require_unicode_case_folding = require_unicode_case_folding
         self._revisions: ReleaseRevisions | None = None
 
     def revisions(self) -> ReleaseRevisions:
@@ -290,6 +302,15 @@ class PostgresReleaseGate:
             create_database=create_database,
             drop_database=drop_database,
         ) as databases:
+            if self._require_unicode_case_folding:
+                # Before any step: on a server whose default locale is C the
+                # gate would otherwise fail much later, in whichever test
+                # first looks a non-ASCII value up by another spelling.
+                for database in databases.values():
+                    with self._query(database) as query:
+                        problem = case_folding_problem(query)
+                    if problem is not None:
+                        raise ReleaseGateError(problem)
             for scenario in plan:
                 database = databases[scenario.purpose]
                 for step in scenario.steps:

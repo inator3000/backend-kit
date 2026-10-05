@@ -300,6 +300,23 @@ def test_upgrade_and_at_head_preflight_use_app_validators(tmp_path: Path) -> Non
     assert preflight_calls == [result]
 
 
+def test_the_case_folding_requirement_is_about_postgresql_only(tmp_path: Path) -> None:
+    # SQLite's lower() is ASCII-only by design and is what test suites run
+    # on: an application that sets the requirement still migrates there.
+    ini_path, revision = _write_alembic_project(tmp_path)
+    runtime = AlembicMigrationRuntime(
+        MigrationRuntimeConfig(
+            app_namespace="testinator3000",
+            database_url=f"sqlite+aiosqlite:///{tmp_path / 'database.sqlite3'}",
+            alembic_ini_path=ini_path,
+        ),
+        require_unicode_case_folding=True,
+    )
+
+    assert runtime.upgrade() == revision
+    assert runtime.preflight().is_at_head
+
+
 def test_empty_database_preflight_is_allowed_and_read_only(tmp_path: Path) -> None:
     runtime, _database_path, revision = _runtime(tmp_path)
 

@@ -708,3 +708,16 @@ def test_the_standard_harness_requires_database_url_and_the_release_credentials(
     environment = harness.database_environment(_database("fresh"))
     assert environment["MARK"] == "1"
     assert make_url(environment["DATABASE_URL"]).database == _database("fresh")
+
+    # A second release server next to the one on 5432 needs its port named.
+    second = "postgresql://postgres:release-gate@127.0.0.1:5433/postgres"
+    with pytest.raises(RuntimeError, match="port"):
+        release_gate_harness(**options, environ={"DATABASE_URL": second})
+    harness = release_gate_harness(
+        **options, environ={"DATABASE_URL": second}, allowed_ports=(5433,)
+    )
+    assert make_url(harness.dsn(_database("fresh"))).port == 5433
+    with pytest.raises(RuntimeError, match="port"):
+        release_gate_harness(
+            **options, environ={"DATABASE_URL": ADMIN_URL}, allowed_ports=(5433,)
+        )
