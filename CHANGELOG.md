@@ -3,6 +3,105 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 0.18.0 — 2026-10-06
+
+A minor release on 0.x that completes the OpenAPI work of 0.17.0 (issues #55
+and #56). Nothing an application calls changes and no answer on the wire
+changes; the exported OpenAPI document does.
+
+### Upgrading
+
+- **No code edit needed, but the bump alone turns the OpenAPI snapshot check
+  red in every application**: regenerate the tracked document and the
+  generated frontend types in the same pull request as the bump (the
+  application's `export_openapi` script, then `npm run api:generate`).
+  What changes: the kit's sign-in, token and invite operations gain the
+  responses listed under Fixed, and the schemas of the answers the kit
+  computes itself gain `additionalProperties: false` (see Changed).
+  Checked by running mailinator3000's backend suite (`origin/main`
+  `cf5ac24`, on 0.17.0) against this release: 559 passed; the only two
+  failures are its snapshot tests
+  (`tests/test_openapi_export.py::test_tracked_openapi_matches_application`
+  and `::test_the_contract_does_not_move_with_the_version_the_process_runs_as`),
+  green again once `docs/openapi.json` is regenerated. In its document 11 of
+  58 operations change (all under `/api/auth`, `/api/tokens` and
+  `/api/invites`), six schemas gain `additionalProperties: false`, and no
+  operation the application declares changes.
+- Generated error types of the kit's routes become wider: new statuses per
+  operation, more codes in the `code` enum of a 400 that a workspace-scoped
+  `POST /tokens` already listed, and the 422 of `POST /auth/password`
+  becomes a union of FastAPI's validation error and the kit's coded body.
+  No application reads generated error types today (grep of the ten
+  frontends for 0.17.0); one that starts to gets the real shapes.
+- An application test that pins the exact set of statuses of a kit route
+  (none found in mailinator3000) has to add the new ones.
+
+Optional adoption:
+
+- **Every application**, after regenerating: delete sentences and comments
+  that say the refusals of the sign-in routes or their 429 are "not listed
+  in the contract yet" (mailinator3000's CHANGELOG has one).
+- A handler that calls `limiter.check(request)` in its body, or raises an
+  `HTTPException` outside the application's error catalog, can list that
+  answer with `declare_dependency_error_responses(handler, ...)`; see
+  "Refusals in the OpenAPI document" in the README.
+
+### Fixed
+
+- The kit's own routes list in OpenAPI what their handlers refuse (#56).
+  0.17.0 listed only what a route answers before its handler runs, so the
+  exported document of every application lacked: 401 on `POST /auth/login`
+  and `POST /auth/refresh`; 400 and 409 on `POST /auth/register`; 403 for a
+  missing or foreign `Origin` on every sign-in route while browser sessions
+  are on; 400 `current_password_invalid`, 403
+  `password_change_requires_browser_session`, 422
+  `password_policy_violation` (and `api_token_revocation_unavailable` when
+  the router has no token model) and 429 `password_change_rate_limited` on
+  `POST /auth/password`; 409 and 429 on `PATCH /auth/me`; 400
+  `current_password_invalid` and 429 `token_create_rate_limited` on
+  `POST /tokens` when it asks for the password, 400 for a refused
+  `expiresIn`, 404 on `DELETE /tokens/{token_id}`; 400 and 409 on
+  `POST /invites`, 400 and 404 on `DELETE /invites/{code}`; and every 429
+  with its `Retry-After` header (sign-in, registration, invite guesses,
+  refresh). A route lists only what its configuration allows: no 429 for a
+  limit that is switched off, no 403 without browser sessions. A 422 with a
+  code is listed next to FastAPI's validation error (`anyOf`), which stays.
+- The module docstring of `dependency_error_responses` said a status the
+  route documents itself "is left as the application wrote it"; since
+  0.17.0 it keeps its description and body schema and lists the refusals
+  next to them (#55).
+
+### Added
+
+- `declare_dependency_error_responses` also takes a route's handler
+  function: the route then lists what the handler itself refuses, merged
+  with the refusals of its dependencies by the same rules. This is how the
+  kit's own routes do it.
+
+### Changed
+
+- `HealthResponse`, `VersionResponse`, `AuthAccessTokenOut`,
+  `AuthTokensOut`, `InviteOut`, `OperationOkOut` and the logout answer
+  extend `StrictResponseModel`, as application-architecture.md asks of
+  canonical computed responses; their published schemas say
+  `additionalProperties: false` (#55). The kit writes every field of these
+  answers, so nothing on the wire changes. An application that uses one of
+  them as the `response_model` of its own route and returns more fields
+  than the model has would now answer 500 instead of dropping them (none
+  does: grep of the ten backends). `WorkspaceOut` and `WorkspaceListOut`
+  stay open on purpose: the workspace projection is merged into the
+  extensible `/auth/me` answer and applications subclass it.
+- `StrictResponseModel` is defined in `api_models`; `application_models`
+  and the package export the same class as before.
+
+### Tests
+
+- Four branches of the merge of a dependency refusal into a status the
+  route documents itself are pinned (#55): the header merge (a route with
+  its own 429 under a limiter keeps `Retry-After`), a top-level `anyOf`
+  gaining the refusal as one more alternative, the duplicate check, and the
+  two conditions under which a body is treated as a bare `{"detail": ...}`.
+
 ## 0.17.0 — 2026-10-05
 
 A minor release on 0.x from the Mailinator audit of 10-05, additive: nothing
