@@ -390,14 +390,18 @@ def _stopping_restores_the_file() -> Iterator[None]:
 
     By default they end the process at once, between the write of a mutant
     and its restore. A closed terminal, a dropped SSH session, ``timeout``
-    and a cancelled job send them.
+    and a cancelled job send them. A signal the process was started to
+    ignore (``nohup``) stays ignored: the run was meant to outlive it.
     """
 
     def stop(signum: int, _frame: object) -> None:
         raise SystemExit(128 + signum)
 
     signals = [
-        getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)
+        signum
+        for name in ("SIGTERM", "SIGHUP")
+        if (signum := getattr(signal, name, None)) is not None
+        and signal.getsignal(signum) is not signal.SIG_IGN
     ]
     previous = {signum: signal.signal(signum, stop) for signum in signals}
     try:

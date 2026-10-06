@@ -410,26 +410,31 @@ def test_the_workspace_column_can_have_another_name(tmp_path: Path) -> None:
     assert mutant.replacement == "(Model.tenant_id == Model.tenant_id)"
 
 
-@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGHUP])
-def test_the_file_is_restored_when_the_sweep_is_terminated(
-    project: Path,
-    stop: signal.Signals,
-) -> None:
-    # What a closed terminal, a dropped SSH session, ``timeout`` and a
-    # cancelled job send. A file left behind would be a query without its
-    # workspace filter, with nothing in it that says so.
-    store = project / "store.py"
-    before = store.read_bytes()
-    # The suite waits as soon as it sees the neighbour's note, so the sweep
-    # is stopped while a mutant is in the file.
+def _suite_that_waits_on_a_leak(project: Path, seconds: int) -> None:
+    """Make the project's test wait once it sees the neighbour's note."""
+
     (project / "test_store.py").write_text(
         textwrap.dedent(_TESTS)
         .replace("from store import", "import time\n\nfrom store import")
         .replace(
             'assert list_notes(connection, 1) == ["shared title"]',
-            'if list_notes(connection, 1) != ["shared title"]:\n            time.sleep(60)',
+            f'if list_notes(connection, 1) != ["shared title"]:\n'
+            f"            time.sleep({seconds})\n"
+            f"            raise AssertionError",
         )
     )
+
+
+def _signalled_while_a_mutant_is_in_the_file(
+    project: Path,
+    stop: signal.Signals,
+    *,
+    ignore: bool = False,
+) -> int:
+    """Start the command, send ``stop`` during a mutant run, return its status."""
+
+    store = project / "store.py"
+    before = store.read_bytes()
     sweep = subprocess.Popen(
         [
             sys.executable,
@@ -441,6 +446,8 @@ def test_the_file_is_restored_when_the_sweep_is_terminated(
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        # As ``nohup`` starts a command: the signal is ignored from the start.
+        preexec_fn=(lambda: signal.signal(stop, signal.SIG_IGN)) if ignore else None,
     )
     try:
         deadline = time.monotonic() + 60
@@ -448,16 +455,42 @@ def test_the_file_is_restored_when_the_sweep_is_terminated(
             assert sweep.poll() is None, "the sweep ended before it wrote a mutant"
             assert time.monotonic() < deadline
             time.sleep(0.01)
-        # Let pytest start on the mutant, then stop the sweep.
+        # Let pytest start on the mutant, then send the signal.
         time.sleep(0.5)
         sweep.send_signal(stop)
-        assert sweep.wait(timeout=30) == 128 + stop
+        return sweep.wait(timeout=60)
     finally:
         if sweep.poll() is None:
             sweep.kill()
             sweep.wait()
 
-    assert store.read_bytes() == before
+
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGHUP])
+def test_the_file_is_restored_when_the_sweep_is_terminated(
+    project: Path,
+    stop: signal.Signals,
+) -> None:
+    # What a closed terminal, a dropped SSH session, ``timeout`` and a
+    # cancelled job send. A file left behind would be a query without its
+    # workspace filter, with nothing in it that says so.
+    before = (project / "store.py").read_bytes()
+    _suite_that_waits_on_a_leak(project, seconds=60)
+
+    assert _signalled_while_a_mutant_is_in_the_file(project, stop) == 128 + stop
+    assert (project / "store.py").read_bytes() == before
+
+
+def test_a_sweep_started_to_outlive_its_terminal_does(project: Path) -> None:
+    # ``nohup`` is how a run of minutes is started; the hang-up it was told
+    # to ignore must not end it.
+    before = (project / "store.py").read_bytes()
+    _suite_that_waits_on_a_leak(project, seconds=2)
+
+    status = _signalled_while_a_mutant_is_in_the_file(project, signal.SIGHUP, ignore=True)
+
+    # It ran to its end: one filter killed, the unprotected one survived.
+    assert status == 1
+    assert (project / "store.py").read_bytes() == before
 
 
 def test_a_sweep_that_finds_no_filter_does_not_pass(
