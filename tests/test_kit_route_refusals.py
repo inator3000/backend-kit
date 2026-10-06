@@ -1,0 +1,560 @@
+"""The OpenAPI document lists what the kit's own routes answer when they refuse.
+
+The sign-in, token and invite routes refuse inside their handlers: a wrong
+password, a spent rate limit, an unknown invite. An application cannot add
+``responses=`` to routes it does not declare, so the kit has to publish them.
+
+Each case sends a real request that a kit route refuses, through an
+application built with ``setup_inator_app``, then requires the served
+document to describe that answer: its status on that operation, a body the
+answer fits (its ``detail.code`` in the published enum), and ``Retry-After``
+on a 429.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import APIRouter, FastAPI
+from httpx import ASGITransport, AsyncClient, Response
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from inator_backend_kit import (
+    AuthConfig,
+    BrowserSessionConfig,
+    SecurityConfig,
+    create_auth_bundle,
+    create_auth_router,
+    create_backend_dependencies,
+)
+from inator_backend_kit.app import setup_inator_app
+from inator_backend_kit.wiring import AuthBundle
+from test_password_change import (
+    API_TOKEN,
+    NEW_PASSWORD,
+    ORIGIN,
+    PASSWORD,
+    SECRET,
+    ApiToken,
+    Base,
+    BrowserSession,
+    Deployment,
+    Invite,
+    UpdateMe,
+    User,
+    add_api_token,
+    add_user,
+)
+
+
+def _browser_session_config() -> BrowserSessionConfig:
+    return BrowserSessionConfig(
+        cookie_path="/api/auth",
+        public_origin=ORIGIN,
+        session_model=BrowserSession,
+    )
+
+
+async def _deploy(
+    tmp_path: Path,
+    *,
+    browser_sessions: bool = True,
+    api_tokens_on_auth_routes: bool = False,
+    **bundle_options: Any,
+) -> Deployment:
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'refusals.db'}",
+        connect_args={"timeout": 20},
+    )
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    dependencies = create_backend_dependencies(
+        user_model=User,
+        token_model=ApiToken,
+        session_factory=sessions,
+        security=SecurityConfig(secret=SECRET),
+        browser_session_model=BrowserSession if browser_sessions else None,
+    )
+    if api_tokens_on_auth_routes:
+        # An application may give the auth router its JWT-or-API-token
+        # dependency; the bundle never does.
+        empty = APIRouter()
+        bundle = AuthBundle(
+            create_auth_router(
+                AuthConfig(
+                    user_model=User,
+                    get_db=dependencies.get_db,
+                    get_current_user=dependencies.get_current_user,
+                    security=dependencies.security,
+                    user_out_fn=lambda user: {"id": str(user.id)},
+                    update_me_schema=UpdateMe,
+                    apply_update_fn=lambda _user, _payload: None,
+                    browser_session=_browser_session_config(),
+                )
+            ),
+            empty,
+            empty,
+        )
+    else:
+        bundle = create_auth_bundle(
+            user_model=User,
+            invite_model=Invite,
+            token_model=ApiToken,
+            dependencies=dependencies,
+            token_prefix="test_",
+            browser_session=_browser_session_config() if browser_sessions else None,
+            **bundle_options,
+        )
+    app = FastAPI()
+    setup_inator_app(
+        app,
+        auth=bundle,
+        get_db=dependencies.get_db,
+        invite_model=Invite,
+        log_prefix="[test]",
+        static_dir="/nonexistent-static-root",
+    )
+    return Deployment(
+        app=app, engine=engine, sessions=sessions, dependencies=dependencies
+    )
+
+
+def _client(deployment: Deployment, *, origin: str | None = ORIGIN) -> AsyncClient:
+    return AsyncClient(
+        transport=ASGITransport(app=deployment.app),
+        base_url="https://api.test",
+        headers={"Origin": origin} if origin else {},
+    )
+
+
+async def _sign_in(client: AsyncClient) -> dict[str, str]:
+    answer = await client.post(
+        "/api/auth/login", json={"username": "asuka", "password": PASSWORD}
+    )
+    assert answer.status_code == 200, answer.text
+    return {"Authorization": f"Bearer {answer.json()['access_token']}"}
+
+
+_Provoke = Callable[[Deployment], Awaitable[Response]]
+
+
+@dataclass(frozen=True)
+class _Refusal:
+    """One refusal: the operation, the request that provokes it, the answer."""
+
+    method: str
+    path: str
+    status: int
+    provoke: _Provoke
+    code: str | None = None
+    deployment: dict[str, Any] = field(default_factory=dict)
+
+
+async def _login_with_a_wrong_password(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.post(
+            "/api/auth/login", json={"username": "asuka", "password": "a wrong guess"}
+        )
+
+
+async def _login_from_another_origin(deployment: Deployment) -> Response:
+    async with _client(deployment, origin="https://elsewhere.test") as tab:
+        return await tab.post(
+            "/api/auth/login", json={"username": "asuka", "password": PASSWORD}
+        )
+
+
+async def _login_twice(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        await _sign_in(tab)
+        return await tab.post(
+            "/api/auth/login", json={"username": "asuka", "password": PASSWORD}
+        )
+
+
+def _registration() -> dict[str, str]:
+    return {"username": "rei", "password": PASSWORD, "invite_code": "NOPE-NOPE-NOPE"}
+
+
+async def _register_with_an_unknown_invite(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.post("/api/auth/register", json=_registration())
+
+
+async def _register_twice(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        await tab.post("/api/auth/register", json=_registration())
+        return await tab.post("/api/auth/register", json=_registration())
+
+
+async def _refresh_without_a_session(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.post("/api/auth/refresh")
+
+
+async def _refresh_twice(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        await _sign_in(tab)
+        assert (await tab.post("/api/auth/refresh")).status_code == 200
+        return await tab.post("/api/auth/refresh")
+
+
+async def _refresh_with_a_forged_token(deployment: Deployment) -> Response:
+    async with _client(deployment) as script:
+        return await script.post(
+            "/api/auth/refresh", json={"refresh_token": "not-a-token"}
+        )
+
+
+async def _refresh_with_a_forged_token_twice(deployment: Deployment) -> Response:
+    await _refresh_with_a_forged_token(deployment)
+    return await _refresh_with_a_forged_token(deployment)
+
+
+async def _log_out_from_another_origin(deployment: Deployment) -> Response:
+    async with _client(deployment, origin="https://elsewhere.test") as tab:
+        return await tab.post("/api/auth/logout")
+
+
+async def _revoke_all_from_another_origin(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        signed_in = await _sign_in(tab)
+    async with _client(deployment, origin="https://elsewhere.test") as tab:
+        return await tab.post("/api/auth/revoke-all", headers=signed_in)
+
+
+def _password_change(current: str = PASSWORD, new: str = NEW_PASSWORD) -> dict[str, str]:
+    return {"current_password": current, "new_password": new}
+
+
+async def _change_password_with_a_wrong_one(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.post(
+            "/api/auth/password",
+            json=_password_change(current="a wrong guess"),
+            headers=await _sign_in(tab),
+        )
+
+
+async def _change_password_to_a_short_one(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.post(
+            "/api/auth/password",
+            json=_password_change(new="short"),
+            headers=await _sign_in(tab),
+        )
+
+
+async def _change_password_after_the_budget(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.post(
+            "/api/auth/password",
+            json=_password_change(),
+            headers=await _sign_in(tab),
+        )
+
+
+async def _change_password_with_an_api_token(deployment: Deployment) -> Response:
+    async with deployment.sessions() as db:
+        user_id = (await db.execute(User.__table__.select())).first().id
+    await add_api_token(deployment, user_id)
+    async with _client(deployment) as script:
+        return await script.post(
+            "/api/auth/password",
+            json=_password_change(),
+            headers={"X-API-Token": API_TOKEN},
+        )
+
+
+async def _change_password_from_another_origin(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        signed_in = await _sign_in(tab)
+    async with _client(deployment, origin="https://elsewhere.test") as tab:
+        return await tab.post(
+            "/api/auth/password", json=_password_change(), headers=signed_in
+        )
+
+
+async def _update_the_profile_after_the_budget(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.patch(
+            "/api/auth/me", json={"locale": "uk"}, headers=await _sign_in(tab)
+        )
+
+
+async def _mint_a_token_with_a_wrong_password(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.post(
+            "/api/tokens",
+            json={"name": "cli", "currentPassword": "a wrong guess"},
+            headers=await _sign_in(tab),
+        )
+
+
+async def _mint_a_token_after_the_budget(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.post(
+            "/api/tokens",
+            json={"name": "cli", "currentPassword": PASSWORD},
+            headers=await _sign_in(tab),
+        )
+
+
+async def _mint_a_token_with_a_lifetime_that_is_none(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.post(
+            "/api/tokens",
+            json={"name": "cli", "expiresIn": "soon"},
+            headers=await _sign_in(tab),
+        )
+
+
+async def _revoke_an_unknown_token(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.delete("/api/tokens/nope", headers=await _sign_in(tab))
+
+
+async def _invite_with_a_lifetime_that_is_none(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.post(
+            "/api/invites", json={"expires_in": "soon"}, headers=await _sign_in(tab)
+        )
+
+
+async def _invite_past_the_cap(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        signed_in = await _sign_in(tab)
+        assert (await tab.post("/api/invites", json={}, headers=signed_in)).status_code == 200
+        return await tab.post("/api/invites", json={}, headers=signed_in)
+
+
+async def _revoke_an_unknown_invite(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.delete("/api/invites/NOPE-NOPE-NOPE", headers=await _sign_in(tab))
+
+
+_ONE_ATTEMPT = {"login_rate_limit_per_minute": 1}
+_REFUSALS = {
+    "login: wrong password": _Refusal(
+        "post", "/api/auth/login", 401, _login_with_a_wrong_password
+    ),
+    "login: foreign origin": _Refusal(
+        "post", "/api/auth/login", 403, _login_from_another_origin
+    ),
+    "login: rate limit": _Refusal(
+        "post", "/api/auth/login", 429, _login_twice, deployment=_ONE_ATTEMPT
+    ),
+    "register: unknown invite": _Refusal(
+        "post", "/api/auth/register", 400, _register_with_an_unknown_invite
+    ),
+    "register: rate limit": _Refusal(
+        "post",
+        "/api/auth/register",
+        429,
+        _register_twice,
+        deployment={"registration_rate_limit_per_minute": 1},
+    ),
+    "register: invite guesses spent": _Refusal(
+        "post",
+        "/api/auth/register",
+        429,
+        _register_twice,
+        deployment={"invite_failure_limit": 1},
+    ),
+    "refresh: no session": _Refusal(
+        "post", "/api/auth/refresh", 401, _refresh_without_a_session
+    ),
+    "refresh: rate limit": _Refusal(
+        "post",
+        "/api/auth/refresh",
+        429,
+        _refresh_twice,
+        deployment={"refresh_rate_limit_per_minute": 1},
+    ),
+    "refresh without browser sessions: forged token": _Refusal(
+        "post",
+        "/api/auth/refresh",
+        401,
+        _refresh_with_a_forged_token,
+        deployment={"browser_sessions": False},
+    ),
+    "refresh without browser sessions: rate limit": _Refusal(
+        "post",
+        "/api/auth/refresh",
+        429,
+        _refresh_with_a_forged_token_twice,
+        deployment={"browser_sessions": False, "refresh_rate_limit_per_minute": 1},
+    ),
+    "logout: foreign origin": _Refusal(
+        "post", "/api/auth/logout", 403, _log_out_from_another_origin
+    ),
+    "revoke-all: foreign origin": _Refusal(
+        "post", "/api/auth/revoke-all", 403, _revoke_all_from_another_origin
+    ),
+    "password: wrong current password": _Refusal(
+        "post",
+        "/api/auth/password",
+        400,
+        _change_password_with_a_wrong_one,
+        code="current_password_invalid",
+    ),
+    "password: new password too short": _Refusal(
+        "post",
+        "/api/auth/password",
+        422,
+        _change_password_to_a_short_one,
+        code="password_policy_violation",
+    ),
+    "password: rate limit": _Refusal(
+        "post",
+        "/api/auth/password",
+        429,
+        _change_password_after_the_budget,
+        code="password_change_rate_limited",
+        deployment=_ONE_ATTEMPT,
+    ),
+    "password: API token": _Refusal(
+        "post",
+        "/api/auth/password",
+        403,
+        _change_password_with_an_api_token,
+        code="password_change_requires_browser_session",
+        deployment={"api_tokens_on_auth_routes": True},
+    ),
+    "password: foreign origin": _Refusal(
+        "post", "/api/auth/password", 403, _change_password_from_another_origin
+    ),
+    "profile: rate limit": _Refusal(
+        "patch",
+        "/api/auth/me",
+        429,
+        _update_the_profile_after_the_budget,
+        deployment=_ONE_ATTEMPT,
+    ),
+    "tokens: wrong current password": _Refusal(
+        "post",
+        "/api/tokens",
+        400,
+        _mint_a_token_with_a_wrong_password,
+        code="current_password_invalid",
+        deployment={"token_requires_password": True},
+    ),
+    "tokens: rate limit": _Refusal(
+        "post",
+        "/api/tokens",
+        429,
+        _mint_a_token_after_the_budget,
+        code="token_create_rate_limited",
+        deployment={"token_requires_password": True, **_ONE_ATTEMPT},
+    ),
+    "tokens: lifetime that is none": _Refusal(
+        "post", "/api/tokens", 400, _mint_a_token_with_a_lifetime_that_is_none
+    ),
+    "tokens: unknown token": _Refusal(
+        "delete", "/api/tokens/{token_id}", 404, _revoke_an_unknown_token
+    ),
+    "invites: lifetime that is none": _Refusal(
+        "post", "/api/invites", 400, _invite_with_a_lifetime_that_is_none
+    ),
+    "invites: past the cap": _Refusal(
+        "post",
+        "/api/invites",
+        409,
+        _invite_past_the_cap,
+        deployment={"invite_max_unused_per_user": 1},
+    ),
+    "invites: unknown invite": _Refusal(
+        "delete", "/api/invites/{code}", 404, _revoke_an_unknown_invite
+    ),
+}
+
+
+def _published_details(response: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every ``detail`` schema the response publishes for a JSON body."""
+
+    schema = response["content"]["application/json"]["schema"]
+    bodies = schema["anyOf"] if set(schema) == {"anyOf"} else [schema]
+    details: list[dict[str, Any]] = []
+    for body in bodies:
+        detail = body.get("properties", {}).get("detail")
+        if detail is not None:
+            details.extend(detail.get("anyOf", [detail]))
+    return details
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", sorted(_REFUSALS))
+async def test_a_refusal_of_a_kit_route_is_in_the_served_document(
+    name: str,
+    tmp_path: Path,
+) -> None:
+    refusal = _REFUSALS[name]
+    deployment = await _deploy(tmp_path, **refusal.deployment)
+    try:
+        await add_user(deployment)
+        answer = await refusal.provoke(deployment)
+        async with _client(deployment) as client:
+            document = (await client.get("/openapi.json")).json()
+    finally:
+        await deployment.engine.dispose()
+
+    assert answer.status_code == refusal.status, answer.text
+    detail = answer.json()["detail"]
+    if refusal.code is not None:
+        assert detail["code"] == refusal.code
+
+    responses = document["paths"][refusal.path][refusal.method]["responses"]
+    published = responses.get(str(answer.status_code))
+    assert published is not None, (answer.status_code, sorted(responses))
+    assert published["description"]
+    details = _published_details(published)
+    if isinstance(detail, str):
+        assert {"type": "string"} in details, details
+    else:
+        codes = {
+            code
+            for schema in details
+            for code in schema.get("properties", {}).get("code", {}).get("enum", [])
+        }
+        assert detail["code"] in codes, (detail["code"], sorted(codes))
+    if answer.status_code == 429:
+        assert int(answer.headers["retry-after"]) >= 1
+        assert "Retry-After" in published.get("headers", {})
+
+
+@pytest.mark.asyncio
+async def test_a_route_lists_no_refusal_its_configuration_rules_out(
+    tmp_path: Path,
+) -> None:
+    # Without a limit there is no 429 to retry, and without browser sessions
+    # no route looks at the Origin header.
+    deployment = await _deploy(
+        tmp_path,
+        browser_sessions=False,
+        login_rate_limit_per_minute=None,
+        refresh_rate_limit_per_minute=None,
+        registration_rate_limit_per_minute=None,
+        invite_failure_limit=None,
+    )
+    try:
+        async with _client(deployment) as client:
+            paths = (await client.get("/openapi.json")).json()["paths"]
+    finally:
+        await deployment.engine.dispose()
+
+    assert set(paths["/api/auth/login"]["post"]["responses"]) == {
+        "200",
+        "401",
+        "408",
+        "413",
+        "422",
+    }
+    assert "429" not in paths["/api/auth/register"]["post"]["responses"]
+    assert "429" not in paths["/api/auth/refresh"]["post"]["responses"]
+    assert "429" not in paths["/api/auth/me"]["patch"]["responses"]
+    assert "429" not in paths["/api/tokens"]["post"]["responses"]

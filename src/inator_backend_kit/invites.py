@@ -34,6 +34,10 @@ from ._lifetimes import (
     parse_expires_in,
 )
 from .datetimes import is_expired
+from .dependency_error_responses import (
+    DependencyErrorResponse,
+    declare_dependency_error_responses,
+)
 from .api_models import InviteOut, OperationOkOut
 
 
@@ -118,6 +122,18 @@ def _lifetime_label(value: str) -> str:
     noun = "day" if unit == "d" else "year"
     return f"{int(count)} {noun}" + ("" if int(count) == 1 else "s")
 
+
+# What the invite routes answer when they refuse a request themselves.
+_LIFETIME_REFUSED = DependencyErrorResponse(
+    400, "expires_in is not a lifetime this server accepts for an invite"
+)
+_UNUSED_INVITE_CAP_REACHED = DependencyErrorResponse(
+    409, "The user already has the allowed number of unused invites"
+)
+_INVITE_NOT_FOUND = DependencyErrorResponse(404, "The user has no such invite")
+_INVITE_ALREADY_CLOSED = DependencyErrorResponse(
+    400, "The invite was already redeemed or revoked"
+)
 
 INVITE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
 INVITE_CODE_GROUPS = 3
@@ -321,6 +337,12 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
         await db.refresh(inv)
         return await _to_dict(db, inv)
 
+    declare_dependency_error_responses(
+        create_invite,
+        _LIFETIME_REFUSED,
+        *((_UNUSED_INVITE_CAP_REACHED,) if cap is not None else ()),
+    )
+
     @router.delete("/{code}", response_model=OperationOkOut)
     async def revoke_invite(
         code: str,
@@ -358,4 +380,7 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
         await db.commit()
         return {"ok": True}
 
+    declare_dependency_error_responses(
+        revoke_invite, _INVITE_NOT_FOUND, _INVITE_ALREADY_CLOSED
+    )
     return router

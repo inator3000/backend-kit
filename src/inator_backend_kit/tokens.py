@@ -54,6 +54,26 @@ from .security import PasswordWorkLimiter, verify_password
 # code and message of ``POST /auth/password`` (``CURRENT_PASSWORD_INVALID``).
 TOKEN_CREATE_RATE_LIMITED = "token_create_rate_limited"
 
+# What the token routes answer when they refuse a request themselves.
+_LIFETIME_REFUSED = DependencyErrorResponse(
+    400, "expires_in is not a lifetime the server accepts"
+)
+_CURRENT_PASSWORD_REFUSED = DependencyErrorResponse(
+    400, "The current password is incorrect", codes=(CURRENT_PASSWORD_INVALID,)
+)
+_TOKEN_CREATE_RATE_LIMITED = DependencyErrorResponse(
+    429,
+    "Too many password attempts from this client; retry after the Retry-After delay",
+    codes=(TOKEN_CREATE_RATE_LIMITED,),
+    headers={"Retry-After": "Seconds until the next attempt can be accepted"},
+)
+_ACCOUNT_GONE_MEANWHILE = DependencyErrorResponse(
+    401, "The account was deleted during the request"
+)
+_TOKEN_NOT_FOUND = DependencyErrorResponse(
+    404, "The user has no such token in this scope"
+)
+
 
 _HASH_LEN = 64  # sha256 hex
 
@@ -312,6 +332,19 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
     if cfg.require_current_password:
         create_token.__annotations__["payload"] = _CreateTokenWithPasswordIn
     router.post("", response_model=create_response_model)(create_token)
+    declare_dependency_error_responses(
+        create_token,
+        _LIFETIME_REFUSED,
+        *(
+            (
+                _CURRENT_PASSWORD_REFUSED,
+                _TOKEN_CREATE_RATE_LIMITED,
+                _ACCOUNT_GONE_MEANWHILE,
+            )
+            if cfg.require_current_password
+            else ()
+        ),
+    )
 
     @router.delete("/{token_id}", response_model=OperationOkOut)
     async def revoke_token(
@@ -338,6 +371,8 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         await db.delete(row)
         await db.commit()
         return {"ok": True}
+
+    declare_dependency_error_responses(revoke_token, _TOKEN_NOT_FOUND)
 
     return router
 

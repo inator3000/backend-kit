@@ -50,6 +50,10 @@ from .security import (
     decode_token,
 )
 from .api_models import AuthAccessTokenOut, AuthTokensOut
+from .dependency_error_responses import (
+    DependencyErrorResponse,
+    declare_dependency_error_responses,
+)
 from .deps import _require_browser_session_binding
 from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .database_errors import is_unique_violation
@@ -98,6 +102,82 @@ PASSWORD_POLICY_VIOLATION = "password_policy_violation"
 PASSWORD_CHANGE_RATE_LIMITED = "password_change_rate_limited"
 PASSWORD_CHANGE_REQUIRES_BROWSER_SESSION = "password_change_requires_browser_session"
 API_TOKEN_REVOCATION_UNAVAILABLE = "api_token_revocation_unavailable"
+
+# What the routes below answer when they refuse a request themselves;
+# create_auth_router declares, per route, the ones its configuration allows.
+_RETRY_AFTER = {"Retry-After": "Seconds until the next attempt can be accepted"}
+_ORIGIN_REFUSED = DependencyErrorResponse(
+    403,
+    "The Origin header is missing or names an origin the server does not allow",
+)
+_LOGIN_REFUSED = DependencyErrorResponse(401, "The username or password is wrong")
+_LOGIN_RATE_LIMITED = DependencyErrorResponse(
+    429,
+    "Too many sign-in attempts from this client; retry after the Retry-After delay",
+    headers=_RETRY_AFTER,
+)
+_REGISTRATION_REFUSED = DependencyErrorResponse(
+    400,
+    "The invite code is invalid or no longer available, or the username is taken",
+)
+_REGISTRATION_CONFLICT = DependencyErrorResponse(
+    409, "The username or email was registered by a concurrent request"
+)
+_REGISTRATION_RATE_LIMITED = DependencyErrorResponse(
+    429,
+    "Too many registration attempts from this client; "
+    "retry after the Retry-After delay",
+    headers=_RETRY_AFTER,
+)
+_INVITE_FAILURES_EXHAUSTED = DependencyErrorResponse(
+    429,
+    "Too many invalid invite codes from all clients; "
+    "retry after the Retry-After delay",
+    headers=_RETRY_AFTER,
+)
+_REFRESH_REFUSED = DependencyErrorResponse(
+    401, "The refresh token is missing, invalid, expired or already used"
+)
+_BROWSER_REFRESH_REFUSED = DependencyErrorResponse(
+    _REFRESH_REFUSED.status_code,
+    _REFRESH_REFUSED.description,
+    headers={"Set-Cookie": "Clears the refresh cookie"},
+)
+_REFRESH_RATE_LIMITED = DependencyErrorResponse(
+    429,
+    "Too many refresh attempts from this client; retry after the Retry-After delay",
+    headers=_RETRY_AFTER,
+)
+_PASSWORD_CHANGE_NEEDS_BROWSER_SESSION = DependencyErrorResponse(
+    403,
+    "Only a signed-in browser session can change the password",
+    codes=(PASSWORD_CHANGE_REQUIRES_BROWSER_SESSION,),
+)
+_PASSWORD_CHANGE_RATE_LIMITED = DependencyErrorResponse(
+    429,
+    "Too many password attempts from this client; retry after the Retry-After delay",
+    codes=(PASSWORD_CHANGE_RATE_LIMITED,),
+    headers=_RETRY_AFTER,
+)
+_CURRENT_PASSWORD_REFUSED = DependencyErrorResponse(
+    400, "The current password is incorrect", codes=(CURRENT_PASSWORD_INVALID,)
+)
+_NEW_PASSWORD_REFUSED = DependencyErrorResponse(
+    422,
+    "The new password does not meet the registration policy",
+    codes=(PASSWORD_POLICY_VIOLATION,),
+)
+_API_TOKEN_REVOCATION_REFUSED = DependencyErrorResponse(
+    422,
+    "The server cannot revoke API tokens with a password change",
+    codes=(API_TOKEN_REVOCATION_UNAVAILABLE,),
+)
+_SESSION_ENDED_MEANWHILE = DependencyErrorResponse(
+    401, "The browser session expired or was revoked during the request"
+)
+_PROFILE_CONFLICT = DependencyErrorResponse(
+    409, "The username or email is already registered"
+)
 logger = logging.getLogger(__name__)
 
 
@@ -1029,6 +1109,63 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     # the closure-local class doesn't exist — falling back to a query param.
     register.__annotations__["payload"] = RegisterIn
     update_me.__annotations__["payload"] = cfg.update_me_schema
+
+    # The refusals of the handlers above, for the OpenAPI document of the
+    # application (see dependency_error_responses). A limit that is switched
+    # off and a check that only browser sessions run are left out.
+    origin = (_ORIGIN_REFUSED,) if browser_runtime is not None else ()
+    login_limited = (_LOGIN_RATE_LIMITED,) if login_limiter is not None else ()
+    refresh_limited = (_REFRESH_RATE_LIMITED,) if refresh_limiter is not None else ()
+    declare_dependency_error_responses(
+        login, _LOGIN_REFUSED, *origin, *login_limited
+    )
+    declare_dependency_error_responses(
+        register,
+        _REGISTRATION_REFUSED,
+        _REGISTRATION_CONFLICT,
+        *origin,
+        *((_REGISTRATION_RATE_LIMITED,) if registration_limiter is not None else ()),
+        *(
+            (_INVITE_FAILURES_EXHAUSTED,)
+            if Invite is not None and invite_failures is not None
+            else ()
+        ),
+    )
+    declare_dependency_error_responses(
+        update_me, _PROFILE_CONFLICT, *login_limited
+    )
+    if browser_session is None:
+        declare_dependency_error_responses(
+            refresh, _REFRESH_REFUSED, *refresh_limited
+        )
+    else:
+        declare_dependency_error_responses(
+            refresh_browser_session,
+            _BROWSER_REFRESH_REFUSED,
+            *origin,
+            *refresh_limited,
+        )
+        if origin:
+            declare_dependency_error_responses(logout_browser_session, *origin)
+            declare_dependency_error_responses(revoke_all_browser_sessions, *origin)
+        declare_dependency_error_responses(
+            change_password,
+            _PASSWORD_CHANGE_NEEDS_BROWSER_SESSION,
+            _CURRENT_PASSWORD_REFUSED,
+            _NEW_PASSWORD_REFUSED,
+            _SESSION_ENDED_MEANWHILE,
+            *origin,
+            *(
+                (_PASSWORD_CHANGE_RATE_LIMITED,)
+                if login_limiter is not None
+                else ()
+            ),
+            *(
+                (_API_TOKEN_REVOCATION_REFUSED,)
+                if browser_runtime is not None and browser_runtime.token_model is None
+                else ()
+            ),
+        )
     router.add_api_route(
         "/register",
         register,

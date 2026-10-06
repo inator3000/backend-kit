@@ -1,4 +1,4 @@
-"""OpenAPI responses for the errors raised before a route's handler runs.
+"""OpenAPI responses for the refusals a route does not declare itself.
 
 ``application_error_responses`` publishes the codes a route's use case can
 raise. The statuses a caller meets first were in no contract: 401 from the
@@ -20,6 +20,11 @@ An application marks its own dependency the same way::
         require_enabled_feature,
         DependencyErrorResponse(403, "The feature is disabled", codes=("feature_disabled",)),
     )
+
+A route handler that refuses a request itself is declared the same way, with
+the handler in place of the dependency. The kit's own routes (sign-in, API
+tokens, invites) do this for every refusal they raise, since an application
+cannot add ``responses=`` to a route it does not declare.
 """
 
 from __future__ import annotations
@@ -54,7 +59,7 @@ _Dependency = TypeVar("_Dependency", bound=Callable[..., Any])
 
 @dataclass(frozen=True, slots=True)
 class DependencyErrorResponse:
-    """One refusal a dependency answers instead of running the handler.
+    """One refusal a dependency, or a route's handler, answers a request with.
 
     ``codes`` are the ``detail.code`` values of a canonical
     ``{"detail": {"code", "message", "params"}}`` body; without codes the
@@ -99,8 +104,9 @@ def declare_dependency_error_responses(
     """Record the refusals ``dependency`` can raise, and return it unchanged.
 
     Every route that runs the dependency, directly or through another
-    dependency, then lists them in the OpenAPI document. Declaring again
-    replaces the earlier declaration.
+    dependency, then lists them in the OpenAPI document. ``dependency`` may
+    also be a route's handler function: that route then lists what the
+    handler itself refuses. Declaring again replaces the earlier declaration.
     """
 
     if not responses or any(
@@ -112,10 +118,10 @@ def declare_dependency_error_responses(
 
 
 def _declared_responses(dependant: Dependant) -> Iterator[DependencyErrorResponse]:
-    """What the dependencies under ``dependant`` declare, each dependency once."""
+    """What a route's handler and its dependencies declare, each of them once."""
 
     seen: set[int] = set()
-    pending = list(dependant.dependencies)
+    pending = [dependant]
     while pending:
         current = pending.pop()
         if id(current) in seen:
