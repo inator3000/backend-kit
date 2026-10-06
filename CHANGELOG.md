@@ -25,8 +25,11 @@ Optional adoption (audit §4.1: the same credential rules in two apps):
   `select(AgentCredential, Agent)` in `persistence/agent_auth.py` and
   `security/agent_credentials.py` becomes one repository `by_hash` (keep the
   join on agent id and workspace and the `Agent.deleted_at.is_(None)`
-  predicate; drop only the `revoked_at`/`expires_at` predicates), and `authenticate_agent_token` / the bootstrap authenticator's
-  query become `credentials.authenticate(repository, token)`;
+  predicate; drop only the `revoked_at`/`expires_at` predicates; under the
+  workspace statement scope the lookup runs before any workspace is known,
+  so it carries `INCLUDE_ALL_WORKSPACES_OPTION`), and
+  `authenticate_agent_token` / the bootstrap authenticator's query become
+  `credentials.authenticate(repository, token)`;
   `recheck_credential` in `persistence/realtime.py` becomes
   `credentials.recheck(repository, token, credential_id)`. The stored hashes
   are unchanged (same domain, same pepper); `AGENT_TOKEN_PREFIX` keeps its

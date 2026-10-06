@@ -2230,7 +2230,12 @@ and the join to whatever the credential belongs to.
 ```python
 from datetime import timedelta
 
-from inator_backend_kit import AgentCredentialPolicy, AgentCredentials, pepper_from_env
+from inator_backend_kit import (
+    INCLUDE_ALL_WORKSPACES_OPTION,
+    AgentCredentialPolicy,
+    AgentCredentials,
+    pepper_from_env,
+)
 
 # The composition root: a weak or missing pepper refuses the boot.
 policy = AgentCredentialPolicy(
@@ -2252,7 +2257,9 @@ class SQLAlchemyAgentCredentialRepository:
     async def by_hash(self, token_hash: str) -> tuple[AgentCredential, Agent] | None:
         # Keep the join and subject predicates the app has today (the
         # workspace pairing, the subject's liveness); drop only the
-        # revoked_at / expires_at predicates, which the kit decides.
+        # revoked_at / expires_at predicates, which the kit decides. No
+        # workspace is known yet (the credential names it), so under the
+        # kit's workspace statement scope this read says it is deliberate.
         return (
             await self._session.execute(
                 select(AgentCredential, Agent)
@@ -2262,6 +2269,7 @@ class SQLAlchemyAgentCredentialRepository:
                     & (Agent.workspace_id == AgentCredential.workspace_id),
                 )
                 .where(AgentCredential.token_hash == token_hash, Agent.deleted_at.is_(None))
+                .execution_options(**{INCLUDE_ALL_WORKSPACES_OPTION: True})
             )
         ).one_or_none()
 
