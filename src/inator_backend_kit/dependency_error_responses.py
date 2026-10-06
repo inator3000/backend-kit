@@ -11,7 +11,8 @@ Each kit dependency declares the responses it can raise.
 ``setup_inator_app`` then completes the application's OpenAPI document: an
 operation gets the responses of the dependencies it actually runs, and the
 body-cap responses when it reads a request body. A status the route already
-documents is left as the application wrote it.
+documents keeps its description and body schema and lists the refusals next
+to them.
 
 An application marks its own dependency the same way::
 
