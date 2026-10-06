@@ -103,6 +103,32 @@ class _LegacyError(BaseModel):
     detail: str
 
 
+def _message_body() -> dict[str, Any]:
+    """The ``{"detail": "<message>"}`` body, written out by an application."""
+
+    return {
+        "type": "object",
+        "required": ["detail"],
+        "properties": {"detail": {"type": "string"}},
+    }
+
+
+def _traced_body() -> dict[str, Any]:
+    """An application body that carries more than ``detail``."""
+
+    return {
+        "type": "object",
+        "required": ["detail"],
+        "properties": {"detail": {"type": "string"}, "trace_id": {"type": "string"}},
+    }
+
+
+def _closed_body() -> dict[str, Any]:
+    """An application body that says more about itself than its ``detail``."""
+
+    return {**_message_body(), "additionalProperties": False}
+
+
 def _membership(role: str) -> tuple[Workspace, Membership]:
     workspace = Workspace(id=uuid7(), name="Shared", kind="shared")
     return workspace, Membership(workspace_id=workspace.id, user_id=1, role=role)
@@ -143,6 +169,7 @@ def _application(
     )
     limiter = SlidingWindowRateLimiter(limit=1)
     checked_limiter = SlidingWindowRateLimiter(limit=1)
+    own_limiter = SlidingWindowRateLimiter(limit=1)
 
     async def feature_enabled() -> None:
         return None
@@ -225,6 +252,73 @@ def _application(
         responses={404: {"model": _LegacyError, "description": "No such thing"}},
     )
     async def legacy_thing(thing_id: int) -> dict[str, bool]:
+        return {"ok": True}
+
+    @router.get(
+        "/own-429",
+        dependencies=[Depends(own_limiter)],
+        responses={
+            429: {
+                "description": "The daily quota is spent",
+                "headers": {
+                    "X-Quota-Reset": {
+                        "description": "When the quota opens again",
+                        "schema": {"type": "string"},
+                    }
+                },
+                "content": {"application/json": {"schema": _message_body()}},
+            }
+        },
+    )
+    async def own_429() -> dict[str, bool]:
+        return {"ok": True}
+
+    @router.get(
+        "/either-things/{thing_id}",
+        dependencies=[Depends(workspace)],
+        responses={
+            404: {
+                "description": "No such thing",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "anyOf": [
+                                {"$ref": "#/components/schemas/_LegacyError"},
+                                _message_body(),
+                            ]
+                        }
+                    }
+                },
+            }
+        },
+    )
+    async def either_thing(thing_id: int) -> dict[str, bool]:
+        return {"ok": True}
+
+    @router.get(
+        "/traced-things/{thing_id}",
+        dependencies=[Depends(workspace)],
+        responses={
+            404: {
+                "description": "No such thing",
+                "content": {"application/json": {"schema": _traced_body()}},
+            }
+        },
+    )
+    async def traced_thing(thing_id: int) -> dict[str, bool]:
+        return {"ok": True}
+
+    @router.get(
+        "/closed-things/{thing_id}",
+        dependencies=[Depends(workspace)],
+        responses={
+            404: {
+                "description": "No such thing",
+                "content": {"application/json": {"schema": _closed_body()}},
+            }
+        },
+    )
+    async def closed_thing(thing_id: int) -> dict[str, bool]:
         return {"ok": True}
 
     @router.get("/feature", dependencies=[Depends(feature_enabled)])
@@ -498,6 +592,74 @@ async def test_a_documented_body_of_another_shape_stays_next_to_the_dependency_r
     assert foreign.json()["detail"]["code"] in refusal["properties"]["detail"]["properties"]["code"]["enum"]
     assert documented["description"].startswith("No such thing")
     assert "workspace_not_found" in documented["description"]
+
+
+@pytest.mark.asyncio
+async def test_a_429_the_route_documents_itself_still_tells_the_client_when_to_retry() -> None:
+    # 429 is the one refusal a client retries; a route that documents its own
+    # 429 must not lose the limiter's Retry-After from the contract.
+    app, _memberships = _application()
+    async with _client(app) as client:
+        assert (await client.get("/api/own-429")).status_code == 200
+        answer = await client.get("/api/own-429")
+        responses = await _documented(client, "get", "/api/own-429")
+
+    assert answer.status_code == 429
+    assert "retry-after" in answer.headers
+    assert set(responses["429"]["headers"]) == {"Retry-After", "X-Quota-Reset"}
+    assert responses["429"]["headers"]["X-Quota-Reset"]["description"] == (
+        "When the quota opens again"
+    )
+    _assert_answer_is_documented(answer, responses)
+    # Both sides answer {"detail": "<message>"}: one alternative, not two.
+    assert responses["429"]["content"]["application/json"]["schema"] == _message_body()
+    assert responses["429"]["description"].startswith("The daily quota is spent")
+
+
+@pytest.mark.asyncio
+async def test_alternatives_the_route_wrote_itself_gain_the_refusal_as_one_more() -> None:
+    app, _memberships = _application()
+    async with _client(app) as client:
+        document = (await client.get("/openapi.json")).json()
+        foreign = await client.get(
+            "/api/either-things/1", headers={"X-Workspace-ID": str(uuid7())}
+        )
+
+    documented = document["paths"]["/api/either-things/{thing_id}"]["get"]["responses"]["404"]
+    legacy, message, refusal = documented["content"]["application/json"]["schema"]["anyOf"]
+    assert legacy == {"$ref": "#/components/schemas/_LegacyError"}
+    assert message == _message_body()
+    assert foreign.status_code == 404
+    assert foreign.json()["detail"]["code"] in (
+        refusal["properties"]["detail"]["properties"]["code"]["enum"]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("resource", "body"),
+    [("traced-things", _traced_body()), ("closed-things", _closed_body())],
+)
+async def test_a_documented_body_that_is_more_than_a_bare_detail_is_kept_whole(
+    resource: str,
+    body: dict[str, Any],
+) -> None:
+    # Merging it as a bare {"detail": ...} body would drop what the
+    # application wrote beyond ``detail`` from the contract.
+    app, _memberships = _application()
+    async with _client(app) as client:
+        document = (await client.get("/openapi.json")).json()
+        foreign = await client.get(
+            f"/api/{resource}/1", headers={"X-Workspace-ID": str(uuid7())}
+        )
+
+    documented = document["paths"][f"/api/{resource}/{{thing_id}}"]["get"]["responses"]["404"]
+    own, refusal = documented["content"]["application/json"]["schema"]["anyOf"]
+    assert own == body
+    assert foreign.status_code == 404
+    assert foreign.json()["detail"]["code"] in (
+        refusal["properties"]["detail"]["properties"]["code"]["enum"]
+    )
 
 
 @pytest.mark.asyncio
