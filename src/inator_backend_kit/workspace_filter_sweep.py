@@ -24,8 +24,10 @@ guard after a lookup by primary key) is removed the same way: rewritten to a
 condition that is never true, so the guard never refuses.
 
 Only ``==`` and ``!=`` comparisons are mutated. A filter written another way
-(``filter_by(workspace_id=...)``, ``.in_(...)``, a comparison inside a SQL
-string) is reported as not swept.
+is reported as not swept: ``filter_by(workspace_id=...)``, ``.in_(...)``, and
+a comparison inside a string that holds a SQL keyword or is handed to
+``text()``. A SQL fragment in a plain string without a keyword
+(``" AND workspace_id = :w"``) is not recognised.
 """
 
 from __future__ import annotations
@@ -118,6 +120,7 @@ class _FilterFinder(ast.NodeVisitor):
         self.found: list[tuple[ast.Compare, ast.expr, str]] = []
         self.other_mentions: list[tuple[int, str]] = []
         self._docstrings: set[int] = set()
+        self._text_arguments: set[int] = set()
         self._sql_filter = re.compile(
             rf"\b{re.escape(field)}\b\s*(=(?!=)|!=|<>|\bin\b|\bis\b)", re.IGNORECASE
         )
@@ -156,15 +159,32 @@ class _FilterFinder(ast.NodeVisitor):
                 self.found.append((node, column, ".".join(self.scope) or "<module>"))
         self.generic_visit(node)
 
-    def visit_Constant(self, node: ast.Constant) -> None:
-        # A filter inside a SQL string cannot be removed here; say so.
-        if (
-            isinstance(node.value, str)
-            and id(node) not in self._docstrings
-            and self._sql_filter.search(node.value)
-            and self._sql_word.search(node.value)
+    def _note_sql(self, node: ast.expr, value: str) -> None:
+        # A filter inside a SQL string cannot be removed here; say so. SQL
+        # is a string with a SQL keyword, or one handed to ``text()``.
+        if self._sql_filter.search(value) and (
+            id(node) in self._text_arguments or self._sql_word.search(value)
         ):
             self.other_mentions.append((node.lineno, f"{self.field} in a SQL string"))
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if isinstance(node.value, str) and id(node) not in self._docstrings:
+            self._note_sql(node, node.value)
+
+    def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
+        # One string: its keyword and its comparison may stand in different
+        # parts, around a placeholder.
+        self._note_sql(
+            node,
+            "{}".join(
+                part.value
+                for part in node.values
+                if isinstance(part, ast.Constant) and isinstance(part.value, str)
+            ),
+        )
+        for part in node.values:
+            if not isinstance(part, ast.Constant):
+                self.visit(part)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         # ``Model.workspace_id.in_(...)`` and the like: a filter this sweep
@@ -182,6 +202,9 @@ class _FilterFinder(ast.NodeVisitor):
             isinstance(node.func, ast.Attribute) and node.func.attr == "filter_by"
         ):
             self.other_mentions.append((node.lineno, f"filter_by({self.field}=...)"))
+        called = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", None)
+        if called == "text":
+            self._text_arguments.update(id(argument) for argument in node.args)
         self.generic_visit(node)
 
 

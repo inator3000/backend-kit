@@ -65,8 +65,8 @@ Optional adoption:
   or proved nothing (an unreadable path or allow-list, no filter to remove,
   tests that fail before any is removed). `--list` prints the mutant keys (file, enclosing
   function, filter text). Filters written as `.in_(...)`,
-  `filter_by(workspace_id=...)` or inside a SQL string are reported as not
-  swept. It runs the
+  `filter_by(workspace_id=...)` or inside a SQL string (one that holds a
+  SQL keyword or is handed to `text()`) are reported as not swept. It runs the
   suite once per filter: an audit tool, not a CI step. The same is callable
   as `sweep_workspace_filters(...)`.
 

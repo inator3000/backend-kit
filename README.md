@@ -1757,8 +1757,9 @@ is removed. `--list`
 prints the keys without running anything. A mutant's key is its file,
 enclosing function and text (`#2` on the second equal filter of a
 function), not its line. Filters written as `.in_(...)`,
-`filter_by(workspace_id=...)` or inside a SQL string are printed as "not
-swept".
+`filter_by(workspace_id=...)` or inside a SQL string (one that holds a SQL
+keyword or is handed to `text()`) are printed as "not swept"; a fragment
+such as `" AND workspace_id = :w"` in a plain string is not recognised.
 
 It runs the suite once per filter (Mail: 69 filters), so it is an audit
 tool for a release or a refactoring of the queries, not a CI step. It edits

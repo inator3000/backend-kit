@@ -250,6 +250,56 @@ def test_a_filter_in_a_sql_string_is_reported_as_not_swept(tmp_path: Path) -> No
     ]
 
 
+def test_a_sql_fragment_is_reported_when_text_or_its_other_half_shows_it_is_sql(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "queries.py"
+    source.write_text(
+        textwrap.dedent(
+            '''
+            import sqlalchemy as sa
+            from sqlalchemy import text
+
+
+            def owned(connection, alias, workspace):
+                connection.execute(text("workspace_id = :w"), {"w": workspace})
+                connection.execute(sa.text(f"{alias}.workspace_id = :w"), {"w": workspace})
+                query = f"SELECT 1 FROM notes {alias} WHERE {alias}.workspace_id = :w"
+                note = f"{alias} has workspace_id = {workspace}"
+                check = "expected workspace_id == 3 where it matters"
+                return query, note, check
+            '''
+        )
+    )
+
+    _mutants, not_swept = find_workspace_filters([source])
+
+    # The fragments handed to text(), and the f-string whose keyword stands
+    # in another part than its comparison; neither the remark nor the ``==``.
+    assert [line.split(" ", 1)[0] for line in not_swept] == [
+        f"{source.as_posix()}:{line}" for line in (7, 8, 9)
+    ]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "SELECT workspace_id = :w AS mine",
+        "UPDATE notes SET workspace_id = :w",
+        "DELETE FROM notes USING moved ON notes.workspace_id = moved.id",
+        "notes WHERE workspace_id = :w",
+        "JOIN notes n ON n.workspace_id = w.id",
+    ],
+)
+def test_each_sql_keyword_marks_a_string_as_sql(tmp_path: Path, statement: str) -> None:
+    source = tmp_path / "queries.py"
+    source.write_text(f"QUERY = {statement!r}\n")
+
+    _mutants, not_swept = find_workspace_filters([source])
+
+    assert not_swept == [f"{source.as_posix()}:1 workspace_id in a SQL string"]
+
+
 def test_an_allowed_survivor_passes_and_needs_its_reason(project: Path) -> None:
     allow = project / "sweep.toml"
     allow.write_text(
@@ -575,9 +625,11 @@ def test_a_run_that_cannot_start_exits_2_with_one_line(
     assert main(["store.py", "--allow", "sweep.toml", "--", "test_store.py"]) == 2
     assert main(["store.py", "--allow", "missing.toml", "--", "test_store.py"]) == 2
     assert main(["nosuchdir", "--list"]) == 2
+    (project / "broken.py").write_text("def (:\n")
+    assert main(["broken.py", "--", "test_store.py"]) == 2
 
     errors = capsys.readouterr().err.splitlines()
-    assert len(errors) == 5
+    assert len(errors) == 6
     assert all(line.startswith("error: ") for line in errors)
     assert "nosuchdir" in errors[0]
     assert "stroe.py" in errors[1]
