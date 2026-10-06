@@ -1,0 +1,298 @@
+"""The workspace-filter sweep, run on a small project with a real pytest suite.
+
+The project has two queries with a workspace filter. Its tests seed two
+workspaces with the same note title, so the filter of ``list_notes`` is
+protected, and never call ``count_notes``, whose filter can vanish unnoticed.
+"""
+
+from __future__ import annotations
+
+import py_compile
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from inator_backend_kit.workspace_filter_sweep import (
+    find_workspace_filters,
+    load_allowed_survivors,
+    main,
+    sweep_workspace_filters,
+)
+
+_STORE = '''
+from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, func, select
+
+metadata = MetaData()
+notes = Table(
+    "notes",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("workspace_id", Integer, nullable=False),
+    Column("title", String, nullable=False),
+)
+
+
+class Notes:
+    workspace_id = notes.c.workspace_id
+
+
+def engine():
+    created = create_engine("sqlite://")
+    metadata.create_all(created)
+    return created
+
+
+def list_notes(connection, workspace_id):
+    return [
+        row.title
+        for row in connection.execute(
+            select(notes).where(Notes.workspace_id == workspace_id).order_by(notes.c.id)
+        )
+    ]
+
+
+def count_notes(connection, workspace_id):
+    return connection.scalar(
+        select(func.count()).select_from(notes).where(
+            workspace_id == Notes.workspace_id
+        )
+    )
+
+
+def titles_of(connection, workspace_ids):
+    return connection.execute(
+        select(notes.c.title).where(Notes.workspace_id.in_(workspace_ids))
+    ).all()
+'''
+
+_TESTS = '''
+from store import engine, list_notes, notes
+
+
+def test_a_workspace_lists_its_own_notes_only():
+    with engine().begin() as connection:
+        connection.execute(
+            notes.insert(),
+            [
+                {"workspace_id": 1, "title": "shared title"},
+                {"workspace_id": 2, "title": "shared title"},
+            ],
+        )
+        assert list_notes(connection, 1) == ["shared title"]
+'''
+
+_LIST_FILTER = "store.py::list_notes::Notes.workspace_id == workspace_id"
+_COUNT_FILTER = "store.py::count_notes::workspace_id == Notes.workspace_id"
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    (tmp_path / "store.py").write_text(textwrap.dedent(_STORE))
+    (tmp_path / "test_store.py").write_text(textwrap.dedent(_TESTS))
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _pytest(*arguments: str) -> list[str]:
+    return [sys.executable, "-B", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *arguments]
+
+
+def test_a_protected_filter_is_killed_and_an_unprotected_one_survives(
+    project: Path,
+) -> None:
+    before = (project / "store.py").read_bytes()
+
+    report = sweep_workspace_filters([Path("store.py")], _pytest("test_store.py"))
+
+    assert report.killed == (_LIST_FILTER,)
+    assert report.survived == (_COUNT_FILTER,)
+    assert not report.ok
+    # A filter the sweep cannot remove is named, not silently passed over.
+    assert len(report.not_swept) == 1
+    assert ".workspace_id.in_(...)" in report.not_swept[0]
+    assert (project / "store.py").read_bytes() == before
+
+
+def test_an_allowed_survivor_passes_and_needs_its_reason(project: Path) -> None:
+    allow = project / "sweep.toml"
+    allow.write_text(
+        f'[[equivalent]]\nmutant = "{_COUNT_FILTER}"\nreason = "counted per caller above"\n'
+    )
+
+    report = sweep_workspace_filters(
+        [Path("store.py")],
+        _pytest("test_store.py"),
+        allowed=load_allowed_survivors(allow),
+    )
+
+    assert report.ok
+    assert report.allowed == (_COUNT_FILTER,)
+    assert report.survived == ()
+
+    allow.write_text(f'[[equivalent]]\nmutant = "{_COUNT_FILTER}"\nreason = " "\n')
+    with pytest.raises(ValueError, match="has no reason"):
+        load_allowed_survivors(allow)
+
+
+def test_an_allow_list_entry_the_tests_now_kill_is_stale(project: Path) -> None:
+    report = sweep_workspace_filters(
+        [Path("store.py")],
+        _pytest("test_store.py"),
+        allowed={
+            _LIST_FILTER: "claimed equivalent, but a test kills it",
+            _COUNT_FILTER: "counted per caller above",
+            "store.py::gone::Notes.workspace_id == workspace_id": "the query was deleted",
+        },
+    )
+
+    assert not report.ok
+    assert report.stale_allowed == (
+        "store.py::gone::Notes.workspace_id == workspace_id",
+        _LIST_FILTER,
+    )
+
+
+def test_a_suite_that_is_red_to_begin_with_proves_nothing(project: Path) -> None:
+    (project / "test_store.py").write_text("def test_red():\n    assert False\n")
+
+    with pytest.raises(RuntimeError, match="before any filter is removed"):
+        sweep_workspace_filters([Path("store.py")], _pytest("test_store.py"))
+
+
+def test_the_file_is_restored_when_the_run_is_interrupted(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = (project / "store.py").read_bytes()
+    calls = 0
+
+    def interrupted(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:  # the run before any mutation
+            return subprocess.CompletedProcess([], 0)
+        assert (project / "store.py").read_bytes() != before
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "run", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        sweep_workspace_filters([Path("store.py")], _pytest("test_store.py"))
+
+    assert (project / "store.py").read_bytes() == before
+
+
+def test_a_mutant_that_hangs_the_suite_counts_as_killed(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    def hangs_on_a_mutant(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:  # the run before any mutation
+            return subprocess.CompletedProcess(command, 0)
+        raise subprocess.TimeoutExpired(command, 1.0)
+
+    monkeypatch.setattr(subprocess, "run", hangs_on_a_mutant)
+
+    report = sweep_workspace_filters([Path("store.py")], _pytest("test_store.py"))
+
+    assert report.killed == (_LIST_FILTER, _COUNT_FILTER)
+    assert report.survived == ()
+
+
+def test_bytecode_that_never_checks_its_source_cannot_hide_a_mutant(
+    project: Path,
+) -> None:
+    # An image built with unchecked-hash bytecode imports the cached module
+    # whatever the source says; the sweep must still test what it wrote.
+    py_compile.compile(
+        "store.py",
+        invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+    )
+
+    report = sweep_workspace_filters([Path("store.py")], _pytest("test_store.py"))
+
+    assert report.killed == (_LIST_FILTER,)
+
+
+def test_the_workspace_column_can_have_another_name(tmp_path: Path) -> None:
+    source = tmp_path / "queries.py"
+    source.write_text("def find(Model, tenant):\n    return Model.tenant_id == tenant\n")
+
+    assert find_workspace_filters([source]) == ([], [])
+    (mutant,), _not_swept = find_workspace_filters([source], field="tenant_id")
+    assert mutant.replacement == "Model.tenant_id.is_not(None)"
+
+
+def test_the_same_filter_twice_in_one_function_gets_two_keys(tmp_path: Path) -> None:
+    source = tmp_path / "queries.py"
+    source.write_text(
+        textwrap.dedent(
+            '''
+            class Service:
+                def both(self, Model, workspace_id):
+                    first = Model.workspace_id == workspace_id
+                    second = Model.workspace_id == workspace_id
+                    return first, second
+            '''
+        )
+    )
+
+    mutants, not_swept = find_workspace_filters([tmp_path])
+
+    assert not_swept == []
+    assert [mutant.key.split("::", 1)[1] for mutant in mutants] == [
+        "Service.both::Model.workspace_id == workspace_id",
+        "Service.both::Model.workspace_id == workspace_id#2",
+    ]
+    assert [mutant.replacement for mutant in mutants] == [
+        "Model.workspace_id.is_not(None)"
+    ] * 2
+
+
+def test_a_filter_after_non_ascii_text_on_its_line_is_cut_out_exactly(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "queries.py"
+    source.write_text(
+        'def find(Model, workspace_id):\n'
+        '    return "ґанок — їжак", (Model.workspace_id ==\n'
+        '        workspace_id)\n',
+        encoding="utf-8",
+    )
+
+    (mutant,), _not_swept = find_workspace_filters([source])
+
+    stored = source.read_bytes()
+    assert stored[mutant.start : mutant.end].decode() == (
+        "Model.workspace_id ==\n        workspace_id"
+    )
+    assert mutant.text == "Model.workspace_id == workspace_id"
+    assert mutant.line == 2
+
+
+def test_the_command_line_fails_on_an_unexplained_survivor(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["store.py", "--", "test_store.py"]) == 1
+    printed = capsys.readouterr().out
+    assert "1 of 2 killed, 0 allowed, 1 survived" in printed
+    assert f"unexplained survivor: {_COUNT_FILTER}" in printed
+
+    (project / "sweep.toml").write_text(
+        f'[[equivalent]]\nmutant = "{_COUNT_FILTER}"\nreason = "counted per caller above"\n'
+    )
+    assert main(["store.py", "--allow", "sweep.toml", "--", "test_store.py"]) == 0
+
+    assert main(["store.py", "--list"]) == 0
+    listed = capsys.readouterr().out.splitlines()[-3:]
+    assert listed[:2] == [_LIST_FILTER, _COUNT_FILTER]
+    assert listed[2].startswith("not swept: store.py:")
+    assert listed[2].endswith(".workspace_id.in_(...)")

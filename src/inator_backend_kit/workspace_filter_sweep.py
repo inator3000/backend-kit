@@ -1,0 +1,395 @@
+"""Does the suite notice when a query loses its workspace filter?
+
+The sweep removes each ``<something>.workspace_id == <value>`` condition in
+the application's source, one at a time, by rewriting it to a condition that
+is always true, runs the tests, and puts the file back. A mutant the tests
+kill is a filter the suite protects. A mutant that survives is either a query
+no test would catch leaking, or an equivalent mutant (a second filter on a
+join, a primary-key lookup after an ownership check); the second kind goes
+into an allow-list file with its reason, and the sweep fails on the rest.
+
+It runs the suite once per filter, so it is an audit tool, not a CI step::
+
+    python -m inator_backend_kit.workspace_filter_sweep app \\
+        --allow tests/workspace-filter-sweep.toml -- tests/test_workspace_isolation.py
+
+Run it from the directory the tests run from, on a clean checkout: it edits
+the source files in place and restores them, also when it is interrupted.
+
+Only ``==`` comparisons are mutated. A filter written another way
+(``filter_by(workspace_id=...)``, ``.in_(...)``, raw SQL) is counted and
+reported as not swept.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import os
+import subprocess
+import sys
+import tomllib
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+__all__ = [
+    "FilterMutant",
+    "SweepReport",
+    "find_workspace_filters",
+    "load_allowed_survivors",
+    "main",
+    "sweep_workspace_filters",
+]
+
+_SKIPPED_DIRECTORIES = frozenset({"__pycache__", ".venv", "node_modules", ".git"})
+
+
+@dataclass(frozen=True, slots=True)
+class FilterMutant:
+    """One workspace filter and where it stands.
+
+    ``key`` names it without a line number, so an allow-list entry survives
+    edits elsewhere in the file: the file, the enclosing function and the
+    filter's text, with ``#2`` on the second equal filter of a function.
+    """
+
+    file: Path
+    line: int
+    scope: str
+    text: str
+    key: str
+    start: int
+    end: int
+    replacement: str
+
+
+@dataclass(frozen=True, slots=True)
+class SweepReport:
+    """What the sweep found, as lists of :attr:`FilterMutant.key`."""
+
+    killed: tuple[str, ...]
+    survived: tuple[str, ...]
+    allowed: tuple[str, ...]
+    stale_allowed: tuple[str, ...]
+    not_swept: tuple[str, ...]
+
+    @property
+    def ok(self) -> bool:
+        """No unexplained survivor and no allow-list entry without a mutant."""
+
+        return not self.survived and not self.stale_allowed
+
+
+def _python_files(paths: Iterable[Path]) -> list[Path]:
+    files: list[Path] = []
+    for path in paths:
+        if path.is_dir():
+            files.extend(
+                candidate
+                for candidate in sorted(path.rglob("*.py"))
+                if not _SKIPPED_DIRECTORIES.intersection(candidate.parts)
+            )
+        elif path.suffix == ".py":
+            files.append(path)
+        else:
+            raise ValueError(f"{path} is neither a directory nor a Python file")
+    return files
+
+
+def _is_workspace_column(node: ast.expr, field: str) -> bool:
+    return isinstance(node, ast.Attribute) and node.attr == field
+
+
+class _FilterFinder(ast.NodeVisitor):
+    def __init__(self, field: str) -> None:
+        self.field = field
+        self.scope: list[str] = []
+        self.found: list[tuple[ast.Compare, ast.expr, str]] = []
+        self.other_mentions: list[tuple[int, str]] = []
+        self._compared: set[int] = set()
+
+    def _visit_scope(self, node: ast.AST) -> None:
+        self.scope.append(node.name)  # type: ignore[attr-defined]
+        self.generic_visit(node)
+        self.scope.pop()
+
+    visit_FunctionDef = _visit_scope
+    visit_AsyncFunctionDef = _visit_scope
+    visit_ClassDef = _visit_scope
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        if len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq):
+            left, right = node.left, node.comparators[0]
+            # ``Model.workspace_id == value`` or the same written in reverse.
+            column = next(
+                (side for side in (left, right) if _is_workspace_column(side, self.field)),
+                None,
+            )
+            if column is not None:
+                self.found.append((node, column, ".".join(self.scope) or "<module>"))
+                self._compared.update(id(side) for side in (left, right))
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        # ``Model.workspace_id.in_(...)`` and the like: a filter this sweep
+        # does not know how to remove.
+        if (
+            isinstance(node.value, ast.Attribute)
+            and node.value.attr == self.field
+            and node.attr in {"in_", "is_", "__eq__"}
+        ):
+            self.other_mentions.append((node.lineno, f".{self.field}.{node.attr}(...)"))
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if any(keyword.arg == self.field for keyword in node.keywords) and (
+            isinstance(node.func, ast.Attribute) and node.func.attr == "filter_by"
+        ):
+            self.other_mentions.append((node.lineno, f"filter_by({self.field}=...)"))
+        self.generic_visit(node)
+
+
+def _offsets(source: str) -> list[int]:
+    """The byte offset each line starts at, for AST columns (UTF-8 bytes)."""
+
+    offsets = [0]
+    for line in source.encode().splitlines(keepends=True):
+        offsets.append(offsets[-1] + len(line))
+    return offsets
+
+
+def _find_in_file(
+    file: Path,
+    field: str,
+) -> tuple[list[FilterMutant], list[str]]:
+    encoded = file.read_bytes()
+    source = encoded.decode("utf-8")
+    finder = _FilterFinder(field)
+    finder.visit(ast.parse(source, filename=str(file)))
+    offsets = _offsets(source)
+
+    def span(node: ast.expr) -> tuple[int, int]:
+        return (
+            offsets[node.lineno - 1] + node.col_offset,
+            offsets[node.end_lineno - 1] + node.end_col_offset,  # type: ignore[operator]
+        )
+
+    mutants: list[FilterMutant] = []
+    seen: dict[tuple[str, str], int] = {}
+    for compare, column, scope in sorted(finder.found, key=lambda item: span(item[0])):
+        start, end = span(compare)
+        text = " ".join(encoded[start:end].decode().split())
+        column_start, column_end = span(column)
+        occurrence = seen[(scope, text)] = seen.get((scope, text), 0) + 1
+        key = f"{file.as_posix()}::{scope}::{text}"
+        if occurrence > 1:
+            key += f"#{occurrence}"
+        mutants.append(
+            FilterMutant(
+                file=file,
+                line=compare.lineno,
+                scope=scope,
+                text=text,
+                key=key,
+                start=start,
+                end=end,
+                # Always true: a workspace column is NOT NULL.
+                replacement=encoded[column_start:column_end].decode() + ".is_not(None)",
+            )
+        )
+    not_swept = [f"{file.as_posix()}:{line} {what}" for line, what in finder.other_mentions]
+    return mutants, not_swept
+
+
+def find_workspace_filters(
+    paths: Iterable[Path],
+    *,
+    field: str = "workspace_id",
+) -> tuple[list[FilterMutant], list[str]]:
+    """Every ``== `` workspace filter under ``paths``, and what is not swept."""
+
+    mutants: list[FilterMutant] = []
+    not_swept: list[str] = []
+    for file in _python_files(paths):
+        found, other = _find_in_file(file, field)
+        mutants.extend(found)
+        not_swept.extend(other)
+    return mutants, not_swept
+
+
+def load_allowed_survivors(path: Path) -> dict[str, str]:
+    """Read the allow-list: mutant key to the reason it is equivalent.
+
+    The file is TOML, one table per equivalent mutant::
+
+        [[equivalent]]
+        mutant = "app/infrastructure/mail.py::load_account::Account.workspace_id == workspace_id"
+        reason = "primary-key lookup after the ownership check above"
+    """
+
+    document = tomllib.loads(path.read_text(encoding="utf-8"))
+    unknown = set(document) - {"equivalent"}
+    if unknown:
+        raise ValueError(f"{path}: unknown keys {sorted(unknown)}")
+    allowed: dict[str, str] = {}
+    for entry in document.get("equivalent", []):
+        mutant, reason = entry.get("mutant"), entry.get("reason")
+        if not isinstance(mutant, str) or not mutant:
+            raise ValueError(f"{path}: an [[equivalent]] entry has no mutant")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError(f"{path}: {mutant} has no reason")
+        if set(entry) - {"mutant", "reason"}:
+            raise ValueError(f"{path}: {mutant} has unknown keys")
+        if mutant in allowed:
+            raise ValueError(f"{path}: {mutant} is listed twice")
+        allowed[mutant] = reason
+    return allowed
+
+
+def _drop_bytecode(file: Path) -> None:
+    # A rewrite within the same second and of the same size would otherwise
+    # be served from the stale .pyc.
+    for cached in (file.parent / "__pycache__").glob(f"{file.stem}.*.pyc"):
+        cached.unlink(missing_ok=True)
+
+
+def _suite_passes(command: Sequence[str], timeout: float) -> bool:
+    environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    try:
+        completed = subprocess.run(
+            list(command),
+            env=environment,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        # A filter whose loss hangs the suite is noticed, too.
+        return False
+    return completed.returncode == 0
+
+
+def sweep_workspace_filters(
+    paths: Iterable[Path],
+    test_command: Sequence[str],
+    *,
+    allowed: dict[str, str] | None = None,
+    field: str = "workspace_id",
+    timeout: float = 600.0,
+    progress: Callable[[str], None] | None = None,
+) -> SweepReport:
+    """Remove each workspace filter in turn and run ``test_command``.
+
+    Raises ``RuntimeError`` when the command fails before any filter is
+    removed: a red suite kills every mutant and proves nothing.
+    """
+
+    say = progress or (lambda _line: None)
+    allowed = dict(allowed or {})
+    mutants, not_swept = find_workspace_filters(paths, field=field)
+    if not _suite_passes(test_command, timeout):
+        raise RuntimeError("the test command fails before any filter is removed")
+
+    killed: list[str] = []
+    survived: list[str] = []
+    excused: list[str] = []
+    for mutant in mutants:
+        original = mutant.file.read_bytes()
+        try:
+            mutant.file.write_bytes(
+                original[: mutant.start]
+                + mutant.replacement.encode()
+                + original[mutant.end :]
+            )
+            _drop_bytecode(mutant.file)
+            passed = _suite_passes(test_command, timeout)
+        finally:
+            mutant.file.write_bytes(original)
+            _drop_bytecode(mutant.file)
+        if not passed:
+            killed.append(mutant.key)
+            say(f"KILLED   {mutant.file.as_posix()}:{mutant.line} {mutant.text}")
+        elif mutant.key in allowed:
+            excused.append(mutant.key)
+            say(f"ALLOWED  {mutant.file.as_posix()}:{mutant.line} {mutant.text}")
+        else:
+            survived.append(mutant.key)
+            say(f"SURVIVED {mutant.file.as_posix()}:{mutant.line} {mutant.text}")
+
+    # An entry is stale when its filter is gone, or when the tests now kill
+    # it: either way the file claims an exception that no longer exists.
+    stale = sorted(set(allowed) - set(excused))
+    return SweepReport(
+        killed=tuple(killed),
+        survived=tuple(survived),
+        allowed=tuple(excused),
+        stale_allowed=tuple(stale),
+        not_swept=tuple(not_swept),
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m inator_backend_kit.workspace_filter_sweep",
+        description=(
+            "Remove each workspace filter in turn and run the tests. Exit 0 "
+            "when every surviving mutant is in the allow-list, 1 otherwise, "
+            "2 when the tests fail before any filter is removed."
+        ),
+    )
+    parser.add_argument("paths", nargs="+", type=Path, help="source files or directories")
+    parser.add_argument("--allow", type=Path, help="TOML allow-list of equivalent mutants")
+    parser.add_argument("--field", default="workspace_id", help="the workspace column")
+    parser.add_argument("--timeout", type=float, default=600.0, help="seconds per suite run")
+    parser.add_argument(
+        "--list", action="store_true", help="print the filters and their keys, run nothing"
+    )
+    parser.epilog = "After --: the pytest arguments (default: tests)."
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    tests = ["tests"]
+    if "--" in arguments:
+        split = arguments.index("--")
+        arguments, tests = arguments[:split], arguments[split + 1 :] or tests
+    options = parser.parse_args(arguments)
+    command = [sys.executable, "-B", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *tests]
+
+    if options.list:
+        mutants, not_swept = find_workspace_filters(options.paths, field=options.field)
+        for mutant in mutants:
+            print(mutant.key)
+        for line in not_swept:
+            print(f"not swept: {line}")
+        return 0
+
+    allowed = load_allowed_survivors(options.allow) if options.allow else {}
+    try:
+        report = sweep_workspace_filters(
+            options.paths,
+            command,
+            allowed=allowed,
+            field=options.field,
+            timeout=options.timeout,
+            progress=lambda line: print(line, flush=True),
+        )
+    except RuntimeError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+    total = len(report.killed) + len(report.survived) + len(report.allowed)
+    print(
+        f"{len(report.killed)} of {total} killed, {len(report.allowed)} allowed, "
+        f"{len(report.survived)} survived"
+    )
+    for key in report.survived:
+        print(f"unexplained survivor: {key}")
+    for key in report.stale_allowed:
+        print(f"allow-list entry without a surviving mutant: {key}")
+    for line in report.not_swept:
+        print(f"not swept: {line}")
+    return 0 if report.ok else 1
+
+
+if __name__ == "__main__":  # pragma: no cover - exercised through main()
+    raise SystemExit(main())
