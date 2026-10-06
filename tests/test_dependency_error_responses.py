@@ -14,7 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from fastapi import APIRouter, Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI, Request
 import httpx
 import pytest
 from sqlalchemy import Integer, String
@@ -40,7 +40,7 @@ from inator_backend_kit.http_errors import ApplicationErrorHttpSpec
 from inator_backend_kit.http_error_responses import application_error_responses
 from inator_backend_kit.deps import ACCESS_TOKEN_REFUSED, make_get_current_user
 from inator_backend_kit.models import ApiTokenMixin
-from inator_backend_kit.rate_limit import SlidingWindowRateLimiter
+from inator_backend_kit.rate_limit import RATE_LIMITED, SlidingWindowRateLimiter
 from inator_backend_kit.request_body_limits import RequestBodyLimits, request_body_limit
 from inator_backend_kit.security import SecurityConfig
 from inator_backend_kit.tokens import make_api_token_auth, make_jwt_or_token_auth
@@ -170,6 +170,7 @@ def _application(
     limiter = SlidingWindowRateLimiter(limit=1)
     checked_limiter = SlidingWindowRateLimiter(limit=1)
     own_limiter = SlidingWindowRateLimiter(limit=1)
+    handler_limiter = SlidingWindowRateLimiter(limit=1)
 
     async def feature_enabled() -> None:
         return None
@@ -320,6 +321,13 @@ def _application(
     )
     async def closed_thing(thing_id: int) -> dict[str, bool]:
         return {"ok": True}
+
+    @router.get("/self-limited")
+    async def self_limited(request: Request) -> dict[str, bool]:
+        handler_limiter.check(request)
+        return {"ok": True}
+
+    declare_dependency_error_responses(self_limited, RATE_LIMITED)
 
     @router.get("/feature", dependencies=[Depends(feature_enabled)])
     async def feature() -> dict[str, bool]:
@@ -485,7 +493,15 @@ async def test_a_role_the_kit_does_not_know_is_a_documented_403_on_the_read_meth
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["/api/limited", "/api/limited-check"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/limited",
+        "/api/limited-check",
+        # The handler checks the limit in its body and declares the refusal.
+        "/api/self-limited",
+    ],
+)
 async def test_a_rate_limited_route_answers_a_documented_429(path: str) -> None:
     app, _memberships = _application()
     async with _client(app) as client:

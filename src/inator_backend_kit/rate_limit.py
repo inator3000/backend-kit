@@ -133,7 +133,7 @@ RATE_LIMITED = DependencyErrorResponse(
     headers={"Retry-After": "Seconds until the next request can be accepted"},
 )
 # A limiter used as a dependency, ``Depends(limiter)`` or
-# ``Depends(limiter.check)``; a handler that calls ``check`` itself documents
-# its own 429.
+# ``Depends(limiter.check)``; a handler that calls ``check`` itself declares
+# RATE_LIMITED on the handler.
 declare_dependency_error_responses(SlidingWindowRateLimiter, RATE_LIMITED)
 declare_dependency_error_responses(SlidingWindowRateLimiter.check, RATE_LIMITED)

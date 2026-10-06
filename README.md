@@ -233,10 +233,18 @@ application's own model) stays under `anyOf` with the refusal. An entry
 without a JSON body gets the description only, because the document would
 otherwise claim the refusal's shape for the application's own answers.
 
-Not covered, because nothing in the route's declaration shows it: a handler
-that calls `limiter.check(request)` itself, the kit's own sign-in and
-registration handlers (they raise inside the handler), and the body cap on a
-handler that reads the body from `Request` (`await request.body()`,
+The kit's own routes also list what their handlers refuse: 401 on login and
+refresh, 400 and 409 on registration, 403 for a missing or foreign `Origin`
+when browser sessions are on, the `current_password_invalid`,
+`password_policy_violation` and `password_change_requires_browser_session`
+codes of `POST /auth/password`, 400 / 404 / 409 on the token and invite
+routes, and every 429 (sign-in, registration, invite guesses, refresh,
+password and token attempts, profile updates) with its `Retry-After` header.
+A limit that is switched off is not listed. A 422 with a code stands next to
+FastAPI's validation error under `anyOf`.
+
+Not covered, because nothing in the route's declaration shows it: the body
+cap on a handler that reads the body from `Request` (`await request.body()`,
 `request.stream()`) instead of declaring a body parameter. Such a handler is
 still capped and answers 413; document it on the route.
 
@@ -250,6 +258,19 @@ declare_dependency_error_responses(
     DependencyErrorResponse(403, "The feature is disabled", codes=("feature_disabled",)),
 )
 ```
+
+A handler that refuses a request itself is declared the same way, with the
+handler function in place of the dependency; for one that calls
+`limiter.check(request)` in its body:
+
+```python
+from inator_backend_kit.rate_limit import RATE_LIMITED
+
+declare_dependency_error_responses(upload_report, RATE_LIMITED)
+```
+
+Errors of the application's catalog still go through
+`application_error_responses`.
 
 `codes` are the `detail.code` values of the canonical
 `{"detail": {"code", "message", "params"}}` body; without codes the body is
@@ -366,7 +387,7 @@ user has stored.
 | `StrictRequestModel` / bounded validators | reject extra fields and cap strings, collections, URLs and JSON |
 | application errors / HTTP adapters | transport-neutral failures with an explicit fail-closed app catalog |
 | `application_error_responses` | a route's OpenAPI `responses=` built from the codes it raises and the app's error catalog |
-| `DependencyErrorResponse` / `declare_dependency_error_responses` | the refusals a dependency answers before the handler (401, 403, 429, …), listed in OpenAPI by `setup_inator_app` |
+| `DependencyErrorResponse` / `declare_dependency_error_responses` | the refusals a dependency answers before the handler, or a handler raises itself (401, 403, 429, …), listed in OpenAPI by `setup_inator_app` |
 | semantic response models | strict computed/ORM projections plus explicit extensible responses |
 | `OperationContext` | verified scalar actor/workspace context for commands and queries |
 | `UnitOfWork` / `SQLAlchemyUnitOfWork` | top-level transaction contract and async-session adapter |
