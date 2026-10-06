@@ -1742,7 +1742,8 @@ reason = "primary-key lookup after the ownership check above"
 
 The command exits 1 on a survivor that is not listed, and on a listed
 mutant that is gone or is killed now, so the list cannot outlive its
-reasons; 2 when the tests fail before any filter is removed. `--list`
+reasons; 2 when it finds no filter to remove (a wrong path or column name)
+or the tests fail before any is removed. `--list`
 prints the keys without running anything. A mutant's key is its file,
 enclosing function and text (`#2` on the second equal filter of a
 function), not its line. Filters written as `.in_(...)`,

@@ -320,8 +320,10 @@ def sweep_workspace_filters(
 ) -> SweepReport:
     """Remove each workspace filter in turn and run ``test_command``.
 
-    Raises ``RuntimeError`` when the command fails before any filter is
-    removed: a red suite kills every mutant and proves nothing.
+    Raises ``RuntimeError`` when there is no filter to remove (a wrong
+    path or column name must not look like a clean result), and when the
+    command fails before any filter is removed: a red suite kills every
+    mutant and proves nothing.
 
     Each file is restored when an exception unwinds the call, Ctrl-C
     included. The command line also turns SIGTERM and SIGHUP into such an
@@ -332,6 +334,12 @@ def sweep_workspace_filters(
     say = progress or (lambda _line: None)
     allowed = dict(allowed or {})
     mutants, not_swept = find_workspace_filters(paths, field=field)
+    if not mutants:
+        # Zero survivors of zero filters would read as a clean result.
+        raise RuntimeError(
+            f"no {field} comparison to sweep under the given paths"
+            + (f" ({len(not_swept)} written another way)" if not_swept else "")
+        )
     if not _suite_passes(test_command, timeout):
         raise RuntimeError("the test command fails before any filter is removed")
 
@@ -402,7 +410,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         description=(
             "Remove each workspace filter in turn and run the tests. Exit 0 "
             "when every surviving mutant is in the allow-list, 1 otherwise, "
-            "2 when the tests fail before any filter is removed."
+            "2 when there is no filter to remove or the tests fail before "
+            "any is removed."
         ),
     )
     parser.add_argument("paths", nargs="+", type=Path, help="source files or directories")

@@ -408,6 +408,24 @@ def test_the_file_is_restored_when_the_sweep_is_terminated(
     assert store.read_bytes() == before
 
 
+def test_a_sweep_that_finds_no_filter_does_not_pass(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # "0 survived" of nothing would read as a clean result: a wrong
+    # directory, or a mistyped column name.
+    (project / "plain.py").write_text("def nothing():\n    return None\n")
+
+    assert main(["plain.py", "--", "test_store.py"]) == 2
+    assert main(["store.py", "--field", "workspce_id", "--", "test_store.py"]) == 2
+    errors = capsys.readouterr().err
+    assert errors.count("no workspace_id comparison to sweep") == 1
+    assert errors.count("no workspce_id comparison to sweep") == 1
+
+    with pytest.raises(RuntimeError, match="no workspace_id comparison to sweep"):
+        sweep_workspace_filters([Path("plain.py")], _pytest("test_store.py"))
+
+
 def test_the_same_filter_twice_in_one_function_gets_two_keys(tmp_path: Path) -> None:
     source = tmp_path / "queries.py"
     source.write_text(

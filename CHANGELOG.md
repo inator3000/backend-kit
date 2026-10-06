@@ -60,8 +60,8 @@ Optional adoption:
   written with `!=` (rewritten so that it never refuses), runs pytest and
   restores the file, also on Ctrl-C, SIGTERM and SIGHUP. Exit 1 on a survivor
   that the TOML allow-list does not explain and on an allow-list entry
-  whose mutant is gone or is killed now; exit 2 when the tests fail before
-  any filter is removed. `--list` prints the mutant keys (file, enclosing
+  whose mutant is gone or is killed now; exit 2 when there is no filter to
+  remove or the tests fail before any is removed. `--list` prints the mutant keys (file, enclosing
   function, filter text). Filters written as `.in_(...)`,
   `filter_by(workspace_id=...)` or inside a SQL string are reported as not
   swept. It runs the
