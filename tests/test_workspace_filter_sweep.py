@@ -446,8 +446,11 @@ def _signalled_while_a_mutant_is_in_the_file(
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        # As ``nohup`` starts a command: the signal is ignored from the start.
-        preexec_fn=(lambda: signal.signal(stop, signal.SIG_IGN)) if ignore else None,
+        # Ignored from the start, as ``nohup`` starts a command, or the
+        # default: never whatever the test run itself was started with.
+        preexec_fn=lambda: signal.signal(
+            stop, signal.SIG_IGN if ignore else signal.SIG_DFL
+        ),
     )
     try:
         deadline = time.monotonic() + 60
