@@ -38,6 +38,7 @@ from test_password_change import (
     NEW_PASSWORD,
     ORIGIN,
     PASSWORD,
+    PASSWORD_HASH,
     SECRET,
     ApiToken,
     Base,
@@ -66,6 +67,7 @@ async def _deploy(
     api_tokens_on_auth_routes: bool = False,
     **bundle_options: Any,
 ) -> Deployment:
+    tmp_path.mkdir(exist_ok=True)
     engine = create_async_engine(
         f"sqlite+aiosqlite:///{tmp_path / 'refusals.db'}",
         connect_args={"timeout": 20},
@@ -287,6 +289,27 @@ async def _update_the_profile_after_the_budget(deployment: Deployment) -> Respon
         )
 
 
+async def _take_another_accounts_email(deployment: Deployment) -> Response:
+    async with deployment.sessions() as db:
+        db.add(User(username="rei", password_hash=PASSWORD_HASH, email="rei@example.test"))
+        await db.commit()
+    async with _client(deployment) as tab:
+        return await tab.patch(
+            "/api/auth/me", json={"email": "rei@example.test"}, headers=await _sign_in(tab)
+        )
+
+
+async def _change_password_and_revoke_tokens_the_server_has_none_of(
+    deployment: Deployment,
+) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.post(
+            "/api/auth/password",
+            json={**_password_change(), "revoke_api_tokens": True},
+            headers=await _sign_in(tab),
+        )
+
+
 async def _mint_a_token_with_a_wrong_password(deployment: Deployment) -> Response:
     async with _client(deployment) as tab:
         return await tab.post(
@@ -331,6 +354,15 @@ async def _invite_past_the_cap(deployment: Deployment) -> Response:
         signed_in = await _sign_in(tab)
         assert (await tab.post("/api/invites", json={}, headers=signed_in)).status_code == 200
         return await tab.post("/api/invites", json={}, headers=signed_in)
+
+
+async def _revoke_an_invite_twice(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        signed_in = await _sign_in(tab)
+        invite = (await tab.post("/api/invites", json={}, headers=signed_in)).json()
+        path = f"/api/invites/{invite['code']}"
+        assert (await tab.delete(path, headers=signed_in)).status_code == 200
+        return await tab.delete(path, headers=signed_in)
 
 
 async def _revoke_an_unknown_invite(deployment: Deployment) -> Response:
@@ -429,6 +461,17 @@ _REFUSALS = {
     "password: foreign origin": _Refusal(
         "post", "/api/auth/password", 403, _change_password_from_another_origin
     ),
+    "password: token revocation the server cannot do": _Refusal(
+        "post",
+        "/api/auth/password",
+        422,
+        _change_password_and_revoke_tokens_the_server_has_none_of,
+        code="api_token_revocation_unavailable",
+        deployment={"api_tokens_on_auth_routes": True},
+    ),
+    "profile: another account's email": _Refusal(
+        "patch", "/api/auth/me", 409, _take_another_accounts_email
+    ),
     "profile: rate limit": _Refusal(
         "patch",
         "/api/auth/me",
@@ -467,6 +510,9 @@ _REFUSALS = {
         409,
         _invite_past_the_cap,
         deployment={"invite_max_unused_per_user": 1},
+    ),
+    "invites: already revoked": _Refusal(
+        "delete", "/api/invites/{code}", 400, _revoke_an_invite_twice
     ),
     "invites: unknown invite": _Refusal(
         "delete", "/api/invites/{code}", 404, _revoke_an_unknown_invite
@@ -525,6 +571,8 @@ async def test_a_refusal_of_a_kit_route_is_in_the_served_document(
     if answer.status_code == 429:
         assert int(answer.headers["retry-after"]) >= 1
         assert "Retry-After" in published.get("headers", {})
+    if "set-cookie" in answer.headers:
+        assert "Set-Cookie" in published.get("headers", {})
 
 
 @pytest.mark.asyncio
@@ -559,6 +607,25 @@ async def test_a_route_lists_no_refusal_its_configuration_rules_out(
     assert "429" not in paths["/api/auth/me"]["patch"]["responses"]
     assert "429" not in paths["/api/tokens"]["post"]["responses"]
 
+    # The routes only browser sessions mount, with the limits off, a token
+    # model and no cap on unused invites.
+    deployment = await _deploy(
+        tmp_path / "browser",
+        login_rate_limit_per_minute=None,
+        invite_max_unused_per_user=None,
+    )
+    try:
+        async with _client(deployment) as client:
+            paths = (await client.get("/openapi.json")).json()["paths"]
+    finally:
+        await deployment.engine.dispose()
+
+    password = paths["/api/auth/password"]["post"]["responses"]
+    assert "429" not in password
+    assert "password_policy_violation" in str(password["422"])
+    assert "api_token_revocation_unavailable" not in str(password["422"])
+    assert "409" not in paths["/api/invites"]["post"]["responses"]
+
 
 @pytest.mark.asyncio
 async def test_answers_the_kit_computes_itself_publish_closed_schemas(
@@ -576,8 +643,11 @@ async def test_answers_the_kit_computes_itself_publish_closed_schemas(
             answers = {
                 ("get", "/api/health"): await tab.get("/api/health"),
                 ("get", "/api/version"): await tab.get("/api/version"),
-                ("post", "/api/invites"): await tab.post(
-                    "/api/invites", json={}, headers=signed_in
+                ("post", "/api/invites"): (
+                    invite := await tab.post("/api/invites", json={}, headers=signed_in)
+                ),
+                ("delete", "/api/invites/{code}"): await tab.delete(
+                    f"/api/invites/{invite.json()['code']}", headers=signed_in
                 ),
                 ("get", "/api/auth/me"): await tab.get("/api/auth/me", headers=signed_in),
                 ("post", "/api/auth/refresh"): await tab.post("/api/auth/refresh"),
