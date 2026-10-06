@@ -1645,6 +1645,111 @@ the test. Ids default
 to fresh UUIDv7 strings for the never-existing variant; pass `absent_id=`
 for integer ids.
 
+##### Twin tenants
+
+A probe cannot see a list route that forgot its filter while the neighbour's
+workspace is empty, or a lookup by a natural key (a login, a slug) that finds
+the neighbour's row; and a route that writes first and answers 404 afterwards
+passes a status check. `inator_backend_kit.workspace_twin_testing` holds the
+parts of a route test that does see them:
+
+```python
+from inator_backend_kit.workspace_testing import ProbeRequest, asgi_probe_client
+from inator_backend_kit.workspace_twin_testing import (
+    foreign_request_problems,
+    read_snapshot,
+    seed_twin_tenants,
+    workspace_row_snapshot,
+)
+
+READS = ["/api/accounts", "/api/accounts/by-login/spare@example.test", "/api/reports/dashboard"]
+
+
+async def seed_tenant(username: str) -> Tenant:
+    # Registers the user and fills the workspace. The same logins, names and
+    # URLs on every call: only the user name differs.
+    ...
+
+
+async def test_what_a_reads_ignores_the_twin(app):
+    a = await seed_tenant("tenant-a")
+    client = asgi_probe_client(app, headers=a.headers)
+    before = await read_snapshot(client, READS)
+    await seed_tenant("tenant-b")
+    assert await read_snapshot(client, READS) == before
+
+
+async def test_a_cannot_touch_b(app, session_factory):
+    tenants = await seed_twin_tenants(seed_tenant)
+
+    async def rows_of_b():
+        async with session_factory() as session:
+            return await workspace_row_snapshot(
+                session, Base.metadata, tenants.b.workspace_id
+            )
+
+    assert await foreign_request_problems(
+        asgi_probe_client(app, headers=tenants.a.headers),
+        [
+            ProbeRequest("DELETE", f"/api/accounts/{tenants.b.account}"),
+            ProbeRequest("POST", "/api/accounts/batch", json_body={"ids": [tenants.b.account]}),
+        ],
+        rows_of_neighbour=rows_of_b,
+    ) == []
+```
+
+- `seed_twin_tenants(seed, only_b=...)` calls one factory for both tenants,
+  so their natural keys collide: a query without its filter returns the
+  neighbour's row, or two rows, instead of the empty list that hides the
+  bug. `only_b` adds rows A has no twin of.
+- `read_snapshot` records what each read answers, by URL, and raises on any
+  status but 200. `snapshot_differences(before, after)` names what changed.
+- `workspace_row_snapshot` returns every column of every row a workspace
+  owns, for each table of the metadata that has a `workspace_id` column.
+- `foreign_request_problems` sends A's requests that name B's rows: each
+  must answer one of `refusals` (default 404) and leave B's rows as they
+  were. It returns one line per problem.
+
+The route walk with a neighbour's ids stays `run_cross_workspace_probes`;
+the two complement each other.
+
+##### Measuring it: the filter sweep
+
+`python -m inator_backend_kit.workspace_filter_sweep` answers "would a test
+notice if this query lost its workspace filter?" for every filter. It
+rewrites each `<x>.workspace_id == <value>` comparison, one at a time, to a
+condition that is always true, runs pytest, and restores the file:
+
+```
+cd backend
+python -m inator_backend_kit.workspace_filter_sweep app \
+    --allow tests/workspace-filter-sweep.toml -- tests/test_workspace_isolation.py
+```
+
+A mutant the tests kill is a protected filter. A survivor is either a real
+gap or an equivalent mutant (a second filter on a join, a primary-key lookup
+after an ownership check); the second kind goes into the allow-list with its
+reason:
+
+```toml
+[[equivalent]]
+mutant = "app/infrastructure/mail.py::load_account::Account.workspace_id == workspace_id"
+reason = "primary-key lookup after the ownership check above"
+```
+
+The command exits 1 on a survivor that is not listed, and on a listed
+mutant that is gone or is killed now, so the list cannot outlive its
+reasons; 2 when the tests fail before any filter is removed. `--list`
+prints the keys without running anything. A mutant's key is its file,
+enclosing function and text (`#2` on the second equal filter of a
+function), not its line. Filters written as `.in_(...)` or
+`filter_by(workspace_id=...)` are printed as "not swept".
+
+It runs the suite once per filter (Mail: 69 filters), so it is an audit
+tool for a release or a refactoring of the queries, not a CI step. It edits
+source files in place: run it on a clean checkout, never while other work
+uses the same tree.
+
 ## Cursor pagination
 
 Define a codec per endpoint and sort. Its namespace, sort, version and key
