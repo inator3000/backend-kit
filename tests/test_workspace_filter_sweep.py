@@ -283,11 +283,58 @@ def test_an_allow_list_entry_the_tests_now_kill_is_stale(project: Path) -> None:
     )
 
 
-def test_a_suite_that_is_red_to_begin_with_proves_nothing(project: Path) -> None:
+def test_a_suite_that_is_red_to_begin_with_proves_nothing(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     (project / "test_store.py").write_text("def test_red():\n    assert False\n")
 
     with pytest.raises(RuntimeError, match="before any filter is removed"):
         sweep_workspace_filters([Path("store.py")], _pytest("test_store.py"))
+    # Not 1: that would read as "the tests ran and a filter is unprotected".
+    assert main(["store.py", "--", "test_store.py"]) == 2
+    assert "before any filter is removed" in capsys.readouterr().err
+
+
+def test_a_directory_is_swept_without_its_virtual_environment(project: Path) -> None:
+    package = project / "app"
+    (package / ".venv" / "lib").mkdir(parents=True)
+    (package / "queries.py").write_text(
+        "def find(Model, w):\n    return Model.workspace_id == w\n"
+    )
+    (package / ".venv" / "lib" / "vendored.py").write_text(
+        "def find(Model, w):\n    return Model.workspace_id == w\n"
+    )
+
+    mutants, _not_swept = find_workspace_filters([Path("app")])
+
+    assert [mutant.file.as_posix() for mutant in mutants] == ["app/queries.py"]
+
+
+@pytest.mark.parametrize(
+    ("document", "problem"),
+    [
+        ('[[equivalnt]]\nmutant = "a"\nreason = "b"\n', "unknown keys"),
+        (
+            '[[equivalent]]\nmutant = "a"\nreason = "b"\n'
+            '[[equivalent]]\nmutant = "a"\nreason = "c"\n',
+            "listed twice",
+        ),
+        ('[[equivalent]]\nmutant = "a"\nreason = "b"\nline = 3\n', "unknown keys"),
+        ('[[equivalent]]\nreason = "b"\n', "has no mutant"),
+    ],
+)
+def test_an_allow_list_that_does_not_say_what_it_means_is_refused(
+    tmp_path: Path,
+    document: str,
+    problem: str,
+) -> None:
+    # A typo would otherwise drop an entry, or keep one nobody reads.
+    allow = tmp_path / "sweep.toml"
+    allow.write_text(document)
+
+    with pytest.raises(ValueError, match=problem):
+        load_allowed_survivors(allow)
 
 
 def test_the_file_is_restored_when_the_run_is_interrupted(
