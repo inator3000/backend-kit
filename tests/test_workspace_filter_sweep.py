@@ -227,6 +227,13 @@ def test_a_filter_in_a_sql_string_is_reported_as_not_swept(tmp_path: Path) -> No
                 return connection.execute(
                     text(f"SELECT 1 FROM notes n WHERE n.workspace_id <> {workspace}")
                 )
+
+
+            def several(connection, log):
+                # A log line names the column and is no filter.
+                log.info("Live viewer flow workspace_id=%s session_id=%s", 1, 2)
+                connection.execute(text("delete from notes where WORKSPACE_ID in (1, 2)"))
+                connection.execute(text("UPDATE notes SET title = '' WHERE workspace_id IS NULL"))
             '''
         )
     )
@@ -235,12 +242,10 @@ def test_a_filter_in_a_sql_string_is_reported_as_not_swept(tmp_path: Path) -> No
 
     assert mutants == []
     assert [line.split(" ", 1)[1] for line in not_swept] == [
-        "workspace_id in a SQL string",
-        "workspace_id in a SQL string",
-    ]
+        "workspace_id in a SQL string"
+    ] * 4
     assert [line.split(" ", 1)[0] for line in not_swept] == [
-        f"{source.as_posix()}:10",
-        f"{source.as_posix()}:16",
+        f"{source.as_posix()}:{line}" for line in (10, 16, 23, 24)
     ]
 
 

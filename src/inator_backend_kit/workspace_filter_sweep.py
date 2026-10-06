@@ -121,6 +121,8 @@ class _FilterFinder(ast.NodeVisitor):
         self._sql_filter = re.compile(
             rf"\b{re.escape(field)}\b\s*(=(?!=)|!=|<>|\bin\b|\bis\b)", re.IGNORECASE
         )
+        # ``workspace_id=%s`` is also how a log line reads; SQL has a verb.
+        self._sql_word = re.compile(r"\b(select|update|delete|where|join)\b", re.IGNORECASE)
 
     def _note_docstring(self, node: ast.AST) -> None:
         body = getattr(node, "body", [])
@@ -160,6 +162,7 @@ class _FilterFinder(ast.NodeVisitor):
             isinstance(node.value, str)
             and id(node) not in self._docstrings
             and self._sql_filter.search(node.value)
+            and self._sql_word.search(node.value)
         ):
             self.other_mentions.append((node.lineno, f"{self.field} in a SQL string"))
 
