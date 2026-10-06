@@ -395,6 +395,11 @@ def _stopping_restores_the_file() -> Iterator[None]:
     """
 
     def stop(signum: int, _frame: object) -> None:
+        # The first signal unwinds the sweep. One that follows milliseconds
+        # later (``timeout``, a closing terminal) must not interrupt the
+        # write that puts the file back.
+        for other in signals:
+            signal.signal(other, signal.SIG_IGN)
         raise SystemExit(128 + signum)
 
     signals = [

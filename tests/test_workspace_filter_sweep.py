@@ -7,6 +7,7 @@ protected, and never call ``count_notes``, whose filter can vanish unnoticed.
 
 from __future__ import annotations
 
+import os
 import py_compile
 import signal
 import subprocess
@@ -481,6 +482,53 @@ def test_the_file_is_restored_when_the_sweep_is_terminated(
 
     assert _signalled_while_a_mutant_is_in_the_file(project, stop) == 128 + stop
     assert (project / "store.py").read_bytes() == before
+
+
+def test_a_second_signal_does_not_interrupt_the_restore(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ``timeout`` and a closing terminal send two signals milliseconds
+    # apart. The second must not abandon the write that puts the file back.
+    store = project / "store.py"
+    before = store.read_bytes()
+    previous = {
+        signum: signal.signal(signum, signal.SIG_DFL)
+        for signum in (signal.SIGTERM, signal.SIGHUP)
+    }
+    calls = 0
+
+    def terminated_on_a_mutant(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:  # the run before any mutation
+            return subprocess.CompletedProcess(command, 0)
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(5)  # the first signal unwinds from here
+        raise AssertionError("SIGTERM did not stop the sweep")
+
+    real_write = Path.write_bytes
+
+    def write_under_a_second_signal(self: Path, data: bytes) -> int:
+        if data == before:
+            os.kill(os.getpid(), signal.SIGHUP)
+            time.sleep(0.05)  # a handler that still raises does so here
+        return real_write(self, data)
+
+    monkeypatch.setattr(subprocess, "run", terminated_on_a_mutant)
+    monkeypatch.setattr(Path, "write_bytes", write_under_a_second_signal)
+    try:
+        with pytest.raises(SystemExit) as stopped:
+            main(["store.py", "--", "test_store.py"])
+        handlers_afterwards = {signum: signal.getsignal(signum) for signum in previous}
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+    assert stopped.value.code == 128 + signal.SIGTERM
+    assert store.read_bytes() == before
+    # The command put back what it found, for whoever called it in process.
+    assert set(handlers_afterwards.values()) == {signal.SIG_DFL}
 
 
 def test_a_sweep_started_to_outlive_its_terminal_does(project: Path) -> None:
