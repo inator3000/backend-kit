@@ -8,9 +8,11 @@ protected, and never call ``count_notes``, whose filter can vanish unnoticed.
 from __future__ import annotations
 
 import py_compile
+import signal
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -354,6 +356,56 @@ def test_the_workspace_column_can_have_another_name(tmp_path: Path) -> None:
     assert find_workspace_filters([source]) == ([], [])
     (mutant,), _not_swept = find_workspace_filters([source], field="tenant_id")
     assert mutant.replacement == "(Model.tenant_id == Model.tenant_id)"
+
+
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGHUP])
+def test_the_file_is_restored_when_the_sweep_is_terminated(
+    project: Path,
+    stop: signal.Signals,
+) -> None:
+    # What a closed terminal, a dropped SSH session, ``timeout`` and a
+    # cancelled job send. A file left behind would be a query without its
+    # workspace filter, with nothing in it that says so.
+    store = project / "store.py"
+    before = store.read_bytes()
+    # The suite waits as soon as it sees the neighbour's note, so the sweep
+    # is stopped while a mutant is in the file.
+    (project / "test_store.py").write_text(
+        textwrap.dedent(_TESTS)
+        .replace("from store import", "import time\n\nfrom store import")
+        .replace(
+            'assert list_notes(connection, 1) == ["shared title"]',
+            'if list_notes(connection, 1) != ["shared title"]:\n            time.sleep(60)',
+        )
+    )
+    sweep = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "inator_backend_kit.workspace_filter_sweep",
+            "store.py",
+            "--",
+            "test_store.py",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while store.read_bytes() == before:
+            assert sweep.poll() is None, "the sweep ended before it wrote a mutant"
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        # Let pytest start on the mutant, then stop the sweep.
+        time.sleep(0.5)
+        sweep.send_signal(stop)
+        assert sweep.wait(timeout=30) == 128 + stop
+    finally:
+        if sweep.poll() is None:
+            sweep.kill()
+            sweep.wait()
+
+    assert store.read_bytes() == before
 
 
 def test_the_same_filter_twice_in_one_function_gets_two_keys(tmp_path: Path) -> None:

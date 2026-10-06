@@ -1751,8 +1751,10 @@ swept".
 
 It runs the suite once per filter (Mail: 69 filters), so it is an audit
 tool for a release or a refactoring of the queries, not a CI step. It edits
-source files in place: run it on a clean checkout, never while other work
-uses the same tree.
+source files in place and restores each one, also on Ctrl-C, SIGTERM and
+SIGHUP (a closed terminal, `timeout`); nothing restores after SIGKILL. Run
+it on a clean checkout, where `git diff` would show a file left behind,
+never while other work uses the same tree.
 
 ## Cursor pagination
 

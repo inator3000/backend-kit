@@ -58,7 +58,7 @@ Optional adoption:
   comparison in turn (rewritten to the column compared with itself, which
   is always true in a query and on loaded values), and each ownership check
   written with `!=` (rewritten so that it never refuses), runs pytest and
-  restores the file, also when interrupted. Exit 1 on a survivor
+  restores the file, also on Ctrl-C, SIGTERM and SIGHUP. Exit 1 on a survivor
   that the TOML allow-list does not explain and on an allow-list entry
   whose mutant is gone or is killed now; exit 2 when the tests fail before
   any filter is removed. `--list` prints the mutant keys (file, enclosing

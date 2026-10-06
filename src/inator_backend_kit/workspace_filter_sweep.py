@@ -15,7 +15,9 @@ It runs the suite once per filter, so it is an audit tool, not a CI step::
         --allow tests/workspace-filter-sweep.toml -- tests/test_workspace_isolation.py
 
 Run it from the directory the tests run from, on a clean checkout: it edits
-the source files in place and restores them, also when it is interrupted.
+the source files in place and restores them, also when it is interrupted
+(Ctrl-C) or the command is terminated (SIGTERM, SIGHUP). Nothing can restore
+after SIGKILL or a power cut: ``git diff`` shows what was left.
 
 An ownership check written ``<something>.workspace_id != <value>`` (the
 guard after a lookup by primary key) is removed the same way: rewritten to a
@@ -32,10 +34,12 @@ import argparse
 import ast
 import os
 import re
+import signal
 import subprocess
 import sys
 import tomllib
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -318,6 +322,11 @@ def sweep_workspace_filters(
 
     Raises ``RuntimeError`` when the command fails before any filter is
     removed: a red suite kills every mutant and proves nothing.
+
+    Each file is restored when an exception unwinds the call, Ctrl-C
+    included. The command line also turns SIGTERM and SIGHUP into such an
+    exception; a program that calls this function and may be terminated has
+    to do the same.
     """
 
     say = progress or (lambda _line: None)
@@ -364,6 +373,29 @@ def sweep_workspace_filters(
     )
 
 
+@contextmanager
+def _stopping_restores_the_file() -> Iterator[None]:
+    """Turn SIGTERM and SIGHUP into an exit that unwinds the sweep.
+
+    By default they end the process at once, between the write of a mutant
+    and its restore. A closed terminal, a dropped SSH session, ``timeout``
+    and a cancelled job send them.
+    """
+
+    def stop(signum: int, _frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    signals = [
+        getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)
+    ]
+    previous = {signum: signal.signal(signum, stop) for signum in signals}
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m inator_backend_kit.workspace_filter_sweep",
@@ -399,14 +431,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     allowed = load_allowed_survivors(options.allow) if options.allow else {}
     try:
-        report = sweep_workspace_filters(
-            options.paths,
-            command,
-            allowed=allowed,
-            field=options.field,
-            timeout=options.timeout,
-            progress=lambda line: print(line, flush=True),
-        )
+        with _stopping_restores_the_file():
+            report = sweep_workspace_filters(
+                options.paths,
+                command,
+                allowed=allowed,
+                field=options.field,
+                timeout=options.timeout,
+                progress=lambda line: print(line, flush=True),
+            )
     except RuntimeError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
