@@ -3,6 +3,78 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 0.19.0 — 2026-10-06
+
+A minor release on 0.x with two test tools for workspace isolation (issue
+#52), extracted from mailinator3000. Additive: two new modules, nothing
+existing changes, no OpenAPI document changes.
+
+### Upgrading
+
+- **No edit needed** for any application, and nothing to regenerate: a bump
+  from 0.18.0 changes no route, schema or behaviour. (From 0.17.0, read the
+  0.18.0 section: that bump needs the OpenAPI document and the frontend
+  types regenerated.)
+
+Optional adoption:
+
+- **mailinator3000** (`backend/tests/test_workspace_isolation.py`): its
+  `Tenants` pair, the loop in `reads_of` and `workspace_rows` are what
+  `TwinTenants` / `seed_twin_tenants`, `read_snapshot` and
+  `workspace_row_snapshot` now provide; the checks "B's rows are missing
+  for A" and "A's writes leave B untouched" are `foreign_request_problems`.
+  One difference to know before switching: `workspace_row_snapshot` reads
+  through the tables, not the mapped classes, so an encrypted column is
+  compared as stored (ciphertext) instead of decrypted. That is the
+  stricter comparison and needs no keyring in the reading session.
+  The sweep script kept outside the repository is replaced by
+  `python -m inator_backend_kit.workspace_filter_sweep app -- tests/test_workspace_isolation.py`
+  (run on `cf5ac24`: 37 of 69 filters killed by that file alone, 216 s);
+  the survivors the audit read as equivalent go into an allow-list file
+  with their reasons.
+- **netruninator3000, moneyinator3000, steaminator3000** (they run the
+  kit's probes): run the sweep once to get the number; add twin tenants if
+  it is low.
+- **The six applications without any isolation route test**: start with
+  `find_unscoped_workspace_tables` and `run_cross_workspace_probes`
+  (README, "Testing isolation"), then the twin tenants.
+
+### Added
+
+- `inator_backend_kit.workspace_twin_testing`, for route tests that fail
+  when a query loses its workspace filter: `seed_twin_tenants` seeds two
+  workspaces with one application factory, so their natural keys collide
+  and a missing filter returns the neighbour's row instead of an empty
+  list; `read_snapshot` records everything a tenant reads (and refuses to
+  snapshot a refusal) and `snapshot_differences` names what changed;
+  `workspace_row_snapshot` returns every column of every row a workspace
+  owns, for every table of the metadata with a workspace column;
+  `foreign_request_problems` sends one tenant's requests that name the
+  other's rows and requires the refusal and unchanged rows for each, so a
+  route that writes before it answers 404 is caught. The route walk with a
+  neighbour's ids stays `run_cross_workspace_probes`.
+- `python -m inator_backend_kit.workspace_filter_sweep PATH... [--allow
+  FILE] [-- PYTEST ARGS]`: removes each `<x>.workspace_id == <value>`
+  comparison in turn (rewritten to a condition that is always true), runs
+  pytest and restores the file, also when interrupted. Exit 1 on a survivor
+  that the TOML allow-list does not explain and on an allow-list entry
+  whose mutant is gone or is killed now; exit 2 when the tests fail before
+  any filter is removed. `--list` prints the mutant keys (file, enclosing
+  function, filter text). Filters written as `.in_(...)` or
+  `filter_by(workspace_id=...)` are reported as not swept. It runs the
+  suite once per filter: an audit tool, not a CI step. The same is callable
+  as `sweep_workspace_filters(...)`.
+
+### Tests
+
+- The OpenAPI refusal tests of 0.18.0 also hold what its review found
+  unheld: the conditions under which `POST /auth/password` lists its 429
+  and `api_token_revocation_unavailable` and `POST /invites` its 409; the
+  409 of `PATCH /auth/me`, the 400 of an invite revoked twice and the 422
+  `api_token_revocation_unavailable`, each driven by a request; the closed
+  schema of `OperationOkOut`; and `Set-Cookie` on the refused browser
+  refresh. No behaviour changes.
+
 ## 0.18.0 — 2026-10-06
 
 A minor release on 0.x that completes the OpenAPI work of 0.17.0 (issues #55
