@@ -2,7 +2,8 @@
 
 The sweep removes each ``<something>.workspace_id == <value>`` condition in
 the application's source, one at a time, by rewriting it to a condition that
-is always true, runs the tests, and puts the file back. A mutant the tests
+is always true (the column compared with itself, which holds in a query and
+in plain Python alike), runs the tests, and puts the file back. A mutant the tests
 kill is a filter the suite protects. A mutant that survives is either a query
 no test would catch leaking, or an equivalent mutant (a second filter on a
 join, a primary-key lookup after an ownership check); the second kind goes
@@ -194,8 +195,12 @@ def _find_in_file(
                 key=key,
                 start=start,
                 end=end,
-                # Always true: a workspace column is NOT NULL.
-                replacement=encoded[column_start:column_end].decode() + ".is_not(None)",
+                # The column compared with itself: always true as SQL (a
+                # workspace column is NOT NULL) and as plain Python, where
+                # the comparison may run on loaded values.
+                replacement="({0} == {0})".format(
+                    encoded[column_start:column_end].decode()
+                ),
             )
         )
     not_swept = [f"{file.as_posix()}:{line} {what}" for line, what in finder.other_mentions]

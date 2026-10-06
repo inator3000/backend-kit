@@ -116,6 +116,45 @@ def test_a_protected_filter_is_killed_and_an_unprotected_one_survives(
     assert (project / "store.py").read_bytes() == before
 
 
+def test_a_filter_evaluated_in_python_is_removed_not_broken(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The comparison runs on plain values here, not on a column. A mutant
+    # that only works as SQL would raise, and any test that reaches the line
+    # would "kill" it, whatever it asserts.
+    (tmp_path / "guard.py").write_text(
+        textwrap.dedent(
+            """
+            class Row:
+                def __init__(self, workspace_id):
+                    self.workspace_id = workspace_id
+
+
+            def visible(rows, workspace_id):
+                return [row for row in rows if row.workspace_id == workspace_id]
+            """
+        )
+    )
+    (tmp_path / "test_guard.py").write_text(
+        textwrap.dedent(
+            """
+            from guard import Row, visible
+
+
+            def test_the_owner_sees_the_own_row():
+                assert len(visible([Row(1)], 1)) == 1
+            """
+        )
+    )
+    monkeypatch.chdir(tmp_path)
+
+    report = sweep_workspace_filters([Path("guard.py")], _pytest("test_guard.py"))
+
+    assert report.killed == ()
+    assert report.survived == ("guard.py::visible::row.workspace_id == workspace_id",)
+
+
 def test_an_allowed_survivor_passes_and_needs_its_reason(project: Path) -> None:
     allow = project / "sweep.toml"
     allow.write_text(
@@ -227,7 +266,7 @@ def test_the_workspace_column_can_have_another_name(tmp_path: Path) -> None:
 
     assert find_workspace_filters([source]) == ([], [])
     (mutant,), _not_swept = find_workspace_filters([source], field="tenant_id")
-    assert mutant.replacement == "Model.tenant_id.is_not(None)"
+    assert mutant.replacement == "(Model.tenant_id == Model.tenant_id)"
 
 
 def test_the_same_filter_twice_in_one_function_gets_two_keys(tmp_path: Path) -> None:
@@ -252,7 +291,7 @@ def test_the_same_filter_twice_in_one_function_gets_two_keys(tmp_path: Path) -> 
         "Service.both::Model.workspace_id == workspace_id#2",
     ]
     assert [mutant.replacement for mutant in mutants] == [
-        "Model.workspace_id.is_not(None)"
+        "(Model.workspace_id == Model.workspace_id)"
     ] * 2
 
 
