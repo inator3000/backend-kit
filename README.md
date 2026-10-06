@@ -1701,14 +1701,22 @@ async def test_a_cannot_touch_b(app, session_factory):
 - `seed_twin_tenants(seed, only_b=...)` calls one factory for both tenants,
   so their natural keys collide: a query without its filter returns the
   neighbour's row, or two rows, instead of the empty list that hides the
-  bug. `only_b` adds rows A has no twin of.
-- `read_snapshot` records what each read answers, by URL, and raises on any
-  status but 200. `snapshot_differences(before, after)` names what changed.
-- `workspace_row_snapshot` returns every column of every row a workspace
-  owns, for each table of the metadata that has a `workspace_id` column.
+  bug. `only_b` adds rows A has no twin of. The helper cannot check that
+  the keys collide: a factory that derives a login or a title from the user
+  name seeds two workspaces that share nothing, and the tests are green and
+  see no leak.
+- `read_snapshot` records what each read answers, by method, URL and JSON
+  body, and raises on any status but 200. `snapshot_differences(before,
+  after)` names what changed.
+- `workspace_row_snapshot` returns every column of every row that names the
+  workspace, for each table of the metadata that has a `workspace_id`
+  column. The workspace's own row (the `workspaces` table) is not among
+  them.
 - `foreign_request_problems` sends A's requests that name B's rows: each
   must answer one of `refusals` (default 404) and leave B's rows as they
-  were. It returns one line per problem.
+  were. It returns one line per problem, and refuses a neighbour whose
+  first snapshot holds no rows (a snapshot of the wrong workspace would
+  report that nothing changed).
 
 The route walk with a neighbour's ids stays `run_cross_workspace_probes`;
 the two complement each other.

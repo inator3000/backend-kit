@@ -47,8 +47,9 @@ Optional adoption:
   and a missing filter returns the neighbour's row instead of an empty
   list; `read_snapshot` records everything a tenant reads (and refuses to
   snapshot a refusal) and `snapshot_differences` names what changed;
-  `workspace_row_snapshot` returns every column of every row a workspace
-  owns, for every table of the metadata with a workspace column;
+  `workspace_row_snapshot` returns every column of every row that names the
+  workspace, for every table of the metadata with a workspace column (the
+  workspace's own row is not among them);
   `foreign_request_problems` sends one tenant's requests that name the
   other's rows and requires the refusal and unchanged rows for each, so a
   route that writes before it answers 404 is caught. The route walk with a

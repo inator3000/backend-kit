@@ -93,6 +93,16 @@ def _application(engine: AsyncEngine, leak: str | None) -> FastAPI:
             )
             return "\n".join(row.title for row in rows)
 
+    @app.post("/notes/search")
+    async def search(body: dict, x_workspace: int = Header()) -> dict:
+        async with engine.connect() as connection:
+            rows = await connection.execute(
+                select(notes.c.id).where(
+                    notes.c.title.contains(body["text"]), notes.c.workspace_id == x_workspace
+                )
+            )
+            return {"ids": [row.id for row in rows]}
+
     @app.get("/notes/by-title/{title}")
     async def by_title(title: str, x_workspace: int = Header()) -> dict:
         async with engine.connect() as connection:
@@ -242,6 +252,18 @@ async def test_a_snapshot_of_refusals_is_not_a_snapshot(engine: AsyncEngine) -> 
         "GET /notes/export": "shopping",
         "GET /notes/by-title/shopping": {"ids": [a.note]},
     }
+    # Two reads of one path that differ in their body are two reads.
+    searches = await read_snapshot(
+        a.client,
+        [
+            ProbeRequest("POST", "/notes/search", json_body={"text": "shop"}),
+            ProbeRequest("POST", "/notes/search", json_body={"text": "nothing"}),
+        ],
+    )
+    assert searches == {
+        'POST /notes/search {"text": "shop"}': {"ids": [a.note]},
+        'POST /notes/search {"text": "nothing"}': {"ids": []},
+    }
     with pytest.raises(AssertionError, match="GET /notes/9/missing answered 404"):
         await read_snapshot(a.client, ["/notes", "/notes/9/missing"])
     with pytest.raises(ValueError, match="listed twice"):
@@ -358,6 +380,27 @@ async def test_a_refusal_that_wrote_first_is_still_a_problem(
     )
 
     assert problems == [f"PATCH /notes/{tenants.b.note} changed the neighbour's notes"]
+
+
+@pytest.mark.asyncio
+async def test_a_neighbour_without_rows_cannot_show_that_nothing_changed(
+    engine: AsyncEngine,
+) -> None:
+    # The snapshot reads a workspace that holds nothing (a wrong id here):
+    # empty before and empty after would pass the leaking rename.
+    world = _world(engine, "rename")
+    tenants = await seed_twin_tenants(world.seed)
+
+    async def rows_of_nobody() -> dict:
+        async with engine.connect() as connection:
+            return await workspace_row_snapshot(connection, metadata, 999)
+
+    with pytest.raises(ValueError, match="holds no rows"):
+        await foreign_request_problems(
+            tenants.a.client,
+            _foreign_requests(tenants),
+            rows_of_neighbour=rows_of_nobody,
+        )
 
 
 @pytest.mark.asyncio

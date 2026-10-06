@@ -67,6 +67,11 @@ async def seed_twin_tenants(
     must write the same natural keys on every call: only the user name may
     differ. ``only_b`` then adds rows that A has no twin of, for the routes
     that select by a value instead of an id.
+
+    Nothing here can check that the keys do collide. A factory that derives
+    a login or a title from the user name seeds two workspaces that share
+    nothing, and the tests built on them are green and see no leak. Keep
+    the name out of every value the routes select by.
     """
 
     if names[0] == names[1]:
@@ -82,18 +87,20 @@ async def read_snapshot(
     client: ProbeClient,
     reads: Iterable[str | ProbeRequest],
 ) -> dict[str, Any]:
-    """What each read answers the client's tenant, by its URL.
+    """What each read answers the client's tenant, by method, URL and body.
 
     A string is a ``GET`` of that path (a query string is not split off:
     pass a :class:`ProbeRequest` for query parameters or a ``POST`` that
-    reads). Every read must answer 200: a snapshot of error pages would
-    compare equal for the wrong reason.
+    reads; its JSON body is part of the key). Every read must answer 200: a
+    snapshot of error pages would compare equal for the wrong reason.
     """
 
     answers: dict[str, Any] = {}
     for read in reads:
         request = ProbeRequest("GET", read) if isinstance(read, str) else read
         key = f"{request.method} {request.url}"
+        if request.json_body is not None:
+            key += " " + json.dumps(request.json_body, sort_keys=True)
         if key in answers:
             raise ValueError(f"{key} is listed twice")
         response = await client(request)
@@ -113,11 +120,14 @@ async def workspace_row_snapshot(
     *,
     workspace_field: str = "workspace_id",
 ) -> dict[str, list[dict[str, Any]]]:
-    """Every column of every row the workspace owns, by table.
+    """Every column of every row that names the workspace, by table.
 
     ``database`` is an ``AsyncSession`` or ``AsyncConnection``. Every table
     of ``metadata`` with a ``workspace_field`` column is read, so a table
-    added later is covered without touching the test.
+    added later is covered without touching the test. The workspace's own
+    row is not among them (the ``workspaces`` table has an ``id``, not a
+    ``workspace_id``): a route that renames or deletes a workspace needs its
+    own check.
     """
 
     snapshot: dict[str, list[dict[str, Any]]] = {}
@@ -156,10 +166,19 @@ async def foreign_request_problems(
     ``rows_of_neighbour`` (usually :func:`workspace_row_snapshot` of B) must
     return the same before and after it: a route that answers 404 after it
     has written is as broken as one that answers 200.
+
+    Raises ``ValueError`` when the neighbour's first snapshot holds no rows:
+    a snapshot of the wrong workspace is empty before and after, and would
+    report that nothing changed.
     """
 
     problems: list[str] = []
     before = await rows_of_neighbour()
+    if not any(before.values()):
+        raise ValueError(
+            "the neighbour's snapshot holds no rows: seed the neighbour, and "
+            "check which workspace rows_of_neighbour reads"
+        )
     for request in requests:
         label = f"{request.method} {request.url}"
         response = await client(request)
