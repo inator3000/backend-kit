@@ -17,9 +17,13 @@ It runs the suite once per filter, so it is an audit tool, not a CI step::
 Run it from the directory the tests run from, on a clean checkout: it edits
 the source files in place and restores them, also when it is interrupted.
 
-Only ``==`` comparisons are mutated. A filter written another way
-(``filter_by(workspace_id=...)``, ``.in_(...)``, raw SQL) is counted and
-reported as not swept.
+An ownership check written ``<something>.workspace_id != <value>`` (the
+guard after a lookup by primary key) is removed the same way: rewritten to a
+condition that is never true, so the guard never refuses.
+
+Only ``==`` and ``!=`` comparisons are mutated. A filter written another way
+(``filter_by(workspace_id=...)``, ``.in_(...)``, a comparison inside a SQL
+string) is reported as not swept.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from __future__ import annotations
 import argparse
 import ast
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -108,9 +113,22 @@ class _FilterFinder(ast.NodeVisitor):
         self.scope: list[str] = []
         self.found: list[tuple[ast.Compare, ast.expr, str]] = []
         self.other_mentions: list[tuple[int, str]] = []
-        self._compared: set[int] = set()
+        self._docstrings: set[int] = set()
+        self._sql_filter = re.compile(
+            rf"\b{re.escape(field)}\b\s*(=(?!=)|!=|<>|\bin\b|\bis\b)", re.IGNORECASE
+        )
+
+    def _note_docstring(self, node: ast.AST) -> None:
+        body = getattr(node, "body", [])
+        if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+            self._docstrings.add(id(body[0].value))
+
+    def visit_Module(self, node: ast.Module) -> None:
+        self._note_docstring(node)
+        self.generic_visit(node)
 
     def _visit_scope(self, node: ast.AST) -> None:
+        self._note_docstring(node)
         self.scope.append(node.name)  # type: ignore[attr-defined]
         self.generic_visit(node)
         self.scope.pop()
@@ -120,17 +138,26 @@ class _FilterFinder(ast.NodeVisitor):
     visit_ClassDef = _visit_scope
 
     def visit_Compare(self, node: ast.Compare) -> None:
-        if len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq):
+        if len(node.ops) == 1 and isinstance(node.ops[0], (ast.Eq, ast.NotEq)):
             left, right = node.left, node.comparators[0]
-            # ``Model.workspace_id == value`` or the same written in reverse.
+            # ``Model.workspace_id == value``, the same written in reverse,
+            # or the ``!=`` of an ownership check after a lookup.
             column = next(
                 (side for side in (left, right) if _is_workspace_column(side, self.field)),
                 None,
             )
             if column is not None:
                 self.found.append((node, column, ".".join(self.scope) or "<module>"))
-                self._compared.update(id(side) for side in (left, right))
         self.generic_visit(node)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        # A filter inside a SQL string cannot be removed here; say so.
+        if (
+            isinstance(node.value, str)
+            and id(node) not in self._docstrings
+            and self._sql_filter.search(node.value)
+        ):
+            self.other_mentions.append((node.lineno, f"{self.field} in a SQL string"))
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         # ``Model.workspace_id.in_(...)`` and the like: a filter this sweep
@@ -197,9 +224,11 @@ def _find_in_file(
                 end=end,
                 # The column compared with itself: always true as SQL (a
                 # workspace column is NOT NULL) and as plain Python, where
-                # the comparison may run on loaded values.
-                replacement="({0} == {0})".format(
-                    encoded[column_start:column_end].decode()
+                # the comparison may run on loaded values. For ``!=`` it is
+                # always false: the ownership check never fires.
+                replacement="({0} {1} {0})".format(
+                    encoded[column_start:column_end].decode(),
+                    "==" if isinstance(compare.ops[0], ast.Eq) else "!=",
                 ),
             )
         )
@@ -212,7 +241,7 @@ def find_workspace_filters(
     *,
     field: str = "workspace_id",
 ) -> tuple[list[FilterMutant], list[str]]:
-    """Every ``== `` workspace filter under ``paths``, and what is not swept."""
+    """Every ``==`` or ``!=`` workspace filter under ``paths``, and what is not swept."""
 
     mutants: list[FilterMutant] = []
     not_swept: list[str] = []

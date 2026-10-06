@@ -155,6 +155,93 @@ def test_a_filter_evaluated_in_python_is_removed_not_broken(
     assert report.survived == ("guard.py::visible::row.workspace_id == workspace_id",)
 
 
+def test_an_ownership_check_after_a_lookup_is_swept_too(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ``!=`` is how the check after a primary-key lookup is written. It is
+    # the check an allow-list reason leans on, so it has to be removable.
+    (tmp_path / "guard.py").write_text(
+        textwrap.dedent(
+            """
+            class Row:
+                def __init__(self, workspace_id):
+                    self.workspace_id = workspace_id
+
+
+            def owned(row, workspace_id):
+                if row is None or row.workspace_id != workspace_id:
+                    return None
+                return row
+
+
+            def also_owned(row, workspace_id):
+                return None if workspace_id != row.workspace_id else row
+            """
+        )
+    )
+    (tmp_path / "test_guard.py").write_text(
+        textwrap.dedent(
+            """
+            from guard import Row, also_owned, owned
+
+
+            def test_a_foreign_row_is_not_handed_out():
+                assert owned(Row(2), 1) is None
+
+
+            def test_the_own_row_is_handed_out():
+                assert also_owned(Row(1), 1) is not None
+            """
+        )
+    )
+    monkeypatch.chdir(tmp_path)
+
+    report = sweep_workspace_filters([Path("guard.py")], _pytest("test_guard.py"))
+
+    assert report.killed == ("guard.py::owned::row.workspace_id != workspace_id",)
+    assert report.survived == ("guard.py::also_owned::workspace_id != row.workspace_id",)
+    assert report.not_swept == ()
+
+
+def test_a_filter_in_a_sql_string_is_reported_as_not_swept(tmp_path: Path) -> None:
+    source = tmp_path / "queries.py"
+    source.write_text(
+        textwrap.dedent(
+            '''
+            """Reads notes. Says ``workspace_id = :w`` only here, in prose."""
+            from sqlalchemy import text
+
+
+            def titles(connection, workspace):
+                """Documents ``notes.workspace_id = 1`` without running it."""
+                label = "workspace_id"
+                return connection.execute(
+                    text("SELECT title FROM notes WHERE workspace_id = :w"), {"w": workspace}
+                )
+
+
+            def neighbours(connection, workspace):
+                return connection.execute(
+                    text(f"SELECT 1 FROM notes n WHERE n.workspace_id <> {workspace}")
+                )
+            '''
+        )
+    )
+
+    mutants, not_swept = find_workspace_filters([source])
+
+    assert mutants == []
+    assert [line.split(" ", 1)[1] for line in not_swept] == [
+        "workspace_id in a SQL string",
+        "workspace_id in a SQL string",
+    ]
+    assert [line.split(" ", 1)[0] for line in not_swept] == [
+        f"{source.as_posix()}:10",
+        f"{source.as_posix()}:16",
+    ]
+
+
 def test_an_allowed_survivor_passes_and_needs_its_reason(project: Path) -> None:
     allow = project / "sweep.toml"
     allow.write_text(

@@ -1718,7 +1718,10 @@ the two complement each other.
 `python -m inator_backend_kit.workspace_filter_sweep` answers "would a test
 notice if this query lost its workspace filter?" for every filter. It
 rewrites each `<x>.workspace_id == <value>` comparison, one at a time, to a
-condition that is always true, runs pytest, and restores the file:
+condition that is always true (the column compared with itself, which holds
+in a query and on loaded values alike), runs pytest, and restores the file.
+An ownership check written `<x>.workspace_id != <value>`, the guard after a
+lookup by primary key, is removed the same way: it never refuses.
 
 ```
 cd backend
@@ -1742,8 +1745,9 @@ mutant that is gone or is killed now, so the list cannot outlive its
 reasons; 2 when the tests fail before any filter is removed. `--list`
 prints the keys without running anything. A mutant's key is its file,
 enclosing function and text (`#2` on the second equal filter of a
-function), not its line. Filters written as `.in_(...)` or
-`filter_by(workspace_id=...)` are printed as "not swept".
+function), not its line. Filters written as `.in_(...)`,
+`filter_by(workspace_id=...)` or inside a SQL string are printed as "not
+swept".
 
 It runs the suite once per filter (Mail: 69 filters), so it is an audit
 tool for a release or a refactoring of the queries, not a CI step. It edits

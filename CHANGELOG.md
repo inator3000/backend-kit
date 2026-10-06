@@ -55,13 +55,16 @@ Optional adoption:
   neighbour's ids stays `run_cross_workspace_probes`.
 - `python -m inator_backend_kit.workspace_filter_sweep PATH... [--allow
   FILE] [-- PYTEST ARGS]`: removes each `<x>.workspace_id == <value>`
-  comparison in turn (rewritten to a condition that is always true), runs
-  pytest and restores the file, also when interrupted. Exit 1 on a survivor
+  comparison in turn (rewritten to the column compared with itself, which
+  is always true in a query and on loaded values), and each ownership check
+  written with `!=` (rewritten so that it never refuses), runs pytest and
+  restores the file, also when interrupted. Exit 1 on a survivor
   that the TOML allow-list does not explain and on an allow-list entry
   whose mutant is gone or is killed now; exit 2 when the tests fail before
   any filter is removed. `--list` prints the mutant keys (file, enclosing
-  function, filter text). Filters written as `.in_(...)` or
-  `filter_by(workspace_id=...)` are reported as not swept. It runs the
+  function, filter text). Filters written as `.in_(...)`,
+  `filter_by(workspace_id=...)` or inside a SQL string are reported as not
+  swept. It runs the
   suite once per filter: an audit tool, not a CI step. The same is callable
   as `sweep_workspace_filters(...)`.
 
