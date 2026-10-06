@@ -21,6 +21,12 @@ class ExtensibleResponseModel(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+class StrictResponseModel(BaseModel):
+    """Canonical response model that rejects undocumented projection fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class AuthMeCoreOut(ExtensibleResponseModel):
     """Fields emitted by every ``create_auth_bundle`` user projection."""
 
@@ -29,7 +35,7 @@ class AuthMeCoreOut(ExtensibleResponseModel):
     is_admin: bool
 
 
-class AuthAccessTokenOut(BaseModel):
+class AuthAccessTokenOut(StrictResponseModel):
     access_token: str
 
 
@@ -37,7 +43,7 @@ class AuthTokensOut(AuthAccessTokenOut):
     refresh_token: str
 
 
-class InviteOut(BaseModel):
+class InviteOut(StrictResponseModel):
     code: str
     note: str
     status: Literal["unused", "redeemed", "expired", "revoked"]
@@ -62,10 +68,12 @@ class ApiTokenCreatedOut(ApiTokenOut):
     plaintext: str
 
 
-class OperationOkOut(BaseModel):
+class OperationOkOut(StrictResponseModel):
     ok: bool
 
 
+# The workspace projection stays open: it is merged into the extensible
+# ``/auth/me`` answer, and applications subclass it to add their own fields.
 class WorkspaceOut(BaseModel):
     id: UUID
     name: str

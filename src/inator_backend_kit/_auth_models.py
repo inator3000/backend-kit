@@ -18,6 +18,7 @@ from pydantic import (
     create_model,
 )
 
+from .api_models import StrictResponseModel
 
 USERNAME_MIN_LENGTH = 2
 USERNAME_MAX_LENGTH = 64
@@ -73,7 +74,7 @@ class _RefreshIn(BaseModel):
     refresh_token: str = Field(min_length=1, max_length=REFRESH_TOKEN_MAX_LENGTH)
 
 
-class _LogoutOut(BaseModel):
+class _LogoutOut(StrictResponseModel):
     ok: Literal[True]
 
 

@@ -2,16 +2,10 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 
-from .api_models import ExtensibleResponseModel
+from .api_models import ExtensibleResponseModel, StrictResponseModel
 from .validation import StrictRequestModel
-
-
-class StrictResponseModel(BaseModel):
-    """Canonical response model that rejects undocumented projection fields."""
-
-    model_config = ConfigDict(extra="forbid")
 
 
 class OrmResponseModel(StrictResponseModel):

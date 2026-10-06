@@ -558,3 +558,45 @@ async def test_a_route_lists_no_refusal_its_configuration_rules_out(
     assert "429" not in paths["/api/auth/refresh"]["post"]["responses"]
     assert "429" not in paths["/api/auth/me"]["patch"]["responses"]
     assert "429" not in paths["/api/tokens"]["post"]["responses"]
+
+
+@pytest.mark.asyncio
+async def test_answers_the_kit_computes_itself_publish_closed_schemas(
+    tmp_path: Path,
+) -> None:
+    # The kit writes every field of these answers, so the contract can say
+    # there are no others. The /auth/me projection stays open: applications
+    # add their own fields to it.
+    deployment = await _deploy(tmp_path)
+    try:
+        await add_user(deployment)
+        async with _client(deployment) as tab:
+            signed_in = await _sign_in(tab)
+            document = (await tab.get("/openapi.json")).json()
+            answers = {
+                ("get", "/api/health"): await tab.get("/api/health"),
+                ("get", "/api/version"): await tab.get("/api/version"),
+                ("post", "/api/invites"): await tab.post(
+                    "/api/invites", json={}, headers=signed_in
+                ),
+                ("get", "/api/auth/me"): await tab.get("/api/auth/me", headers=signed_in),
+                ("post", "/api/auth/refresh"): await tab.post("/api/auth/refresh"),
+                ("post", "/api/auth/logout"): await tab.post("/api/auth/logout"),
+            }
+    finally:
+        await deployment.engine.dispose()
+
+    def published(method: str, path: str) -> dict[str, Any]:
+        schema = document["paths"][path][method]["responses"]["200"]["content"][
+            "application/json"
+        ]["schema"]
+        return document["components"]["schemas"][schema["$ref"].rsplit("/", 1)[1]]
+
+    for (method, path), answer in answers.items():
+        assert answer.status_code == 200, (path, answer.text)
+        schema = published(method, path)
+        assert set(answer.json()) <= set(schema["properties"]), path
+        if path == "/api/auth/me":
+            assert schema.get("additionalProperties") is not False
+        else:
+            assert schema.get("additionalProperties") is False, path

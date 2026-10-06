@@ -14,13 +14,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import Match
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .api_models import StrictResponseModel
 from .delivery import DeliveryConfig, install_delivery_hardening
 from .dependency_error_responses import install_dependency_error_responses
 from .http_errors import request_validation_error_handler
@@ -31,7 +31,7 @@ from .version import DEFAULT_VERSION_FILE, get_app_version, make_version_router
 from .wiring import AuthBundle
 
 
-class HealthResponse(BaseModel):
+class HealthResponse(StrictResponseModel):
     """Typed liveness payload shared by every Inator application."""
 
     ok: Literal[True] = True

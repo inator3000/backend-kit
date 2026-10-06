@@ -7,7 +7,9 @@ import re
 from pathlib import Path
 
 from fastapi import APIRouter
-from pydantic import BaseModel, Field
+from pydantic import Field
+
+from .api_models import StrictResponseModel
 
 DEFAULT_VERSION_FILE = Path("/app/VERSION")
 LOCAL_VERSION = "0.0.0+local"
@@ -55,7 +57,7 @@ def get_app_version(
     return LOCAL_VERSION
 
 
-class VersionResponse(BaseModel):
+class VersionResponse(StrictResponseModel):
     """The version payload shared by every Inator application."""
 
     version: str = Field(description="The application's canonical SemVer string")
