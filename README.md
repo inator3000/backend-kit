@@ -198,7 +198,7 @@ runs its own admission layer (healthinator's per-media-type admission).
 Keep a body cap on the public reverse proxy as well (`client_max_body_size`)
 at or above the largest route cap.
 
-### Refusals before the handler in the OpenAPI document
+### Refusals in the OpenAPI document
 
 A route's handler is not the first thing that can answer. The dependency that
 authenticates the caller answers 401, the one that resolves the workspace and
