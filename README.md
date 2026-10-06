@@ -1750,8 +1750,10 @@ reason = "primary-key lookup after the ownership check above"
 
 The command exits 1 on a survivor that is not listed, and on a listed
 mutant that is gone or is killed now, so the list cannot outlive its
-reasons; 2 when it finds no filter to remove (a wrong path or column name)
-or the tests fail before any is removed. `--list`
+reasons; 2, with one `error:` line, when the run could not start or proved
+nothing: a path, source file or allow-list that cannot be read, no filter
+to remove (a wrong directory or column name), or tests that fail before any
+is removed. `--list`
 prints the keys without running anything. A mutant's key is its file,
 enclosing function and text (`#2` on the second equal filter of a
 function), not its line. Filters written as `.in_(...)`,
@@ -1761,7 +1763,8 @@ swept".
 It runs the suite once per filter (Mail: 69 filters), so it is an audit
 tool for a release or a refactoring of the queries, not a CI step. It edits
 source files in place and restores each one, also on Ctrl-C, SIGTERM and
-SIGHUP (a closed terminal, `timeout`); nothing restores after SIGKILL. Run
+SIGHUP (a closed terminal, `timeout`); nothing restores after SIGKILL. A
+hang-up the command was started to ignore (`nohup`) stays ignored. Run
 it on a clean checkout, where `git diff` would show a file left behind,
 never while other work uses the same tree.
 

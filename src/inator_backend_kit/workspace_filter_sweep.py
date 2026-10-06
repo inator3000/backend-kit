@@ -416,8 +416,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="python -m inator_backend_kit.workspace_filter_sweep",
         description=(
             "Remove each workspace filter in turn and run the tests. Exit 0 "
-            "when every surviving mutant is in the allow-list, 1 otherwise, "
-            "2 when there is no filter to remove or the tests fail before "
+            "when every surviving mutant is in the allow-list, 1 when one is "
+            "not or an allow-list entry is stale, 2 when the run could not "
+            "start or proved nothing: a path, source file or allow-list that "
+            "cannot be read, no filter to remove, or tests that fail before "
             "any is removed."
         ),
     )
@@ -435,6 +437,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         split = arguments.index("--")
         arguments, tests = arguments[:split], arguments[split + 1 :] or tests
     options = parser.parse_args(arguments)
+    try:
+        return _run(options, tests)
+    except (RuntimeError, ValueError, OSError, SyntaxError) as error:
+        # A run that could not start or proved nothing; never status 1,
+        # which says the tests ran and a filter is unprotected.
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+
+def _run(options: argparse.Namespace, tests: Sequence[str]) -> int:
     command = [sys.executable, "-B", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *tests]
 
     if options.list:
@@ -446,19 +458,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     allowed = load_allowed_survivors(options.allow) if options.allow else {}
-    try:
-        with _stopping_restores_the_file():
-            report = sweep_workspace_filters(
-                options.paths,
-                command,
-                allowed=allowed,
-                field=options.field,
-                timeout=options.timeout,
-                progress=lambda line: print(line, flush=True),
-            )
-    except RuntimeError as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 2
+    with _stopping_restores_the_file():
+        report = sweep_workspace_filters(
+            options.paths,
+            command,
+            allowed=allowed,
+            field=options.field,
+            timeout=options.timeout,
+            progress=lambda line: print(line, flush=True),
+        )
 
     total = len(report.killed) + len(report.survived) + len(report.allowed)
     print(

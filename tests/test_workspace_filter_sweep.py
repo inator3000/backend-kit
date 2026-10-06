@@ -511,6 +511,29 @@ def test_a_sweep_that_finds_no_filter_does_not_pass(
         sweep_workspace_filters([Path("plain.py")], _pytest("test_store.py"))
 
 
+def test_a_run_that_cannot_start_exits_2_with_one_line(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Status 1 means "the tests ran and a filter is unprotected"; a mistyped
+    # path or an allow-list that is refused must not be read as that.
+    (project / "sweep.toml").write_text('[[equivalent]]\nmutant = "a"\n')
+
+    assert main(["nosuchdir", "--", "test_store.py"]) == 2
+    assert main(["stroe.py", "--", "test_store.py"]) == 2
+    assert main(["store.py", "--allow", "sweep.toml", "--", "test_store.py"]) == 2
+    assert main(["store.py", "--allow", "missing.toml", "--", "test_store.py"]) == 2
+    assert main(["nosuchdir", "--list"]) == 2
+
+    errors = capsys.readouterr().err.splitlines()
+    assert len(errors) == 5
+    assert all(line.startswith("error: ") for line in errors)
+    assert "nosuchdir" in errors[0]
+    assert "stroe.py" in errors[1]
+    assert "has no reason" in errors[2]
+    assert "missing.toml" in errors[3]
+
+
 def test_the_same_filter_twice_in_one_function_gets_two_keys(tmp_path: Path) -> None:
     source = tmp_path / "queries.py"
     source.write_text(
