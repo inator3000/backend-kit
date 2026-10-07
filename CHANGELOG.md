@@ -3,9 +3,12 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.20.0 — 2026-10-07
 
-One addition and no change to anything an application already calls.
+A minor release on 0.x with one addition, the agent-credential stack shared by
+cheatinator and steaminator (audit §4.1, PR #39), and no change to anything an
+application already calls. Additive: one new module, no OpenAPI document
+changes.
 
 ### Upgrading
 
