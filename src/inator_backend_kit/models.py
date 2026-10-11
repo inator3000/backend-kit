@@ -430,6 +430,17 @@ class _ApiTokenFieldsMixin:
     )
 
 
+class ApiTokenScopesMixin:
+    """Opt-in column holding what an API token may reach.
+
+    Space-separated scope names, as ``TokensConfig.scopes`` offers them.
+    ``NULL`` (every token minted before the column existed) means ``all``,
+    so adding the column narrows no existing token.
+    """
+
+    scopes: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+
+
 class _WorkspaceScopedApiTokenMixin:
     __workspace_table__: ClassVar[str] = "workspaces"
 

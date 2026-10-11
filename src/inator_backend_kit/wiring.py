@@ -281,6 +281,7 @@ def create_auth_bundle(
     invite_failure_window_seconds: float = DEFAULT_INVITE_FAILURE_WINDOW_SECONDS,
     token_revoked_on_password_change: bool = False,
     token_revoked_on_revoke_all: bool = False,
+    token_scopes: Iterable[str] = (),
 ) -> AuthBundle:
     """Create auth, API-token and invite routers with standard profile CRUD.
 
@@ -308,6 +309,10 @@ def create_auth_bundle(
     need ``browser_session``. Tell the user in the matching UI copy. With both
     off, the user may still end the tokens on one password change by sending
     ``"revoke_api_tokens": true`` (the UI kit's checkbox).
+
+    ``token_scopes`` (e.g. ``("measurements",)``) becomes
+    ``TokensConfig.scopes``: tokens can be minted narrower than ``all``, and
+    routes enforce that with ``require_api_token_scope``.
     """
     fields = tuple(profile_fields)
     nullable = frozenset(
@@ -429,6 +434,7 @@ def create_auth_bundle(
                 require_current_password=token_requires_password,
                 password_work_limiter=resolved_password_work_limiter,
                 password_attempt_limiter=shared_login_limiter,
+                scopes=tuple(token_scopes),
             ),
             prefix="/tokens",
         ),

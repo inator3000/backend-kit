@@ -2106,6 +2106,46 @@ required field (a panel that does not send it gets 422), and the panel sends
 it only when the prop is set. Regenerate the OpenAPI contract and the
 frontend types in the same change.
 
+### Token scopes (opt-in)
+
+A token handed to another service usually needs a slice of the API, not all
+of it. With `create_auth_bundle(..., token_scopes=("measurements",))` (or
+`TokensConfig(scopes=("measurements",))`) `POST /tokens` also takes
+`scopes`, a non-empty list of `all` and the names the application offers
+(default `["all"]`; anything else is FastAPI's 422, and the OpenAPI document
+lists the names as an enum). `all` is always offered and wins over the
+narrower names. List and create responses carry `scopes`.
+
+The token model needs the column: add `ApiTokenScopesMixin` and a migration
+for `api_tokens.scopes` (`VARCHAR(255) NULL`, no backfill). A row with
+`NULL` scopes means `all`, so tokens minted before the column existed keep
+reaching everything.
+
+Routes enforce scopes themselves. In a dependency that runs after
+authentication, call `require_api_token_scope(request, *accepted)`: an API
+token whose scopes include `all` or one of `accepted` passes; any other
+token gets 403 `api_token_scope_insufficient`
+(`API_TOKEN_SCOPE_INSUFFICIENT`). Browser (JWT) requests pass untouched.
+Declare `API_TOKEN_SCOPE_REFUSED` on that dependency
+(`declare_dependency_error_responses`) so the 403 is in the OpenAPI
+document. Put the check where every token-reachable route passes through
+(a router-level workspace dependency, for example) and let only the routes
+that accept a narrower scope name it, so a new route needs `all` unless it
+says otherwise:
+
+```python
+async def get_app_workspace(request: Request, context=Depends(get_current_workspace)):
+    require_api_token_scope(request)  # `all` only
+    return context
+
+async def get_sync_workspace(request: Request, context=Depends(get_current_workspace)):
+    require_api_token_scope(request, "measurements")
+    return context
+```
+
+The UI kit's `CreateTokenModal` lets the user pick a scope with its
+`scopeOptions` prop.
+
 ## Keyed secret hashing
 
 For bearer secrets whose hash should be useless without a key the database

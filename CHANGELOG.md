@@ -3,6 +3,24 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+### Upgrading
+
+- **No edit needed.** Scopes are opt-in; an application that does not pass
+  `token_scopes` (or `TokensConfig.scopes`) sees no change in its routes,
+  responses or OpenAPI document.
+
+### Added
+
+- API-token scopes (opt-in): `create_auth_bundle(token_scopes=...)` /
+  `TokensConfig.scopes` let `POST /tokens` mint a token narrower than
+  `all`; `ApiTokenScopesMixin` adds the `scopes` column (`NULL` = `all`, so
+  existing tokens keep working); `require_api_token_scope(request,
+  *accepted)` answers 403 `api_token_scope_insufficient` to a token whose
+  scopes do not cover the route, and `API_TOKEN_SCOPE_REFUSED` documents it.
+  Browser sessions are never narrowed.
+
 ## 0.21.0 — 2026-10-11
 
 A minor release on 0.x with one opt-in addition and one fix. Additive: one

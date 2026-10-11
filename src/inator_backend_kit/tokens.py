@@ -17,6 +17,13 @@ Required attrs on ``ApiToken`` (any SQLAlchemy model is fine):
   created_at, last_used_at, expires_at
 
 Revocation is hard delete — no ``revoked_at`` column needed.
+
+Scopes (opt-in): with ``TokensConfig.scopes`` the create route also takes
+``scopes``, the token model stores them (``ApiTokenScopesMixin``), and a
+route refuses a token whose scopes do not cover it with
+:func:`require_api_token_scope`. A token without scopes reaches everything
+(``all``), so tokens minted before an application adopted scopes keep
+working.
 """
 
 from __future__ import annotations
@@ -25,7 +32,7 @@ import hashlib
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
@@ -42,7 +49,7 @@ from .dependency_error_responses import (
     declare_dependency_error_responses,
 )
 from .deps import _access_token_user_loader, _register_access_token_dependency
-from .request_auth import set_request_auth_context
+from .request_auth import get_request_auth_context, set_request_auth_context
 from .api_models import ApiTokenCreatedOut, ApiTokenOut, OperationOkOut
 from .auth import CURRENT_PASSWORD_INVALID
 from .rate_limit import SlidingWindowRateLimiter
@@ -76,6 +83,16 @@ _TOKEN_NOT_FOUND = DependencyErrorResponse(
 
 
 _HASH_LEN = 64  # sha256 hex
+
+# The scope every token has unless it was minted with a narrower one.
+API_TOKEN_SCOPE_ALL = "all"
+# Stable ``detail.code`` of a 403 for a token whose scopes miss the route.
+API_TOKEN_SCOPE_INSUFFICIENT = "api_token_scope_insufficient"
+API_TOKEN_SCOPE_REFUSED = DependencyErrorResponse(
+    403,
+    "The API token's scopes do not cover this operation",
+    codes=(API_TOKEN_SCOPE_INSUFFICIENT,),
+)
 
 
 def hash_token(plaintext: str) -> str:
@@ -117,6 +134,13 @@ class TokensConfig:
     password_attempt_limiter:
                        the auth router's login limiter, so minting guesses the
                        password no faster than the sign-in form.
+    scopes:            narrower scopes a token may be minted with besides
+                       ``all`` (e.g. ``("measurements",)``). Non-empty means
+                       ``POST /tokens`` takes ``scopes`` (default ``["all"]``),
+                       the token model needs a ``scopes`` column
+                       (``ApiTokenScopesMixin``) and token responses carry
+                       ``scopes``. Routes enforce them with
+                       :func:`require_api_token_scope`.
     """
 
     token_model: type
@@ -131,9 +155,64 @@ class TokensConfig:
     require_current_password: bool = False
     password_work_limiter: PasswordWorkLimiter | None = None
     password_attempt_limiter: SlidingWindowRateLimiter | None = None
+    scopes: tuple[str, ...] = ()
 
 
-def _token_out(t: Any, extra: Optional[Callable[[Any], dict]] = None) -> dict:
+def api_token_scopes(token: Any) -> frozenset[str]:
+    """The scopes an API token row was minted with; none stored means all."""
+    stored = getattr(token, "scopes", None)
+    names = frozenset(stored.split()) if stored else frozenset()
+    return names or frozenset({API_TOKEN_SCOPE_ALL})
+
+
+def require_api_token_scope(request: Request, *accepted: str) -> None:
+    """Refuse an API-token request whose token covers none of ``accepted``.
+
+    Call it from a dependency that runs after authentication. ``all`` is
+    always accepted; JWT (browser) requests and unauthenticated requests pass
+    untouched, since scopes narrow only API tokens. Raises 403
+    ``api_token_scope_insufficient``; declare :data:`API_TOKEN_SCOPE_REFUSED`
+    on the dependency so the OpenAPI document lists it.
+    """
+    context = get_request_auth_context(request)
+    if context is None or context.kind != "api_token":
+        return
+    scopes = api_token_scopes(context.api_token)
+    if API_TOKEN_SCOPE_ALL in scopes or scopes.intersection(accepted):
+        return
+    raise _token_error(
+        403,
+        API_TOKEN_SCOPE_INSUFFICIENT,
+        "This API token's scopes do not cover this operation",
+    )
+
+
+def _offered_scopes(scopes: Iterable[str]) -> tuple[str, ...]:
+    offered = tuple(dict.fromkeys(scopes))
+    for name in offered:
+        if not name or name != name.strip() or len(name.split()) != 1:
+            raise ValueError(f"TokensConfig.scopes: {name!r} is not a scope name")
+    if API_TOKEN_SCOPE_ALL in offered:
+        raise ValueError(
+            f"TokensConfig.scopes lists the narrower scopes; "
+            f"{API_TOKEN_SCOPE_ALL!r} is always offered"
+        )
+    return offered
+
+
+def _stored_scopes(requested: Iterable[str]) -> str:
+    names = set(requested)
+    if not names or API_TOKEN_SCOPE_ALL in names:
+        return API_TOKEN_SCOPE_ALL
+    return " ".join(sorted(names))
+
+
+def _token_out(
+    t: Any,
+    extra: Optional[Callable[[Any], dict]] = None,
+    *,
+    with_scopes: bool = False,
+) -> dict:
     status_val = "active"
     if is_expired(t.expires_at):
         status_val = "expired"
@@ -149,6 +228,8 @@ def _token_out(t: Any, extra: Optional[Callable[[Any], dict]] = None) -> dict:
     }
     if hasattr(t, "workspace_id"):
         body["workspace_id"] = str(t.workspace_id)
+    if with_scopes:
+        body["scopes"] = sorted(api_token_scopes(t))
     if extra:
         body.update(extra(t))
     return body
@@ -199,30 +280,66 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
     parse_token_id = entity_id_parser_for_model(T, cfg.token_id_parser)
     token_id_path_schema = _token_id_path_schema(T)
     token_is_workspace_scoped = hasattr(T, "workspace_id")
+    offered_scopes = _offered_scopes(cfg.scopes)
+    with_scopes = bool(offered_scopes)
+    if with_scopes and not hasattr(T, "scopes"):
+        raise ValueError(
+            "TokensConfig.scopes needs a token model with a scopes column "
+            "(ApiTokenScopesMixin)"
+        )
     if token_is_workspace_scoped and cfg.get_current_workspace is None:
         raise ValueError(
             "TokensConfig.get_current_workspace is required for a token model "
             "with workspace_id"
         )
+    scope_names = (API_TOKEN_SCOPE_ALL, *offered_scopes)
+    ScopeName = Literal[scope_names]  # type: ignore[valid-type]
+    out_fields: dict[str, Any] = {}
+    if token_is_workspace_scoped:
+        out_fields["workspace_id"] = (UUID, ...)
+    if with_scopes:
+        out_fields["scopes"] = (list[ScopeName], ...)
     default_response_model = (
         create_model(
-            "WorkspaceApiTokenOut",
+            "WorkspaceApiTokenOut"
+            if token_is_workspace_scoped
+            else "ScopedApiTokenOut",
             __base__=ApiTokenOut,
-            workspace_id=(UUID, ...),
+            **out_fields,
         )
-        if token_is_workspace_scoped
+        if out_fields
         else ApiTokenOut
     )
     response_model = cfg.response_model or default_response_model
     create_response_model = cfg.create_response_model or (
         create_model(
-            "WorkspaceApiTokenCreatedOut",
+            "WorkspaceApiTokenCreatedOut"
+            if token_is_workspace_scoped
+            else "ScopedApiTokenCreatedOut",
             __base__=response_model,
             plaintext=(str, ...),
         )
-        if token_is_workspace_scoped or cfg.response_model is not None
+        if out_fields or cfg.response_model is not None
         else ApiTokenCreatedOut
     )
+    create_input_model: type[BaseModel] = (
+        _CreateTokenWithPasswordIn if cfg.require_current_password else _CreateTokenIn
+    )
+    if with_scopes:
+        create_input_model = create_model(
+            "CreateScopedTokenIn"
+            if not cfg.require_current_password
+            else "CreateScopedTokenWithPasswordIn",
+            __base__=create_input_model,
+            scopes=(
+                list[ScopeName],
+                Field(
+                    default_factory=lambda: [API_TOKEN_SCOPE_ALL],
+                    min_length=1,
+                    max_length=len(scope_names),
+                ),
+            ),
+        )
 
     async def no_workspace_context() -> None:
         return None
@@ -294,7 +411,7 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
             .scalars()
             .all()
         )
-        return [_token_out(t, cfg.out_extra_fn) for t in rows]
+        return [_token_out(t, cfg.out_extra_fn, with_scopes=with_scopes) for t in rows]
 
     async def create_token(
         payload: _CreateTokenIn,
@@ -323,14 +440,18 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         )
         if token_is_workspace_scoped:
             token_kwargs["workspace_id"] = workspace_id
+        if with_scopes:
+            token_kwargs["scopes"] = _stored_scopes(payload.scopes)
         token = T(**token_kwargs)
         db.add(token)
         await db.commit()
         await db.refresh(token)
-        return {"plaintext": plaintext, **_token_out(token, cfg.out_extra_fn)}
+        return {
+            "plaintext": plaintext,
+            **_token_out(token, cfg.out_extra_fn, with_scopes=with_scopes),
+        }
 
-    if cfg.require_current_password:
-        create_token.__annotations__["payload"] = _CreateTokenWithPasswordIn
+    create_token.__annotations__["payload"] = create_input_model
     router.post("", response_model=create_response_model)(create_token)
     declare_dependency_error_responses(
         create_token,
