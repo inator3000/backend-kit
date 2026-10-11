@@ -19,7 +19,8 @@ Releases before this file existed are described in their
   existing tokens keep working); `require_api_token_scope(request,
   *accepted)` answers 403 `api_token_scope_insufficient` to a token whose
   scopes do not cover the route, and `API_TOKEN_SCOPE_REFUSED` documents it.
-  Browser sessions are never narrowed.
+  Browser sessions are never narrowed; a guard that runs before
+  authentication raises `RuntimeError` rather than passing every token.
 
 ## 0.21.0 — 2026-10-11
 

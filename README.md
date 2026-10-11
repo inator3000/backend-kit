@@ -2114,18 +2114,22 @@ of it. With `create_auth_bundle(..., token_scopes=("measurements",))` (or
 `scopes`, a non-empty list of `all` and the names the application offers
 (default `["all"]`; anything else is FastAPI's 422, and the OpenAPI document
 lists the names as an enum). `all` is always offered and wins over the
-narrower names. List and create responses carry `scopes`.
+narrower names. List and create responses carry `scopes` as plain strings, so
+a token minted under a name the application later drops still lists and can
+be revoked.
 
 The token model needs the column: add `ApiTokenScopesMixin` and a migration
 for `api_tokens.scopes` (`VARCHAR(255) NULL`, no backfill). A row with
 `NULL` scopes means `all`, so tokens minted before the column existed keep
 reaching everything.
 
-Routes enforce scopes themselves. In a dependency that runs after
-authentication, call `require_api_token_scope(request, *accepted)`: an API
-token whose scopes include `all` or one of `accepted` passes; any other
-token gets 403 `api_token_scope_insufficient`
-(`API_TOKEN_SCOPE_INSUFFICIENT`). Browser (JWT) requests pass untouched.
+Routes enforce scopes themselves. In a dependency that depends on the auth
+dependency, call `require_api_token_scope(request, *accepted)`: an API token
+whose scopes include `all` or one of `accepted` passes; any other token gets
+403 `api_token_scope_insufficient` (`API_TOKEN_SCOPE_INSUFFICIENT`). Browser
+(JWT) requests pass untouched. Called before any authentication ran (a
+router-level guard listed ahead of the auth dependency, for example) it
+raises `RuntimeError` instead of letting every token through.
 Declare `API_TOKEN_SCOPE_REFUSED` on that dependency
 (`declare_dependency_error_responses`) so the 403 is in the OpenAPI
 document. Put the check where every token-reachable route passes through
@@ -2143,8 +2147,9 @@ async def get_sync_workspace(request: Request, context=Depends(get_current_works
     return context
 ```
 
-The UI kit's `CreateTokenModal` lets the user pick a scope with its
-`scopeOptions` prop.
+From `@inator/ui-kit` 0.6.13 the token dialog (`CreateTokenModal`,
+`TokenSettingsPanel`) lets the user pick a scope with its `scopeOptions`
+prop.
 
 ## Keyed secret hashing
 

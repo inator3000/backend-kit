@@ -125,6 +125,30 @@ async def api(tmp_path: Path):
         )
     )
 
+    # The same tokens table after the application renamed its scope.
+    app.include_router(
+        create_tokens_router(
+            TokensConfig(
+                token_model=ApiToken,
+                get_db=deps.get_db,
+                get_current_user=deps.get_jwt_user,
+                prefix="test_",
+                scopes=("sync",),
+            ),
+            prefix="/renamed/tokens",
+        )
+    )
+
+    async def guard_before_auth(request: Request) -> None:
+        require_api_token_scope(request)
+
+    @app.get(
+        "/misordered",
+        dependencies=[Depends(guard_before_auth), Depends(deps.get_current_user)],
+    )
+    async def misordered() -> dict:
+        return {"ok": True}
+
     @app.get("/documents", dependencies=[Depends(documents_reader)])
     async def documents() -> dict:
         return {"ok": True}
@@ -204,17 +228,18 @@ async def test_unknown_or_empty_scopes_are_refused(api, scopes) -> None:
 async def test_openapi_lists_the_offered_scopes(api) -> None:
     client, _ = api
     schema = (await client.get("/openapi.json")).json()
-    bodies = [
-        component
-        for component in schema["components"]["schemas"].values()
-        if "scopes" in component.get("properties", {})
-    ]
-    assert bodies
-    for component in bodies:
-        assert component["properties"]["scopes"]["items"]["enum"] == [
-            "all",
-            "measurements",
-        ]
+    body = schema["paths"]["/tokens"]["post"]["requestBody"]["content"]
+    ref = body["application/json"]["schema"]["$ref"].rsplit("/", 1)[-1]
+    scopes = schema["components"]["schemas"][ref]["properties"]["scopes"]
+    assert scopes["items"]["enum"] == ["all", "measurements"]
+
+
+async def test_a_token_under_a_dropped_scope_name_still_lists(api) -> None:
+    # The application renamed or dropped a scope after tokens were minted.
+    client, jwt = api
+    token = await mint(client, jwt, scopes=["measurements"])
+    listed = (await client.get("/renamed/tokens", headers=jwt)).json()
+    assert {t["id"]: t["scopes"] for t in listed}[token["id"]] == ["measurements"]
 
 
 def test_scopes_need_a_column_and_exclude_all() -> None:
@@ -237,5 +262,27 @@ def test_scopes_need_a_column_and_exclude_all() -> None:
                 get_db=unused,
                 get_current_user=unused,
                 scopes=("all", "measurements"),
+            )
+        )
+
+
+async def test_a_guard_that_runs_before_authentication_fails_closed(api) -> None:
+    client, jwt = api
+    token = await mint(client, jwt, scopes=["measurements"])
+    with pytest.raises(RuntimeError, match="before authentication"):
+        await client.get("/misordered", headers={"X-API-Token": token["plaintext"]})
+
+
+def test_offered_scopes_must_fit_the_column() -> None:
+    async def unused() -> None:
+        raise AssertionError
+
+    with pytest.raises(ValueError, match="must fit"):
+        create_tokens_router(
+            TokensConfig(
+                token_model=ApiToken,
+                get_db=unused,
+                get_current_user=unused,
+                scopes=tuple(f"scope{i:03d}" for i in range(40)),
             )
         )

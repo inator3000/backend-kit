@@ -88,6 +88,7 @@ _HASH_LEN = 64  # sha256 hex
 API_TOKEN_SCOPE_ALL = "all"
 # Stable ``detail.code`` of a 403 for a token whose scopes miss the route.
 API_TOKEN_SCOPE_INSUFFICIENT = "api_token_scope_insufficient"
+_SCOPES_COLUMN_LENGTH = 255  # ApiTokenScopesMixin.scopes
 API_TOKEN_SCOPE_REFUSED = DependencyErrorResponse(
     403,
     "The API token's scopes do not cover this operation",
@@ -168,14 +169,22 @@ def api_token_scopes(token: Any) -> frozenset[str]:
 def require_api_token_scope(request: Request, *accepted: str) -> None:
     """Refuse an API-token request whose token covers none of ``accepted``.
 
-    Call it from a dependency that runs after authentication. ``all`` is
-    always accepted; JWT (browser) requests and unauthenticated requests pass
-    untouched, since scopes narrow only API tokens. Raises 403
+    Call it from a dependency that depends on authentication, so the auth
+    dependency has run first. ``all`` is always accepted; JWT (browser)
+    requests pass untouched, since scopes narrow only API tokens. Raises 403
     ``api_token_scope_insufficient``; declare :data:`API_TOKEN_SCOPE_REFUSED`
     on the dependency so the OpenAPI document lists it.
+
+    A request nobody authenticated yet raises ``RuntimeError``: a guard
+    ordered before authentication would otherwise let every token through.
     """
     context = get_request_auth_context(request)
-    if context is None or context.kind != "api_token":
+    if context is None:
+        raise RuntimeError(
+            "require_api_token_scope ran before authentication; call it from a "
+            "dependency that depends on the auth dependency"
+        )
+    if context.kind != "api_token":
         return
     scopes = api_token_scopes(context.api_token)
     if API_TOKEN_SCOPE_ALL in scopes or scopes.intersection(accepted):
@@ -196,6 +205,11 @@ def _offered_scopes(scopes: Iterable[str]) -> tuple[str, ...]:
         raise ValueError(
             f"TokensConfig.scopes lists the narrower scopes; "
             f"{API_TOKEN_SCOPE_ALL!r} is always offered"
+        )
+    if len(" ".join(offered)) > _SCOPES_COLUMN_LENGTH:
+        raise ValueError(
+            "TokensConfig.scopes: all names together must fit the "
+            f"{_SCOPES_COLUMN_LENGTH}-character scopes column"
         )
     return offered
 
@@ -298,7 +312,9 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
     if token_is_workspace_scoped:
         out_fields["workspace_id"] = (UUID, ...)
     if with_scopes:
-        out_fields["scopes"] = (list[ScopeName], ...)
+        # Plain strings: a row minted under a name the application has since
+        # dropped must still list (and be revocable), not fail validation.
+        out_fields["scopes"] = (list[str], ...)
     default_response_model = (
         create_model(
             "WorkspaceApiTokenOut"
