@@ -3,7 +3,20 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.21.0 — 2026-10-11
+
+A minor release on 0.x with one opt-in addition and one fix. Additive: one
+new module, no OpenAPI document changes; an application bumps without an
+edit.
+
+### Upgrading
+
+- **No edit needed.** The one behaviour change: an HTML answer under
+  `api_prefix` now carries `Cache-Control: no-store` instead of `no-cache`
+  when the application passes `delivery=` to `setup_inator_app()`.
+- Optional: an application that keeps query strings out of the access log
+  with its own `uvicorn.access` filter can replace it with
+  `install_query_string_free_access_log()`.
 
 ### Added
 
