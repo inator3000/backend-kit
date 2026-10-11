@@ -11,6 +11,10 @@ module uvicorn loads (``app.main``), next to ``setup_inator_app()``. The
 filter sits on the ``uvicorn.access`` logger, so it applies to every handler
 and formatter uvicorn's logging config attaches there. Applications that do
 not call it keep uvicorn's default line.
+
+WebSocket handshakes are not covered: uvicorn logs them on ``uvicorn.error``
+(``"WebSocket /path?query" [accepted]``) with the query string, so search
+terms do not belong in WebSocket URLs.
 """
 
 from __future__ import annotations

@@ -644,7 +644,10 @@ install_query_string_free_access_log()
 
 It puts a filter on the `uvicorn.access` logger, so it holds for whatever
 handlers and formatter uvicorn's log config attaches; calling it twice adds
-one filter. Without the call the line is uvicorn's default.
+one filter. Without the call the line is uvicorn's default. It does not
+cover WebSocket handshakes: uvicorn logs those (`"WebSocket /path?query"
+[accepted]`) on `uvicorn.error`, query string included, so keep search terms
+out of WebSocket URLs.
 
 ### Async database sessions
 
