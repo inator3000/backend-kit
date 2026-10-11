@@ -629,6 +629,23 @@ the same policy. It must also forward `Accept-Encoding` and preserve upstream
 `Content-Encoding`, `Vary` and `Cache-Control`; production smoke tests should
 verify those headers through the public URL.
 
+### Access log without query strings (opt-in)
+
+Search boxes send what a user typed as query parameters, and uvicorn's
+default access line writes them into the container log. One call at import
+time of the module uvicorn loads keeps the path, method and status and drops
+the query string:
+
+```python
+from inator_backend_kit.access_log import install_query_string_free_access_log
+
+install_query_string_free_access_log()
+```
+
+It puts a filter on the `uvicorn.access` logger, so it holds for whatever
+handlers and formatter uvicorn's log config attaches; calling it twice adds
+one filter. Without the call the line is uvicorn's default.
+
 ### Async database sessions
 
 Applications can share the same bounded, pre-pinged SQLAlchemy engine defaults

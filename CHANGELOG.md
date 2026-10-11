@@ -5,6 +5,15 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Added
+
+- `inator_backend_kit.access_log.install_query_string_free_access_log()`
+  (opt-in): uvicorn access lines keep the path, method and status but not
+  the query string, so search terms a user typed stay out of the container
+  log. Nothing changes for an application that does not call it. An
+  application with its own query-string filter on `uvicorn.access` can
+  replace it with this call.
+
 ### Fixed
 
 - HTML that an API route serves (a user's uploaded document, for example)

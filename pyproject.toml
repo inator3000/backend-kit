@@ -32,6 +32,7 @@ test = [
     "python-multipart>=0.0.18",
     "ruff>=0.12",
     "twine>=6.2,<7.0",
+    "uvicorn>=0.30",
 ]
 
 [tool.pytest.ini_options]
