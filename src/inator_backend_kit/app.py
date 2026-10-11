@@ -193,15 +193,18 @@ def setup_inator_app(
             allow_methods=["*"],
             allow_headers=["*"],
         )
-    if delivery is not None:
-        install_delivery_hardening(app, delivery)
-    # Outermost, so the kit's own refusals (413, CORS) are covered too.
+    # Outside CORS and the body cap, so the kit's own refusals (413, CORS)
+    # are covered too, but inside delivery hardening: its HTML default
+    # (``no-cache``, meant for the SPA shell) only fills a header that is
+    # still empty, so an HTML answer under the API prefix keeps ``no-store``.
     if api_cache_control is not None:
         app.add_middleware(
             _ApiCacheControlMiddleware,
             api_prefix=api_prefix,
             value=api_cache_control,
         )
+    if delivery is not None:
+        install_delivery_hardening(app, delivery)
     app.add_exception_handler(RequestValidationError, request_validation_error_handler)
 
     @app.get(f"{api_prefix}/health", response_model=HealthResponse)

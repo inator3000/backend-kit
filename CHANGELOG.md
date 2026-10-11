@@ -3,6 +3,18 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+### Fixed
+
+- HTML that an API route serves (a user's uploaded document, for example)
+  now carries the API's `Cache-Control: no-store` when `setup_inator_app()`
+  also installs delivery hardening. The delivery policy's HTML default
+  (`no-cache`, meant for the SPA shell) used to be applied first, so the
+  API default never took effect and the browser kept a revalidated copy
+  in its disk cache. The SPA shell keeps `no-cache`; a route that sets its
+  own `Cache-Control` still keeps it.
+
 ## 0.20.0 — 2026-10-07
 
 A minor release on 0.x with one addition, the agent-credential stack shared by

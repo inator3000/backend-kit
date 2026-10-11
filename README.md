@@ -566,7 +566,10 @@ Every response under `api_prefix` carries `Cache-Control: no-store` unless
 its route set a `Cache-Control` of its own, the kit's own 404 and 413 refusals
 included: API answers hold a user's data, which a shared browser's disk cache
 or a proxy must not keep. `api_cache_control=` picks another value and `None`
-sets none. The SPA and static assets keep the delivery policy.
+sets none. This includes HTML an API route serves (a user's uploaded
+document, say): the delivery policy's `html_cache_control` is for the SPA
+shell, not for API answers. The SPA and static assets keep the delivery
+policy.
 
 ### CORS and browser delivery
 

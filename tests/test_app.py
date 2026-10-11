@@ -840,6 +840,46 @@ async def test_api_responses_are_not_stored_by_browsers_or_proxies(
 
 
 @pytest.mark.asyncio
+async def test_html_served_under_the_api_is_not_stored_either(
+    tmp_path: Path,
+) -> None:
+    # A user's uploaded HTML document comes back through an API route. The
+    # delivery hardening's HTML default (revalidate, but keep a copy) is for
+    # the SPA shell; under the API prefix the user's data must not be stored.
+    root = tmp_path / "static"
+    root.mkdir()
+    (root / "index.html").write_text("<!doctype html>SPA", encoding="utf-8")
+
+    async def get_db():
+        yield None
+
+    app = FastAPI()
+
+    @app.get("/api/documents/1/content")
+    async def document_content() -> Response:
+        return Response("<!doctype html><p>lab notes</p>", media_type="text/html")
+
+    setup_inator_app(
+        app,
+        auth=AuthBundle(APIRouter(), APIRouter(), APIRouter()),
+        get_db=get_db,
+        invite_model=object,
+        log_prefix="[test]",
+        static_dir=root,
+        delivery=DeliveryConfig(),
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        document = await client.get("/api/documents/1/content")
+        spa = await client.get("/settings")
+
+    assert document.headers["content-type"].startswith("text/html")
+    assert document.headers["cache-control"] == "no-store"
+    assert spa.headers["cache-control"] == "no-cache"
+
+
+@pytest.mark.asyncio
 async def test_api_cache_control_can_be_turned_off() -> None:
     async def get_db():
         if False:
