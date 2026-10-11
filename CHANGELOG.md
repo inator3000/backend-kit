@@ -3,7 +3,11 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.22.0 — 2026-10-11
+
+A minor release on 0.x with one opt-in addition (PR #62) and no change an
+application must make. Additive: no route or schema changes unless an
+application opts in.
 
 ### Upgrading
 
