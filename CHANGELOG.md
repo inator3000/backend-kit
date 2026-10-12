@@ -25,8 +25,9 @@ where a route adopts `cursor_error_responses`.
   (counted from the job's start before the first success).
 - `PeriodicJob(..., drain_on_stop=True)`: stopping the job lets a run in
   flight finish (shielded) before the job stops, for a run that must not stop
-  halfway (health's file reconciler). Size `SupervisedWorkers`'
-  `stop_timeout_seconds` for the longest run.
+  halfway (health's file reconciler). `SupervisedWorkers`'
+  `stop_timeout_seconds` is the hard bound: past it `stop()` returns and the
+  event loop's teardown cancels the run. Size it for the longest run.
 - `API_DOCS_ASSETS`: the docs pages' script and stylesheet URLs with their
   SHA-384.
 

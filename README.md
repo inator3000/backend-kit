@@ -590,6 +590,12 @@ workers that ignored their cancellation, so the shutdown steps after it run.
 asyncio's teardown still waits for such a worker, so a worker must end when
 cancelled for the process to exit.
 
+`stale_after_seconds=` also makes the job not ready (`periodic_job_stale:
+<name>`) once no run has succeeded for that long. `drain_on_stop=True` lets a
+run in flight finish when the job is stopped, for a run that must not stop
+halfway; `stop_timeout_seconds` stays the hard bound (past it, the loop's
+teardown cancels the run), so size it for the longest run.
+
 ### Server-sent events that recheck access
 
 A route's dependencies authorize an event stream once, when it opens.
@@ -2037,6 +2043,11 @@ older release) raises `CursorError`. `setup_inator_app` answers it with 400
 `cursor_version_mismatch`, `cursor_shape_mismatch`); the message never echoes
 the cursor. A route needs no wrapper around `decode`. An application without
 `setup_inator_app` installs `cursor_error_handler` for `CursorError` itself.
+The route publishes that 400 with
+`responses=cursor_error_responses(application_error_responses(...))`, or the
+dependency that decodes the cursor declares `CURSOR_ERROR_RESPONSE`
+(`declare_dependency_error_responses`); either merges the cursor codes into a
+400 the route already documents.
 
 Listings that need an exact filtered count can opt into
 `CountedCursorPage` through `build_counted_cursor_page(..., total=...)`.

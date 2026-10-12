@@ -204,9 +204,10 @@ class PeriodicJob:
     ``drain_on_stop`` lets a run in flight finish when the job is stopped
     (``SupervisedWorkers.stop`` cancels it): the run is shielded, the job
     stops once it returns. For a run that must not stop halfway, such as one
-    that changes files and records that in the database. Give
-    ``SupervisedWorkers`` a ``stop_timeout_seconds`` the longest run fits in;
-    past it, ``stop`` logs the job and goes on while the run still finishes.
+    that changes files and records that in the database.
+    ``SupervisedWorkers``' ``stop_timeout_seconds`` is the hard bound: past
+    it, ``stop`` logs the job and returns, and the event loop's teardown
+    cancels every task left, the run included. Size it for the longest run.
     """
 
     def __init__(

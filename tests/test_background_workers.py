@@ -506,6 +506,31 @@ async def test_stop_lets_a_draining_job_finish_its_run(drain: bool) -> None:
     assert finished == (["run"] if drain else [])
 
 
+@pytest.mark.asyncio
+async def test_stop_timeout_bounds_a_draining_job() -> None:
+    # Rei #68: the timeout stays the hard bound; past it stop() returns with
+    # the run still going (the loop's teardown then cancels it).
+    started = asyncio.Event()
+    proceed = asyncio.Event()
+    finished: list[str] = []
+
+    async def reconcile() -> None:
+        started.set()
+        await proceed.wait()
+        finished.append("run")
+
+    job = PeriodicJob("reconcile", reconcile, interval_seconds=30, drain_on_stop=True)
+    workers = SupervisedWorkers(stop_timeout_seconds=0.05)
+    await workers.start({job.name: job})
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    await asyncio.wait_for(workers.stop(), timeout=5)
+    assert finished == []
+    proceed.set()
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
 # Health's readiness fails when the reconciler has not succeeded for a while:
 # a job that keeps failing (or hangs) must not look healthy forever.
 @pytest.mark.asyncio
