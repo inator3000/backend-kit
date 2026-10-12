@@ -110,3 +110,28 @@ def test_an_unreadable_switch_refuses_to_start(monkeypatch: pytest.MonkeyPatch) 
         _app()
     assert api_docs_enabled({}) is True
     assert api_docs_enabled({"ENABLE_API_DOCS": " "}) is False
+
+
+# Health #111 (Rei): FastAPI's pages load swagger-ui-dist@5 and redoc@2, floating
+# majors without Subresource Integrity, under a policy that runs scripts from
+# the CDN on the application's origin. Docs are on by default fleet-wide.
+@pytest.mark.asyncio
+async def test_every_asset_a_docs_page_loads_is_pinned_and_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import re
+
+    monkeypatch.delenv("ENABLE_API_DOCS", raising=False)
+    app = _app()
+    for page in ("/docs", "/redoc"):
+        html = (await _get(app, page)).text
+        tags = re.findall(r"<(?:script|link)\b[^>]*>", html)
+        external = [tag for tag in tags if re.search(r'(?:src|href)="https?://', tag)]
+        loaded = [tag for tag in external if "<script" in tag or 'rel="stylesheet"' in tag]
+        assert loaded, page
+        for tag in loaded:
+            url = re.search(r'(?:src|href)="([^"]+)"', tag).group(1)
+            assert re.search(r"@\d+\.\d+\.\d+/", url), (page, url)
+            assert re.search(r'integrity="sha384-[A-Za-z0-9+/]{64}"', tag), (page, tag)
+            assert 'crossorigin="anonymous"' in tag, (page, tag)
+        assert "fonts.googleapis.com" not in html, page

@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         WorkspaceOut,
     )
     from .app import (
+        API_DOCS_ASSETS,
         API_DOCS_CONTENT_SECURITY_POLICY,
         API_DOCS_ENV,
         api_docs_enabled,
@@ -829,6 +830,7 @@ __all__ = [
     "create_backend_dependencies",
     "create_workspace_dependency_bundle",
     "create_auth_bundle",
+    "API_DOCS_ASSETS",
     "API_DOCS_CONTENT_SECURITY_POLICY",
     "API_DOCS_ENV",
     "api_docs_enabled",
@@ -1358,6 +1360,7 @@ _MODULE_EXPORTS = {
         "create_auth_bundle",
     ),
     "app": (
+        "API_DOCS_ASSETS",
         "API_DOCS_CONTENT_SECURITY_POLICY",
         "API_DOCS_ENV",
         "api_docs_enabled",

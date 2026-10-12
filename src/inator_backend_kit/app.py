@@ -6,18 +6,21 @@ from collections.abc import AsyncIterator, Mapping
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Callable, Literal, Sequence
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.routing import Match
+from starlette.requests import Request
+from starlette.routing import Match, Route
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -151,18 +154,37 @@ API_DOCS_ENV = "ENABLE_API_DOCS"
 The OpenAPI document itself stays served: ci-kit's deploy smoke reads it.
 """
 
-# Swagger UI and ReDoc load their scripts, styles and fonts from these CDNs;
-# only the docs pages get a policy that allows it.
+# Swagger UI and ReDoc load their scripts and styles from jsDelivr; only the
+# docs pages get a policy that allows it.
 API_DOCS_CONTENT_SECURITY_POLICY = (
     "default-src 'self'; "
     "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
-    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net "
-    "https://fonts.googleapis.com; "
-    "font-src 'self' https://fonts.gstatic.com; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "font-src 'self'; "
     "worker-src 'self' blob:; "
     "img-src 'self' data: https://fastapi.tiangolo.com; "
     "frame-ancestors 'none'"
 )
+
+# The docs pages' scripts and stylesheet, pinned to one release each with its
+# SHA-384 (Subresource Integrity). FastAPI's own pages load the floating
+# ``swagger-ui-dist@5`` and ``redoc@2`` without integrity, so whatever the CDN
+# served ran on the application's origin. The hashes are of the files in the
+# npm packages, which jsDelivr serves unchanged; a bump updates URL and hash.
+API_DOCS_ASSETS: Mapping[str, str] = MappingProxyType(
+    {
+        "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.33.1/swagger-ui-bundle.js": (
+            "sha384-ZPehFMQommnnuaZ4rpxgkgTT2DKFVp4hZC/7pLit+9Lek9T1YGSo23eHFbvNkXkw"
+        ),
+        "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.33.1/swagger-ui.css": (
+            "sha384-Ov4/wv3j2bmct8cDc5X4ngJZohVPzEmc6uDPH8WeljUxO5vtoykvMEfbu9Vh6RaW"
+        ),
+        "https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js": (
+            "sha384-w447zOpYfw/1Tv/5AK9NfHTlQIqE3RVR6KY62jCyy9zNDgO64cMwGGP1Fj0zJVf5"
+        ),
+    }
+)
+_SWAGGER_UI_JS, _SWAGGER_UI_CSS, _REDOC_JS = API_DOCS_ASSETS
 
 
 def api_docs_enabled(environ: Mapping[str, str] | None = None) -> bool:
@@ -194,6 +216,56 @@ def _remove_api_docs(app: FastAPI) -> None:
     ]
     app.docs_url = app.redoc_url = None
     app.swagger_ui_oauth2_redirect_url = None
+
+
+def _with_integrity(html: str) -> str:
+    """``html`` with integrity and CORS mode on every pinned asset it loads."""
+
+    for url, integrity in API_DOCS_ASSETS.items():
+        for attribute in ("src", "href"):
+            html = html.replace(
+                f'{attribute}="{url}"',
+                f'{attribute}="{url}" integrity="{integrity}" crossorigin="anonymous"',
+            )
+    return html
+
+
+def _serve_pinned_api_docs(app: FastAPI) -> None:
+    """Replace FastAPI's docs pages with the same pages on the pinned assets."""
+
+    openapi_url = app.openapi_url or ""
+
+    async def swagger_ui_html(request: Request) -> HTMLResponse:
+        root_path = request.scope.get("root_path", "").rstrip("/")
+        oauth2_redirect_url = app.swagger_ui_oauth2_redirect_url
+        page = get_swagger_ui_html(
+            openapi_url=root_path + openapi_url,
+            title=f"{app.title} - Swagger UI",
+            oauth2_redirect_url=root_path + oauth2_redirect_url if oauth2_redirect_url else None,
+            init_oauth=app.swagger_ui_init_oauth,
+            swagger_ui_parameters=app.swagger_ui_parameters,
+            swagger_js_url=_SWAGGER_UI_JS,
+            swagger_css_url=_SWAGGER_UI_CSS,
+        )
+        return HTMLResponse(_with_integrity(bytes(page.body).decode()))
+
+    async def redoc_html(request: Request) -> HTMLResponse:
+        root_path = request.scope.get("root_path", "").rstrip("/")
+        page = get_redoc_html(
+            openapi_url=root_path + openapi_url,
+            title=f"{app.title} - ReDoc",
+            redoc_js_url=_REDOC_JS,
+            # Google Fonts serves CSS that differs per browser: no integrity.
+            with_google_fonts=False,
+        )
+        return HTMLResponse(_with_integrity(bytes(page.body).decode()))
+
+    pages = {app.docs_url: swagger_ui_html, app.redoc_url: redoc_html}
+    routes = app.router.routes
+    for index, route in enumerate(routes):
+        endpoint = pages.get(getattr(route, "path", None)) if isinstance(route, Route) else None
+        if endpoint is not None:
+            routes[index] = Route(route.path, endpoint, include_in_schema=False)
 
 
 class _DocsContentSecurityPolicyMiddleware:
@@ -241,8 +313,9 @@ def setup_inator_app(
     ``docs_url``/``redoc_url``; ``False`` removes them. ``None`` (the
     default) reads ``ENABLE_API_DOCS``, which is on when unset. The OpenAPI
     document at ``openapi_url`` is served either way: ci-kit's deploy smoke
-    requires it. The docs pages get a Content-Security-Policy that lets
-    Swagger UI and ReDoc load from their CDN.
+    requires it. The docs pages load Swagger UI and ReDoc from jsDelivr,
+    pinned with Subresource Integrity (``API_DOCS_ASSETS``), and get a
+    Content-Security-Policy that allows that CDN.
 
     Every response under ``api_prefix`` carries ``Cache-Control: no-store``
     unless its route set a ``Cache-Control`` of its own: API answers hold a
@@ -290,6 +363,7 @@ def setup_inator_app(
     if api_docs is None:
         api_docs = api_docs_enabled()
     if api_docs:
+        _serve_pinned_api_docs(app)
         docs_pages = frozenset(_docs_pages(app))
         if docs_pages:
             # Inside delivery hardening, whose policy only fills an empty header.
