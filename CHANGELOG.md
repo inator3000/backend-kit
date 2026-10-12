@@ -3,6 +3,75 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 0.25.0 — 2026-10-12
+
+A minor release on 0.x from the follow-up round of the kits fixes of
+2026-10-12. Two safer defaults that every application already chose or does
+not notice, an operator command instead of a code in the logs, and
+deprecations of public API no application uses (removal in 0.26.0). No
+application needs a code change or an OpenAPI regeneration to bump.
+
+### Changed
+
+- `create_auth_bundle(..., token_requires_password=True)` is the default
+  (K1-P2-3): `POST /tokens` requires the current password, so a stolen
+  access token alone cannot mint a long-lived API token. Every application
+  already passed `True`. It needs `login_rate_limit_per_minute` (on by
+  default); an app that turns the login limit off must pass
+  `token_requires_password=False` or `create_auth_bundle` raises
+  `ValueError`. `TokensConfig(require_current_password=...)` keeps its
+  `False` default.
+- The bootstrap invite (K1-P3-7) expires after 7 days
+  (`ensure_first_invite(..., expires_in="7d")`,
+  `setup_inator_app(..., bootstrap_invite_expires_in="7d")`; `"never"` keeps
+  it until used; the expiry is set when the invite model has `expires_at`).
+  Its code is no longer printed to stdout: the startup line says it was
+  generated, when it expires and which command prints it. While no invite has
+  ever been redeemed, a start seeds a fresh one when the last one expired or
+  was revoked unused, so an install nobody entered within 7 days is not
+  locked out. A bad lifetime raises `ValueError` when wiring.
+
+### Added
+
+- `python -m inator_backend_kit.bootstrap_invite [--database-url URL]
+  [--table invite_codes]`: prints the code of the redeemable bootstrap invite
+  (no creator, not used, not revoked, not expired) alone on stdout, its
+  expiry on stderr; exit 1 when there is none. It reads `DATABASE_URL` by
+  default. `read_bootstrap_invite(url, table=...)` is the same as a function.
+  `invites.BOOTSTRAP_INVITE_COMMAND`, `invites.DEFAULT_BOOTSTRAP_INVITE_EXPIRES_IN`.
+
+### Deprecated
+
+Each warns with `DeprecationWarning` and is removed in 0.26.0 (K1-P3-2):
+
+- `inator_backend_kit.fastapi_contracts` (`fastapi_contract_snapshot`,
+  `fastapi_contract_inventory`, `FastAPIContractPolicy`, …): no application
+  or ci-kit uses it. Warns on import.
+- `inator_backend_kit.workspace_twin_testing`: no application adopted it.
+  Warns on import.
+- The stateless auth contract (`create_auth_router` / `create_auth_bundle`
+  without `browser_session`: `POST /auth/refresh` with the refresh token in
+  the body, neither rotated nor revocable). Every application runs browser
+  sessions. Warns when the router is built.
+
+### CI
+
+- The PostgreSQL 17.10 leg of `postgres-release-gate` is gone: every
+  application's release gate pins PostgreSQL 18.4, production's major.
+
+### Upgrading
+
+- Bump and relock. Nothing else is required for an app that passes
+  `token_requires_password=True` (all do) and a `browser_session` (all do).
+- Operator docs: replace `docker compose logs app | grep -A1 'Bootstrap invite
+  generated'` with `docker compose exec app python -m
+  inator_backend_kit.bootstrap_invite` (README of health, mail, money, movie).
+  An existing install keeps its invites; a bootstrap invite created by an
+  older kit has no expiry and keeps working until used.
+- An app test that builds `create_auth_router` without `browser_session`, or
+  imports the two deprecated modules, now sees a `DeprecationWarning`;
+  `-W error` turns it into a failure.
+
 ## 0.24.0 — 2026-10-12
 
 A minor release on 0.x from the wave-3 notes of the kits fixes of
