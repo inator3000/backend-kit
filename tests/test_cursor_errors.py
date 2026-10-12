@@ -64,3 +64,37 @@ async def test_a_refused_cursor_answers_400_with_its_code(cursor: str, code: str
     assert answer.json()["detail"]["code"] == code
     assert cursor not in answer.text
     assert good.json() == {"after": 7}
+
+
+# Netrun #87 / movie #86 (Rei): the 400 the handler answers was in no route's
+# contract, so a client generated from the document had no case for its codes.
+def test_a_cursor_route_documents_every_code_the_handler_answers() -> None:
+    from inator_backend_kit import (
+        ApplicationErrorHttpSpec,
+        CursorError,
+        ErrorKind,
+        application_error_responses,
+        cursor_error_responses,
+    )
+
+    catalog = {"filter_invalid": ApplicationErrorHttpSpec(ErrorKind.INVALID_INPUT, 400)}
+    app = _app()
+
+    @app.get(
+        "/api/filtered",
+        responses=cursor_error_responses(application_error_responses(catalog, "filter_invalid")),
+    )
+    async def filtered(cursor: str | None = None) -> dict[str, int]:
+        return {"after": ITEMS.decode(cursor)[0] if cursor else 0}
+
+    @app.get("/api/plain", responses=cursor_error_responses())
+    async def plain(cursor: str | None = None) -> dict[str, int]:
+        return {"after": ITEMS.decode(cursor)[0] if cursor else 0}
+
+    answered = {CursorError.code, *(kind.code for kind in CursorError.__subclasses__())}
+    paths = app.openapi()["paths"]
+    for path, own in (("/api/filtered", {"filter_invalid"}), ("/api/plain", set())):
+        detail = paths[path]["get"]["responses"]["400"]["content"]["application/json"]["schema"][
+            "properties"
+        ]["detail"]
+        assert set(detail["properties"]["code"]["enum"]) == answered | own, path

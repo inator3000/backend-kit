@@ -580,5 +580,11 @@ Migrations are additive and feature-by-feature:
 
 Existing HTTP-coupled persistence helpers such as `commit_or_409()` and
 `CursorCodec.decode_or_422()` remain supported for compatibility. New
-application code should use pure SQLAlchemy/UoW behavior and `CursorCodec.decode()`
-with an app error at the application boundary.
+application code uses pure SQLAlchemy/UoW behavior and calls
+`CursorCodec.decode()` without wrapping it: `setup_inator_app` answers a
+refused cursor (`CursorError`) with 400 and one of `CURSOR_ERROR_CODES` in
+`{"detail": {"code", "message"}}`. Publish that 400 in the route's contract
+with `responses=cursor_error_responses(application_error_responses(...))`, or
+declare `CURSOR_ERROR_RESPONSE` on the dependency that decodes the cursor with
+`declare_dependency_error_responses`; either merges the cursor codes into a
+400 the route already documents.

@@ -29,6 +29,7 @@ cannot add ``responses=`` to a route it does not declare.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -39,6 +40,7 @@ from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 
 from .http_error_responses import _canonical_detail_schema
+from .pagination import CURSOR_ERROR_CODES, CURSOR_ERROR_MESSAGE
 from .request_body_limits import (
     REQUEST_BODY_TIMEOUT,
     REQUEST_BODY_TOO_LARGE,
@@ -303,6 +305,38 @@ def _add_to_documented_response(
         media["schema"] = {"anyOf": [schema, refusal]}
 
 
+CURSOR_ERROR_RESPONSE = DependencyErrorResponse(
+    400, CURSOR_ERROR_MESSAGE, codes=CURSOR_ERROR_CODES
+)
+"""The 400 ``setup_inator_app`` answers a refused page cursor with.
+
+Declare it on the dependency or handler that decodes a cursor
+(``declare_dependency_error_responses``), or use ``cursor_error_responses``
+in the route's ``responses=``.
+"""
+
+
+def cursor_error_responses(
+    responses: Mapping[int | str, dict[str, Any]] | None = None,
+) -> dict[int | str, dict[str, Any]]:
+    """``responses`` plus the 400 of a refused page cursor, for ``responses=``.
+
+    A route that decodes a cursor answers ``CURSOR_ERROR_CODES`` with 400
+    through the kit's handler. Pass the route's own entries, such as
+    ``application_error_responses(...)``: a 400 already there keeps its
+    description and codes and gets the cursor codes in the same enum. The
+    argument is not modified.
+    """
+
+    merged: dict[int | str, dict[str, Any]] = copy.deepcopy(dict(responses or {}))
+    rendered = _openapi_response([CURSOR_ERROR_RESPONSE])
+    key: int | str = "400" if "400" in merged and 400 not in merged else 400
+    existing = merged.setdefault(key, rendered)
+    if existing is not rendered and isinstance(existing, dict):
+        _add_to_documented_response(existing, rendered, [CURSOR_ERROR_RESPONSE])
+    return merged
+
+
 def publish_dependency_error_responses(
     app: FastAPI,
     document: dict[str, Any],
@@ -374,7 +408,9 @@ def install_dependency_error_responses(
 
 
 __all__ = [
+    "CURSOR_ERROR_RESPONSE",
     "DependencyErrorResponse",
+    "cursor_error_responses",
     "declare_dependency_error_responses",
     "install_dependency_error_responses",
     "publish_dependency_error_responses",

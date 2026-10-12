@@ -15,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.responses import JSONResponse, Response
 
 from .errors import ApplicationError, ErrorKind, ServiceError, _validate_error_code
-from .pagination import CursorError
+from .pagination import CURSOR_ERROR_MESSAGE, CursorError
 
 
 LOGGER = logging.getLogger(__name__)
@@ -283,7 +283,7 @@ async def cursor_error_handler(request: Request, error: CursorError) -> Response
         status_code=400,
         detail={
             "code": error.code,
-            "message": "The page cursor is invalid or belongs to another listing",
+            "message": CURSOR_ERROR_MESSAGE,
         },
     )
 

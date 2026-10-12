@@ -46,6 +46,17 @@ class CursorShapeMismatch(CursorError):
     code = "cursor_shape_mismatch"
 
 
+CURSOR_ERROR_CODES: tuple[str, ...] = (
+    CursorError.code,
+    CursorNamespaceMismatch.code,
+    CursorSortMismatch.code,
+    CursorVersionMismatch.code,
+    CursorShapeMismatch.code,
+)
+"""Every ``detail.code`` the kit answers a refused cursor with (400)."""
+CURSOR_ERROR_MESSAGE = "The page cursor is invalid or belongs to another listing"
+
+
 def _b64encode(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
 
