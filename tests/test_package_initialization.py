@@ -180,6 +180,8 @@ PURE_MODULE_EXPORTS = {
     "background_workers": (
         "BACKGROUND_WORKER_DOWN",
         "BackgroundWorker",
+        "PERIODIC_JOB_NOT_STARTED",
+        "PeriodicJob",
         "SupervisedWorkers",
     ),
     "serving": (

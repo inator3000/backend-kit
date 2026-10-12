@@ -1,0 +1,192 @@
+"""Server-sent-events responses that recheck access while they stay open.
+
+A route's dependencies authorize the request once, when the stream opens. An
+event stream can stay open for hours, so a sign-out, a revoked session or a
+removed role did not reach a tab that was already listening. :func:`event_stream`
+calls the application's ``recheck`` every ``recheck_seconds``; when it answers
+``False`` (or raises), the client gets one ``revoked`` event and the stream
+ends. In between, a comment line every ``keepalive_seconds`` keeps proxies
+from closing a quiet stream, and ``max_age_seconds`` can end a stream so the
+browser's ``EventSource`` reconnects through the route's dependencies again.
+
+The stream ends when ``frames`` ends; a disconnected client or a server
+shutdown cancels it (run the server with :func:`serve_app` so shutdown does
+not wait for it).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from starlette.responses import StreamingResponse
+
+_logger = logging.getLogger(__name__)
+
+SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+"""Headers every event stream carries: no caching, no proxy buffering."""
+
+REVOKED_EVENT = "revoked"
+"""The event an ended authorization sends before the stream closes."""
+
+KEEPALIVE_FRAME = ": keep-alive\n\n"
+
+
+@dataclass(frozen=True, slots=True)
+class ServerSentEvent:
+    """One event. ``data`` that is not a string is sent as compact JSON."""
+
+    data: Any
+    event: str | None = None
+    id: str | None = None
+    retry_ms: int | None = None
+
+    def encode(self) -> str:
+        data = (
+            self.data
+            if isinstance(self.data, str)
+            else json.dumps(self.data, separators=(",", ":"))
+        )
+        lines: list[str] = []
+        for name, value in (("event", self.event), ("id", self.id)):
+            if value is not None:
+                if "\n" in value or "\r" in value:
+                    raise ValueError(f"SSE {name} must be one line")
+                lines.append(f"{name}: {value}")
+        if self.retry_ms is not None:
+            lines.append(f"retry: {int(self.retry_ms)}")
+        lines.extend(f"data: {line}" for line in data.splitlines() or [""])
+        return "\n".join(lines) + "\n\n"
+
+
+type AccessRecheck = Callable[[], Awaitable[bool]]
+"""Answers whether the stream's client may still receive it."""
+
+
+def _positive(name: str, value: float | None) -> None:
+    if value is not None and (isinstance(value, bool) or not value > 0):
+        raise ValueError(f"{name} must be a positive number of seconds or None")
+
+
+def event_stream(
+    frames: AsyncIterable[ServerSentEvent | str],
+    *,
+    recheck: AccessRecheck | None,
+    recheck_seconds: float = 60.0,
+    keepalive_seconds: float | None = 15.0,
+    max_age_seconds: float | None = None,
+    revoked_data: Any = None,
+    headers: dict[str, str] | None = None,
+) -> StreamingResponse:
+    """A ``text/event-stream`` response over ``frames``.
+
+    A ``str`` frame is the data of an unnamed event. ``recheck`` is required
+    on purpose: pass ``None`` only for a stream with nothing to protect. It
+    runs outside the request's dependencies, so it opens its own database
+    session. ``revoked_data`` is the ``revoked`` event's data (default
+    ``{"reason": "access_revoked"}``).
+    """
+
+    _positive("recheck_seconds", recheck_seconds)
+    _positive("keepalive_seconds", keepalive_seconds)
+    _positive("max_age_seconds", max_age_seconds)
+    revoked = ServerSentEvent(
+        {"reason": "access_revoked"} if revoked_data is None else revoked_data,
+        event=REVOKED_EVENT,
+    ).encode()
+    return StreamingResponse(
+        _stream(
+            frames,
+            recheck=recheck,
+            recheck_seconds=recheck_seconds,
+            keepalive_seconds=keepalive_seconds,
+            max_age_seconds=max_age_seconds,
+            revoked=revoked,
+        ),
+        media_type="text/event-stream",
+        headers={**SSE_HEADERS, **(headers or {})},
+    )
+
+
+async def _still_allowed(recheck: AccessRecheck) -> bool:
+    try:
+        return bool(await recheck())
+    except Exception:
+        # Fail closed: a check that cannot run does not keep a stream open.
+        _logger.warning("Event stream access recheck failed; closing it", exc_info=True)
+        return False
+
+
+async def _stream(
+    frames: AsyncIterable[ServerSentEvent | str],
+    *,
+    recheck: AccessRecheck | None,
+    recheck_seconds: float,
+    keepalive_seconds: float | None,
+    max_age_seconds: float | None,
+    revoked: str,
+) -> AsyncIterator[str]:
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    next_check = started + recheck_seconds
+    last_sent = started
+    iterator = aiter(frames)
+    pending: asyncio.Future[ServerSentEvent | str] | None = None
+    try:
+        while True:
+            now = loop.time()
+            if max_age_seconds is not None and now - started >= max_age_seconds:
+                return
+            if recheck is not None and now >= next_check:
+                if not await _still_allowed(recheck):
+                    yield revoked
+                    return
+                next_check = loop.time() + recheck_seconds
+            if pending is None:
+                pending = asyncio.ensure_future(anext(iterator))
+            deadlines = [next_check] if recheck is not None else []
+            if keepalive_seconds is not None:
+                deadlines.append(last_sent + keepalive_seconds)
+            if max_age_seconds is not None:
+                deadlines.append(started + max_age_seconds)
+            timeout = max(0.0, min(deadlines) - loop.time()) if deadlines else None
+            done, _ = await asyncio.wait({pending}, timeout=timeout)
+            if pending in done:
+                finished, pending = pending, None
+                try:
+                    frame = finished.result()
+                except StopAsyncIteration:
+                    return
+                yield frame.encode() if isinstance(frame, ServerSentEvent) else (
+                    ServerSentEvent(frame).encode()
+                )
+                last_sent = loop.time()
+            elif (
+                keepalive_seconds is not None
+                and loop.time() >= last_sent + keepalive_seconds
+            ):
+                yield KEEPALIVE_FRAME
+                last_sent = loop.time()
+    finally:
+        if pending is not None:
+            pending.cancel()
+            # Let the frames generator unwind before it is closed; wait()
+            # does not raise the pending task's cancellation.
+            await asyncio.wait({pending})
+        close = getattr(iterator, "aclose", None)
+        if close is not None:
+            await close()
+
+
+__all__ = [
+    "AccessRecheck",
+    "KEEPALIVE_FRAME",
+    "REVOKED_EVENT",
+    "SSE_HEADERS",
+    "ServerSentEvent",
+    "event_stream",
+]

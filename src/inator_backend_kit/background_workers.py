@@ -182,4 +182,71 @@ class SupervisedWorkers:
             delay = min(delay * 2, self._max_restart_delay_seconds)
 
 
-__all__ = ["BACKGROUND_WORKER_DOWN", "BackgroundWorker", "SupervisedWorkers"]
+PERIODIC_JOB_NOT_STARTED = "periodic_job_not_started"
+"""The readiness code while a job that gates readiness has not succeeded once."""
+
+
+class PeriodicJob:
+    """Run ``run_once`` every ``interval_seconds``, for :class:`SupervisedWorkers`.
+
+    ``workers.start({job.name: job})``: a run that raises is logged and the
+    next one comes after the interval, so a failing job neither stops nor
+    restarts in a tight loop. ``initial_delay_seconds`` defers the first run.
+    With ``ready_after_first_run``, :meth:`readiness_check` reports the
+    instance not ready until one run succeeded, for a job whose first result
+    the application needs (a cache it fills, a reconciliation).
+    """
+
+    def __init__(
+        self,
+        name: str,
+        run_once: Callable[[], Awaitable[None]],
+        interval_seconds: float,
+        *,
+        initial_delay_seconds: float = 0.0,
+        ready_after_first_run: bool = False,
+        logger: logging.Logger | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        if not isinstance(name, str) or _WORKER_NAME.fullmatch(name) is None:
+            raise ValueError(f"Periodic job name {name!r} is not a valid worker name")
+        if not interval_seconds > 0:
+            raise ValueError("interval_seconds must be positive")
+        if not initial_delay_seconds >= 0:
+            raise ValueError("initial_delay_seconds must not be negative")
+        self.name = name
+        self._run_once = run_once
+        self._interval_seconds = interval_seconds
+        self._initial_delay_seconds = initial_delay_seconds
+        self._ready_after_first_run = ready_after_first_run
+        self._logger = logger or _logger
+        self._sleep = sleep
+        self._succeeded = False
+
+    async def __call__(self) -> None:
+        if self._initial_delay_seconds:
+            await self._sleep(self._initial_delay_seconds)
+        while True:
+            try:
+                await self._run_once()
+            except Exception:
+                self._logger.exception("Periodic job %s failed", self.name)
+            else:
+                self._succeeded = True
+            await self._sleep(self._interval_seconds)
+
+    async def readiness_check(self, _db: object = None) -> NotReady | None:
+        """A ``readiness_checks=`` entry; always ready without ``ready_after_first_run``."""
+
+        if self._ready_after_first_run and not self._succeeded:
+            return NotReady(f"{PERIODIC_JOB_NOT_STARTED}: {self.name}")
+        return None
+
+
+__all__ = [
+    "BACKGROUND_WORKER_DOWN",
+    "BackgroundWorker",
+    "PERIODIC_JOB_NOT_STARTED",
+    "PeriodicJob",
+    "SupervisedWorkers",
+]

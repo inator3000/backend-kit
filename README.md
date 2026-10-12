@@ -571,6 +571,64 @@ document, say): the delivery policy's `html_cache_control` is for the SPA
 shell, not for API answers. The SPA and static assets keep the delivery
 policy.
 
+A job that runs every few minutes is a `PeriodicJob` under the same
+supervisor: a run that raises is logged and the next one comes after the
+interval, and `ready_after_first_run=True` keeps the instance not ready
+(`periodic_job_not_started: <name>`) until one run succeeded:
+
+```python
+from inator_backend_kit import PeriodicJob
+
+retention = PeriodicJob("log_retention", prune_old_logs, interval_seconds=3600,
+                        initial_delay_seconds=60)
+await workers.start({retention.name: retention})
+# readiness_checks=[workers.readiness_check, retention.readiness_check]
+```
+
+`stop()` waits at most `stop_timeout_seconds` (default 10) and names the
+workers that ignored their cancellation, so the shutdown steps after it run.
+asyncio's teardown still waits for such a worker, so a worker must end when
+cancelled for the process to exit.
+
+### Server-sent events that recheck access
+
+A route's dependencies authorize an event stream once, when it opens.
+`event_stream` keeps checking: it calls the application's `recheck` every
+`recheck_seconds` (default 60) and, when it answers `False` or raises, sends
+one `revoked` event (`{"reason": "access_revoked"}` unless `revoked_data=`)
+and ends the stream. A quiet stream gets a `: keep-alive` comment every
+`keepalive_seconds` (15); `max_age_seconds` ends a stream so `EventSource`
+reconnects through the dependencies. The response carries
+`Cache-Control: no-cache` and `X-Accel-Buffering: no`.
+
+```python
+from inator_backend_kit import ServerSentEvent, event_stream
+
+
+@router.get("/{account_id}/events")
+async def account_events(account_id: UUID, request: Request,
+                         user=Depends(get_current_user)):
+    session_id = current_session_id(request)
+
+    async def still_allowed() -> bool:
+        # Runs outside the request's dependencies: open a session.
+        async with session_factory() as db:
+            return await session_is_live(db, session_id) and await can_read(
+                db, user.id, account_id
+            )
+
+    async def frames():
+        async for change in watch(account_id):
+            yield ServerSentEvent(change.as_json(), event="change")
+
+    return event_stream(frames(), recheck=still_allowed)
+```
+
+`recheck` is required; pass `None` only for a stream with nothing to protect.
+A `str` frame is the data of an unnamed event. A client disconnect or server
+shutdown cancels the stream and closes `frames`; serve with `serve_app` so
+shutdown does not wait for open streams.
+
 ### Serving with a bounded shutdown
 
 uvicorn waits for every open connection before it runs the lifespan shutdown,

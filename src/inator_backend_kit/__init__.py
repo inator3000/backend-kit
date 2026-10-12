@@ -140,7 +140,17 @@ if TYPE_CHECKING:
     from .background_workers import (
         BACKGROUND_WORKER_DOWN,
         BackgroundWorker,
+        PERIODIC_JOB_NOT_STARTED,
+        PeriodicJob,
         SupervisedWorkers,
+    )
+    from .sse import (
+        AccessRecheck,
+        KEEPALIVE_FRAME,
+        REVOKED_EVENT,
+        SSE_HEADERS,
+        ServerSentEvent,
+        event_stream,
     )
     from .serving import (
         DEFAULT_GRACEFUL_SHUTDOWN_SECONDS,
@@ -820,7 +830,15 @@ __all__ = [
     "ReadinessCheck",
     "BACKGROUND_WORKER_DOWN",
     "BackgroundWorker",
+    "PERIODIC_JOB_NOT_STARTED",
+    "PeriodicJob",
     "SupervisedWorkers",
+    "AccessRecheck",
+    "KEEPALIVE_FRAME",
+    "REVOKED_EVENT",
+    "SSE_HEADERS",
+    "ServerSentEvent",
+    "event_stream",
     "DEFAULT_GRACEFUL_SHUTDOWN_SECONDS",
     "app_starter",
     "serve_app",
@@ -970,7 +988,17 @@ _MODULE_EXPORTS = {
     "background_workers": (
         "BACKGROUND_WORKER_DOWN",
         "BackgroundWorker",
+        "PERIODIC_JOB_NOT_STARTED",
+        "PeriodicJob",
         "SupervisedWorkers",
+    ),
+    "sse": (
+        "AccessRecheck",
+        "KEEPALIVE_FRAME",
+        "REVOKED_EVENT",
+        "SSE_HEADERS",
+        "ServerSentEvent",
+        "event_stream",
     ),
     "serving": (
         "DEFAULT_GRACEFUL_SHUTDOWN_SECONDS",

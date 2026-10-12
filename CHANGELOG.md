@@ -42,6 +42,13 @@ Releases before this file existed are described in their
 
 ### Added
 
+- `event_stream()` / `ServerSentEvent`: a `text/event-stream` response that
+  rechecks access every `recheck_seconds` and ends with one `revoked` event
+  when the client lost it, sends keep-alive comments and can end at
+  `max_age_seconds`.
+- `PeriodicJob`: an interval job for `SupervisedWorkers`; failures are
+  logged and the next run comes after the interval; optional readiness until
+  the first success.
 - `serve_app()` / `app_starter()`: run the app under uvicorn with
   `graceful_shutdown_seconds` (default 5), so an open SSE stream no longer
   keeps the process alive after SIGTERM and the lifespan shutdown runs.

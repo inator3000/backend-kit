@@ -11,7 +11,7 @@ import logging
 
 import pytest
 
-from inator_backend_kit import NotReady, SupervisedWorkers
+from inator_backend_kit import NotReady, PeriodicJob, SupervisedWorkers
 
 
 class GatedSleep:
@@ -417,3 +417,61 @@ def test_after_a_bounded_stop_the_next_shutdown_steps_run_and_the_process_exits(
     stop_seconds = float(finished.stdout.split("AFTER-STOP ")[1])
     assert stop_seconds < 2
     assert "slow-to-stop" in finished.stderr
+@pytest.mark.asyncio
+async def test_a_periodic_job_survives_failures_and_gates_readiness_on_a_success(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Six applications wrote this loop by hand; dash's had no readiness and
+    # stopped for good on its first exception.
+    sleep = GatedSleep()
+    outcomes = [RuntimeError("upstream down"), None]
+    runs: list[str] = []
+
+    async def reconcile() -> None:
+        runs.append("run")
+        outcome = outcomes.pop(0)
+        if outcome is not None:
+            raise outcome
+
+    job = PeriodicJob(
+        "reconcile",
+        reconcile,
+        interval_seconds=30,
+        ready_after_first_run=True,
+        sleep=sleep,
+    )
+    workers = SupervisedWorkers(sleep=sleep)
+    with caplog.at_level(logging.ERROR):
+        await workers.start({job.name: job})
+        await asyncio.wait_for(sleep.waiting.wait(), timeout=5)
+
+        assert runs == ["run"]
+        assert sleep.delays == [30]
+        assert reason(await job.readiness_check()) == "periodic_job_not_started: reconcile"
+        assert "Periodic job reconcile failed" in caplog.text
+        assert workers.down == ()
+
+        await sleep.release()
+        await asyncio.wait_for(sleep.waiting.wait(), timeout=5)
+
+    assert runs == ["run", "run"]
+    assert await job.readiness_check() is None
+    await asyncio.wait_for(workers.stop(), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_a_periodic_job_waits_its_initial_delay() -> None:
+    sleep = GatedSleep()
+    runs: list[str] = []
+
+    async def tick() -> None:
+        runs.append("tick")
+
+    job = PeriodicJob("tick", tick, interval_seconds=5, initial_delay_seconds=2, sleep=sleep)
+    task = asyncio.create_task(job())
+    await asyncio.wait_for(sleep.waiting.wait(), timeout=5)
+
+    assert (runs, sleep.delays) == ([], [2])
+    assert await job.readiness_check() is None
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
