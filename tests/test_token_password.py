@@ -189,9 +189,25 @@ async def test_minting_attempts_spend_the_login_budget(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_without_the_option_minting_needs_no_password(tmp_path: Path) -> None:
-    # Apps that bump without opting in keep their behaviour and contract.
+async def test_by_default_minting_needs_the_password(tmp_path: Path) -> None:
+    # K1-P2-3: on since 0.25.0, so a stolen access token alone mints nothing
+    # in an app that never heard of the option.
     deployment = await deploy(tmp_path)
+    try:
+        await add_user(deployment)
+        async with browser(deployment.app) as tab:
+            token = await sign_in(tab)
+
+            assert (await mint(tab, token)).status_code == 422
+        assert "currentPassword" in token_request_schema(deployment)["required"]
+    finally:
+        await deployment.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_opting_out_minting_needs_no_password(tmp_path: Path) -> None:
+    # token_requires_password=False keeps the pre-0.25 behaviour and contract.
+    deployment = await deploy(tmp_path, token_requires_password=False)
     try:
         await add_user(deployment)
         async with browser(deployment.app) as tab:

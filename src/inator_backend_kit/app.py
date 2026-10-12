@@ -30,7 +30,11 @@ from .dependency_error_responses import install_dependency_error_responses
 from .env import env_bool
 from .http_errors import cursor_error_handler, request_validation_error_handler
 from .pagination import CursorError
-from .invites import ensure_first_invite
+from .invites import (
+    DEFAULT_BOOTSTRAP_INVITE_EXPIRES_IN,
+    _configured_bootstrap_expiry,
+    ensure_first_invite,
+)
 from .readiness import NotReady, ReadinessCheck
 from .request_body_limits import RequestBodyLimits, install_request_body_limits
 from .version import DEFAULT_VERSION_FILE, get_app_version, make_version_router
@@ -306,8 +310,14 @@ def setup_inator_app(
     request_body_limits: RequestBodyLimits | None = RequestBodyLimits(),
     api_cache_control: str | None = "no-store",
     api_docs: bool | None = None,
+    bootstrap_invite_expires_in: str = DEFAULT_BOOTSTRAP_INVITE_EXPIRES_IN,
 ) -> None:
     """Install shared middleware, system/auth routes, invite seed and SPA.
+
+    At startup :func:`ensure_first_invite` seeds the bootstrap invite while
+    nobody can get in; it expires after ``bootstrap_invite_expires_in``
+    (7 days; "never" keeps it until used). Its code is not logged: the
+    operator prints it with ``python -m inator_backend_kit.bootstrap_invite``.
 
     ``api_docs`` serves the interactive docs pages at the FastAPI app's
     ``docs_url``/``redoc_url``; ``False`` removes them. ``None`` (the
@@ -416,9 +426,16 @@ def setup_inator_app(
     app.include_router(auth.tokens_router, prefix=api_prefix)
     app.include_router(auth.invites_router, prefix=api_prefix)
 
+    _configured_bootstrap_expiry(bootstrap_invite_expires_in)
+
     async def seed_first_invite() -> None:
         async for db in get_db():
-            await ensure_first_invite(db, invite_model, log_prefix=log_prefix)
+            await ensure_first_invite(
+                db,
+                invite_model,
+                log_prefix=log_prefix,
+                expires_in=bootstrap_invite_expires_in,
+            )
             break
 
     # Starlette does not run ``on_startup`` handlers when an application

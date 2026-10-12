@@ -108,6 +108,21 @@ async def _seed_invite():
         await ensure_first_invite(s, InviteCode)
 ```
 
+The bootstrap invite expires after 7 days (`expires_in=`, or
+`setup_inator_app(..., bootstrap_invite_expires_in=)`; `"never"` keeps it
+until used) and its code is not printed or logged. The operator prints it
+from the database, in the app container:
+
+```bash
+docker compose exec app python -m inator_backend_kit.bootstrap_invite
+```
+
+The code is printed alone on stdout and its expiry on stderr; it reads
+`DATABASE_URL` and the `invite_codes` table (`--database-url`, `--table` for
+other names). Exit 1 means no bootstrap invite can be redeemed. While no
+invite has ever been redeemed, the next start seeds a fresh one when the last
+expired or was revoked; once any invite was redeemed, none is seeded again.
+
 That's the whole auth surface. Project code only declares its
 `User`/`InviteCode` SQLAlchemy classes and the small `UpdateMeIn`
 schema; everything else lives here.
@@ -361,7 +376,7 @@ user has stored.
 | `BrowserSessionConfig`  | opt-in stateful HttpOnly refresh-cookie mode for browsers     |
 | `make_version_router`   | minimal `{"version": "…"}` endpoint                          |
 | `get_app_version`       | immutable runtime version resolver                           |
-| `ensure_first_invite`   | bootstrap helper — random invite printed to stdout on startup |
+| `ensure_first_invite`   | bootstrap invite (7 days) seeded at startup; code never logged |
 | `create_tokens_router`  | `/tokens` GET/POST/DELETE for long-lived API tokens          |
 | `make_api_token_auth`   | dep that resolves `X-API-Token` header → User                |
 | `make_jwt_or_token_auth`| dep accepting EITHER Bearer JWT OR `X-API-Token`             |
@@ -2271,10 +2286,11 @@ from the verified JWT workspace context, and list/revoke queries filter both
 row on request-local state so `make_get_current_workspace` can enforce its
 scope without changing the route's current-user type.
 
-### Minting needs the current password (opt-in)
+### Minting needs the current password (on by default)
 
 An access token lives ten minutes; an API token can live forever. With
-`create_auth_bundle(..., token_requires_password=True)` (or
+`create_auth_bundle(..., token_requires_password=True)`, the default since
+0.25.0 (`False` opts out; it needs `login_rate_limit_per_minute`) (or
 `TokensConfig(require_current_password=True, password_work_limiter=...,
 password_attempt_limiter=...)`), `POST /tokens` also takes `currentPassword`
 (or `current_password`), so a stolen access token or a browser left signed in

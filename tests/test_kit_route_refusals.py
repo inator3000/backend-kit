@@ -557,7 +557,11 @@ _REFUSALS = {
         deployment={"token_requires_password": True, **_ONE_ATTEMPT},
     ),
     "tokens: lifetime that is none": _Refusal(
-        "post", "/api/tokens", 400, _mint_a_token_with_a_lifetime_that_is_none
+        "post",
+        "/api/tokens",
+        400,
+        _mint_a_token_with_a_lifetime_that_is_none,
+        deployment={"token_requires_password": False},
     ),
     "tokens: unknown token": _Refusal(
         "delete", "/api/tokens/{token_id}", 404, _revoke_an_unknown_token
@@ -649,6 +653,7 @@ async def test_a_route_lists_no_refusal_its_configuration_rules_out(
         refresh_rate_limit_per_minute=None,
         registration_rate_limit_per_minute=None,
         invite_failure_limit=None,
+        token_requires_password=False,
     )
     try:
         async with _client(deployment) as client:
@@ -674,6 +679,7 @@ async def test_a_route_lists_no_refusal_its_configuration_rules_out(
         tmp_path / "browser",
         login_rate_limit_per_minute=None,
         invite_max_unused_per_user=None,
+        token_requires_password=False,
     )
     try:
         async with _client(deployment) as client:

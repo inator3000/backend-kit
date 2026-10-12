@@ -276,7 +276,7 @@ def create_auth_bundle(
     invite_default_expires_in: str = DEFAULT_INVITE_EXPIRES_IN,
     invite_max_expires_in: str | None = DEFAULT_INVITE_MAX_EXPIRES_IN,
     invite_max_unused_per_user: int | None = DEFAULT_INVITE_MAX_UNUSED_PER_USER,
-    token_requires_password: bool = False,
+    token_requires_password: bool = True,
     invite_failure_limit: int | None = DEFAULT_INVITE_FAILURE_LIMIT,
     invite_failure_window_seconds: float = DEFAULT_INVITE_FAILURE_WINDOW_SECONDS,
     token_revoked_on_password_change: bool = False,
@@ -296,11 +296,13 @@ def create_auth_bundle(
     ``invite_failure_window_seconds`` cap failed invite redemptions from all
     clients together (``AuthConfig`` describes them and their trade-off).
 
-    ``token_requires_password=True`` makes ``POST /tokens`` require the
-    current password (``current_password`` in the body), checked like
-    ``POST /auth/password``: same 400 for a wrong one, same login budget.
-    The UI kit's token panel must send it (``requireCurrentPassword``).
-    It needs a login limit (``login_rate_limit_per_minute``).
+    ``token_requires_password`` (on by default since 0.25.0) makes
+    ``POST /tokens`` require the current password (``current_password`` in
+    the body), checked like ``POST /auth/password``: same 400 for a wrong
+    one, same login budget, so a stolen access token alone cannot mint a
+    long-lived API token. The UI kit's token panel must send it
+    (``requireCurrentPassword``). It needs a login limit
+    (``login_rate_limit_per_minute``); ``False`` restores the old behaviour.
 
     ``token_revoked_on_password_change=True`` makes ``POST /auth/password``
     also delete every API token of the user; ``token_revoked_on_revoke_all

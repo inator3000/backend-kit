@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -46,22 +46,84 @@ DEFAULT_INVITE_MAX_EXPIRES_IN = "30d"
 DEFAULT_INVITE_MAX_UNUSED_PER_USER = 5
 
 
+DEFAULT_BOOTSTRAP_INVITE_EXPIRES_IN = "7d"
+BOOTSTRAP_INVITE_COMMAND = "python -m inator_backend_kit.bootstrap_invite"
+
+
 async def ensure_first_invite(
     db: AsyncSession,
     invite_model: type,
     *,
     log_prefix: str = "[backend-kit]",
+    expires_in: str = DEFAULT_BOOTSTRAP_INVITE_EXPIRES_IN,
 ) -> str | None:
-    """Insert a random invite if none exist. Returns the code, or None
-    if invites were already present."""
-    existing = (await db.execute(select(invite_model).limit(1))).scalar_one_or_none()
-    if existing is not None:
+    """Seed the bootstrap invite while nobody can get into the install yet.
+
+    A bootstrap invite has no creator. One is inserted when no invite was
+    ever redeemed and none can be redeemed now: an empty table, or an earlier
+    bootstrap invite that expired or was revoked before anyone used it (the
+    next start seeds a fresh one). Once any invite has been redeemed, nothing
+    is ever inserted again.
+
+    It expires after ``expires_in`` ("<n>d", "<n>y" or "never"; 7 days by
+    default) when the model has an ``expires_at`` column. The code is never
+    printed or logged: the log line names :data:`BOOTSTRAP_INVITE_COMMAND`,
+    which prints it from the database. Returns the code, or None when
+    nothing was inserted.
+    """
+    ttl = _configured_bootstrap_expiry(expires_in)
+    redeemed = await db.execute(
+        select(invite_model.used_at).where(invite_model.used_at.is_not(None)).limit(1)
+    )
+    if redeemed.first() is not None:
+        return None
+    unused = (
+        await db.execute(select(invite_model).where(invite_model.used_at.is_(None)))
+    ).scalars()
+    if any(_redeemable(invite) for invite in unused):
         return None
     code = secrets.token_urlsafe(16)
-    db.add(invite_model(code=code))
+    values: dict[str, Any] = {"code": code}
+    expires_at = None
+    if ttl is not None and hasattr(invite_model, "expires_at"):
+        expires_at = datetime.now(timezone.utc) + ttl
+        values["expires_at"] = expires_at
+    db.add(invite_model(**values))
     await db.commit()
-    print(f"\n{log_prefix} Bootstrap invite generated:\n    {code}\n", flush=True)
+    lifetime = (
+        "never expires"
+        if expires_at is None
+        else f"expires {expires_at.strftime('%Y-%m-%d %H:%M')} UTC"
+    )
+    print(
+        f"{log_prefix} Bootstrap invite generated ({lifetime}). "
+        f"Print it in the app container with: {BOOTSTRAP_INVITE_COMMAND}",
+        flush=True,
+    )
     return code
+
+
+def _configured_bootstrap_expiry(value: object) -> Optional[timedelta]:
+    if isinstance(value, str) and value:
+        try:
+            ttl = lifetime_duration(value)
+            if ttl is not None:
+                _ = datetime.now(timezone.utc) + ttl  # a lifetime past datetime.max
+            return ttl
+        except (ValueError, OverflowError):
+            pass
+    raise ValueError(
+        f"bootstrap invite expires_in={value!r} is not a lifetime: use '<n>d', "
+        "'<n>y' or 'never'"
+    )
+
+
+def _redeemable(invite: Any) -> bool:
+    return (
+        getattr(invite, "used_at", None) is None
+        and getattr(invite, "revoked_at", None) is None
+        and not is_expired(getattr(invite, "expires_at", None))
+    )
 
 
 @dataclass

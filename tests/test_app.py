@@ -94,8 +94,9 @@ async def test_invite_seed_is_composed_with_a_custom_lifespan(
     async def get_db():
         yield session
 
-    async def seed(db, _model, *, log_prefix: str):
+    async def seed(db, _model, *, log_prefix: str, expires_in: str):
         assert db is session
+        assert expires_in == "7d"
         assert log_prefix == "[test]"
         events.append("invite-seeded")
 
