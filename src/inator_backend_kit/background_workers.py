@@ -184,6 +184,8 @@ class SupervisedWorkers:
 
 PERIODIC_JOB_NOT_STARTED = "periodic_job_not_started"
 """The readiness code while a job that gates readiness has not succeeded once."""
+PERIODIC_JOB_STALE = "periodic_job_stale"
+"""The readiness code when a job's last success is older than ``stale_after_seconds``."""
 
 
 class PeriodicJob:
@@ -194,7 +196,17 @@ class PeriodicJob:
     restarts in a tight loop. ``initial_delay_seconds`` defers the first run.
     With ``ready_after_first_run``, :meth:`readiness_check` reports the
     instance not ready until one run succeeded, for a job whose first result
-    the application needs (a cache it fills, a reconciliation).
+    the application needs (a cache it fills, a reconciliation). With
+    ``stale_after_seconds`` it also reports not ready once no run has
+    succeeded for that long (counted from the job's start before the first
+    success), for a job that must keep succeeding.
+
+    ``drain_on_stop`` lets a run in flight finish when the job is stopped
+    (``SupervisedWorkers.stop`` cancels it): the run is shielded, the job
+    stops once it returns. For a run that must not stop halfway, such as one
+    that changes files and records that in the database. Give
+    ``SupervisedWorkers`` a ``stop_timeout_seconds`` the longest run fits in;
+    past it, ``stop`` logs the job and goes on while the run still finishes.
     """
 
     def __init__(
@@ -205,8 +217,11 @@ class PeriodicJob:
         *,
         initial_delay_seconds: float = 0.0,
         ready_after_first_run: bool = False,
+        stale_after_seconds: float | None = None,
+        drain_on_stop: bool = False,
         logger: logging.Logger | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if not isinstance(name, str) or _WORKER_NAME.fullmatch(name) is None:
             raise ValueError(f"Periodic job name {name!r} is not a valid worker name")
@@ -214,32 +229,75 @@ class PeriodicJob:
             raise ValueError("interval_seconds must be positive")
         if not initial_delay_seconds >= 0:
             raise ValueError("initial_delay_seconds must not be negative")
+        if stale_after_seconds is not None and not stale_after_seconds > 0:
+            raise ValueError("stale_after_seconds must be positive")
         self.name = name
         self._run_once = run_once
         self._interval_seconds = interval_seconds
         self._initial_delay_seconds = initial_delay_seconds
         self._ready_after_first_run = ready_after_first_run
+        self._stale_after_seconds = stale_after_seconds
+        self._drain_on_stop = drain_on_stop
         self._logger = logger or _logger
         self._sleep = sleep
+        self._clock = clock
         self._succeeded = False
+        # The last success, or the start before the first one.
+        self._fresh_since: float | None = None
 
     async def __call__(self) -> None:
+        self._fresh_since = self._clock()
         if self._initial_delay_seconds:
             await self._sleep(self._initial_delay_seconds)
         while True:
             try:
-                await self._run_once()
+                await self._run()
             except Exception:
                 self._logger.exception("Periodic job %s failed", self.name)
             else:
                 self._succeeded = True
+                self._fresh_since = self._clock()
             await self._sleep(self._interval_seconds)
 
+    async def _run(self) -> None:
+        if not self._drain_on_stop:
+            await self._run_once()
+            return
+        run = asyncio.ensure_future(self._run_once())
+        cancelled = False
+        while True:
+            try:
+                await asyncio.shield(run)
+            except asyncio.CancelledError:
+                if run.done():
+                    raise
+                cancelled = True
+                continue
+            except Exception:
+                if cancelled:
+                    self._logger.exception("Periodic job %s failed", self.name)
+                    raise asyncio.CancelledError from None
+                raise
+            break
+        if cancelled:
+            raise asyncio.CancelledError
+
     async def readiness_check(self, _db: object = None) -> NotReady | None:
-        """A ``readiness_checks=`` entry; always ready without ``ready_after_first_run``."""
+        """A ``readiness_checks=`` entry.
+
+        Not ready before the first success with ``ready_after_first_run``,
+        and once the last success is older than ``stale_after_seconds``;
+        otherwise ready.
+        """
 
         if self._ready_after_first_run and not self._succeeded:
             return NotReady(f"{PERIODIC_JOB_NOT_STARTED}: {self.name}")
+        if (
+            self._stale_after_seconds is not None
+            and self._fresh_since is not None
+            and self._clock() - self._fresh_since > self._stale_after_seconds
+        ):
+            return NotReady(f"{PERIODIC_JOB_STALE}: {self.name}")
         return None
 
 
@@ -247,6 +305,7 @@ __all__ = [
     "BACKGROUND_WORKER_DOWN",
     "BackgroundWorker",
     "PERIODIC_JOB_NOT_STARTED",
+    "PERIODIC_JOB_STALE",
     "PeriodicJob",
     "SupervisedWorkers",
 ]

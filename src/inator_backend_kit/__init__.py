@@ -142,6 +142,7 @@ if TYPE_CHECKING:
         BACKGROUND_WORKER_DOWN,
         BackgroundWorker,
         PERIODIC_JOB_NOT_STARTED,
+        PERIODIC_JOB_STALE,
         PeriodicJob,
         SupervisedWorkers,
     )
@@ -840,6 +841,7 @@ __all__ = [
     "BACKGROUND_WORKER_DOWN",
     "BackgroundWorker",
     "PERIODIC_JOB_NOT_STARTED",
+    "PERIODIC_JOB_STALE",
     "PeriodicJob",
     "SupervisedWorkers",
     "AccessRecheck",
@@ -999,6 +1001,7 @@ _MODULE_EXPORTS = {
         "BACKGROUND_WORKER_DOWN",
         "BackgroundWorker",
         "PERIODIC_JOB_NOT_STARTED",
+        "PERIODIC_JOB_STALE",
         "PeriodicJob",
         "SupervisedWorkers",
     ),

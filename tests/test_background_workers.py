@@ -475,3 +475,72 @@ async def test_a_periodic_job_waits_its_initial_delay() -> None:
     assert await job.readiness_check() is None
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
+
+
+# Health's file reconciler (wave 3 NOTE): a run moves or removes files on disk
+# and records that in the database; cancelled halfway, the two disagree. With
+# drain_on_stop the run in flight finishes before the job stops.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drain", [True, False])
+async def test_stop_lets_a_draining_job_finish_its_run(drain: bool) -> None:
+    started = asyncio.Event()
+    proceed = asyncio.Event()
+    finished: list[str] = []
+
+    async def reconcile() -> None:
+        started.set()
+        await proceed.wait()
+        finished.append("run")
+
+    job = PeriodicJob("reconcile", reconcile, interval_seconds=30, drain_on_stop=drain)
+    workers = SupervisedWorkers(stop_timeout_seconds=5)
+    await workers.start({job.name: job})
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    stopping = asyncio.create_task(workers.stop())
+    await asyncio.sleep(0.05)
+    assert not stopping.done() if drain else stopping.done()
+    proceed.set()
+    await asyncio.wait_for(stopping, timeout=5)
+
+    assert finished == (["run"] if drain else [])
+
+
+# Health's readiness fails when the reconciler has not succeeded for a while:
+# a job that keeps failing (or hangs) must not look healthy forever.
+@pytest.mark.asyncio
+async def test_a_job_whose_last_success_is_too_old_is_not_ready() -> None:
+    now = [100.0]
+    sleep = GatedSleep()
+    outcomes: list[Exception | None] = [None, RuntimeError("mount gone"), None]
+
+    async def reconcile() -> None:
+        outcome = outcomes.pop(0)
+        if outcome is not None:
+            raise outcome
+
+    job = PeriodicJob(
+        "reconcile",
+        reconcile,
+        interval_seconds=30,
+        stale_after_seconds=60,
+        sleep=sleep,
+        clock=lambda: now[0],
+    )
+    task = asyncio.create_task(job())
+    await asyncio.wait_for(sleep.waiting.wait(), timeout=5)
+    assert await job.readiness_check() is None
+
+    now[0] = 140.0
+    await sleep.release()  # the second run fails
+    await asyncio.wait_for(sleep.waiting.wait(), timeout=5)
+    assert await job.readiness_check() is None, "40 s since the last success"
+
+    now[0] = 161.0
+    assert reason(await job.readiness_check()) == "periodic_job_stale: reconcile"
+
+    await sleep.release()  # the third run succeeds
+    await asyncio.wait_for(sleep.waiting.wait(), timeout=5)
+    assert await job.readiness_check() is None
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
