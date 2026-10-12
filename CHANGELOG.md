@@ -28,12 +28,15 @@ Releases before this file existed are described in their
   a database through. An application that adopts a legacy unstamped schema
   (fitness) passes `allow_unstamped_database=True` and keeps its validator;
   validators that repeat the refusal (netrun, movie) can drop it.
-- **API docs are on unless `ENABLE_API_DOCS` turns them off.** Behaviour
-  without the variable is unchanged (FastAPI serves them). The docs pages now
-  load (a CSP for them), and an application whose own toggle set
-  `docs_url=None` keeps it; it can drop the toggle and its docs CSP
-  middleware, set `ENABLE_API_DOCS` as before, and note that a value outside
-  1/0, true/false, yes/no, on/off now refuses to start.
+- **API docs pages are on unless `ENABLE_API_DOCS` turns them off.**
+  Behaviour without the variable is unchanged (FastAPI serves them). The
+  switch closes `/docs` and `/redoc` only; `/openapi.json` stays served, as
+  ci-kit's deploy smoke requires and as the six applications with their own
+  toggle documented it. The docs pages now load (a CSP for them). An
+  application whose own toggle set `docs_url=None` keeps it; it can drop the
+  toggle and its docs CSP middleware and keep setting `ENABLE_API_DOCS` as
+  before: a blank value is off, and a value outside 1/0, true/false, yes/no,
+  on/off now refuses to start.
 - A cursor error that reached the handler as a 500 is now a 400 with a code.
   Applications that wrap `decode` keep their own answer; the wrappers can go.
 - `security_config_from_env()` refuses a `JWT_ALGORITHM` other than `HS256`,
@@ -59,8 +62,8 @@ Releases before this file existed are described in their
   `graceful_shutdown_seconds` (default 5), so an open SSE stream no longer
   keeps the process alive after SIGTERM and the lifespan shutdown runs.
 - API docs switch: `setup_inator_app(api_docs=None)` reads `ENABLE_API_DOCS`
-  (on when unset); off removes `/docs`, `/redoc` and `/openapi.json`. The docs
-  pages get a CSP that lets Swagger UI and ReDoc load.
+  (on when unset); off removes `/docs` and `/redoc`, never `/openapi.json`.
+  The docs pages get a CSP that lets Swagger UI and ReDoc load.
 - `setup_inator_app` answers a `CursorError` with 400 and the cursor's code
   (`invalid_cursor`, `cursor_*_mismatch`) instead of a 500;
   `cursor_error_handler` for applications that wire their own app.

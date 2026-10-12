@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable, Literal, Sequence
@@ -145,7 +146,10 @@ class _ApiCacheControlMiddleware:
 
 
 API_DOCS_ENV = "ENABLE_API_DOCS"
-"""Environment switch for the interactive docs and the OpenAPI document."""
+"""Environment switch for the interactive docs pages (Swagger UI, ReDoc).
+
+The OpenAPI document itself stays served: ci-kit's deploy smoke reads it.
+"""
 
 # Swagger UI and ReDoc load their scripts, styles and fonts from these CDNs;
 # only the docs pages get a policy that allows it.
@@ -162,26 +166,33 @@ API_DOCS_CONTENT_SECURITY_POLICY = (
 
 
 def api_docs_enabled(environ: Mapping[str, str] | None = None) -> bool:
-    """``ENABLE_API_DOCS`` (1/0, true/false, yes/no, on/off); on when unset."""
+    """``ENABLE_API_DOCS`` (1/0, true/false, yes/no, on/off); on when unset.
 
+    A blank value is off, as the applications that read this variable
+    before the kit did treated it.
+    """
+
+    source = os.environ if environ is None else environ
+    if source.get(API_DOCS_ENV) is not None and not source[API_DOCS_ENV].strip():
+        return False
     return env_bool(API_DOCS_ENV, True, environ=environ)
 
 
-def _docs_paths(app: FastAPI) -> set[str]:
-    paths = {app.docs_url, app.redoc_url, app.openapi_url}
+def _docs_pages(app: FastAPI) -> set[str]:
+    paths = {app.docs_url, app.redoc_url}
     if app.docs_url:
         paths.add(app.swagger_ui_oauth2_redirect_url)
     return {path for path in paths if path}
 
 
 def _remove_api_docs(app: FastAPI) -> None:
-    paths = _docs_paths(app)
+    paths = _docs_pages(app)
     app.router.routes[:] = [
         route
         for route in app.router.routes
         if getattr(route, "path", None) not in paths
     ]
-    app.docs_url = app.redoc_url = app.openapi_url = None
+    app.docs_url = app.redoc_url = None
     app.swagger_ui_oauth2_redirect_url = None
 
 
@@ -226,12 +237,12 @@ def setup_inator_app(
 ) -> None:
     """Install shared middleware, system/auth routes, invite seed and SPA.
 
-    ``api_docs`` serves the interactive docs and the OpenAPI document at the
-    FastAPI app's ``docs_url``/``redoc_url``/``openapi_url``; ``False``
-    removes all three. ``None`` (the default) reads ``ENABLE_API_DOCS``,
-    which is on when unset. The docs pages get a Content-Security-Policy that
-    lets Swagger UI and ReDoc load from their CDN. ``export_openapi`` builds
-    the document from ``app.openapi()`` either way.
+    ``api_docs`` serves the interactive docs pages at the FastAPI app's
+    ``docs_url``/``redoc_url``; ``False`` removes them. ``None`` (the
+    default) reads ``ENABLE_API_DOCS``, which is on when unset. The OpenAPI
+    document at ``openapi_url`` is served either way: ci-kit's deploy smoke
+    requires it. The docs pages get a Content-Security-Policy that lets
+    Swagger UI and ReDoc load from their CDN.
 
     Every response under ``api_prefix`` carries ``Cache-Control: no-store``
     unless its route set a ``Cache-Control`` of its own: API answers hold a
@@ -279,7 +290,7 @@ def setup_inator_app(
     if api_docs is None:
         api_docs = api_docs_enabled()
     if api_docs:
-        docs_pages = frozenset(_docs_paths(app) - {app.openapi_url})
+        docs_pages = frozenset(_docs_pages(app))
         if docs_pages:
             # Inside delivery hardening, whose policy only fills an empty header.
             app.add_middleware(_DocsContentSecurityPolicyMiddleware, paths=docs_pages)

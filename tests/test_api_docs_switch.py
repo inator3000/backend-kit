@@ -1,4 +1,4 @@
-"""The API docs switch: one setting, on by default, that really closes the docs.
+"""The API docs switch: one setting, on by default, that really closes the docs pages.
 
 Six applications each carried their own ``ENABLE_API_DOCS`` toggle with
 different spellings (``on`` worked in four, was ignored in two), and the
@@ -76,19 +76,22 @@ async def test_docs_are_served_by_default_and_can_load_their_assets(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("value", ["0", "false", "off", "No"])
-async def test_the_environment_switch_closes_the_document_and_the_pages(
+@pytest.mark.parametrize("value", ["0", "false", "off", "No", ""])
+async def test_the_environment_switch_closes_the_pages_but_not_the_document(
     monkeypatch: pytest.MonkeyPatch,
     value: str,
 ) -> None:
+    # ci-kit's deploy smoke requires /openapi.json = 200 from every app, and
+    # the apps that had this switch documented it as "pages only".
     monkeypatch.setenv("ENABLE_API_DOCS", value)
     app = _app()
 
-    for path in ("/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"):
+    for path in ("/docs", "/redoc", "/docs/oauth2-redirect"):
         answer = await _get(app, path)
         assert answer.status_code == 404, (path, answer.status_code)
-    # The release tooling still builds the document in-process.
-    assert "/api/things" in app.openapi()["paths"]
+    schema = await _get(app, "/openapi.json")
+    assert schema.status_code == 200
+    assert "/api/things" in schema.json()["paths"]
 
 
 @pytest.mark.asyncio
@@ -97,7 +100,7 @@ async def test_an_explicit_argument_wins_over_the_environment(
 ) -> None:
     monkeypatch.setenv("ENABLE_API_DOCS", "true")
 
-    assert (await _get(_app(api_docs=False), "/openapi.json")).status_code == 404
+    assert (await _get(_app(api_docs=False), "/docs")).status_code == 404
 
 
 def test_an_unreadable_switch_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -106,3 +109,4 @@ def test_an_unreadable_switch_refuses_to_start(monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(RuntimeError, match="ENABLE_API_DOCS"):
         _app()
     assert api_docs_enabled({}) is True
+    assert api_docs_enabled({"ENABLE_API_DOCS": " "}) is False

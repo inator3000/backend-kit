@@ -116,6 +116,10 @@ async def test_the_stream_ends_with_its_frames() -> None:
         "data: first\ndata: line\n\n",
         "id: 7\nretry: 1000\ndata: x\n\n",
     ]
+    # Only CR, LF and CRLF break SSE lines; other separators are data.
+    assert ServerSentEvent("a\u2028b\r\nc\n").encode() == (
+        "data: a\u2028b\ndata: c\ndata: \n\n"
+    )
 
 
 def test_timings_must_be_positive() -> None:

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import logging
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
@@ -59,7 +60,8 @@ class ServerSentEvent:
                 lines.append(f"{name}: {value}")
         if self.retry_ms is not None:
             lines.append(f"retry: {int(self.retry_ms)}")
-        lines.extend(f"data: {line}" for line in data.splitlines() or [""])
+        # The SSE line breaks only (CR, LF, CRLF); a trailing one stays.
+        lines.extend(f"data: {line}" for line in re.split(r"\r\n|\r|\n", data))
         return "\n".join(lines) + "\n\n"
 
 
@@ -84,7 +86,9 @@ def event_stream(
 ) -> StreamingResponse:
     """A ``text/event-stream`` response over ``frames``.
 
-    A ``str`` frame is the data of an unnamed event. ``recheck`` is required
+    A ``str`` frame is the data of an unnamed event. ``frames`` is advanced
+    from a separate task per item: do not hold a cancel scope or task group
+    open across a ``yield``. ``recheck`` is required
     on purpose: pass ``None`` only for a stream with nothing to protect. It
     runs outside the request's dependencies, so it opens its own database
     session. ``revoked_data`` is the ``revoked`` event's data (default

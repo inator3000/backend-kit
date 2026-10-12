@@ -649,14 +649,15 @@ application's dependency.
 
 ### API docs switch
 
-`setup_inator_app` serves the interactive docs and the OpenAPI document at
-the app's `docs_url`, `redoc_url` and `openapi_url` (FastAPI's `/docs`,
-`/redoc`, `/openapi.json`) when `ENABLE_API_DOCS` is on, which it is when
-unset; `ENABLE_API_DOCS=0` (or `false`/`no`/`off`) removes all three, and
+`setup_inator_app` serves the interactive docs pages at the app's
+`docs_url` and `redoc_url` (FastAPI's `/docs`, `/redoc`) when
+`ENABLE_API_DOCS` is on, which it is when unset; `ENABLE_API_DOCS=0` (or
+`false`/`no`/`off`, or blank) removes both, and
 `setup_inator_app(api_docs=False)` decides in code. Anything else refuses to
-start. The docs pages get `API_DOCS_CONTENT_SECURITY_POLICY`, which lets Swagger
-UI and ReDoc load from their CDN; every other answer keeps the delivery policy.
-`export_openapi` builds the document in-process, so it works either way.
+start. The OpenAPI document at `openapi_url` stays served either way: ci-kit's
+deploy smoke reads it. The docs pages get `API_DOCS_CONTENT_SECURITY_POLICY`,
+which lets Swagger UI and ReDoc load from their CDN; every other answer keeps
+the delivery policy.
 
 ### CORS and browser delivery
 
