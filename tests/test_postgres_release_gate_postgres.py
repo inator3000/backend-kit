@@ -7,8 +7,8 @@ and psycopg2 is importable, for example::
     INATOR_KIT_RELEASE_GATE_DATABASE_URL=postgresql://postgres:release-gate@127.0.0.1:5432/postgres \
         uv run --extra test pytest tests/test_postgres_release_gate_postgres.py
 
-CI's ``postgres-release-gate`` job runs them against PostgreSQL 18.4 and 17.10 and
-fails if any is skipped.
+CI's ``postgres-release-gate`` job runs them against PostgreSQL 18.4 and fails if
+any is skipped.
 
 Each test builds a small Alembic project in a temporary directory and runs it
 through the same subprocess path an application gate uses.

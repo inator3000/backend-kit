@@ -344,9 +344,10 @@ changed.
 
 Likewise, do not freeze the real application's recursive FastAPI dependency
 count, callable identities or inventory digest.
-`find_http_endpoint_definitions()`, `find_transaction_boundaries()`,
-`fastapi_contract_inventory()` and `fastapi_contract_snapshot()` are diagnostic
-interfaces for explaining a violation or reviewing a deliberate contract
+`find_http_endpoint_definitions()` and `find_transaction_boundaries()` are
+diagnostic interfaces (`fastapi_contract_inventory()` and
+`fastapi_contract_snapshot()` are deprecated since 0.25.0 and removed in
+0.26.0) for explaining a violation or reviewing a deliberate contract
 change. Their own package tests use small synthetic apps to prove traversal,
 redaction and serialization behavior. Consumer apps should test:
 

@@ -151,21 +151,33 @@ def test_setup_refuses_a_bad_lifetime_when_wiring() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_operator_reads_the_redeemable_bootstrap_invite(database, monkeypatch) -> None:
+async def test_the_operator_reads_the_redeemable_bootstrap_invite(database) -> None:
+    # Each other row is newer than the expected one, or inserted before it, so
+    # exactly one filter (or the newest-first order) keeps it out.
     url, sessions = database
-    code = await _seed(sessions)
-    expired = datetime.now(timezone.utc) - timedelta(days=1)
+    now = datetime.now(timezone.utc)
+    later = now + timedelta(minutes=1)
+    expires = now + timedelta(days=7)
     async with sessions() as db:
         creator = User(username="admin", password_hash="x")
         db.add(creator)
         await db.flush()
-        db.add(InviteCode(code="user-made", created_by_user_id=creator.id))
-        db.add(InviteCode(code="old-bootstrap", expires_at=expired))
+        db.add(InviteCode(code="older", created_at=now - timedelta(hours=2), expires_at=expires))
+        await db.flush()
+        db.add(InviteCode(code="bootstrap", created_at=now - timedelta(hours=1), expires_at=expires))
+        db.add_all(
+            [
+                InviteCode(code="user-made", created_at=later, created_by_user_id=creator.id),
+                InviteCode(code="revoked", created_at=later, revoked_at=now),
+                InviteCode(code="used", created_at=later, used_at=now),
+                InviteCode(code="expired", created_at=later, expires_at=now),
+            ]
+        )
         await db.commit()
 
     invite = await read_bootstrap_invite(url)
-    assert invite is not None and invite.code == code
-    assert invite.expires_at is not None and invite.expires_at > datetime.now(timezone.utc)
+    assert invite is not None and invite.code == "bootstrap"
+    assert invite.expires_at is not None and invite.expires_at > now
 
 
 @pytest.mark.asyncio

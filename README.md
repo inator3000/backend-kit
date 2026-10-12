@@ -408,7 +408,7 @@ user has stored.
 | `UnitOfWork` / `SQLAlchemyUnitOfWork` | top-level transaction contract and async-session adapter |
 | `SQLAlchemyUnitOfWorkFactory` / `close_clean_read_transaction` | existing-session UoWs and safe provider-I/O release |
 | architecture testing helpers | canonical HTTP composition, import direction, one-call route, transaction ownership and opt-in typed-ports checks |
-| `fastapi_contract_snapshot` | diagnostic effective route/dependency inventory for reviewing contract changes |
+| `fastapi_contract_snapshot` | deprecated (0.25.0, removed in 0.26.0): diagnostic route/dependency inventory |
 | `IanaTimezoneName` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
 | `BoundedDatetime` / `BoundedAwareDatetime` / `BoundedDate` | user dates that convert to any offset without `OverflowError` |
 | workspace audit guard  | request actor stamping and immutable workspace ownership       |
