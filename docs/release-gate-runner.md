@@ -167,6 +167,7 @@ reproduced its results.
    `PostgresReleaseGate(harness, require_unicode_case_folding=True)`: on a
    server whose default locale is `C` the gate then stops before its first
    step and names the locale, instead of failing in a later behaviour test.
+   An application that uses `pg_trgm` adds `require_unicode_ctype=True`.
 6. **Break the head migration on purpose and run both gates again.** Try a
    missing index, a failing statement, and a fixture that no longer collides.
    Both gates must reject each break, and the runner should name the same

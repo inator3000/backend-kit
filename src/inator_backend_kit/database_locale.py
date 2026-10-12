@@ -13,6 +13,19 @@ precondition instead of finding out from a user:
 database before it migrates and in the preflight, and
 ``PostgresReleaseGate(require_unicode_case_folding=True)`` refuses its
 rehearsal databases with the same sentence.
+
+Case folding is not the whole story. ``lower()`` follows the collation
+provider, but some features classify characters by the database's libc
+``LC_CTYPE`` whatever the provider: when it is ``C`` or ``POSIX``,
+``pg_trgm`` takes every non-ASCII letter for a word separator, so
+``show_trgm('Привіт')`` is empty and two Cyrillic names have no trigrams in
+common to compare, even in a builtin ``C.UTF-8``
+database created on a cluster initialised with the ``C`` locale (the new
+database inherits ``LC_CTYPE 'C'`` from ``template0``). Its ``lower()``
+folds Unicode, so the case-folding check accepts it. An application that
+relies on such a feature also passes ``require_unicode_ctype=True`` to the
+same two classes, which then refuse a ``C`` or ``POSIX`` ``LC_CTYPE`` at the
+same point.
 """
 
 from __future__ import annotations
@@ -90,4 +103,58 @@ def unicode_case_folding_problem(connection: Connection) -> str | None:
     )
 
 
-__all__ = ["RowQuery", "case_folding_problem", "unicode_case_folding_problem"]
+# The libc character types that know ASCII letters only.
+_ASCII_ONLY_CTYPES = frozenset({"C", "POSIX"})
+
+
+def character_type_problem(query: RowQuery) -> str | None:
+    """Why the connected PostgreSQL database's LC_CTYPE knows ASCII only, or None.
+
+    ``query(statement)`` runs one statement on the database and returns its
+    rows. The sentence names the database, its encoding and its locale.
+    """
+
+    catalog = json.loads(str(query(_LOCALE)[0][0]))
+    ctype = str(catalog.get("datctype", ""))
+    if ctype.upper() not in _ASCII_ONLY_CTYPES:
+        return None
+    encoding = query("SELECT current_setting('server_encoding')")[0][0]
+    described = _described_locale(str(encoding), catalog)
+    if "LC_CTYPE" not in described:
+        described += f', LC_CTYPE "{ctype}"'
+    return (
+        f'PostgreSQL database "{catalog.get("datname", "?")}" classifies '
+        f"characters for ASCII only ({described}): pg_trgm and other features "
+        "that read the libc LC_CTYPE, whatever the collation provider, take "
+        "every non-ASCII letter for a word separator there: show_trgm('Привіт') "
+        "is empty, and trigram search misses Cyrillic names and splits accented "
+        "ones. Create the "
+        "database with a Unicode LC_CTYPE, for example CREATE DATABASE ... "
+        "TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER builtin "
+        "BUILTIN_LOCALE 'C.UTF-8' LC_COLLATE 'C.UTF-8' LC_CTYPE 'C.UTF-8' "
+        "(PostgreSQL 17 or newer) or LC_CTYPE 'en_US.UTF-8', and move existing "
+        "data there with pg_dump and pg_restore."
+    )
+
+
+def unicode_character_type_problem(connection: Connection) -> str | None:
+    """``character_type_problem`` for a SQLAlchemy connection.
+
+    Always None on another database than PostgreSQL, like
+    ``unicode_case_folding_problem``.
+    """
+
+    if connection.dialect.name != "postgresql":
+        return None
+    return character_type_problem(
+        lambda statement: connection.exec_driver_sql(statement).all()
+    )
+
+
+__all__ = [
+    "RowQuery",
+    "case_folding_problem",
+    "character_type_problem",
+    "unicode_case_folding_problem",
+    "unicode_character_type_problem",
+]

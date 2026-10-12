@@ -946,6 +946,21 @@ database and must keep migrating there. SQLite is never refused.
 application's self-hosting notes as well: an operator fixes it by creating
 the database differently, which is easiest before the first start.
 
+`require_unicode_ctype=True` is for an application that relies on a feature
+classifying characters by the database's libc `LC_CTYPE` whatever its
+collation provider, such as `pg_trgm` (trigram search, `similarity()`). Under
+a `C` or `POSIX` `LC_CTYPE` it takes every non-ASCII letter for a word
+separator: `show_trgm('Привіт')` is empty. That happens even where `lower()`
+folds Unicode, in a builtin `C.UTF-8` database created on a cluster
+initialised with `C` (the database inherits `LC_CTYPE 'C'` from `template0`),
+so `require_unicode_case_folding` accepts it. With the option, `upgrade()`
+and `preflight()` also refuse a `C` or `POSIX` `LC_CTYPE`, at the same point
+and in the same way, naming the database and its locale. An application that
+needs both passes both; it is off by default, so an application without such
+a feature keeps migrating on that database.
+`database_locale.unicode_character_type_problem(connection)` returns the
+sentence (or `None`).
+
 Alembic is a kit runtime dependency. The synchronous DBAPI remains app-owned:
 PostgreSQL consumers install `psycopg2`/`psycopg2-binary`, while SQLite uses
 Python's built-in `pysqlite`. `resolve_sync_database_url()` converts the
@@ -1030,6 +1045,9 @@ step the gate refuses a scenario database that folds ASCII letters only, with
 the same sentence. Without it, a gate on a server whose default locale is `C`
 fails much later, in whichever test first looks a non-ASCII value up by
 another spelling, and the failure reads like an application bug.
+`require_unicode_ctype=True` is the gate's half of the runtime option of that
+name: the gate also refuses, before its first step, a scenario database whose
+`LC_CTYPE` is `C` or `POSIX`.
 
 `PostgresReleaseGate` runs a gate built on the harness from declared
 scenarios. Each scenario is one disposable database and its steps: Alembic

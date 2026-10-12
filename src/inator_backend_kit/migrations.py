@@ -26,7 +26,10 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
-from .database_locale import unicode_case_folding_problem
+from .database_locale import (
+    unicode_case_folding_problem,
+    unicode_character_type_problem,
+)
 from .readiness import NotReady, ReadinessCheck
 
 
@@ -259,6 +262,7 @@ class AlembicMigrationRuntime:
         head_schema_validator: HeadSchemaValidator | None = None,
         preflight_validator: PreflightValidator | None = None,
         require_unicode_case_folding: bool = False,
+        require_unicode_ctype: bool = False,
         allow_unstamped_database: bool = False,
     ) -> None:
         """A non-empty database without an Alembic revision is always refused
@@ -271,11 +275,19 @@ class AlembicMigrationRuntime:
         ``preflight`` then refuse a PostgreSQL database that folds ASCII
         letters only (``LC_CTYPE=C``), naming its locale, before anything
         else happens to it.
+
+        ``require_unicode_ctype`` is for an application that relies on a
+        feature classifying characters by the libc ``LC_CTYPE`` whatever the
+        collation provider, such as ``pg_trgm``: ``upgrade`` and
+        ``preflight`` then also refuse a ``C`` or ``POSIX`` ``LC_CTYPE``, at
+        the same point, even where ``lower()`` folds Unicode (a builtin
+        ``C.UTF-8`` database on a cluster initialised with ``C``).
         """
         self.config = config
         self.head_schema_validator = head_schema_validator
         self.preflight_validator = preflight_validator
         self.require_unicode_case_folding = require_unicode_case_folding
+        self.require_unicode_ctype = require_unicode_ctype
         if allow_unstamped_database and preflight_validator is None:
             raise ValueError(
                 "allow_unstamped_database needs a preflight_validator that "
@@ -455,11 +467,14 @@ class AlembicMigrationRuntime:
     def _refuse_ascii_only_case_folding(self, connection: Connection) -> None:
         # First, before the lock and any validator: a refused database is
         # left exactly as it was found.
-        if not self.require_unicode_case_folding:
-            return
-        problem = unicode_case_folding_problem(connection)
-        if problem is not None:
-            raise RuntimeError(problem)
+        if self.require_unicode_case_folding:
+            problem = unicode_case_folding_problem(connection)
+            if problem is not None:
+                raise RuntimeError(problem)
+        if self.require_unicode_ctype:
+            problem = unicode_character_type_problem(connection)
+            if problem is not None:
+                raise RuntimeError(problem)
 
     def _preflight_revision(
         self,

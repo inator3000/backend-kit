@@ -28,7 +28,7 @@ from typing import Protocol, cast
 
 from alembic.script import Script, ScriptDirectory
 
-from .database_locale import case_folding_problem
+from .database_locale import case_folding_problem, character_type_problem
 from .postgres_release import (
     PostgresConnectionFactory,
     PostgresReleaseHarness,
@@ -254,11 +254,18 @@ class PostgresReleaseGate:
         version_table: str = "alembic_version",
         report: Callable[[str], None] = print,
         require_unicode_case_folding: bool = False,
+        require_unicode_ctype: bool = False,
     ) -> None:
         """``require_unicode_case_folding`` is for an application whose
         lookups or unique indexes rely on ``lower()``: the gate then refuses,
         before its first step, a scenario database that folds ASCII letters
         only, with the sentence the migration runtime uses.
+
+        ``require_unicode_ctype`` is for an application that relies on a
+        feature classifying characters by the libc ``LC_CTYPE`` (``pg_trgm``):
+        the gate then also refuses, at the same point and with the migration
+        runtime's sentence, a scenario database whose ``LC_CTYPE`` is ``C``
+        or ``POSIX``.
         """
         if (
             not isinstance(version_table, str)
@@ -269,6 +276,7 @@ class PostgresReleaseGate:
         self.version_table = version_table
         self._report = report
         self._require_unicode_case_folding = require_unicode_case_folding
+        self._require_unicode_ctype = require_unicode_ctype
         self._revisions: ReleaseRevisions | None = None
 
     def revisions(self) -> ReleaseRevisions:
@@ -302,15 +310,24 @@ class PostgresReleaseGate:
             create_database=create_database,
             drop_database=drop_database,
         ) as databases:
-            if self._require_unicode_case_folding:
-                # Before any step: on a server whose default locale is C the
-                # gate would otherwise fail much later, in whichever test
-                # first looks a non-ASCII value up by another spelling.
+            # Before any step: on a server whose default locale is C the
+            # gate would otherwise fail much later, in whichever test first
+            # looks a non-ASCII value up by another spelling or by trigrams.
+            checks = [
+                check
+                for check, required in (
+                    (case_folding_problem, self._require_unicode_case_folding),
+                    (character_type_problem, self._require_unicode_ctype),
+                )
+                if required
+            ]
+            if checks:
                 for database in databases.values():
                     with self._query(database) as query:
-                        problem = case_folding_problem(query)
-                    if problem is not None:
-                        raise ReleaseGateError(problem)
+                        problems = [check(query) for check in checks]
+                    for problem in problems:
+                        if problem is not None:
+                            raise ReleaseGateError(problem)
             for scenario in plan:
                 database = databases[scenario.purpose]
                 for step in scenario.steps:

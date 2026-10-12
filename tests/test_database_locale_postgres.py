@@ -36,6 +36,7 @@ from inator_backend_kit import (
     release_gate_harness,
     unicode_case_folding_problem,
 )
+from inator_backend_kit.database_locale import unicode_character_type_problem
 from inator_backend_kit.migrations import resolve_sync_database_url
 
 POSTGRES_URL = os.environ.get("INATOR_BACKEND_KIT_TEST_POSTGRES_URL", "")
@@ -56,6 +57,16 @@ SQL_ASCII = "ENCODING 'SQL_ASCII' LOCALE_PROVIDER libc LC_COLLATE 'C' LC_CTYPE '
 UNICODE = "ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8'"
 # The builtin provider has an ASCII-only locale too.
 BUILTIN_ASCII_ONLY = "ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C'"
+# lower() folds Unicode, but the libc character type is still C: what a
+# builtin C.UTF-8 database inherits on a cluster initialised with C.
+C_CTYPE = (
+    "ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8' "
+    "LC_COLLATE 'C' LC_CTYPE 'C'"
+)
+UNICODE_CTYPE = (
+    "ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8' "
+    "LC_COLLATE 'C.UTF-8' LC_CTYPE 'C.UTF-8'"
+)
 
 CreateDatabase = Callable[[str], sa.URL]
 
@@ -260,6 +271,99 @@ def test_without_the_requirement_an_ascii_only_database_migrates_as_before(
         engine.dispose()
 
 
+def _trigrams(url: sa.URL, word: str) -> list[str]:
+    """pg_trgm's trigrams of *word* in the database at *url*."""
+
+    engine = sa.create_engine(url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(sa.text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+            return list(
+                connection.scalar(sa.text("SELECT show_trgm(:word)"), {"word": word})
+            )
+    finally:
+        engine.dispose()
+
+
+def test_a_c_ctype_is_refused_by_the_ctype_requirement_where_lower_folds_unicode(
+    create_database: CreateDatabase, tmp_path: Path
+) -> None:
+    url = create_database(C_CTYPE)
+    runtime = _runtime(
+        url,
+        tmp_path,
+        require_unicode_case_folding=True,
+        require_unicode_ctype=True,
+    )
+
+    with pytest.raises(RuntimeError) as refusal:
+        runtime.upgrade()
+    with pytest.raises(RuntimeError) as preflight_refusal:
+        runtime.preflight()
+
+    message = str(refusal.value)
+    assert (
+        f'PostgreSQL database "{url.database}" classifies characters for ASCII only'
+        in message
+    )
+    assert 'locale provider builtin, locale "C.UTF-8", LC_CTYPE "C"' in message
+    assert "LC_CTYPE 'C.UTF-8'" in message
+    assert str(preflight_refusal.value) == message
+    assert _table_names(url) == set()
+
+
+def test_the_case_folding_requirement_alone_accepts_a_c_ctype_that_folds_unicode(
+    create_database: CreateDatabase, tmp_path: Path
+) -> None:
+    url = create_database(C_CTYPE)
+    runtime = _runtime(url, tmp_path, require_unicode_case_folding=True)
+
+    assert runtime.upgrade() == "0001_people"
+    assert runtime.preflight().is_at_head
+    assert _second_spelling_is_refused(url) is True
+    # What the ctype requirement protects from: pg_trgm sees no word.
+    assert _trigrams(url, "Привіт") == []
+    engine = sa.create_engine(url)
+    try:
+        with engine.connect() as connection:
+            assert "classifies characters for ASCII only" in (
+                unicode_character_type_problem(connection) or ""
+            )
+    finally:
+        engine.dispose()
+
+
+def test_the_ctype_requirement_alone_refuses_an_ascii_only_libc_database(
+    create_database: CreateDatabase, tmp_path: Path
+) -> None:
+    url = create_database(ASCII_ONLY)
+
+    with pytest.raises(
+        RuntimeError, match='locale provider libc, LC_CTYPE "C"\\)'
+    ) as refusal:
+        _runtime(url, tmp_path, require_unicode_ctype=True).upgrade()
+
+    assert "classifies characters for ASCII only" in str(refusal.value)
+    assert _table_names(url) == set()
+
+
+def test_a_unicode_ctype_migrates_under_both_requirements_and_has_trigrams(
+    create_database: CreateDatabase, tmp_path: Path
+) -> None:
+    url = create_database(UNICODE_CTYPE)
+    runtime = _runtime(
+        url,
+        tmp_path,
+        require_unicode_case_folding=True,
+        require_unicode_ctype=True,
+    )
+
+    assert runtime.upgrade() == "0001_people"
+    assert runtime.preflight().is_at_head
+    assert _second_spelling_is_refused(url) is True
+    assert _trigrams(url, "Привіт") != []
+
+
 def _gate(root: Path, **options: bool) -> tuple[PostgresReleaseGate, list[str]]:
     import psycopg2
 
@@ -343,4 +447,36 @@ def test_the_release_gate_runs_on_a_unicode_database_and_by_default_on_any(
 
     gate, _lines = _gate(tmp_path / "default")
     report = gate.run((scenario,), create_database=_creator(gate, ASCII_ONLY))
+    assert report.head == "0001_people"
+
+
+def test_the_release_gate_refuses_a_c_ctype_before_its_first_step_when_required(
+    tmp_path: Path,
+) -> None:
+    gate, lines = _gate(
+        tmp_path / "required",
+        require_unicode_case_folding=True,
+        require_unicode_ctype=True,
+    )
+    ran: list[str] = []
+    scenario = ReleaseScenario(
+        "fresh",
+        (Upgrade(), Step("search a marker by trigrams", ran.append)),
+    )
+
+    with pytest.raises(ReleaseGateError) as refusal:
+        gate.run((scenario,), create_database=_creator(gate, C_CTYPE))
+
+    message = str(refusal.value)
+    assert "classifies characters for ASCII only" in message
+    assert 'LC_CTYPE "C"' in message
+    assert ran == [] and lines == []
+    assert _leftover_databases() == []
+
+    # The case-folding requirement alone runs on it, as before.
+    gate, _lines = _gate(tmp_path / "folding", require_unicode_case_folding=True)
+    report = gate.run(
+        (ReleaseScenario("fresh", (Upgrade(),)),),
+        create_database=_creator(gate, C_CTYPE),
+    )
     assert report.head == "0001_people"

@@ -300,9 +300,14 @@ def test_upgrade_and_at_head_preflight_use_app_validators(tmp_path: Path) -> Non
     assert preflight_calls == [result]
 
 
-def test_the_case_folding_requirement_is_about_postgresql_only(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "requirement", ["require_unicode_case_folding", "require_unicode_ctype"]
+)
+def test_the_locale_requirements_are_about_postgresql_only(
+    tmp_path: Path, requirement: str
+) -> None:
     # SQLite's lower() is ASCII-only by design and is what test suites run
-    # on: an application that sets the requirement still migrates there.
+    # on: an application that sets a requirement still migrates there.
     ini_path, revision = _write_alembic_project(tmp_path)
     runtime = AlembicMigrationRuntime(
         MigrationRuntimeConfig(
@@ -310,7 +315,7 @@ def test_the_case_folding_requirement_is_about_postgresql_only(tmp_path: Path) -
             database_url=f"sqlite+aiosqlite:///{tmp_path / 'database.sqlite3'}",
             alembic_ini_path=ini_path,
         ),
-        require_unicode_case_folding=True,
+        **{requirement: True},
     )
 
     assert runtime.upgrade() == revision
