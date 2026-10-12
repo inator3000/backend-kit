@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable, Literal, Sequence
@@ -23,7 +23,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .api_models import StrictResponseModel
 from .delivery import DeliveryConfig, install_delivery_hardening
 from .dependency_error_responses import install_dependency_error_responses
-from .http_errors import request_validation_error_handler
+from .env import env_bool
+from .http_errors import cursor_error_handler, request_validation_error_handler
+from .pagination import CursorError
 from .invites import ensure_first_invite
 from .readiness import NotReady, ReadinessCheck
 from .request_body_limits import RequestBodyLimits, install_request_body_limits
@@ -142,6 +144,69 @@ class _ApiCacheControlMiddleware:
         await self.app(scope, receive, send_with_cache_control)
 
 
+API_DOCS_ENV = "ENABLE_API_DOCS"
+"""Environment switch for the interactive docs and the OpenAPI document."""
+
+# Swagger UI and ReDoc load their scripts, styles and fonts from these CDNs;
+# only the docs pages get a policy that allows it.
+API_DOCS_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net "
+    "https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com; "
+    "worker-src 'self' blob:; "
+    "img-src 'self' data: https://fastapi.tiangolo.com; "
+    "frame-ancestors 'none'"
+)
+
+
+def api_docs_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """``ENABLE_API_DOCS`` (1/0, true/false, yes/no, on/off); on when unset."""
+
+    return env_bool(API_DOCS_ENV, True, environ=environ)
+
+
+def _docs_paths(app: FastAPI) -> set[str]:
+    paths = {app.docs_url, app.redoc_url, app.openapi_url}
+    if app.docs_url:
+        paths.add(app.swagger_ui_oauth2_redirect_url)
+    return {path for path in paths if path}
+
+
+def _remove_api_docs(app: FastAPI) -> None:
+    paths = _docs_paths(app)
+    app.router.routes[:] = [
+        route
+        for route in app.router.routes
+        if getattr(route, "path", None) not in paths
+    ]
+    app.docs_url = app.redoc_url = app.openapi_url = None
+    app.swagger_ui_oauth2_redirect_url = None
+
+
+class _DocsContentSecurityPolicyMiddleware:
+    """Give the docs pages the policy that lets Swagger UI and ReDoc load."""
+
+    def __init__(self, app: ASGIApp, *, paths: frozenset[str]) -> None:
+        self.app = app
+        self.paths = paths
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope.get("path") not in self.paths:
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_policy(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Content-Security-Policy"] = (
+                    API_DOCS_CONTENT_SECURITY_POLICY
+                )
+            await send(message)
+
+        await self.app(scope, receive, send_with_policy)
+
+
 def setup_inator_app(
     app: FastAPI,
     *,
@@ -157,8 +222,16 @@ def setup_inator_app(
     readiness_checks: Sequence[ReadinessCheck] = (),
     request_body_limits: RequestBodyLimits | None = RequestBodyLimits(),
     api_cache_control: str | None = "no-store",
+    api_docs: bool | None = None,
 ) -> None:
     """Install shared middleware, system/auth routes, invite seed and SPA.
+
+    ``api_docs`` serves the interactive docs and the OpenAPI document at the
+    FastAPI app's ``docs_url``/``redoc_url``/``openapi_url``; ``False``
+    removes all three. ``None`` (the default) reads ``ENABLE_API_DOCS``,
+    which is on when unset. The docs pages get a Content-Security-Policy that
+    lets Swagger UI and ReDoc load from their CDN. ``export_openapi`` builds
+    the document from ``app.openapi()`` either way.
 
     Every response under ``api_prefix`` carries ``Cache-Control: no-store``
     unless its route set a ``Cache-Control`` of its own: API answers hold a
@@ -203,9 +276,19 @@ def setup_inator_app(
             api_prefix=api_prefix,
             value=api_cache_control,
         )
+    if api_docs is None:
+        api_docs = api_docs_enabled()
+    if api_docs:
+        docs_pages = frozenset(_docs_paths(app) - {app.openapi_url})
+        if docs_pages:
+            # Inside delivery hardening, whose policy only fills an empty header.
+            app.add_middleware(_DocsContentSecurityPolicyMiddleware, paths=docs_pages)
+    else:
+        _remove_api_docs(app)
     if delivery is not None:
         install_delivery_hardening(app, delivery)
     app.add_exception_handler(RequestValidationError, request_validation_error_handler)
+    app.add_exception_handler(CursorError, cursor_error_handler)
 
     @app.get(f"{api_prefix}/health", response_model=HealthResponse)
     async def health() -> HealthResponse:

@@ -15,6 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.responses import JSONResponse, Response
 
 from .errors import ApplicationError, ErrorKind, ServiceError, _validate_error_code
+from .pagination import CursorError
 
 
 LOGGER = logging.getLogger(__name__)
@@ -267,6 +268,26 @@ async def request_validation_error_handler(
     return JSONResponse(status_code=422, content={"detail": jsonable_encoder(detail)})
 
 
+async def cursor_error_handler(request: Request, error: CursorError) -> Response:
+    """Answer a cursor ``CursorCodec.decode`` refused with a 400 problem.
+
+    A client sent a tampered, truncated or foreign cursor, or one from an
+    older release; without this handler the ``ValueError`` became a 500.
+    The body is ``{"detail": {"code", "message"}}`` with the error's code
+    (``invalid_cursor``, ``cursor_sort_mismatch`` and so on); the message
+    never echoes the cursor.
+    """
+
+    return await _render_http_exception(
+        request,
+        status_code=400,
+        detail={
+            "code": error.code,
+            "message": "The page cursor is invalid or belongs to another listing",
+        },
+    )
+
+
 def install_service_error_handler(
     app: FastAPI,
     *,
@@ -287,6 +308,7 @@ __all__ = [
     "ErrorHeadersRenderer",
     "ServiceErrorHandler",
     "application_error_http_spec",
+    "cursor_error_handler",
     "install_application_error_handler",
     "install_service_error_handler",
     "make_application_error_handler",

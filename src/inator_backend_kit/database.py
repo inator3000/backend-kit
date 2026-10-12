@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import math
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 from sqlalchemy import event
 from sqlalchemy.engine import URL, make_url
@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from .env import env_int, env_seconds
 from .database_observability import (
     PoolPressureConfig,
     install_pool_pressure_logging,
@@ -81,6 +82,49 @@ class EngineConfig:
                 raise ValueError(
                     f"{name} must be at most {_POSTGRESQL_MAX_TIMEOUT_MS // 1000} seconds"
                 )
+
+
+DEFAULT_STATEMENT_TIMEOUT_SECONDS = 60.0
+DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS = 300.0
+
+
+def engine_config_from_env(
+    environ: Mapping[str, str] | None = None,
+    **overrides: Any,
+) -> EngineConfig:
+    """The ``EngineConfig`` an application reads from its environment.
+
+    ``DB_POOL_SIZE`` (default 20), ``DB_MAX_OVERFLOW`` (10),
+    ``DB_STATEMENT_TIMEOUT_SECONDS`` (60) and
+    ``DB_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS`` (300). A timeout of ``0``
+    leaves the server's own setting, as PostgreSQL reads 0. Unlike
+    ``EngineConfig()``, whose timeouts default to the server's, this bounds
+    both: one runaway query or forgotten transaction cannot hold a pooled
+    connection forever. ``overrides`` are passed to ``EngineConfig`` last.
+    """
+
+    def timeout(name: str, default: float) -> float | None:
+        value = env_seconds(
+            name,
+            default,
+            maximum=_POSTGRESQL_MAX_TIMEOUT_MS // 1000,
+            environ=environ,
+        )
+        return None if value == 0 else value
+
+    settings: dict[str, Any] = {
+        "pool_size": env_int("DB_POOL_SIZE", 20, minimum=1, environ=environ),
+        "max_overflow": env_int("DB_MAX_OVERFLOW", 10, minimum=0, environ=environ),
+        "statement_timeout_seconds": timeout(
+            "DB_STATEMENT_TIMEOUT_SECONDS", DEFAULT_STATEMENT_TIMEOUT_SECONDS
+        ),
+        "idle_in_transaction_session_timeout_seconds": timeout(
+            "DB_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS",
+            DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS,
+        ),
+    }
+    settings.update(overrides)
+    return EngineConfig(**settings)
 
 
 def _postgresql_session_settings(config: EngineConfig) -> dict[str, int]:

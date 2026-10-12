@@ -571,6 +571,35 @@ document, say): the delivery policy's `html_cache_control` is for the SPA
 shell, not for API answers. The SPA and static assets keep the delivery
 policy.
 
+### Serving with a bounded shutdown
+
+uvicorn waits for every open connection before it runs the lifespan shutdown,
+and an open server-sent-events stream never closes by itself: with its default,
+a deploy with one browser tab open waited until Docker killed the container,
+and the shutdown (workers, database pool) never ran. `serve_app` cancels the
+remaining connections after `graceful_shutdown_seconds` (default 5):
+
+```python
+from inator_backend_kit import app_starter, run_migration_entrypoint
+
+run_migration_entrypoint(runtime, start_application=app_starter("app.main:app"))
+# or directly: serve_app("app.main:app", host, port, workers=1)
+```
+
+Other keyword arguments go to `uvicorn.run`; `uvicorn` stays the
+application's dependency.
+
+### API docs switch
+
+`setup_inator_app` serves the interactive docs and the OpenAPI document at
+the app's `docs_url`, `redoc_url` and `openapi_url` (FastAPI's `/docs`,
+`/redoc`, `/openapi.json`) when `ENABLE_API_DOCS` is on, which it is when
+unset; `ENABLE_API_DOCS=0` (or `false`/`no`/`off`) removes all three, and
+`setup_inator_app(api_docs=False)` decides in code. Anything else refuses to
+start. The docs pages get `API_DOCS_CONTENT_SECURITY_POLICY`, which lets Swagger
+UI and ReDoc load from their CDN; every other answer keeps the delivery policy.
+`export_openapi` builds the document in-process, so it works either way.
+
 ### CORS and browser delivery
 
 `setup_inator_app()` is same-origin by default. It does not install CORS
@@ -1822,6 +1851,30 @@ hang-up the command was started to ignore (`nohup`) stays ignored. Run
 it on a clean checkout, where `git diff` would show a file left behind,
 never while other work uses the same tree.
 
+Most applications read these settings from the environment;
+`engine_config_from_env()` is that reader, with both timeouts **on**:
+
+| Variable | Default | |
+| --- | --- | --- |
+| `DB_POOL_SIZE` | 20 | at least 1 |
+| `DB_MAX_OVERFLOW` | 10 | at least 0 |
+| `DB_STATEMENT_TIMEOUT_SECONDS` | 60 | `0` leaves the server's setting |
+| `DB_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS` | 300 | `0` leaves the server's setting |
+
+A malformed value refuses to start, naming the variable. Keyword arguments
+(`engine_config_from_env(pool_recycle_seconds=600)`) are passed to
+`EngineConfig` last.
+
+### Settings from the environment
+
+`inator_backend_kit.env` is the kit's one spelling for application settings:
+`env_bool(name, default)` (1/0, true/false, yes/no, on/off, any case),
+`env_int(name, default, minimum=, maximum=)`, `env_seconds(name, default,
+minimum=, maximum=)` and `required_env(name, hint)`. An unset variable takes
+the default; a set but blank or malformed one raises `RuntimeError` naming the
+variable, so a typo in a compose file does not quietly fall back. Each takes
+`environ=` for tests.
+
 ## Cursor pagination
 
 Define a codec per endpoint and sort. Its namespace, sort, version and key
@@ -1878,6 +1931,14 @@ version mismatches have distinct error codes through `decode_or_422()`.
 `keyset_predicate` uses SQLAlchemy bound expressions, not raw SQL. Null sort
 keys are deliberately rejected; use an endpoint-specific non-null `coalesce`
 expression so its ordering policy is explicit.
+
+A cursor `decode` refuses (tampered, truncated, from another listing or an
+older release) raises `CursorError`. `setup_inator_app` answers it with 400
+`{"detail": {"code", "message"}}`, the code being the error's
+(`invalid_cursor`, `cursor_namespace_mismatch`, `cursor_sort_mismatch`,
+`cursor_version_mismatch`, `cursor_shape_mismatch`); the message never echoes
+the cursor. A route needs no wrapper around `decode`. An application without
+`setup_inator_app` installs `cursor_error_handler` for `CursorError` itself.
 
 Listings that need an exact filtered count can opt into
 `CountedCursorPage` through `build_counted_cursor_page(..., total=...)`.

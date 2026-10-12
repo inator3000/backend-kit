@@ -74,8 +74,11 @@ PURE_MODULE_EXPORTS = {
     ),
     "database": (
         "AsyncSessionBundle",
+        "DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS",
+        "DEFAULT_STATEMENT_TIMEOUT_SECONDS",
         "EngineConfig",
         "create_async_session_bundle",
+        "engine_config_from_env",
     ),
     "database_errors": ("is_unique_violation",),
     "database_locale": ("case_folding_problem", "unicode_case_folding_problem"),
@@ -178,6 +181,20 @@ PURE_MODULE_EXPORTS = {
         "BACKGROUND_WORKER_DOWN",
         "BackgroundWorker",
         "SupervisedWorkers",
+    ),
+    "serving": (
+        "DEFAULT_GRACEFUL_SHUTDOWN_SECONDS",
+        "app_starter",
+        "serve_app",
+    ),
+    "env": (
+        "FALSE_VALUES",
+        "TRUE_VALUES",
+        "env_bool",
+        "env_int",
+        "env_seconds",
+        "parse_bool",
+        "required_env",
     ),
     "disk_space": (
         "DEFAULT_DISK_RESERVE_BYTES",
