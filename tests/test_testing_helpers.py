@@ -57,6 +57,28 @@ async def test_the_async_engine_refuses_an_orphan(tmp_path: Path) -> None:
         await engine.dispose()
 
 
+# Movie #87 (Rei): file test databases synced every commit to disk; movie's
+# backend suite took 30-45 s instead of 14 s. A test database is thrown away,
+# so a commit need not survive a power cut.
+def test_the_sync_engine_does_not_wait_for_the_disk(tmp_path: Path) -> None:
+    engine = sqlite_test_sync_engine(tmp_path / "test.sqlite3")
+    try:
+        with engine.connect() as connection:
+            assert connection.execute(sa.text("PRAGMA synchronous")).scalar() == 0
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_the_async_engine_does_not_wait_for_the_disk(tmp_path: Path) -> None:
+    engine = sqlite_test_engine(tmp_path / "test.sqlite3")
+    try:
+        async with engine.connect() as connection:
+            assert (await connection.execute(sa.text("PRAGMA synchronous"))).scalar() == 0
+    finally:
+        await engine.dispose()
+
+
 _POSTGRES_TEST = """
 pytest_plugins = ["inator_backend_kit.testing"]
 

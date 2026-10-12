@@ -47,29 +47,32 @@ POSTGRES_REQUIRED_ENV = "INATOR_TEST_POSTGRES_REQUIRED"
 DEFAULT_TEST_ORIGIN = "https://app.test"
 
 
-def _enable_foreign_keys(engine: sa.Engine) -> None:
+def _configure_test_sqlite(engine: sa.Engine) -> None:
+    # Foreign keys as PostgreSQL enforces them; no fsync per commit, since a
+    # test database is thrown away (movie's suite: 30-45 s -> 14 s).
     @sa.event.listens_for(engine, "connect")
-    def _foreign_keys_on(dbapi_connection: Any, _record: Any) -> None:
+    def _test_pragmas(dbapi_connection: Any, _record: Any) -> None:
         cursor = dbapi_connection.cursor()
         try:
             cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA synchronous=OFF")
         finally:
             cursor.close()
 
 
 def sqlite_test_engine(path: str | Path, **engine_options: Any) -> AsyncEngine:
-    """An aiosqlite engine on the file ``path`` with foreign keys enforced."""
+    """An aiosqlite engine on the file ``path``: foreign keys enforced, no fsync."""
 
     engine = create_async_engine(f"sqlite+aiosqlite:///{Path(path)}", **engine_options)
-    _enable_foreign_keys(engine.sync_engine)
+    _configure_test_sqlite(engine.sync_engine)
     return engine
 
 
 def sqlite_test_sync_engine(path: str | Path, **engine_options: Any) -> sa.Engine:
-    """A pysqlite engine on the file ``path`` with foreign keys enforced."""
+    """A pysqlite engine on the file ``path``: foreign keys enforced, no fsync."""
 
     engine = sa.create_engine(f"sqlite:///{Path(path)}", **engine_options)
-    _enable_foreign_keys(engine)
+    _configure_test_sqlite(engine)
     return engine
 
 
