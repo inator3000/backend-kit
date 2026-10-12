@@ -175,9 +175,10 @@ reproduced its results.
 7. **Switch CI to the new script** only after steps 5 and 6, and only on a
    kit release whose own CI ran `tests/test_postgres_release_gate_postgres.py`
    against a PostgreSQL service. It does: the `postgres-release-gate` job in
-   `.gitea/workflows/publish.yml` runs that module against PostgreSQL 17 and
-   18, fails when any of its tests is skipped, and gates the required
-   `release-ready` check. Kit releases before that job lack this proof of the
+   `.gitea/workflows/publish.yml` runs that module against PostgreSQL 18.4
+   (production's major), fails when any of its tests is skipped, and gates
+   the required `release-ready` check and the publish job. Kit releases
+   before that job lack this proof of the
    SQL behind the rollback check (the version-table read and the schema
    signature). Keep the old script for one release, then delete it in a
    separate change. The step that deletes it belongs to the plan from the
@@ -218,8 +219,8 @@ skipped without it. The kit has one other PostgreSQL-only module,
 `tests/test_invite_creation_postgres.py` (the unused-invite cap under parallel
 POSTs, which needs row locks), skipped without
 `INATOR_BACKEND_KIT_TEST_POSTGRES_URL`. The `package` job skips both, and the
-`postgres-release-gate` job runs both against a PostgreSQL 17 and a
-PostgreSQL 18 service container (the images the apps pin), failing when any
+`postgres-release-gate` job runs both against a PostgreSQL 18.4 service
+container (production's major, the image the apps pin), failing when any
 test is skipped or either module runs no test. psycopg2 and asyncpg are in the
 locked `test` extra. To run them locally:
 

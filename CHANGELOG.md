@@ -3,6 +3,26 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+### Upgrading
+
+- The kit now requires `sqlalchemy>=2.1`, `fastapi>=0.142` and
+  `alembic>=1.20`, the versions every application already locks; its own
+  lock and CI run that stack (SQLAlchemy 2.1.3, FastAPI 0.142.2, Starlette
+  1.7.0). An application still on SQLAlchemy 2.0 relocks with the bump.
+
+### Changed
+
+- Release process: a `v*` tag publishes only after the package job **and**
+  the PostgreSQL gate pass. Publishing moved out of the `package` job into
+  its own `publish` job that needs both and uploads the files the package
+  job built (checked against their `SHA256SUMS`); `release-ready` also
+  requires `publish` on a tag. Before, a tag whose PostgreSQL suites failed
+  was already published when the gate reported.
+- CI runs Python 3.14.8 and PostgreSQL 18.4 (production's major); the
+  PostgreSQL 17 gate job is gone.
+
 ## 0.22.0 — 2026-10-11
 
 A minor release on 0.x with one opt-in addition (PR #62) and no change an

@@ -69,8 +69,6 @@ class UnscopedApiToken(_TokenFields, Base):
 SECURITY = SecurityConfig(secret="test-secret-that-is-at-least-32-bytes")
 LEGACY_TOKEN = "test_minted-before-scopes"
 
-pytestmark = pytest.mark.asyncio
-
 
 @pytest_asyncio.fixture
 async def api(tmp_path: Path):
@@ -178,6 +176,7 @@ async def reach(client: AsyncClient, plaintext: str) -> tuple[int, int]:
     return documents.status_code, measurements.status_code
 
 
+@pytest.mark.asyncio
 async def test_measurements_token_reaches_only_measurement_routes(api) -> None:
     client, jwt = api
     token = await mint(client, jwt, scopes=["measurements"])
@@ -190,6 +189,7 @@ async def test_measurements_token_reaches_only_measurement_routes(api) -> None:
     assert refused.json()["detail"]["code"] == API_TOKEN_SCOPE_INSUFFICIENT
 
 
+@pytest.mark.asyncio
 async def test_token_without_scopes_reaches_everything(api) -> None:
     client, jwt = api
     assert await reach(client, LEGACY_TOKEN) == (200, 200)
@@ -202,6 +202,7 @@ async def test_token_without_scopes_reaches_everything(api) -> None:
     assert sorted(t["scopes"] for t in listed) == [["all"], ["all"]]
 
 
+@pytest.mark.asyncio
 async def test_all_wins_over_narrower_scopes(api) -> None:
     client, jwt = api
     token = await mint(client, jwt, scopes=["measurements", "all"])
@@ -209,12 +210,14 @@ async def test_all_wins_over_narrower_scopes(api) -> None:
     assert await reach(client, token["plaintext"]) == (200, 200)
 
 
+@pytest.mark.asyncio
 async def test_browser_session_is_not_narrowed(api) -> None:
     client, jwt = api
     for path in ("/documents", "/measurements"):
         assert (await client.get(path, headers=jwt)).status_code == 200
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("scopes", [["documents"], [], ["measurements "]])
 async def test_unknown_or_empty_scopes_are_refused(api, scopes) -> None:
     client, jwt = api
@@ -225,6 +228,7 @@ async def test_unknown_or_empty_scopes_are_refused(api, scopes) -> None:
     assert len((await client.get("/tokens", headers=jwt)).json()) == 1
 
 
+@pytest.mark.asyncio
 async def test_openapi_lists_the_offered_scopes(api) -> None:
     client, _ = api
     schema = (await client.get("/openapi.json")).json()
@@ -234,6 +238,7 @@ async def test_openapi_lists_the_offered_scopes(api) -> None:
     assert scopes["items"]["enum"] == ["all", "measurements"]
 
 
+@pytest.mark.asyncio
 async def test_a_token_under_a_dropped_scope_name_still_lists(api) -> None:
     # The application renamed or dropped a scope after tokens were minted.
     client, jwt = api
@@ -266,6 +271,7 @@ def test_scopes_need_a_column_and_exclude_all() -> None:
         )
 
 
+@pytest.mark.asyncio
 async def test_a_guard_that_runs_before_authentication_fails_closed(api) -> None:
     client, jwt = api
     token = await mint(client, jwt, scopes=["measurements"])

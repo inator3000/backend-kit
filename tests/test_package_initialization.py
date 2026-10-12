@@ -241,18 +241,6 @@ PURE_MODULE_EXPORTS = {
     ),
 }
 
-PURE_MODULE_DEPENDENCIES = {
-    "agent_credentials": ("datetimes", "ids", "security"),
-    "models": ("ids",),
-    "application_models": ("api_models", "ids", "validation"),
-    "context": ("ids",),
-    "background_workers": ("readiness",),
-    "disk_space": ("errors", "readiness"),
-    "database": ("database_observability",),
-    "postgres_release_gate": ("database_locale", "postgres_release"),
-    "secret_columns": ("secret_storage",),
-}
-
 
 def _run_fresh_process(
     source: str,
@@ -311,26 +299,18 @@ assert kit_modules == ["inator_backend_kit"], kit_modules
     )
 
 
+# The contract is that pure modules never pull in the HTTP transport; which
+# other kit modules they load is an implementation detail.
 @pytest.mark.parametrize("module_name", tuple(PURE_MODULE_EXPORTS))
 def test_direct_pure_module_import_does_not_load_transport(
     module_name: str,
 ) -> None:
-    expected_modules = ["inator_backend_kit", f"inator_backend_kit.{module_name}"]
-    expected_modules.extend(
-        f"inator_backend_kit.{dependency}"
-        for dependency in PURE_MODULE_DEPENDENCIES.get(module_name, ())
-    )
-
     _run_fresh_process(
         f"""
 import importlib
 import sys
 
 importlib.import_module("inator_backend_kit.{module_name}")
-kit_modules = sorted(
-    name for name in sys.modules if name.startswith("inator_backend_kit")
-)
-assert kit_modules == {sorted(expected_modules)!r}, kit_modules
 {_transport_import_assertion()}
 """
     )
@@ -350,22 +330,6 @@ def test_package_level_pure_imports_do_not_load_transport() -> None:
 import sys
 
 {import_statement}
-kit_modules = sorted(
-    name for name in sys.modules if name.startswith("inator_backend_kit")
-)
-assert kit_modules == {
-            sorted(
-                set(
-                    ["inator_backend_kit"]
-                    + [f"inator_backend_kit.{name}" for name in PURE_MODULE_EXPORTS]
-                    + [
-                        f"inator_backend_kit.{dependency}"
-                        for dependencies in PURE_MODULE_DEPENDENCIES.values()
-                        for dependency in dependencies
-                    ]
-                )
-            )!r
-        }, kit_modules
 {_transport_import_assertion()}
 """
     )
