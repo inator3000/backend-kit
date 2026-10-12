@@ -44,6 +44,10 @@ class SecurityConfig:
     refresh_ttl: timedelta = timedelta(days=30)
 
 
+JWT_HMAC_ALGORITHMS = ("HS256", "HS384", "HS512")
+"""The ``JWT_ALGORITHM`` values ``security_config_from_env`` accepts."""
+
+
 def security_config_from_env() -> SecurityConfig:
     """Build the standard JWT config or fail fast when its secret is weak.
 
@@ -80,9 +84,18 @@ def security_config_from_env() -> SecurityConfig:
         if value <= 0:
             raise RuntimeError(f"{name} must be a positive integer, got {value}")
 
+    algorithm = os.environ.get("JWT_ALGORITHM", "HS256")
+    if algorithm not in JWT_HMAC_ALGORITHMS:
+        # The kit signs with one shared secret; any other value starts fine
+        # and then fails every sign-in.
+        raise RuntimeError(
+            f"JWT_ALGORITHM must be one of {', '.join(JWT_HMAC_ALGORITHMS)}, "
+            f"got {algorithm!r}"
+        )
+
     return SecurityConfig(
         secret=secret,
-        algorithm=os.environ.get("JWT_ALGORITHM", "HS256"),
+        algorithm=algorithm,
         access_ttl=timedelta(minutes=access_minutes),
         refresh_ttl=timedelta(days=refresh_days),
     )

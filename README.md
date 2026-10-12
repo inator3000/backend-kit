@@ -744,7 +744,10 @@ upgrade and during an at-head preflight. The optional preflight validator
 receives `(connection, context)` inside a read-only transaction; it remains
 application-owned because legacy cutover and revision-specific domain
 assertions are not generic release fixtures. An empty database is accepted.
-A non-empty unstamped database is rejected unless that callback validates it.
+A non-empty unstamped database is always rejected; an application adopting a
+legacy schema passes `allow_unstamped_database=True`, and its preflight
+validator then decides. The validator adds checks, it never replaces the
+refusal.
 Unknown or multiple deployed revisions are always rejected centrally.
 
 Alembic's `env.py` must honor the connection supplied by the runtime so the
@@ -977,6 +980,30 @@ proxy, configure trusted proxy handling in the ASGI server so this value is
 the real client address. The kit intentionally never trusts
 `X-Forwarded-For` on its own. Multi-replica deployments that need a global
 limit should use a shared external limiter; this primitive is process-local.
+
+### Sign-in and registration refusals
+
+`POST /auth/register` and `POST /auth/login` refuse with the kit's error
+shape, `{"detail": {"code", "message", "params"?}}`, so a client branches on
+the code and shows its own text. `message` keeps the English text these
+routes answered before the codes existed. The constants are exported from
+`inator_backend_kit.auth`.
+
+| Route | Status | `detail.code` | When |
+| --- | --- | --- | --- |
+| register | 400 | `username_taken` (`USERNAME_TAKEN`) | an account already has this username |
+| register | 409 | `username_or_email_taken` (`USERNAME_OR_EMAIL_TAKEN`) | a concurrent request registered the username or email first |
+| register | 422 | `username_invalid` (`USERNAME_INVALID`) | the username breaks the policy; `params`: `min_length`, `max_length` |
+| register | 422 | `password_policy_violation` (`PASSWORD_POLICY_VIOLATION`) | the password breaks the policy; `params`: `min_length`, `max_bytes` |
+| register | 400 | `invite_code_invalid` (`INVITE_CODE_INVALID`) | the invite code is unknown, used, revoked or expired |
+| register | 429 | `invite_failures_exhausted` (`INVITE_FAILURES_EXHAUSTED_CODE`) | all clients together spent the failed-invite budget; `Retry-After` |
+| register | 429 | `registration_rate_limited` (`REGISTRATION_RATE_LIMITED`) | this client is over its registration limit; `Retry-After` |
+| login | 401 | `invalid_credentials` (`INVALID_CREDENTIALS`) | the username is unknown or the password is wrong (one code: no username oracle) |
+| login | 429 | `login_rate_limited` (`LOGIN_RATE_LIMITED`) | this client is over its login limit; `Retry-After` |
+
+A missing or non-string field still gets FastAPI's validation list, and a
+refused `Origin` a plain 403. Only `invalid_credentials` means "wrong
+username or password"; a UI that says so for a 429 or a 5xx misleads.
 
 ### Strict request primitives
 

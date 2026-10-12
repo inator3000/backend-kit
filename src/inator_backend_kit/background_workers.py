@@ -45,7 +45,9 @@ class SupervisedWorkers:
     ``restart_delay_seconds`` is the first delay after a worker stops; each
     stop in a row doubles it up to ``max_restart_delay_seconds``.  A run that
     lasted ``healthy_after_seconds`` (default: the maximum delay) resets it.
-    ``clock`` and ``sleep`` are for tests.
+    ``stop_timeout_seconds`` bounds :meth:`stop`: a worker that ignores its
+    cancellation is logged by name and left behind instead of hanging the
+    application's shutdown.  ``clock`` and ``sleep`` are for tests.
     """
 
     def __init__(
@@ -54,6 +56,7 @@ class SupervisedWorkers:
         restart_delay_seconds: float = 1.0,
         max_restart_delay_seconds: float = 60.0,
         healthy_after_seconds: float | None = None,
+        stop_timeout_seconds: float = 10.0,
         logger: logging.Logger | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -71,6 +74,9 @@ class SupervisedWorkers:
         )
         if not healthy >= 0:
             raise ValueError("healthy_after_seconds must not be negative")
+        if not stop_timeout_seconds > 0:
+            raise ValueError("stop_timeout_seconds must be positive")
+        self._stop_timeout_seconds = stop_timeout_seconds
         self._restart_delay_seconds = restart_delay_seconds
         self._max_restart_delay_seconds = max_restart_delay_seconds
         self._healthy_after_seconds = healthy
@@ -100,13 +106,26 @@ class SupervisedWorkers:
         }
 
     async def stop(self) -> None:
-        """Cancel every worker and wait for them; harmless when not running."""
+        """Cancel every worker and wait for them; harmless when not running.
 
-        tasks = tuple(self._tasks.values())
+        Waits at most ``stop_timeout_seconds``; the workers still running then
+        are logged by name and abandoned.
+        """
+
+        tasks = dict(self._tasks)
         self._tasks.clear()
-        for task in tasks:
+        for task in tasks.values():
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        if tasks:
+            _done, pending = await asyncio.wait(
+                tasks.values(), timeout=self._stop_timeout_seconds
+            )
+            if pending:
+                self._logger.error(
+                    "Background workers ignored cancellation for %.1fs: %s",
+                    self._stop_timeout_seconds,
+                    ", ".join(sorted(n for n, t in tasks.items() if t in pending)),
+                )
         self._waiting.clear()
 
     @property
@@ -142,6 +161,11 @@ class SupervisedWorkers:
                 self._logger.exception("Background worker %s failed", name)
             else:
                 self._logger.error("Background worker %s returned", name)
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                # stop() cancelled a worker that swallowed the cancellation
+                # and ended later: it is stopped, not restarted.
+                return
             if self._clock() - started >= self._healthy_after_seconds:
                 delay = self._restart_delay_seconds
             self._logger.warning(

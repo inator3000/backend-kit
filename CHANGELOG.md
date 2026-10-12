@@ -12,6 +12,36 @@ Releases before this file existed are described in their
   lock and CI run that stack (SQLAlchemy 2.1.3, FastAPI 0.142.2, Alembic
   1.20.0) with Starlette 1.7.0 (five applications still lock 1.3.1). An
   application still on SQLAlchemy 2.0 relocks with the bump.
+- **Sign-in and registration refusals carry a code.** `POST /auth/register`
+  and `POST /auth/login` answer `{"detail": {"code", "message"}}` instead of
+  `{"detail": "<text>"}`; `message` is the old text. A client that reads
+  `detail` through the UI kit's `ApiError` sees the same text; a backend test
+  that compares `response.json()["detail"]` with a string compares
+  `["detail"]["message"]` (or the code) instead. An invalid username or a
+  password the policy refuses now answers 422 with `username_invalid` /
+  `password_policy_violation` instead of FastAPI's validation list; the
+  published `RegisterIn` schema is unchanged. Regenerate `docs/openapi.json`:
+  the documented 400/401/409/422/429 answers of both routes list their codes.
+- **A non-empty database without an Alembic revision is always refused.**
+  Before, passing a `preflight_validator` to `AlembicMigrationRuntime`
+  replaced that refusal, so a validator checking only its own rules let such
+  a database through. An application that adopts a legacy unstamped schema
+  (fitness) passes `allow_unstamped_database=True` and keeps its validator;
+  validators that repeat the refusal (netrun, movie) can drop it.
+- `security_config_from_env()` refuses a `JWT_ALGORITHM` other than `HS256`,
+  `HS384` or `HS512` at start-up; before, such a value started and failed
+  every sign-in.
+
+### Added
+
+- Stable codes for every refusal of `POST /auth/register` and
+  `POST /auth/login` (README "Sign-in and registration refusals").
+- `AlembicMigrationRuntime(allow_unstamped_database=...)`.
+- `SupervisedWorkers(stop_timeout_seconds=10.0)`: `stop()` waits at most
+  that long, logs the workers that ignored their cancellation by name and
+  returns, so one stubborn worker no longer hangs the application's
+  shutdown; such a worker is not restarted when it ends later.
+- `JWT_HMAC_ALGORITHMS`, the values `JWT_ALGORITHM` accepts.
 
 ### Changed
 

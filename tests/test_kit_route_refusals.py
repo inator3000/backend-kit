@@ -194,6 +194,31 @@ async def _register_twice(deployment: Deployment) -> Response:
         return await tab.post("/api/auth/register", json=_registration())
 
 
+async def _register_a_taken_username(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        invite = (
+            await tab.post("/api/invites", json={}, headers=await _sign_in(tab))
+        ).json()
+        return await tab.post(
+            "/api/auth/register",
+            json={"username": " Asuka ", "password": PASSWORD, "invite_code": invite["code"]},
+        )
+
+
+async def _register_an_unusable_username(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.post(
+            "/api/auth/register", json={**_registration(), "username": "-rei-"}
+        )
+
+
+async def _register_a_short_password(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        return await tab.post(
+            "/api/auth/register", json={**_registration(), "password": "abc"}
+        )
+
+
 async def _refresh_without_a_session(deployment: Deployment) -> Response:
     async with _client(deployment) as tab:
         return await tab.post("/api/auth/refresh")
@@ -373,22 +398,57 @@ async def _revoke_an_unknown_invite(deployment: Deployment) -> Response:
 _ONE_ATTEMPT = {"login_rate_limit_per_minute": 1}
 _REFUSALS = {
     "login: wrong password": _Refusal(
-        "post", "/api/auth/login", 401, _login_with_a_wrong_password
+        "post",
+        "/api/auth/login",
+        401,
+        _login_with_a_wrong_password,
+        code="invalid_credentials",
     ),
     "login: foreign origin": _Refusal(
         "post", "/api/auth/login", 403, _login_from_another_origin
     ),
     "login: rate limit": _Refusal(
-        "post", "/api/auth/login", 429, _login_twice, deployment=_ONE_ATTEMPT
+        "post",
+        "/api/auth/login",
+        429,
+        _login_twice,
+        code="login_rate_limited",
+        deployment=_ONE_ATTEMPT,
     ),
     "register: unknown invite": _Refusal(
-        "post", "/api/auth/register", 400, _register_with_an_unknown_invite
+        "post",
+        "/api/auth/register",
+        400,
+        _register_with_an_unknown_invite,
+        code="invite_code_invalid",
+    ),
+    "register: username taken": _Refusal(
+        "post",
+        "/api/auth/register",
+        400,
+        _register_a_taken_username,
+        code="username_taken",
+    ),
+    "register: unusable username": _Refusal(
+        "post",
+        "/api/auth/register",
+        422,
+        _register_an_unusable_username,
+        code="username_invalid",
+    ),
+    "register: password too short": _Refusal(
+        "post",
+        "/api/auth/register",
+        422,
+        _register_a_short_password,
+        code="password_policy_violation",
     ),
     "register: rate limit": _Refusal(
         "post",
         "/api/auth/register",
         429,
         _register_twice,
+        code="registration_rate_limited",
         deployment={"registration_rate_limit_per_minute": 1},
     ),
     "register: invite guesses spent": _Refusal(
@@ -396,6 +456,7 @@ _REFUSALS = {
         "/api/auth/register",
         429,
         _register_twice,
+        code="invite_failures_exhausted",
         deployment={"invite_failure_limit": 1},
     ),
     "refresh: no session": _Refusal(

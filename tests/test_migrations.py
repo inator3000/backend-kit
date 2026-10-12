@@ -331,7 +331,7 @@ def test_empty_database_preflight_is_allowed_and_read_only(tmp_path: Path) -> No
     assert result.summary() == "Migration preflight: empty database"
 
 
-def test_unstamped_nonempty_database_requires_app_validator(tmp_path: Path) -> None:
+def test_unstamped_nonempty_database_needs_an_explicit_opt_in_and_validator(tmp_path: Path) -> None:
     runtime, _database_path, revision = _runtime(tmp_path)
     engine = sa.create_engine(runtime.sync_database_url)
     try:
@@ -356,6 +356,7 @@ def test_unstamped_nonempty_database_requires_app_validator(tmp_path: Path) -> N
     validated_runtime = AlembicMigrationRuntime(
         runtime.config,
         preflight_validator=validate_legacy,
+        allow_unstamped_database=True,
     )
     result = validated_runtime.preflight()
 
@@ -364,6 +365,36 @@ def test_unstamped_nonempty_database_requires_app_validator(tmp_path: Path) -> N
     assert result.table_names == frozenset({"legacy"})
     assert result.summary() == "Migration preflight: unstamped database accepted"
     assert accepted == [result]
+
+
+def test_a_validator_alone_does_not_admit_an_unstamped_database(
+    tmp_path: Path,
+) -> None:
+    # An application validator used to replace the kit's refusal: one that
+    # checked only its own rules let a non-empty unstamped database through.
+    runtime, _database_path, _revision = _runtime(tmp_path)
+    engine = sa.create_engine(runtime.sync_database_url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(sa.text("CREATE TABLE legacy (id INTEGER PRIMARY KEY)"))
+    finally:
+        engine.dispose()
+    validated: list[MigrationPreflightContext] = []
+
+    def validate_domain_rules(
+        connection: Connection,
+        context: MigrationPreflightContext,
+    ) -> None:
+        validated.append(context)
+
+    with_validator = AlembicMigrationRuntime(
+        runtime.config,
+        preflight_validator=validate_domain_rules,
+    )
+
+    with pytest.raises(RuntimeError, match="missing the Alembic revision table"):
+        with_validator.preflight()
+    assert validated == []
 
 
 def test_preflight_rejects_unknown_revision(tmp_path: Path) -> None:

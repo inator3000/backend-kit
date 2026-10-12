@@ -322,3 +322,43 @@ async def test_a_worker_cancelled_by_someone_else_is_restarted(
     finally:
         await asyncio.wait_for(workers.stop(), timeout=5)
     assert workers.down == ()
+
+
+@pytest.mark.asyncio
+async def test_stop_gives_up_on_a_worker_that_ignores_cancellation(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A worker that swallows CancelledError used to hang stop(), and with it
+    # the application's shutdown, until the container was killed.
+    release = asyncio.Event()
+
+    async def stubborn() -> None:
+        while not release.is_set():
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                continue
+
+    async def polite() -> None:
+        await asyncio.Event().wait()
+
+    workers = SupervisedWorkers(stop_timeout_seconds=0.05)
+    await workers.start({"stubborn": stubborn, "polite": polite})
+    await settle()
+
+    with caplog.at_level(logging.ERROR):
+        await asyncio.wait_for(workers.stop(), timeout=5)
+
+    assert any(
+        "stubborn" in record.getMessage() and "polite" not in record.getMessage()
+        for record in caplog.records
+    )
+    release.set()
+    await settle()
+    # Once it finally ends, the stopped worker is not started again.
+    assert not any("Restarting" in r.getMessage() for r in caplog.records)
+
+
+def test_a_stop_timeout_must_be_positive() -> None:
+    with pytest.raises(ValueError, match="stop_timeout_seconds"):
+        SupervisedWorkers(stop_timeout_seconds=0)

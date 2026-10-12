@@ -259,8 +259,14 @@ class AlembicMigrationRuntime:
         head_schema_validator: HeadSchemaValidator | None = None,
         preflight_validator: PreflightValidator | None = None,
         require_unicode_case_folding: bool = False,
+        allow_unstamped_database: bool = False,
     ) -> None:
-        """``require_unicode_case_folding`` is for an application whose
+        """A non-empty database without an Alembic revision is always refused
+        unless ``allow_unstamped_database`` is set: an application that adopts
+        a legacy schema opts in, and its ``preflight_validator`` then decides.
+        The validator adds checks; it never replaces this refusal.
+
+        ``require_unicode_case_folding`` is for an application whose
         lookups or unique indexes rely on ``lower()``: ``upgrade`` and
         ``preflight`` then refuse a PostgreSQL database that folds ASCII
         letters only (``LC_CTYPE=C``), naming its locale, before anything
@@ -270,6 +276,7 @@ class AlembicMigrationRuntime:
         self.head_schema_validator = head_schema_validator
         self.preflight_validator = preflight_validator
         self.require_unicode_case_folding = require_unicode_case_folding
+        self.allow_unstamped_database = allow_unstamped_database
 
     @property
     def sync_database_url(self) -> URL:
@@ -421,7 +428,10 @@ class AlembicMigrationRuntime:
                         current_revision=current_revision,
                         table_names=table_names,
                     )
-                    if context.is_unstamped and self.preflight_validator is None:
+                    if context.is_unstamped and not (
+                        self.allow_unstamped_database
+                        and self.preflight_validator is not None
+                    ):
                         raise RuntimeError(
                             "Non-empty database is missing the Alembic revision table"
                         )

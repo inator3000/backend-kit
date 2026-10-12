@@ -93,3 +93,30 @@ def test_a_32_byte_jwt_secret_is_enough(jwt_environment: pytest.MonkeyPatch) -> 
     jwt_environment.setenv("JWT_SECRET", "s" * 32)
 
     assert security_config_from_env().secret == "s" * 32
+
+
+@pytest.mark.parametrize("algorithm", ("HS256", "HS384", "HS512"))
+def test_hmac_algorithms_are_accepted(
+    jwt_environment: pytest.MonkeyPatch,
+    algorithm: str,
+) -> None:
+    jwt_environment.setenv("JWT_ALGORITHM", algorithm)
+    # RFC 7518 3.2: a key as long as the hash; HS512 needs 64 bytes.
+    jwt_environment.setenv("JWT_SECRET", "k" * 64)
+
+    config = security_config_from_env()
+
+    assert decode_token(config, make_access_token(config, uuid7())) is not None
+
+
+@pytest.mark.parametrize("algorithm", ("RS256", "none", "hs256", "", "ES256"))
+def test_an_algorithm_the_secret_cannot_sign_refuses_to_start(
+    jwt_environment: pytest.MonkeyPatch,
+    algorithm: str,
+) -> None:
+    # The kit signs with one shared secret. Any other value used to start
+    # fine and then answer every sign-in with a 500 or a 401.
+    jwt_environment.setenv("JWT_ALGORITHM", algorithm)
+
+    with pytest.raises(RuntimeError, match="JWT_ALGORITHM"):
+        security_config_from_env()

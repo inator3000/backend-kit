@@ -504,10 +504,13 @@ async def test_login_matches_legacy_whitespace_username() -> None:
     assert "lower(trim(users.username)) = 'legacy/user'" in compiled
 
 
-def test_registration_schema_canonicalizes_and_rejects_unsafe_usernames() -> None:
+def _registration_app(db: FakeSession) -> FastAPI:
+    async def get_db():
+        yield db
+
     cfg = AuthConfig(
         user_model=User,
-        get_db=unused_dependency,
+        get_db=get_db,
         get_current_user=unused_dependency,
         security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
         user_out_fn=lambda current: {"id": current.id},
@@ -515,15 +518,30 @@ def test_registration_schema_canonicalizes_and_rejects_unsafe_usernames() -> Non
         apply_update_fn=lambda current, payload: None,
         invite_model=None,
     )
-    register = route_endpoint(create_auth_router(cfg), "/register", "POST")
-    RegisterIn = register.__annotations__["payload"]
+    app = FastAPI()
+    app.include_router(create_auth_router(cfg))
+    return app
 
-    payload = RegisterIn(
-        username="  AsUkA.02  ",
-        password="correct horse",
-        email=None,
-    )
-    assert payload.username == "asuka.02"
+
+async def _register(db: FakeSession, username: str, password: str):
+    async with AsyncClient(
+        transport=ASGITransport(app=_registration_app(db)),
+        base_url="http://test",
+    ) as client:
+        return await client.post(
+            "/auth/register",
+            json={"username": username, "password": password, "email": None},
+        )
+
+
+@pytest.mark.asyncio
+async def test_registration_canonicalizes_and_refuses_unsafe_usernames() -> None:
+    db = FakeSession()
+    accepted = await _register(db, "  AsUkA.02  ", "correct horse")
+    assert accepted.status_code == 200, accepted.text
+    assert [user.username for user in db.added if isinstance(user, User)] == [
+        "asuka.02"
+    ]
 
     for username in (
         " a ",
@@ -535,52 +553,35 @@ def test_registration_schema_canonicalizes_and_rejects_unsafe_usernames() -> Non
         ".asuka",
         "asuka-",
         "アスカ",
+        "a" * 65,
     ):
-        with pytest.raises(ValidationError):
-            RegisterIn(username=username, password="correct horse", email=None)
+        db = FakeSession()
+        refused = await _register(db, username, "correct horse")
+        assert refused.status_code == 422, (username, refused.text)
+        assert refused.json()["detail"]["code"] == "username_invalid"
+        assert db.statements == []
 
-    username_schema = RegisterIn.model_json_schema()["properties"]["username"]
+    # The published schema still states the policy the route enforces.
+    schemas = _registration_app(FakeSession()).openapi()["components"]["schemas"]
+    username_schema = schemas["RegisterIn"]["properties"]["username"]
     assert username_schema["pattern"] == auth_module.USERNAME_PATTERN
     assert username_schema["maxLength"] == 64
 
 
-def test_registration_schema_enforces_bcrypt_utf8_byte_limit() -> None:
-    cfg = AuthConfig(
-        user_model=User,
-        get_db=unused_dependency,
-        get_current_user=unused_dependency,
-        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
-        user_out_fn=lambda current: {"id": current.id},
-        update_me_schema=UpdateMe,
-        apply_update_fn=lambda current, payload: None,
-        invite_model=None,
-    )
-    register = route_endpoint(create_auth_router(cfg), "/register", "POST")
-    RegisterIn = register.__annotations__["payload"]
+@pytest.mark.asyncio
+async def test_registration_enforces_the_bcrypt_utf8_byte_limit() -> None:
+    for password in ("a" * 72, "🔥" * 18):
+        accepted = await _register(FakeSession(), "asuka", password)
+        assert accepted.status_code == 200, accepted.text
 
-    assert (
-        RegisterIn(
-            username="asuka",
-            password="a" * 72,
-            email=None,
-        ).password
-        == "a" * 72
-    )
-    assert (
-        RegisterIn(
-            username="asuka",
-            password="🔥" * 18,
-            email=None,
-        ).password
-        == "🔥" * 18
-    )
-
-    for password in ("a" * 73, "🔥" * 19):
-        with pytest.raises(ValidationError) as exc_info:
-            RegisterIn(username="asuka", password=password, email=None)
-        assert "72 UTF-8 bytes" in str(
-            exc_info.value
-        ) or "at most 72 characters" in str(exc_info.value)
+    for password in ("a" * 73, "🔥" * 19, "abc"):
+        db = FakeSession()
+        refused = await _register(db, "asuka", password)
+        assert refused.status_code == 422, refused.text
+        detail = refused.json()["detail"]
+        assert detail["code"] == "password_policy_violation"
+        assert detail["params"] == {"min_length": 6, "max_bytes": 72}
+        assert db.statements == []
 
 
 def test_registration_schema_matches_email_database_length() -> None:
@@ -657,9 +658,9 @@ async def test_registration_contract_returns_422_for_invalid_credentials() -> No
         )
 
     assert password_response.status_code == 422
-    assert password_response.json()["detail"][0]["loc"] == ["body", "password"]
+    assert password_response.json()["detail"]["code"] == "password_policy_violation"
     assert username_response.status_code == 422
-    assert username_response.json()["detail"][0]["loc"] == ["body", "username"]
+    assert username_response.json()["detail"]["code"] == "username_invalid"
 
 
 @pytest.mark.asyncio
@@ -701,7 +702,10 @@ async def test_registration_rate_limit_rejects_before_invite_lookup_and_bcrypt(
 
     assert [response.status_code for response in responses] == [200, 200, 429]
     assert responses[-1].headers["retry-after"] == "60"
-    assert responses[-1].json()["detail"] == "Too many registration attempts"
+    assert responses[-1].json()["detail"] == {
+        "code": "registration_rate_limited",
+        "message": "Too many registration attempts",
+    }
     assert len(db.statements) == 6
     assert hash_calls == ["correct horse", "correct horse"]
 
@@ -798,7 +802,10 @@ async def test_login_rate_limit_rejects_before_repeated_database_work() -> None:
 
     assert first.status_code == 401
     assert limited.status_code == 429
-    assert limited.json()["detail"] == "Too many login attempts"
+    assert limited.json()["detail"] == {
+        "code": "login_rate_limited",
+        "message": "Too many login attempts",
+    }
     assert limited.headers["retry-after"] == "60"
     assert len(db.statements) == 1
 

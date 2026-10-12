@@ -14,6 +14,7 @@ from pydantic import (
     Field,
     StrictBool,
     TypeAdapter,
+    WithJsonSchema,
     ValidationError,
     create_model,
 )
@@ -138,6 +139,28 @@ class _PasswordChangeIn(BaseModel):
 _REGISTER_PASSWORD_POLICY: TypeAdapter[str] = TypeAdapter(_RegisterPassword)
 
 
+_REGISTER_USERNAME_POLICY: TypeAdapter[str] = TypeAdapter(_RegisterUsername)
+
+# The registration body publishes the policy in its schema, but the route
+# checks it, so a refusal carries a stable error code instead of a
+# validation list.
+_RegisterUsernameInput = Annotated[
+    str, WithJsonSchema(_REGISTER_USERNAME_POLICY.json_schema())
+]
+_RegisterPasswordInput = Annotated[
+    str, WithJsonSchema(_REGISTER_PASSWORD_POLICY.json_schema())
+]
+
+
+def _registration_username(value: str) -> str | None:
+    """The canonical username registration stores, or None when refused."""
+
+    try:
+        return _REGISTER_USERNAME_POLICY.validate_python(value)
+    except ValidationError:
+        return None
+
+
 def _meets_password_policy(value: str) -> bool:
     """True when registration would accept ``value`` as a password."""
 
@@ -173,8 +196,8 @@ def _build_register_schema(
     """Synthesize the project-specific registration request model."""
 
     field_map: dict[str, tuple[type, Any]] = {
-        "username": (_RegisterUsername, ...),
-        "password": (_RegisterPassword, ...),
+        "username": (_RegisterUsernameInput, ...),
+        "password": (_RegisterPasswordInput, ...),
     }
     if invite_required:
         field_map["invite_code"] = (

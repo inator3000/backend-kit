@@ -97,7 +97,12 @@ def test_an_unknown_username_takes_as_long_as_a_wrong_password() -> None:
     known, unknown, statuses = asyncio.run(scenario())
 
     # One answer for both, so only the timing could differ.
-    assert statuses == {(401, '{"detail":"Invalid credentials"}')}
+    assert statuses == {
+        (
+            401,
+            '{"detail":{"code":"invalid_credentials","message":"Invalid credentials"}}',
+        )
+    }
     # Before the fix an unknown name answered about 100x faster. Half of the
     # known-user time leaves room for a loaded runner without letting the
     # skipped bcrypt verification through.

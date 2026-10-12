@@ -85,6 +85,7 @@ from ._auth_models import (
     _LogoutOut,
     _meets_password_policy,
     _normalize_username,
+    _registration_username,
     _PasswordChangeIn,
     _RefreshIn,
 )
@@ -102,6 +103,73 @@ PASSWORD_POLICY_VIOLATION = "password_policy_violation"
 PASSWORD_CHANGE_RATE_LIMITED = "password_change_rate_limited"
 PASSWORD_CHANGE_REQUIRES_BROWSER_SESSION = "password_change_requires_browser_session"
 API_TOKEN_REVOCATION_UNAVAILABLE = "api_token_revocation_unavailable"
+# Stable ``detail.code`` values of ``POST /auth/register`` and
+# ``POST /auth/login`` refusals; ``detail.message`` keeps the old text.
+USERNAME_TAKEN = "username_taken"
+USERNAME_OR_EMAIL_TAKEN = "username_or_email_taken"
+USERNAME_INVALID = "username_invalid"
+INVITE_CODE_INVALID = "invite_code_invalid"
+INVITE_FAILURES_EXHAUSTED_CODE = "invite_failures_exhausted"
+REGISTRATION_RATE_LIMITED = "registration_rate_limited"
+INVALID_CREDENTIALS = "invalid_credentials"
+LOGIN_RATE_LIMITED = "login_rate_limited"
+
+
+def _coded_http_error(
+    status_code: int,
+    code: str,
+    message: str,
+    *,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+) -> HTTPException:
+    """An HTTPException with the kit's canonical ``{code, message, params}``."""
+
+    detail: dict[str, Any] = {"code": code, "message": message}
+    if params:
+        detail["params"] = params
+    return HTTPException(status_code, detail, headers=headers)
+
+
+def _password_policy_violation(subject: str) -> HTTPException:
+    return _coded_http_error(
+        422,
+        PASSWORD_POLICY_VIOLATION,
+        f"{subject} must be at least {PASSWORD_MIN_LENGTH} "
+        f"characters and at most {BCRYPT_PASSWORD_MAX_BYTES} UTF-8 bytes",
+        params={
+            "min_length": PASSWORD_MIN_LENGTH,
+            "max_bytes": BCRYPT_PASSWORD_MAX_BYTES,
+        },
+    )
+
+
+def _invite_code_invalid() -> HTTPException:
+    return _coded_http_error(
+        400, INVITE_CODE_INVALID, "Invalid or unavailable invite code"
+    )
+
+
+def _invalid_credentials() -> HTTPException:
+    # One code for an unknown user and a wrong password: no username oracle.
+    return _coded_http_error(401, INVALID_CREDENTIALS, "Invalid credentials")
+
+
+def _check_limit(
+    limiter: SlidingWindowRateLimiter,
+    request: Request,
+    code: str,
+    message: str,
+) -> None:
+    """Spend one attempt; a spent budget answers 429 with ``code``."""
+
+    try:
+        limiter.check(request)
+    except HTTPException as exc:
+        if exc.status_code != 429:
+            raise
+        raise _coded_http_error(429, code, message, headers=exc.headers) from exc
+
 
 # What the routes below answer when they refuse a request themselves;
 # create_auth_router declares, per route, the ones its configuration allows.
@@ -110,8 +178,17 @@ _ORIGIN_REFUSED = DependencyErrorResponse(
     403,
     "The Origin header is missing or names an origin the server does not allow",
 )
-_LOGIN_REFUSED = DependencyErrorResponse(401, "The username or password is wrong")
+_LOGIN_REFUSED = DependencyErrorResponse(
+    401, "The username or password is wrong", codes=(INVALID_CREDENTIALS,)
+)
 _LOGIN_RATE_LIMITED = DependencyErrorResponse(
+    429,
+    "Too many sign-in attempts from this client; retry after the Retry-After delay",
+    codes=(LOGIN_RATE_LIMITED,),
+    headers=_RETRY_AFTER,
+)
+# PATCH /auth/me spends the sign-in budget but answers without a code.
+_PROFILE_RATE_LIMITED = DependencyErrorResponse(
     429,
     "Too many sign-in attempts from this client; retry after the Retry-After delay",
     headers=_RETRY_AFTER,
@@ -119,20 +196,30 @@ _LOGIN_RATE_LIMITED = DependencyErrorResponse(
 _REGISTRATION_REFUSED = DependencyErrorResponse(
     400,
     "The invite code is invalid or no longer available, or the username is taken",
+    codes=(INVITE_CODE_INVALID, USERNAME_TAKEN),
+)
+_REGISTRATION_INVALID = DependencyErrorResponse(
+    422,
+    "The username or the password does not meet the registration policy",
+    codes=(USERNAME_INVALID, PASSWORD_POLICY_VIOLATION),
 )
 _REGISTRATION_CONFLICT = DependencyErrorResponse(
-    409, "The username or email was registered by a concurrent request"
+    409,
+    "The username or email was registered by a concurrent request",
+    codes=(USERNAME_OR_EMAIL_TAKEN,),
 )
 _REGISTRATION_RATE_LIMITED = DependencyErrorResponse(
     429,
     "Too many registration attempts from this client; "
     "retry after the Retry-After delay",
+    codes=(REGISTRATION_RATE_LIMITED,),
     headers=_RETRY_AFTER,
 )
 _INVITE_FAILURES_EXHAUSTED = DependencyErrorResponse(
     429,
     "Too many invalid invite codes from all clients; "
     "retry after the Retry-After delay",
+    codes=(INVITE_FAILURES_EXHAUSTED_CODE,),
     headers=_RETRY_AFTER,
 )
 _REFRESH_REFUSED = DependencyErrorResponse(
@@ -344,8 +431,9 @@ class _InviteFailureBudget:
                     self._failures[-self._limit] + self._window_seconds - now
                 ),
             )
-        raise HTTPException(
+        raise _coded_http_error(
             429,
+            INVITE_FAILURES_EXHAUSTED_CODE,
             INVITE_FAILURES_EXHAUSTED,
             headers={"Retry-After": str(retry_after)},
         )
@@ -669,9 +757,28 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         db: AsyncSession = Depends(cfg.get_db),
     ):
         _validate_browser_request(request)
+        username = _registration_username(payload.username)
+        if username is None:
+            raise _coded_http_error(
+                422,
+                USERNAME_INVALID,
+                f"Username must contain between {USERNAME_MIN_LENGTH} and "
+                f"{USERNAME_MAX_LENGTH} letters, numbers, dots, underscores or "
+                "hyphens, and start and end with a letter or number",
+                params={
+                    "min_length": USERNAME_MIN_LENGTH,
+                    "max_length": USERNAME_MAX_LENGTH,
+                },
+            )
+        if not _meets_password_policy(payload.password):
+            raise _password_policy_violation("The password")
         if registration_limiter is not None:
-            registration_limiter.check(request)
-        username = _normalize_username(payload.username, require_path_safe=True)
+            _check_limit(
+                registration_limiter,
+                request,
+                REGISTRATION_RATE_LIMITED,
+                "Too many registration attempts",
+            )
         invite = None
         invite_conditions = None
         if Invite is not None:
@@ -698,7 +805,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             if invite_available is None:
                 if invite_failures is not None:
                     invite_failures.record_failure()
-                raise HTTPException(400, "Invalid or unavailable invite code")
+                raise _invite_code_invalid()
 
         # Hash outside the invite claim transaction. A racing registration can
         # still win after the cheap precheck; the atomic UPDATE below remains
@@ -719,7 +826,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             ).scalar_one_or_none()
             if invite is None:
                 await db.rollback()
-                raise HTTPException(400, "Invalid or unavailable invite code")
+                raise _invite_code_invalid()
 
         normalized_user = func.lower(func.trim(U.username))
         existing = (
@@ -727,7 +834,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         ).scalar_one_or_none()
         if existing:
             await db.rollback()
-            raise HTTPException(400, "Username already taken")
+            raise _coded_http_error(400, USERNAME_TAKEN, "Username already taken")
 
         user_kwargs: dict[str, Any] = {
             "username": username,
@@ -758,8 +865,9 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         except IntegrityError as exc:
             await db.rollback()
             if is_unique_violation(exc):
-                raise HTTPException(
+                raise _coded_http_error(
                     409,
+                    USERNAME_OR_EMAIL_TAKEN,
                     "Username or email already registered",
                 ) from exc
             raise
@@ -787,7 +895,9 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     ):
         _validate_browser_request(request)
         if login_limiter is not None:
-            login_limiter.check(request)
+            _check_limit(
+                login_limiter, request, LOGIN_RATE_LIMITED, "Too many login attempts"
+            )
         username = _normalize_username(payload.username)
         users = (
             (
@@ -811,14 +921,14 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             await password_work_limiter.run(
                 verify_password_for_unknown_user, payload.password
             )
-            raise HTTPException(401, "Invalid credentials")
+            raise _invalid_credentials()
         password_valid = await password_work_limiter.run(
             verify_password,
             payload.password,
             credentials[1],
         )
         if not password_valid:
-            raise HTTPException(401, "Invalid credentials")
+            raise _invalid_credentials()
         user_id = credentials[0]
         if browser_session is None:
             return _issue_legacy_auth_response(user_id)
@@ -826,7 +936,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             # A password change committed while bcrypt ran. Its revocation
             # only reaches sessions that already existed, so none may start.
             await db.rollback()
-            raise HTTPException(401, "Invalid credentials")
+            raise _invalid_credentials()
         (
             browser_refresh_token,
             browser_refresh_expires_at,
@@ -936,19 +1046,6 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
 
         password_change_bearer = HTTPBearer(auto_error=False)
 
-        def _password_change_error(
-            status_code: int,
-            code: str,
-            message: str,
-            *,
-            params: dict[str, Any] | None = None,
-            headers: dict[str, str] | None = None,
-        ) -> HTTPException:
-            detail: dict[str, Any] = {"code": code, "message": message}
-            if params:
-                detail["params"] = params
-            return HTTPException(status_code, detail, headers=headers)
-
         def _calling_browser_session(
             request: Request,
             user_id: EntityId,
@@ -959,7 +1056,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             An API token has none, so a script can never change the account
             password, whichever user dependency the application configured.
             """
-            refused = _password_change_error(
+            refused = _coded_http_error(
                 403,
                 PASSWORD_CHANGE_REQUIRES_BROWSER_SESSION,
                 "Only a signed-in browser session can change the password",
@@ -1000,27 +1097,18 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
                 try:
                     login_limiter.check(request)
                 except HTTPException as exc:
-                    raise _password_change_error(
+                    raise _coded_http_error(
                         429,
                         PASSWORD_CHANGE_RATE_LIMITED,
                         "Too many password attempts",
                         headers=exc.headers,
                     ) from exc
             if not _meets_password_policy(payload.new_password):
-                raise _password_change_error(
-                    422,
-                    PASSWORD_POLICY_VIOLATION,
-                    f"The new password must be at least {PASSWORD_MIN_LENGTH} "
-                    f"characters and at most {BCRYPT_PASSWORD_MAX_BYTES} UTF-8 bytes",
-                    params={
-                        "min_length": PASSWORD_MIN_LENGTH,
-                        "max_bytes": BCRYPT_PASSWORD_MAX_BYTES,
-                    },
-                )
+                raise _password_policy_violation("The new password")
             if payload.revoke_api_tokens and browser_runtime.token_model is None:
                 # Changing the password alone would let the user believe their
                 # tokens are gone.
-                raise _password_change_error(
+                raise _coded_http_error(
                     422,
                     API_TOKEN_REVOCATION_UNAVAILABLE,
                     "This server cannot revoke API tokens with a password change",
@@ -1029,7 +1117,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             # Release the connection before bcrypt, as login does; ``user`` is
             # expired from here on and is not read again.
             await db.rollback()
-            wrong_password = _password_change_error(
+            wrong_password = _coded_http_error(
                 400,
                 CURRENT_PASSWORD_INVALID,
                 "The current password is incorrect",
@@ -1122,6 +1210,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     declare_dependency_error_responses(
         register,
         _REGISTRATION_REFUSED,
+        _REGISTRATION_INVALID,
         _REGISTRATION_CONFLICT,
         *origin,
         *((_REGISTRATION_RATE_LIMITED,) if registration_limiter is not None else ()),
@@ -1132,7 +1221,9 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         ),
     )
     declare_dependency_error_responses(
-        update_me, _PROFILE_CONFLICT, *login_limited
+        update_me,
+        _PROFILE_CONFLICT,
+        *((_PROFILE_RATE_LIMITED,) if login_limiter is not None else ()),
     )
     if browser_session is None:
         declare_dependency_error_responses(
