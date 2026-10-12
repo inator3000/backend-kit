@@ -3,7 +3,15 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.23.0 — 2026-10-12
+
+A minor release on 0.x from the kits audit of 2026-10-12 (PRs #64, #65,
+#66). Mostly additive helpers that applications can adopt instead of their
+own copies. The bump needs attention for the behaviour changes under
+Upgrading, chiefly: the dependency floors follow the fleet's SQLAlchemy 2.1
+stack, sign-in/registration refusals carry a code (their body shape
+changes), and a preflight validator no longer admits an unstamped database.
+Regenerate `docs/openapi.json` and the frontend types.
 
 ### Upgrading
 
