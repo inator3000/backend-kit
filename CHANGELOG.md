@@ -3,6 +3,60 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 0.24.0 — 2026-10-12
+
+A minor release on 0.x from the wave-3 notes of the kits fixes of
+2026-10-12: additive helpers, and the docs pages load pinned, checked assets.
+Nothing to edit in an application to bump; regenerate `docs/openapi.json` only
+where a route adopts `cursor_error_responses`.
+
+### Added
+
+- `cursor_error_responses(responses=None)` and `CURSOR_ERROR_RESPONSE`: the
+  400 `setup_inator_app` answers a refused page cursor with, for a route's
+  `responses=` or for `declare_dependency_error_responses` on the dependency
+  that decodes it. A 400 the route already documents (from
+  `application_error_responses`) keeps its codes and gets the cursor codes in
+  the same enum. `CURSOR_ERROR_CODES` lists them. Without it a client
+  generated from the document had no case for `invalid_cursor` and the
+  `cursor_*_mismatch` codes (netrun #87, movie #86).
+- `PeriodicJob(..., stale_after_seconds=)`: readiness reports
+  `periodic_job_stale: <name>` once no run has succeeded for that long
+  (counted from the job's start before the first success).
+- `PeriodicJob(..., drain_on_stop=True)`: stopping the job lets a run in
+  flight finish (shielded) before the job stops, for a run that must not stop
+  halfway (health's file reconciler). Size `SupervisedWorkers`'
+  `stop_timeout_seconds` for the longest run.
+- `API_DOCS_ASSETS`: the docs pages' script and stylesheet URLs with their
+  SHA-384.
+
+### Changed
+
+- The docs pages (`/docs`, `/redoc`) load Swagger UI 5.33.1 and ReDoc 2.5.4
+  from jsDelivr with Subresource Integrity instead of FastAPI's floating
+  `swagger-ui-dist@5` / `redoc@2` without it, and ReDoc no longer loads Google
+  Fonts (it uses the system font). `API_DOCS_CONTENT_SECURITY_POLICY` drops
+  `fonts.googleapis.com` / `fonts.gstatic.com`. The pages are served by the
+  kit at FastAPI's `docs_url` / `redoc_url`; the OAuth2 redirect page is
+  FastAPI's.
+- `testing.sqlite_test_engine` / `sqlite_test_sync_engine` set
+  `PRAGMA synchronous=OFF`: a test database is thrown away, and syncing every
+  commit to disk made movie's backend suite 2-3 times slower.
+
+### Docs
+
+- `docs/application-architecture.md` § Legacy migration: `CursorCodec.decode()`
+  needs no app error around it since 0.23 (the kit answers 400), and how to
+  publish that 400.
+
+### Upgrading
+
+- Nothing is required. The kit replaces FastAPI's pages at the app's
+  `docs_url` / `redoc_url`, wherever the app put them (cheat and fitness set
+  them from their own switch); a docs page an app serves itself under another
+  path is left alone. A `swagger_ui_parameters` / `swagger_ui_init_oauth` set
+  on the app still applies.
+
 ## 0.23.0 — 2026-10-12
 
 A minor release on 0.x from the kits audit of 2026-10-12 (PRs #64, #65,
