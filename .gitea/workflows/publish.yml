@@ -207,6 +207,9 @@ jobs:
     env:
       INATOR_KIT_RELEASE_GATE_DATABASE_URL: postgresql://postgres:release-gate@postgres:5432/postgres
       INATOR_BACKEND_KIT_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:release-gate@postgres:5432/postgres
+      # The testing module's own switch, which applications use too.
+      INATOR_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:release-gate@postgres:5432/postgres
+      INATOR_TEST_POSTGRES_REQUIRED: "1"
       # Each module skips itself without its URL; each must run here.
       POSTGRES_TEST_MODULES: >-
         tests/test_postgres_release_gate_postgres.py
@@ -218,6 +221,7 @@ jobs:
         tests/test_secret_columns_postgres.py
         tests/test_migration_lock_timeout_postgres.py
         tests/test_database_locale_postgres.py
+        tests/test_testing_postgres.py
     steps:
       # actions/checkout v4.4.0
       - name: Checkout exact revision

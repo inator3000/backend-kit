@@ -20,6 +20,12 @@ dependencies = [
 secrets = [
     "cryptography>=46",
 ]
+# inator_backend_kit.testing: test engines, the PostgreSQL switch, ASGI client.
+testing = [
+    "aiosqlite>=0.20",
+    "httpx>=0.27",
+    "pytest>=8.0",
+]
 test = [
     "aiosqlite>=0.20",
     "asyncpg>=0.31",

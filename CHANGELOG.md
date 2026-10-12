@@ -42,6 +42,12 @@ Releases before this file existed are described in their
 
 ### Added
 
+- `inator_backend_kit.testing` (extra `testing`): SQLite test engines with
+  foreign keys on, the `INATOR_TEST_POSTGRES_URL` switch with `postgres_url`
+  / `postgres_database` fixtures (`INATOR_TEST_POSTGRES_REQUIRED=1` fails
+  instead of skipping), `asgi_client()` and `sign_in()`.
+- `run_alembic_env(target_metadata, database_url=...)`: an application's
+  whole Alembic `env.py`, with SQLite foreign keys on during migrations.
 - `event_stream()` / `ServerSentEvent`: a `text/event-stream` response that
   rechecks access every `recheck_seconds` and ends with one `revoked` event
   when the client lost it, sends keep-alive comments and can end at

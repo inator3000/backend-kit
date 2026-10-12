@@ -850,6 +850,24 @@ def run_migrations_online() -> None:
     # Keep the app's normal standalone Alembic engine fallback here.
 ```
 
+`run_alembic_env` is that whole `env.py`: honour the runtime's connection,
+otherwise open one from `database_url` (an async URL gets its sync driver),
+enforce SQLite foreign keys on it, and render literal SQL offline:
+
+```python
+# db/migrations/env.py
+from inator_backend_kit import run_alembic_env
+
+from app.config import DATABASE_URL
+from db.base import Base
+import db.models  # noqa: F401  (registers every table)
+
+run_alembic_env(Base.metadata, database_url=DATABASE_URL)
+```
+
+It applies the ini file's logging sections without disabling existing
+loggers; extra keyword arguments go to `context.configure`.
+
 `--migration-preflight` performs only revision/schema reads. PostgreSQL uses
 `SET TRANSACTION READ ONLY`; SQLite uses `PRAGMA query_only=ON`. Connectivity
 retries are controlled by `MIGRATION_CONNECT_ATTEMPTS` and
@@ -1119,6 +1137,27 @@ class BulkUpdate(StrictRequestModel):
 provide non-networking boundary validation. URL validation rejects embedded
 credentials and control characters; outbound clients remain responsible for
 DNS/IP policy, redirect handling and response-size limits.
+
+## Testing helpers
+
+`inator_backend_kit.testing` (the `testing` extra: pytest, httpx,
+aiosqlite) gives tests the database behaviour production has and one
+PostgreSQL switch:
+
+- `sqlite_test_engine(path)` / `sqlite_test_sync_engine(path)`: a SQLite file
+  with `PRAGMA foreign_keys=ON` on every connection, like the application's
+  engine. Use a file under `tmp_path`, not `:memory:` (SQLAlchemy 2.1
+  invalidates a cancelled connection, and an in-memory database goes with it).
+- `INATOR_TEST_POSTGRES_URL` is the one variable that enables PostgreSQL
+  tests. With `pytest_plugins = ["inator_backend_kit.testing"]` in
+  `conftest.py`, the `postgres_url` fixture skips without it, and
+  `postgres_database` gives each test an empty scratch database, dropped
+  afterwards. `INATOR_TEST_POSTGRES_REQUIRED=1` in CI turns a missing URL into
+  a failure instead of a silent skip.
+- `asgi_client(app, origin=...)`: an `httpx.AsyncClient` on the app in
+  process that sends the `Origin` browser sessions require;
+  `await sign_in(client, username, password)` returns the `Authorization`
+  header (the refresh cookie stays in the client).
 
 ## IANA timezones and local calendar ranges
 

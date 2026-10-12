@@ -619,10 +619,16 @@ test = [
     { name = "twine" },
     { name = "uvicorn" },
 ]
+testing = [
+    { name = "aiosqlite" },
+    { name = "httpx" },
+    { name = "pytest" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite", marker = "extra == 'test'", specifier = ">=0.20" },
+    { name = "aiosqlite", marker = "extra == 'testing'", specifier = ">=0.20" },
     { name = "alembic", specifier = ">=1.20" },
     { name = "asyncpg", marker = "extra == 'test'", specifier = ">=0.31" },
     { name = "bcrypt", specifier = ">=4.0" },
@@ -631,10 +637,12 @@ requires-dist = [
     { name = "cyclonedx-bom", marker = "extra == 'test'", specifier = ">=7.0,<8.0" },
     { name = "fastapi", specifier = ">=0.142" },
     { name = "httpx", marker = "extra == 'test'", specifier = ">=0.27" },
+    { name = "httpx", marker = "extra == 'testing'", specifier = ">=0.27" },
     { name = "psycopg2-binary", marker = "extra == 'test'", specifier = ">=2.9.11" },
     { name = "pydantic", specifier = ">=2.0" },
     { name = "pyjwt", specifier = ">=2.8" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0" },
+    { name = "pytest", marker = "extra == 'testing'", specifier = ">=8.0" },
     { name = "pytest-asyncio", marker = "extra == 'test'", specifier = ">=0.23" },
     { name = "python-multipart", marker = "extra == 'test'", specifier = ">=0.0.18" },
     { name = "ruff", marker = "extra == 'test'", specifier = ">=0.12" },
@@ -643,7 +651,7 @@ requires-dist = [
     { name = "tzdata", specifier = ">=2025.2" },
     { name = "uvicorn", marker = "extra == 'test'", specifier = ">=0.30" },
 ]
-provides-extras = ["secrets", "test"]
+provides-extras = ["secrets", "testing", "test"]
 
 [[package]]
 name = "iniconfig"

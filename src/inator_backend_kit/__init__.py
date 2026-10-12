@@ -252,6 +252,7 @@ if TYPE_CHECKING:
         migration_advisory_lock_id,
         parse_auto_migrate,
         resolve_sync_database_url,
+        run_alembic_env,
         run_migration_entrypoint,
     )
     from .models import (
@@ -751,6 +752,7 @@ __all__ = [
     "migration_advisory_lock_id",
     "parse_auto_migrate",
     "resolve_sync_database_url",
+    "run_alembic_env",
     "run_migration_entrypoint",
     "PostgresConnectionFactory",
     "PostgresReleaseCleanupError",
@@ -1262,6 +1264,7 @@ _MODULE_EXPORTS = {
         "migration_advisory_lock_id",
         "parse_auto_migrate",
         "resolve_sync_database_url",
+        "run_alembic_env",
         "run_migration_entrypoint",
     ),
     "postgres_release": (

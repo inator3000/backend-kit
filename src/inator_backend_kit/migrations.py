@@ -583,3 +583,100 @@ def run_migration_entrypoint(
 
     start_application(str(args.host), int(args.port))
     return MigrationOperation.START_APPLICATION
+
+
+def run_alembic_env(
+    target_metadata: sa.MetaData | Sequence[sa.MetaData] | None,
+    *,
+    database_url: str | URL | None = None,
+    sqlite_foreign_keys: bool = True,
+    configure_logging: bool = True,
+    **configure_options: Any,
+) -> None:
+    """The whole body of an application's Alembic ``env.py``.
+
+    ``env.py`` becomes the model imports plus one call::
+
+        from inator_backend_kit import run_alembic_env
+
+        from app.config import DATABASE_URL
+        from db.base import Base
+        import db.models  # noqa: F401  (registers every table)
+
+        run_alembic_env(Base.metadata, database_url=DATABASE_URL)
+
+    Online, it migrates on the connection ``AlembicMigrationRuntime`` hands
+    over (``config.attributes["connection"]``), or opens one from
+    ``database_url`` (an async URL is turned into its sync driver) or the ini
+    file's ``sqlalchemy.url``. A SQLite connection it opens enforces foreign
+    keys, as the application's engine does, so a migration's data step meets
+    the same constraints in tests as on PostgreSQL. Offline (``--sql``), it
+    renders literal SQL. ``configure_logging`` applies the ini file's logging
+    sections, when it has them, without disabling loggers created earlier (pytest's ``caplog``
+    keeps working). ``configure_options`` go to ``context.configure``, e.g.
+    ``compare_type=True`` or ``render_as_batch=True``.
+    """
+
+    from logging.config import fileConfig
+
+    from alembic import context
+
+    config = context.config
+    if (
+        configure_logging
+        and config.config_file_name is not None
+        and config.file_config.has_section("loggers")
+    ):
+        fileConfig(config.config_file_name, disable_existing_loggers=False)
+    if database_url is not None:
+        config.set_main_option(
+            "sqlalchemy.url",
+            resolve_sync_database_url(database_url)
+            .render_as_string(hide_password=False)
+            .replace("%", "%%"),
+        )
+
+    if context.is_offline_mode():
+        context.configure(
+            url=config.get_main_option("sqlalchemy.url"),
+            target_metadata=target_metadata,
+            literal_binds=True,
+            dialect_opts={"paramstyle": "named"},
+            **configure_options,
+        )
+        with context.begin_transaction():
+            context.run_migrations()
+        return
+
+    def migrate(connection: Connection) -> None:
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+            **configure_options,
+        )
+        with context.begin_transaction():
+            context.run_migrations()
+
+    supplied = config.attributes.get("connection")
+    if supplied is not None:
+        migrate(supplied)
+        return
+
+    engine = sa.engine_from_config(
+        config.get_section(config.config_ini_section, {}),
+        prefix="sqlalchemy.",
+        poolclass=sa.pool.NullPool,
+    )
+    if sqlite_foreign_keys and engine.dialect.name == "sqlite":
+
+        @sa.event.listens_for(engine, "connect")
+        def _enable_sqlite_foreign_keys(dbapi_connection: Any, _record: Any) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    try:
+        with engine.connect() as connection:
+            migrate(connection)
+    finally:
+        engine.dispose()
