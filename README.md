@@ -1001,8 +1001,10 @@ routes answered before the codes existed. The constants are exported from
 | login | 401 | `invalid_credentials` (`INVALID_CREDENTIALS`) | the username is unknown or the password is wrong (one code: no username oracle) |
 | login | 429 | `login_rate_limited` (`LOGIN_RATE_LIMITED`) | this client is over its login limit; `Retry-After` |
 
-A missing or non-string field still gets FastAPI's validation list, and a
-refused `Origin` a plain 403. Only `invalid_credentials` means "wrong
+A field that is missing, not a string, or breaks a length limit of the login
+form or of the other registration fields (`email`, `invite_code`, ...) still
+gets FastAPI's validation list on either route, and a refused `Origin` a
+plain 403. Only `invalid_credentials` means "wrong
 username or password"; a UI that says so for a 429 or a 5xx misleads.
 
 ### Strict request primitives

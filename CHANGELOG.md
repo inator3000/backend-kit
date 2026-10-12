@@ -39,8 +39,10 @@ Releases before this file existed are described in their
 - `AlembicMigrationRuntime(allow_unstamped_database=...)`.
 - `SupervisedWorkers(stop_timeout_seconds=10.0)`: `stop()` waits at most
   that long, logs the workers that ignored their cancellation by name and
-  returns, so one stubborn worker no longer hangs the application's
-  shutdown; such a worker is not restarted when it ends later.
+  returns, so the shutdown steps after it still run; such a worker is not
+  restarted when it ends later. The event loop's teardown still waits for a
+  worker that never honours a cancellation (asyncio cancels it again, without
+  a bound): a worker must end when cancelled for the process to exit.
 - `JWT_HMAC_ALGORITHMS`, the values `JWT_ALGORITHM` accepts.
 
 ### Changed

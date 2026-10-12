@@ -276,6 +276,11 @@ class AlembicMigrationRuntime:
         self.head_schema_validator = head_schema_validator
         self.preflight_validator = preflight_validator
         self.require_unicode_case_folding = require_unicode_case_folding
+        if allow_unstamped_database and preflight_validator is None:
+            raise ValueError(
+                "allow_unstamped_database needs a preflight_validator that "
+                "decides which unstamped schema to accept"
+            )
         self.allow_unstamped_database = allow_unstamped_database
 
     @property

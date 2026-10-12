@@ -1995,3 +1995,32 @@ async def test_expired_sqlite_invite_is_not_claimed(tmp_path: Path) -> None:
         assert invite.used_at is None
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_registration_the_policy_refuses_spends_no_rate_limit_attempt() -> None:
+    # The username and password policy answers before the limiter, as the
+    # body validation it replaced did: fixing a typo must not lock a user out.
+    db = FakeSession(results=["invite", Invite(id=1, code="invite"), None])
+    app = registration_limiter_app(db, limit=1)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app, client=("203.0.113.11", 12345)),
+        base_url="http://test",
+    ) as client:
+        refused = await client.post(
+            "/auth/register",
+            json={**invalid_invite_payload("-bad-"), "invite_code": "invite"},
+        )
+        weak = await client.post(
+            "/auth/register",
+            json={**invalid_invite_payload("rei"), "password": "abc"},
+        )
+        accepted = await client.post(
+            "/auth/register",
+            json={**invalid_invite_payload("rei"), "invite_code": "invite"},
+        )
+
+    assert refused.json()["detail"]["code"] == "username_invalid"
+    assert weak.json()["detail"]["code"] == "password_policy_violation"
+    assert accepted.status_code == 200, accepted.text

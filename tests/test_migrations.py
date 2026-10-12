@@ -395,6 +395,8 @@ def test_a_validator_alone_does_not_admit_an_unstamped_database(
     with pytest.raises(RuntimeError, match="missing the Alembic revision table"):
         with_validator.preflight()
     assert validated == []
+    with pytest.raises(ValueError, match="needs a preflight_validator"):
+        AlembicMigrationRuntime(runtime.config, allow_unstamped_database=True)
 
 
 def test_preflight_rejects_unknown_revision(tmp_path: Path) -> None:

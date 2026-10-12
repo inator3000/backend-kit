@@ -46,8 +46,11 @@ class SupervisedWorkers:
     stop in a row doubles it up to ``max_restart_delay_seconds``.  A run that
     lasted ``healthy_after_seconds`` (default: the maximum delay) resets it.
     ``stop_timeout_seconds`` bounds :meth:`stop`: a worker that ignores its
-    cancellation is logged by name and left behind instead of hanging the
-    application's shutdown.  ``clock`` and ``sleep`` are for tests.
+    cancellation is logged by name and left behind, so the shutdown steps
+    after ``stop()`` (disposing the database pool, say) still run.  The event
+    loop's own teardown cancels the worker again and waits for it without a
+    bound, so the process exits only once the worker honours a cancellation.
+    ``clock`` and ``sleep`` are for tests.
     """
 
     def __init__(

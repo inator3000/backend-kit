@@ -362,3 +362,58 @@ async def test_stop_gives_up_on_a_worker_that_ignores_cancellation(
 def test_a_stop_timeout_must_be_positive() -> None:
     with pytest.raises(ValueError, match="stop_timeout_seconds"):
         SupervisedWorkers(stop_timeout_seconds=0)
+
+
+_SHUTDOWN_SCRIPT = """
+import asyncio
+import logging
+import time
+
+from inator_backend_kit import SupervisedWorkers
+
+logging.basicConfig(level=logging.ERROR, format="%(message)s")
+
+
+async def slow_to_stop():
+    try:
+        await asyncio.sleep(3600)
+    except asyncio.CancelledError:
+        # Swallows the first cancellation, then honours the next one.
+        await asyncio.sleep(3600)
+
+
+async def main():
+    workers = SupervisedWorkers(stop_timeout_seconds=0.2)
+    await workers.start({"slow-to-stop": slow_to_stop})
+    await asyncio.sleep(0.05)
+    started = time.monotonic()
+    await workers.stop()
+    print(f"AFTER-STOP {time.monotonic() - started:.2f}", flush=True)
+
+
+asyncio.run(main())
+"""
+
+
+def test_after_a_bounded_stop_the_next_shutdown_steps_run_and_the_process_exits(
+    tmp_path,
+) -> None:
+    # What stop_timeout_seconds promises at process level: stop() returns,
+    # the application's later shutdown steps run, and asyncio's teardown
+    # ends a worker that honours its second cancellation.
+    import subprocess
+    import sys
+
+    script = tmp_path / "shutdown.py"
+    script.write_text(_SHUTDOWN_SCRIPT)
+    finished = subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+
+    assert finished.returncode == 0, finished.stderr
+    stop_seconds = float(finished.stdout.split("AFTER-STOP ")[1])
+    assert stop_seconds < 2
+    assert "slow-to-stop" in finished.stderr
