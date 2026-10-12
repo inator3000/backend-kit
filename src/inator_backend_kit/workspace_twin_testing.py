@@ -17,11 +17,14 @@ lookup by a natural key that finds the neighbour's row. Twin tenants can:
 
 How well a suite built on these protects the filters is measured by
 ``python -m inator_backend_kit.workspace_filter_sweep``.
+
+Deprecated since 0.25.0, removed in 0.26.0: no application adopted it.
 """
 
 from __future__ import annotations
 
 import json
+import warnings
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Generic, Protocol, TypeVar
@@ -29,6 +32,13 @@ from typing import Any, Generic, Protocol, TypeVar
 from sqlalchemy import MetaData, select
 
 from .workspace_testing import ProbeClient, ProbeRequest
+
+warnings.warn(
+    "inator_backend_kit.workspace_twin_testing is deprecated and will be removed in "
+    "0.26.0: no application adopted it",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 __all__ = [
     "TwinTenants",

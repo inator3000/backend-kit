@@ -6,7 +6,7 @@ payload, and gets back a fully-wired APIRouter with:
 
   POST /auth/register    — username + password + invite_code → tokens
   POST /auth/login       — username + password               → tokens
-  POST /auth/refresh     — refresh_token                       → tokens
+  POST /auth/refresh     — refresh_token → tokens (stateless, deprecated)
   GET  /auth/me          — current user
   PATCH /auth/me         — update mutable fields
   POST /auth/password    — current + new password (browser sessions only)
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import warnings
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
@@ -446,6 +447,16 @@ class _InviteFailureBudget:
 
 
 def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
+    if cfg.browser_session is None:
+        warnings.warn(
+            "create_auth_router without browser_session (the stateless "
+            "POST /auth/refresh that takes a refresh token in the body) is "
+            "deprecated and will be removed in 0.26.0: its refresh tokens are "
+            "neither rotated nor revocable. Pass a BrowserSessionConfig.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+
     def build_limiter(
         limit: int | None,
         *,

@@ -10,6 +10,8 @@ can therefore be inspected while reviewing a deliberate contract change, while
 :func:`fastapi_contract_snapshot` provides compact route/node counts and a
 SHA-256 digest for diagnostics. Consumer tests should assert public behavior or
 OpenAPI rather than freeze these implementation-derived values.
+
+Deprecated since 0.25.0, removed in 0.26.0: no application uses it.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import re
+import warnings
 
 from fastapi import APIRouter, FastAPI
 from fastapi.routing import APIRoute
@@ -29,6 +32,13 @@ try:  # FastAPI 0.139+ preserves effective mounted/included route contexts.
     from fastapi.routing import iter_route_contexts as _fastapi_route_contexts
 except ImportError:  # pragma: no cover - compatibility with older consumers
     _fastapi_route_contexts = None
+
+warnings.warn(
+    "inator_backend_kit.fastapi_contracts is deprecated and will be removed in "
+    "0.26.0: no application uses it; test public behaviour or OpenAPI instead",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 
 FASTAPI_CONTRACT_FORMAT = "inator.fastapi-contract.v1"

@@ -463,6 +463,8 @@ catalog. Unregistered/internal errors fail closed to a generic HTTP 500. Only a
 top-level command commits through its UoW; routes and leaf repositories never
 commit.
 
+**Deprecated since 0.25.0, removed in 0.26.0** (no application uses it;
+importing `inator_backend_kit.fastapi_contracts` warns).
 `fastapi_contract_snapshot()` is a diagnostic tool for inspecting the composed
 application when reviewing a deliberate public-contract change:
 
@@ -1852,7 +1854,8 @@ A probe cannot see a list route that forgot its filter while the neighbour's
 workspace is empty, or a lookup by a natural key (a login, a slug) that finds
 the neighbour's row; and a route that writes first and answers 404 afterwards
 passes a status check. `inator_backend_kit.workspace_twin_testing` holds the
-parts of a route test that does see them:
+parts of a route test that does see them. **Deprecated since 0.25.0, removed
+in 0.26.0** (no application adopted it; importing it warns):
 
 ```python
 from inator_backend_kit.workspace_testing import ProbeRequest, asgi_probe_client
@@ -2738,9 +2741,10 @@ other limits it is counted per process, so N workers allow N budgets.
 
 ## Secure browser sessions
 
-The default auth contract remains the legacy stateless JSON token pair, so
-existing CLI, service, and frontend callers continue working unchanged when
-`browser_session` is omitted. Browser applications opt into the stateful
+The default auth contract remains the legacy stateless JSON token pair when
+`browser_session` is omitted. **That mode is deprecated since 0.25.0 and goes
+in 0.26.0**: its refresh tokens are neither rotated nor revocable, and every
+application runs browser sessions; `create_auth_router` warns without one. Browser applications opt into the stateful
 HttpOnly refresh-cookie contract by passing `BrowserSessionConfig`; the secure
 mode is additive and does not require a compatibility flag in existing apps.
 

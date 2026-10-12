@@ -183,8 +183,8 @@ jobs:
   # server exercises either. The workspace scope runs here too, through
   # asyncpg with enforced foreign keys and cross-workspace statement caching.
   # Encrypted columns and the secret rotation's table lock run here as well.
-  # Production runs PostgreSQL 18. Seven apps' release gates still pin
-  # 17.10, so that leg stays until they move to 18.4, then it goes.
+  # Production runs PostgreSQL 18, and every app's release gate pins 18.4
+  # (the 17.10 leg went in 0.25.0).
   postgres-release-gate:
     name: postgres-release-gate (PostgreSQL ${{ matrix.postgres.major }})
     runs-on: ubuntu-latest
@@ -193,8 +193,6 @@ jobs:
       fail-fast: false
       matrix:
         postgres:
-          - major: "17"
-            image: postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193
           - major: "18"
             image: postgres:18.4@sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a
     services:
