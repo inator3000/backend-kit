@@ -176,7 +176,8 @@ reproduced its results.
    kit release whose own CI ran `tests/test_postgres_release_gate_postgres.py`
    against a PostgreSQL service. It does: the `postgres-release-gate` job in
    `.gitea/workflows/publish.yml` runs that module against PostgreSQL 18.4
-   (production's major), fails when any of its tests is skipped, and gates
+   (production's major) and 17.10 (still pinned by some apps' release
+   gates), fails when any of its tests is skipped, and gates
    the required `release-ready` check and the publish job. Kit releases
    before that job lack this proof of the
    SQL behind the rollback check (the version-table read and the schema
@@ -220,7 +221,8 @@ skipped without it. The kit has one other PostgreSQL-only module,
 POSTs, which needs row locks), skipped without
 `INATOR_BACKEND_KIT_TEST_POSTGRES_URL`. The `package` job skips both, and the
 `postgres-release-gate` job runs both against a PostgreSQL 18.4 service
-container (production's major, the image the apps pin), failing when any
+container (production's major) and a 17.10 one (still pinned by some apps'
+release gates), failing when any
 test is skipped or either module runs no test. psycopg2 and asyncpg are in the
 locked `test` extra. To run them locally:
 

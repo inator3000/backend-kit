@@ -9,8 +9,9 @@ Releases before this file existed are described in their
 
 - The kit now requires `sqlalchemy>=2.1`, `fastapi>=0.142` and
   `alembic>=1.20`, the versions every application already locks; its own
-  lock and CI run that stack (SQLAlchemy 2.1.3, FastAPI 0.142.2, Starlette
-  1.7.0). An application still on SQLAlchemy 2.0 relocks with the bump.
+  lock and CI run that stack (SQLAlchemy 2.1.3, FastAPI 0.142.2, Alembic
+  1.20.0) with Starlette 1.7.0 (five applications still lock 1.3.1). An
+  application still on SQLAlchemy 2.0 relocks with the bump.
 
 ### Changed
 
@@ -20,8 +21,8 @@ Releases before this file existed are described in their
   job built (checked against their `SHA256SUMS`); `release-ready` also
   requires `publish` on a tag. Before, a tag whose PostgreSQL suites failed
   was already published when the gate reported.
-- CI runs Python 3.14.8 and PostgreSQL 18.4 (production's major); the
-  PostgreSQL 17 gate job is gone.
+- CI runs Python 3.14.8; the PostgreSQL gate runs 18.4 (production's major)
+  and keeps 17.10 until the applications' release gates leave it.
 
 ## 0.22.0 — 2026-10-11
 
