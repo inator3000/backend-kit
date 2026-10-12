@@ -3,6 +3,36 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 0.25.1 — 2026-10-12
+
+A patch release on 0.x: one additive opt-in that fills a gap an application
+worked around in its own code. Nothing changes for an application that does
+not pass it.
+
+### Added
+
+- `AlembicMigrationRuntime(require_unicode_ctype=True)` and
+  `PostgresReleaseGate(require_unicode_ctype=True)`: for an application that
+  relies on a feature classifying characters by the database's libc
+  `LC_CTYPE`, such as `pg_trgm`. `upgrade()`, `preflight()` and the gate
+  (before its first step) refuse a PostgreSQL database whose `LC_CTYPE` is
+  `C` or `POSIX`, at the same point as `require_unicode_case_folding` and
+  with a sentence naming the database, encoding, provider and `LC_CTYPE`.
+  This catches a builtin `C.UTF-8` database created on a cluster initialised
+  with `C`: its `lower()` folds Unicode, so the case-folding check accepts
+  it, but `pg_trgm` takes every non-ASCII letter for a word separator
+  (`show_trgm('Привіт')` is empty). `inator_backend_kit.database_locale`
+  has the probe as `character_type_problem(query)` and
+  `unicode_character_type_problem(connection)`. SQLite is never refused.
+
+### Upgrading
+
+- Nothing has to change. `require_unicode_case_folding=True` alone behaves
+  as in 0.25.0 (mailinator3000 passes it and keeps its behaviour). An
+  application that refuses a `C` `LC_CTYPE` in its own runtime subclass
+  (healthinator3000's `HealthMigrationRuntime`) passes
+  `require_unicode_ctype=True` instead and deletes the subclass.
+
 ## 0.25.0 — 2026-10-12
 
 A minor release on 0.x from the follow-up round of the kits fixes of
