@@ -7,8 +7,10 @@ reports; the last test checks the helper's verdict against the real handler.
 
 from __future__ import annotations
 
+import importlib
 import itertools
 import sys
+from pathlib import Path
 from textwrap import dedent
 
 import httpx
@@ -65,6 +67,22 @@ def _codes(package_name: str) -> set[tuple[str | None, ErrorKind]]:
     return {
         (raised.code, raised.kind)
         for raised in find_raised_application_errors(package_name)
+    }
+
+
+def _where(package_name: str, module: str, needle: str) -> str:
+    """``module.py:<line>`` of the first line of ``module`` containing ``needle``."""
+
+    path = Path(importlib.import_module(f"{package_name}.{module}").__file__)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    line = next(i for i, text in enumerate(lines, 1) if needle in text)
+    return f"{module}.py:{line}"
+
+
+def _raised_where(package_name: str) -> set[tuple[str | None, str, str]]:
+    return {
+        (r.code, r.error_class.rsplit(".", 1)[1], r.location.split("/", 1)[1])
+        for r in find_raised_application_errors(package_name)
     }
 
 
@@ -265,17 +283,84 @@ def test_a_code_forwarded_through_an_inherited_init_is_read_at_each_call(
         """,
     )
 
-    assert {
-        (r.code, r.error_class.rsplit(".", 1)[1], r.kind)
-        for r in find_raised_application_errors(name)
-    } == {
-        ("busy.upload", "UploadBusy", ErrorKind.CONFLICT),
-        ("x.conflict", "Busy", ErrorKind.CONFLICT),
-        ("item.missing", "ItemMissing", ErrorKind.NOT_FOUND),
-        (None, "Busy", ErrorKind.CONFLICT),
-        ("upload.busy", "Upload", ErrorKind.CONFLICT),
-        ("fixed.missing", "FixedMissing", ErrorKind.NOT_FOUND),
+    assert _raised_where(name) == {
+        ("busy.upload", "UploadBusy", _where(name, "use", "UploadBusy(")),
+        ("x.conflict", "Busy", _where(name, "use", '"x.conflict"')),
+        ("item.missing", "ItemMissing", _where(name, "use", "ItemMissing(")),
+        (None, "Busy", _where(name, "use", "Busy(*ARGS)")),
+        (None, "Busy", _where(name, "use", "Busy(**KW)")),
+        ("upload.busy", "Upload", _where(name, "errors", '"upload.busy"')),
+        ("fixed.missing", "FixedMissing", _where(name, "use", "FixedMissing()")),
     }
+    kinds = {
+        (r.error_class.rsplit(".", 1)[1], r.kind)
+        for r in find_raised_application_errors(name)
+    }
+    assert kinds == {
+        ("UploadBusy", ErrorKind.CONFLICT),
+        ("Busy", ErrorKind.CONFLICT),
+        ("ItemMissing", ErrorKind.NOT_FOUND),
+        ("Upload", ErrorKind.CONFLICT),
+        ("FixedMissing", ErrorKind.NOT_FOUND),
+    }
+
+
+def test_a_factory_into_a_forwarding_init_and_a_chain_of_factories_are_read(
+    package,
+) -> None:
+    name = package(
+        "errors",
+        """
+        from inator_backend_kit import ConflictError
+
+        class Busy(ConflictError):
+            def __init__(self, code, message="Busy", *, retry_after=None):
+                super().__init__(code, message)
+
+        def busy(code="busy.default"):
+            return Busy(code, "Busy")
+
+        def very_busy(message, code="busy.very"):
+            return busy(code)
+        """,
+    )
+    package(
+        "use",
+        f"""
+        from {name}.errors import busy, very_busy
+
+        ARGS = ("m", "x.starred")
+        KW = {{"code": "x.kw"}}
+
+        def fail():
+            raise busy("busy.a")
+
+        def chained():
+            raise very_busy("m", code="busy.chained")
+
+        def unpacked():
+            raise very_busy(*ARGS)
+
+        def unpacked_keywords():
+            raise very_busy("m", **KW)
+        """,
+    )
+
+    assert _raised_where(name) == {
+        ("busy.default", "Busy", _where(name, "errors", "def busy(")),
+        ("busy.very", "Busy", _where(name, "errors", "def very_busy(")),
+        ("busy.a", "Busy", _where(name, "use", '"busy.a"')),
+        ("busy.chained", "Busy", _where(name, "use", '"busy.chained"')),
+        (None, "Busy", _where(name, "use", "very_busy(*ARGS)")),
+        (None, "Busy", _where(name, "use", "**KW)")),
+    }
+    assert_application_error_catalog_complete(
+        f"{name}.errors",
+        _catalog(
+            busy__default=ErrorKind.CONFLICT,
+            busy__very=ErrorKind.CONFLICT,
+        ),
+    )
 
 
 def test_a_factory_that_forwards_its_code_parameter_reports_every_caller(

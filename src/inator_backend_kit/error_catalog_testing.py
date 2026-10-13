@@ -270,6 +270,16 @@ def _init_owner(cls: type, after: type | None = None) -> type:
     return next(c for c in mro[start:] if "__init__" in vars(c))
 
 
+@dataclass(frozen=True, slots=True)
+class _CallContext:
+    """Where a call is: its module globals, file and enclosing function."""
+
+    scope: Mapping[str, Any]
+    path: Path
+    function: Any
+    function_node: ast.FunctionDef | ast.AsyncFunctionDef | None
+
+
 class _Reader:
     """Collects raised codes across one package; see the module docstring."""
 
@@ -278,6 +288,7 @@ class _Reader:
         self.found: list[RaisedApplicationError] = []
         self.forwarders: dict[int, tuple[Any, list[_Forwarder]]] = {}
         self.defined: set[type] = set()
+        self.changed = False
         self.init_cache: dict[tuple[type, type], tuple[_InitCode, ...] | None] = {}
 
     def location(self, path: Path | str, line: int) -> str:
@@ -287,10 +298,22 @@ class _Reader:
         except ValueError:
             return f"{path}:{line}"
 
-    # Pass 1: direct calls of classes with the base __init__, and the
-    # functions that forward a code parameter to one.
+    def record(self, code: str | None, errors: Iterable[type], location: str) -> None:
+        self.found.extend(_raises(code, errors, location))
 
-    def read_call_sites(self, module: ModuleType, path: Path, tree: ast.Module) -> None:
+    def add_forwarder(self, function: Any, forwarder: _Forwarder) -> bool:
+        entry = self.forwarders.setdefault(id(function), (function, []))
+        if forwarder in entry[1]:
+            return False
+        entry[1].append(forwarder)
+        self.changed = True
+        return True
+
+    # Calls, read with the enclosing module-level function in view: a code
+    # that is one of that function's parameters makes the function a
+    # forwarder, and its own callers decide the code.
+
+    def read_calls(self, module: ModuleType, path: Path, tree: ast.Module) -> None:
         scope = vars(module)
 
         def visit(node: ast.AST, function: Any, function_node: Any) -> None:
@@ -304,64 +327,111 @@ class _Reader:
                             <= child.lineno + len(child.decorator_list)
                         ):
                             target = candidate
-                    visit(child, target, child)
+                    visit(child, target, child if target is not None else None)
                     continue
                 if isinstance(child, ast.ClassDef):
                     visit(child, None, None)
                     continue
                 if isinstance(child, ast.Call):
-                    self.read_base_init_call(
-                        child, scope, path, function, function_node
+                    self.read_call(
+                        child, _CallContext(scope, path, function, function_node)
                     )
                 visit(child, function, function_node)
 
         visit(tree, None, None)
 
-    def read_base_init_call(
+    def read_call(self, call: ast.Call, context: _CallContext) -> None:
+        target = _resolve(call.func, context.scope)
+        location = self.location(context.path, call.lineno)
+        entry = self.forwarders.get(id(target))
+        if entry is not None and entry[0] is target:
+            for forwarder in tuple(entry[1]):
+                self.read_code_argument(
+                    call,
+                    forwarder.parameter,
+                    forwarder.position,
+                    errors=forwarder.errors,
+                    context=context,
+                    location=location,
+                )
+        if not _is_application_error_class(target):
+            return
+        if target.__init__ is ApplicationError.__init__:
+            self.read_code_argument(
+                call,
+                "code",
+                0,
+                errors=(target,),
+                context=context,
+                location=location,
+                missing_is_unreadable=True,
+            )
+            return
+        owner = _init_owner(target)
+        codes = self.init_codes(owner, target)
+        fixed_codes_read = owner in self.defined
+        if codes is None or (not codes and not fixed_codes_read):
+            self.record(None, (target,), location)
+            return
+        for init_code in codes:
+            if init_code.parameter is None:
+                if not fixed_codes_read:
+                    self.record(init_code.code, (target,), location)
+                continue
+            self.read_code_argument(
+                call,
+                init_code.parameter,
+                init_code.position,
+                errors=(target,),
+                context=context,
+                location=location,
+                default=init_code.default,
+                has_default=init_code.has_default,
+            )
+
+    def read_code_argument(
         self,
         call: ast.Call,
-        scope: Mapping[str, Any],
-        path: Path,
-        function: Any,
-        function_node: Any,
+        parameter: str,
+        position: int | None,
+        *,
+        errors: tuple[type, ...],
+        context: _CallContext,
+        location: str,
+        default: str | None = None,
+        has_default: bool = False,
+        missing_is_unreadable: bool = False,
     ) -> None:
-        target = _resolve(call.func, scope)
-        if not (
-            _is_application_error_class(target)
-            and target.__init__ is ApplicationError.__init__
-        ):
+        """Record the code ``call`` passes as ``parameter``."""
+
+        argument = _code_argument(call, position=position, name=parameter)
+        if argument is None:
+            if _has_unpacking(call) or missing_is_unreadable:
+                self.record(None, errors, location)
+            elif has_default:
+                self.record(default, errors, location)
             return
-        argument = _code_argument(call, position=0)
-        errors = (target,)
-        if (
-            isinstance(argument, ast.Name)
-            and function is not None
-            and function_node is not None
-        ):
-            parameter = _parameter(function_node, argument.id, skip_first=False)
-            if parameter is not None:
-                position, default = parameter
-                self.forwarders.setdefault(id(function), (function, []))[1].append(
-                    _Forwarder(argument.id, position, errors)
-                )
-                if default is not None:
-                    self.found.extend(
-                        _raises(
-                            _static_code(default, scope),
-                            errors,
-                            self.location(path, function_node.lineno),
-                        )
+        if isinstance(argument, ast.Name) and context.function_node is not None:
+            found = _parameter(context.function_node, argument.id, skip_first=False)
+            if found is not None:
+                own_position, own_default = found
+                if (
+                    self.add_forwarder(
+                        context.function, _Forwarder(argument.id, own_position, errors)
+                    )
+                    and own_default is not None
+                ):
+                    self.record(
+                        _static_code(own_default, context.scope),
+                        errors,
+                        self.location(context.path, context.function_node.lineno),
                     )
                 return
-        if argument is None and _has_unpacking(call):
-            code = None
-        else:
-            code = None if argument is None else _static_code(argument, scope)
-        self.found.extend(_raises(code, errors, self.location(path, call.lineno)))
+        self.record(_static_code(argument, context.scope), errors, location)
 
-    # Pass 1: application error classes the package defines with an
-    # __init__ of their own. Their fixed codes belong to the class and to the
-    # subclasses that keep that __init__; forwarded codes wait for pass 2.
+    # Application error classes the package defines with an __init__ of
+    # their own: their fixed codes belong to the class and to the subclasses
+    # that keep that __init__; forwarded codes are read at each call.
 
     def read_defined_classes(self, module: ModuleType) -> None:
         for value in vars(module).values():
@@ -474,70 +544,6 @@ class _Reader:
         self.init_cache[key] = tuple(codes)
         return self.init_cache[key]
 
-    # Pass 2: calls of forwarding functions and of classes whose __init__
-    # takes the code from its caller (or that the package did not define).
-
-    def read_forwarded_calls(
-        self, module: ModuleType, path: Path, tree: ast.Module
-    ) -> None:
-        scope = vars(module)
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            target = _resolve(node.func, scope)
-            location = self.location(path, node.lineno)
-            entry = self.forwarders.get(id(target))
-            if entry is not None and entry[0] is target:
-                for forwarder in entry[1]:
-                    argument = _code_argument(
-                        node, position=forwarder.position, name=forwarder.parameter
-                    )
-                    if argument is None:
-                        if _has_unpacking(node):
-                            self.found.extend(_raises(None, forwarder.errors, location))
-                        continue
-                    self.found.extend(
-                        _raises(
-                            _static_code(argument, scope), forwarder.errors, location
-                        )
-                    )
-            if (
-                _is_application_error_class(target)
-                and target.__init__ is not ApplicationError.__init__
-            ):
-                self.read_class_call(node, target, scope, location)
-
-    def read_class_call(
-        self,
-        call: ast.Call,
-        target: type,
-        scope: Mapping[str, Any],
-        location: str,
-    ) -> None:
-        owner = _init_owner(target)
-        codes = self.init_codes(owner, target)
-        fixed_codes_read = owner in self.defined
-        if codes is None or (not codes and not fixed_codes_read):
-            self.found.extend(_raises(None, (target,), location))
-            return
-        for init_code in codes:
-            if init_code.parameter is None:
-                if not fixed_codes_read:
-                    self.found.extend(_raises(init_code.code, (target,), location))
-                continue
-            argument = _code_argument(
-                call, position=init_code.position, name=init_code.parameter
-            )
-            if argument is not None:
-                code = _static_code(argument, scope)
-            elif _has_unpacking(call):
-                code = None
-            elif init_code.has_default:
-                code = init_code.default
-            else:
-                continue
-            self.found.extend(_raises(code, (target,), location))
-
 
 def _is_super_init(func: ast.AST) -> bool:
     return (
@@ -573,11 +579,15 @@ def find_raised_application_errors(
         (module, path, ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
         for module, path in modules
     ]
-    for module, path, tree in trees:
-        reader.read_call_sites(module, path, tree)
+    for module, _path, _tree in trees:
         reader.read_defined_classes(module)
-    for module, path, tree in trees:
-        reader.read_forwarded_calls(module, path, tree)
+    # A forwarder found in one round has callers that the next round reads;
+    # forwarders only accumulate, so the rounds end.
+    reader.changed = True
+    while reader.changed:
+        reader.changed = False
+        for module, path, tree in trees:
+            reader.read_calls(module, path, tree)
     return tuple(dict.fromkeys(reader.found))
 
 
