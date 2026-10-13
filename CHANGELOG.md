@@ -3,6 +3,28 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+### Added
+
+- `inator_backend_kit.error_catalog_testing`:
+  `assert_application_error_catalog_complete(package, catalog)` fails when an
+  application raises an `ApplicationError` code that has no HTTP catalog
+  entry, or one registered under another kind; the fail-closed handler
+  answers both with the generic 500. It names each `file:line`, reads call
+  sites, subclass `__init__`s and factories that forward a `code` parameter,
+  and reports codes it cannot read statically.
+  `find_raised_application_errors` and
+  `find_application_error_catalog_problems` return the data. Found by the
+  cheatinator3000 audit of 2026-10-13: two icon codes answered 500 instead of
+  503 in production.
+
+### Upgrading
+
+- Nothing has to change. To adopt it, add one test per application (see
+  "Register the public error catalog" in `docs/new-application.md`); a
+  module that cannot be imported in tests goes into `exclude_modules`.
+
 ## 0.25.2 — 2026-10-13
 
 A patch release on 0.x: the bootstrap invite's startup hint works in the

@@ -1,0 +1,336 @@
+"""Contract: ``assert_application_error_catalog_complete`` fails exactly when an
+application raises an error the fail-closed HTTP handler answers with 500.
+
+Each test writes a small application package and checks what the helper
+reports; the last test checks the helper's verdict against the real handler.
+"""
+
+from __future__ import annotations
+
+import itertools
+import sys
+from textwrap import dedent
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from inator_backend_kit.error_catalog_testing import (
+    assert_application_error_catalog_complete,
+    find_application_error_catalog_problems,
+    find_raised_application_errors,
+)
+from inator_backend_kit.errors import ErrorKind
+from inator_backend_kit.http_errors import (
+    application_error_http_spec,
+    install_application_error_handler,
+)
+
+_PACKAGE_NUMBERS = itertools.count()
+
+
+@pytest.fixture
+def package(tmp_path, monkeypatch):
+    """Write modules into a fresh importable package; returns ``write``."""
+
+    name = f"catalog_fixture_app_{next(_PACKAGE_NUMBERS)}"
+    root = tmp_path / name
+    root.mkdir()
+    (root / "__init__.py").write_text("", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    def write(module: str, source: str) -> str:
+        path = root.joinpath(*module.split(".")).with_suffix(".py")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for parent in path.relative_to(root).parents:
+            init = root / parent / "__init__.py"
+            if not init.exists():
+                init.write_text("", encoding="utf-8")
+        path.write_text(dedent(source), encoding="utf-8")
+        return name
+
+    yield write
+    for module in [m for m in sys.modules if m == name or m.startswith(f"{name}.")]:
+        del sys.modules[module]
+
+
+def _catalog(**codes: ErrorKind):
+    return {
+        code.replace("__", "."): application_error_http_spec(kind)
+        for code, kind in codes.items()
+    }
+
+
+def _codes(package_name: str) -> set[tuple[str | None, ErrorKind]]:
+    return {
+        (raised.code, raised.kind)
+        for raised in find_raised_application_errors(package_name)
+    }
+
+
+def test_a_raised_code_without_a_catalog_entry_is_reported_with_its_location(
+    package,
+) -> None:
+    name = package(
+        "icons",
+        """
+        from inator_backend_kit import NotFoundError, UnavailableError
+
+        def read(found):
+            if not found:
+                raise NotFoundError("icon.not_found", "Icon not found")
+            raise UnavailableError("icon.unavailable", "Icon is unavailable")
+        """,
+    )
+
+    problems = find_application_error_catalog_problems(
+        name, _catalog(icon__not_found=ErrorKind.NOT_FOUND)
+    )
+
+    assert [(p.raised.code, p.raised.location) for p in problems] == [
+        ("icon.unavailable", f"{name}/icons.py:7")
+    ]
+    assert "no HTTP catalog entry" in problems[0].reason
+    with pytest.raises(AssertionError, match=r"icons\.py:7.*icon\.unavailable"):
+        assert_application_error_catalog_complete(
+            name, _catalog(icon__not_found=ErrorKind.NOT_FOUND)
+        )
+
+
+def test_a_complete_catalog_passes(package) -> None:
+    name = package(
+        "icons",
+        """
+        from inator_backend_kit import errors as kit_errors
+        from inator_backend_kit.errors import UnavailableError as Down
+
+        ICON_DOWN = "icon.unavailable"
+
+        def read():
+            raise Down(ICON_DOWN, "Icon is unavailable")
+
+        def lookup():
+            raise kit_errors.NotFoundError(code="icon.not_found", message="Gone")
+        """,
+    )
+
+    assert _codes(name) == {
+        ("icon.unavailable", ErrorKind.UNAVAILABLE),
+        ("icon.not_found", ErrorKind.NOT_FOUND),
+    }
+    assert_application_error_catalog_complete(
+        name,
+        _catalog(
+            icon__unavailable=ErrorKind.UNAVAILABLE,
+            icon__not_found=ErrorKind.NOT_FOUND,
+        ),
+    )
+
+
+def test_a_code_registered_under_another_kind_is_reported(package) -> None:
+    name = package(
+        "icons",
+        """
+        from inator_backend_kit import UnavailableError
+
+        def read():
+            raise UnavailableError("icon.unavailable", "Icon is unavailable")
+        """,
+    )
+
+    problems = find_application_error_catalog_problems(
+        name, _catalog(icon__unavailable=ErrorKind.NOT_FOUND)
+    )
+
+    assert len(problems) == 1
+    assert "registered as not_found" in problems[0].reason
+
+
+def test_subclasses_with_their_own_init_contribute_their_codes(package) -> None:
+    name = package(
+        "errors",
+        """
+        from inator_backend_kit import ConflictError, NotFoundError
+        from inator_backend_kit.errors import UnavailableError as KitUnavailable
+
+        class SessionNotFound(NotFoundError):
+            def __init__(self) -> None:
+                super().__init__("session.not_found", "Session not found")
+
+        class ArchivedSessionNotFound(SessionNotFound):
+            pass
+
+        class ServiceDown(KitUnavailable):
+            def __init__(self, detail: str) -> None:
+                KitUnavailable.__init__(self, "service.down", detail)
+
+        class Busy(ConflictError):
+            def __init__(self, code: str = "busy.default") -> None:
+                super().__init__(code, "Busy")
+        """,
+    )
+    package(
+        "use",
+        f"""
+        from {name}.errors import Busy, SessionNotFound
+
+        def fail():
+            raise SessionNotFound()
+
+        def busy():
+            raise Busy("busy.upload")
+        """,
+    )
+
+    raised = find_raised_application_errors(name)
+
+    assert {(r.code, r.error_class.rsplit(".", 1)[1]) for r in raised} == {
+        ("session.not_found", "SessionNotFound"),
+        ("session.not_found", "ArchivedSessionNotFound"),
+        ("service.down", "ServiceDown"),
+        ("busy.default", "Busy"),
+        ("busy.upload", "Busy"),
+    }
+
+
+def test_a_factory_that_forwards_its_code_parameter_reports_every_caller(
+    package,
+) -> None:
+    name = package(
+        "errors",
+        """
+        from inator_backend_kit import UnavailableError
+
+        def replay_unavailable(message, *, code="replay.unavailable"):
+            return UnavailableError(code, message)
+
+        def wrapped(code, message):
+            return UnavailableError(code, message)
+        """,
+    )
+    package(
+        "replays",
+        f"""
+        from {name} import errors
+
+        def read(size):
+            if size:
+                raise errors.replay_unavailable("Too big", code="replay.limit")
+            raise errors.wrapped("replay.integrity", "Broken")
+        """,
+    )
+
+    assert _codes(name) == {
+        ("replay.unavailable", ErrorKind.UNAVAILABLE),
+        ("replay.limit", ErrorKind.UNAVAILABLE),
+        ("replay.integrity", ErrorKind.UNAVAILABLE),
+    }
+    problems = find_application_error_catalog_problems(
+        name,
+        _catalog(
+            replay__unavailable=ErrorKind.UNAVAILABLE,
+            replay__integrity=ErrorKind.UNAVAILABLE,
+        ),
+    )
+    assert [(p.raised.code, p.raised.location) for p in problems] == [
+        ("replay.limit", f"{name}/replays.py:6")
+    ]
+
+
+def test_a_dynamic_code_and_the_internal_base_class_are_reported(package) -> None:
+    name = package(
+        "errors",
+        """
+        from inator_backend_kit import ApplicationError, NotFoundError
+
+        def missing(kind):
+            return NotFoundError(f"{kind}.not_found", "Not found")
+
+        def broken():
+            return ApplicationError("broken", "Broken")
+        """,
+    )
+
+    reasons = {
+        problem.raised.code: problem.reason
+        for problem in find_application_error_catalog_problems(
+            name, _catalog(broken=ErrorKind.INVALID_INPUT)
+        )
+    }
+
+    assert set(reasons) == {None, "broken"}
+    assert "no static code" in reasons[None]
+    assert "INTERNAL" in reasons["broken"]
+
+
+def test_a_module_that_cannot_import_is_named_and_can_be_excluded(package) -> None:
+    name = package(
+        "settings",
+        """
+        raise RuntimeError("DATABASE_URL is required")
+        """,
+    )
+    package(
+        "icons",
+        """
+        from inator_backend_kit import UnavailableError
+
+        def read():
+            raise UnavailableError("icon.unavailable", "Icon is unavailable")
+        """,
+    )
+
+    with pytest.raises(ImportError, match=rf"{name}\.settings"):
+        find_raised_application_errors(name)
+    assert _codes_excluding(name, f"{name}.settings") == {
+        ("icon.unavailable", ErrorKind.UNAVAILABLE)
+    }
+
+
+def _codes_excluding(name: str, excluded: str) -> set[tuple[str | None, ErrorKind]]:
+    return {
+        (raised.code, raised.kind)
+        for raised in find_raised_application_errors(name, exclude_modules=[excluded])
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_verdict_matches_the_real_http_handler(package) -> None:
+    name = package(
+        "errors",
+        """
+        from inator_backend_kit import NotFoundError, UnavailableError
+
+        def errors():
+            return [
+                NotFoundError("item.not_found", "Item not found"),
+                UnavailableError("item.unavailable", "Item is unavailable"),
+                UnavailableError("item.mismatched", "Item is mismatched"),
+            ]
+        """,
+    )
+    catalog = _catalog(
+        item__not_found=ErrorKind.NOT_FOUND,
+        item__mismatched=ErrorKind.CONFLICT,
+    )
+    reported = {
+        problem.raised.code
+        for problem in find_application_error_catalog_problems(name, catalog)
+    }
+
+    app = FastAPI()
+    install_application_error_handler(app, catalog=catalog)
+    raised = __import__(f"{name}.errors", fromlist=["errors"]).errors()
+
+    @app.get("/raise/{index}")
+    def raise_error(index: int):
+        raise raised[index]
+
+    answered_500 = set()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for index, error in enumerate(raised):
+            if (await client.get(f"/raise/{index}")).status_code == 500:
+                answered_500.add(error.code)
+    assert reported == answered_500 == {"item.unavailable", "item.mismatched"}

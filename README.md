@@ -1204,6 +1204,20 @@ PostgreSQL switch:
   `await sign_in(client, username, password)` returns the `Authorization`
   header (the refresh cookie stays in the client).
 
+`inator_backend_kit.error_catalog_testing` (no extra) keeps the HTTP error
+catalog complete. `make_application_error_handler` answers the generic 500
+for a code missing from the catalog or registered under another kind, so an
+`UnavailableError` the app forgot to register reaches the client as a 500
+without `Retry-After`, not a 503.
+`assert_application_error_catalog_complete("app", ERROR_CATALOG)` imports
+every module of the package, reads the codes it passes to `ApplicationError`
+classes (call sites, subclass `__init__`s, factories that forward a `code`
+parameter, module-level constants) and fails naming each `file:line` that
+would answer 500, including codes it cannot read statically.
+`exclude_modules=[...]` skips modules that cannot be imported in tests;
+`find_raised_application_errors` and
+`find_application_error_catalog_problems` return the same data unasserted.
+
 ## IANA timezones and local calendar ranges
 
 Timezone names are validated strictly and known legacy names are canonicalized

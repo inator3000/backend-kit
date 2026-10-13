@@ -281,7 +281,17 @@ install_application_error_handler(app, catalog=ERROR_CATALOG)
 
 Treat code, status, detail shape and safe headers as API contract. Add an ASGI
 test for each distinct rendering rule. Unknown codes intentionally return a
-generic 500.
+generic 500, so a forgotten entry looks like a server fault. One suite test
+keeps the catalog complete:
+
+```python
+from inator_backend_kit.error_catalog_testing import (
+    assert_application_error_catalog_complete,
+)
+
+def test_every_raised_application_error_has_an_http_answer() -> None:
+    assert_application_error_catalog_complete("app", ERROR_CATALOG)
+```
 
 ## 10. Add migrations and release fixtures
 
