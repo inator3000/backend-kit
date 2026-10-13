@@ -17,6 +17,7 @@ fleet's images. Nothing has to change in an application.
   `No module named 'inator_backend_kit'`. The line now names the interpreter
   that runs the app (`sys.executable`, shell-quoted), e.g.
   `/app/backend/.venv/bin/python -m inator_backend_kit.bootstrap_invite`.
+  The command's `--help` and its argument errors name it the same way.
   `BOOTSTRAP_INVITE_COMMAND` keeps its value; the README shows the venv
   command.
 

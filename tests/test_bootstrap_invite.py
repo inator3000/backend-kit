@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import shlex
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -30,7 +31,6 @@ from inator_backend_kit import (
 )
 from inator_backend_kit.bootstrap_invite import main, read_bootstrap_invite
 from inator_backend_kit.datetimes import as_utc
-from inator_backend_kit.invites import BOOTSTRAP_INVITE_COMMAND
 
 
 class Base(DeclarativeBase):
@@ -78,7 +78,6 @@ async def test_the_code_expires_in_7_days_and_is_never_printed(database, capsys)
     assert timedelta(days=7) - timedelta(minutes=1) < lifetime <= timedelta(days=7)
     output = capsys.readouterr()
     assert code not in output.out + output.err
-    assert BOOTSTRAP_INVITE_COMMAND in output.out
 
 
 @pytest.mark.asyncio
@@ -240,6 +239,15 @@ async def test_the_command_fails_once_the_invite_was_used(database, capsys) -> N
     output = capsys.readouterr()
     assert output.out == ""
     assert "restart the app" in output.err
+
+
+def test_its_usage_names_a_command_that_runs_in_the_app_image(capsys) -> None:
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    usage = capsys.readouterr().out
+    assert usage.startswith(
+        f"usage: {shlex.quote(sys.executable)} -m inator_backend_kit.bootstrap_invite"
+    )
 
 
 def test_the_command_needs_a_database_url(monkeypatch) -> None:

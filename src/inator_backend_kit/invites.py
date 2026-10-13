@@ -18,8 +18,6 @@ from __future__ import annotations
 
 import re
 import secrets
-import shlex
-import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
@@ -35,6 +33,7 @@ from ._lifetimes import (
     lifetime_duration,
     parse_expires_in,
 )
+from .bootstrap_invite import _operator_command
 from .datetimes import is_expired
 from .dependency_error_responses import (
     DependencyErrorResponse,
@@ -50,19 +49,6 @@ DEFAULT_INVITE_MAX_UNUSED_PER_USER = 5
 
 DEFAULT_BOOTSTRAP_INVITE_EXPIRES_IN = "7d"
 BOOTSTRAP_INVITE_COMMAND = "python -m inator_backend_kit.bootstrap_invite"
-
-
-def _bootstrap_invite_command() -> str:
-    """The command that prints the code, run by this process's interpreter.
-
-    An app image keeps the kit in a venv that is not on ``PATH``, and
-    ``docker compose exec`` skips the image's entrypoint, so a bare
-    ``python`` there cannot import the kit. The interpreter running the app
-    can, wherever it lives.
-    """
-    if not sys.executable:
-        return BOOTSTRAP_INVITE_COMMAND
-    return f"{shlex.quote(sys.executable)} -m inator_backend_kit.bootstrap_invite"
 
 
 async def ensure_first_invite(
@@ -113,7 +99,7 @@ async def ensure_first_invite(
     )
     print(
         f"{log_prefix} Bootstrap invite generated ({lifetime}). "
-        f"Print it in the app container with: {_bootstrap_invite_command()}",
+        f"Print it in the app container with: {_operator_command()}",
         flush=True,
     )
     return code

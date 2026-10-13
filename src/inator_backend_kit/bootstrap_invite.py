@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import shlex
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -33,6 +34,20 @@ from sqlalchemy.pool import NullPool
 from .datetimes import as_utc, is_expired
 
 DEFAULT_INVITE_TABLE = "invite_codes"
+_MODULE_COMMAND = "python -m inator_backend_kit.bootstrap_invite"
+
+
+def _operator_command() -> str:
+    """This command, run by the current process's interpreter.
+
+    An app image keeps the kit in a venv that is not on ``PATH``, and
+    ``docker compose exec`` skips the image's entrypoint, so a bare
+    ``python`` there cannot import the kit. The interpreter running the app
+    can, wherever it lives.
+    """
+    if not sys.executable:
+        return _MODULE_COMMAND
+    return f"{shlex.quote(sys.executable)} -m inator_backend_kit.bootstrap_invite"
 
 
 @dataclass(frozen=True)
@@ -81,7 +96,7 @@ async def read_bootstrap_invite(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -m inator_backend_kit.bootstrap_invite",
+        prog=_operator_command(),
         description="Print the bootstrap invite code of this install.",
     )
     parser.add_argument(
