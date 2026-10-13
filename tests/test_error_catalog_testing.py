@@ -179,6 +179,9 @@ def test_subclasses_with_their_own_init_contribute_their_codes(package) -> None:
 
         def busy():
             raise Busy("busy.upload")
+
+        def idle():
+            raise Busy()
         """,
     )
 
@@ -190,6 +193,88 @@ def test_subclasses_with_their_own_init_contribute_their_codes(package) -> None:
         ("service.down", "ServiceDown"),
         ("busy.default", "Busy"),
         ("busy.upload", "Busy"),
+    }
+
+
+def test_a_code_forwarded_through_an_inherited_init_is_read_at_each_call(
+    package,
+) -> None:
+    name = package(
+        "errors",
+        """
+        from inator_backend_kit import ConflictError, NotFoundError
+        from inator_backend_kit.errors import ErrorKind
+
+        class Busy(ConflictError):
+            def __init__(self, code, message="Busy"):
+                super().__init__(code, message)
+
+        class UploadBusy(Busy):
+            pass
+
+        class Gone(Busy):
+            kind = ErrorKind.NOT_FOUND
+
+        class Coded:
+            def __init__(self, code, message="Missing"):
+                NotFoundError.__init__(self, code, message)
+
+        class ItemMissing(Coded, NotFoundError):
+            pass
+
+        class FixedCode:
+            def __init__(self):
+                NotFoundError.__init__(self, "fixed.missing", "Missing")
+
+        class FixedMissing(FixedCode, NotFoundError):
+            pass
+
+        class Upload(UploadBusy):
+            def __init__(self):
+                super().__init__("upload.busy", "Upload busy")
+        """,
+    )
+    package(
+        "use",
+        f"""
+        from {name}.errors import Busy, FixedMissing, ItemMissing, Upload, UploadBusy
+
+        ARGS = ("x.starred",)
+        KW = {{"code": "x.kw"}}
+
+        def fail():
+            raise UploadBusy("busy.upload")
+
+        def conflict():
+            raise Busy("x.conflict")
+
+        def missing():
+            raise ItemMissing("item.missing")
+
+        def unpacked():
+            raise Busy(*ARGS)
+
+        def unpacked_keywords():
+            raise Busy(**KW)
+
+        def upload():
+            raise Upload()
+
+        def fixed():
+            raise FixedMissing()
+        """,
+    )
+
+    assert {
+        (r.code, r.error_class.rsplit(".", 1)[1], r.kind)
+        for r in find_raised_application_errors(name)
+    } == {
+        ("busy.upload", "UploadBusy", ErrorKind.CONFLICT),
+        ("x.conflict", "Busy", ErrorKind.CONFLICT),
+        ("item.missing", "ItemMissing", ErrorKind.NOT_FOUND),
+        (None, "Busy", ErrorKind.CONFLICT),
+        ("upload.busy", "Upload", ErrorKind.CONFLICT),
+        ("fixed.missing", "FixedMissing", ErrorKind.NOT_FOUND),
     }
 
 
@@ -334,3 +419,20 @@ async def test_the_verdict_matches_the_real_http_handler(package) -> None:
             if (await client.get(f"/raise/{index}")).status_code == 500:
                 answered_500.add(error.code)
     assert reported == answered_500 == {"item.unavailable", "item.mismatched"}
+
+
+def test_locations_keep_the_package_prefix_whatever_the_file_order(package) -> None:
+    name = package("Legacy.notes", "")
+    package(
+        "items",
+        """
+        from inator_backend_kit import NotFoundError
+
+        def read():
+            raise NotFoundError("item.not_found", "Item not found")
+        """,
+    )
+
+    assert [r.location for r in find_raised_application_errors(name)] == [
+        f"{name}/items.py:5"
+    ]

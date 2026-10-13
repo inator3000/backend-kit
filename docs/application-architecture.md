@@ -324,7 +324,9 @@ Catalog entries may override status, detail rendering and safe headers for a
 real transport requirement. An unknown code, a direct/internal
 `ApplicationError`, or a failing renderer returns a generic 500. This
 fail-closed behavior prevents a new internal message from becoming public by
-accident.
+accident. It also turns a forgotten catalog entry into a 500, so each app
+keeps one `error_catalog_testing.assert_application_error_catalog_complete`
+test that fails when a raised code has no entry or an entry of another kind.
 
 App-specific codes and messages stay in the app. The kit owns semantic kinds,
 validation and the FastAPI adapter, not a global fleet error catalog. A kit

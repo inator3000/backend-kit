@@ -31,15 +31,27 @@ module attributes and module-level string constants all resolve):
   ``ApplicationError`` class that keeps the base ``__init__``;
 - in an ``ApplicationError`` subclass the package defines with its own
   ``__init__``: ``super().__init__(code, ...)`` and
-  ``Base.__init__(self, code, ...)``. The code then belongs to that class and
-  to its subclasses that keep that ``__init__``.
+  ``Base.__init__(self, code, ...)``. A fixed code belongs to that class and
+  to its subclasses that keep that ``__init__``;
+- an ``__init__`` (its own, inherited, or from a mixin) or a module-level
+  function that passes one of its parameters on as the code: the code each
+  call passes, or the parameter's default where a call omits it, belongs to
+  the class actually called.
 
-A code that is not a static string (an f-string, a parameter) cannot be
-checked and is reported as such; give it a constant, or pass its module in
-``exclude_modules`` with a test of its own. Codes raised only by the kit
-itself (cursor errors, auth) are not the application's catalog and are not
-read. Importing every module is the point (names resolve exactly); a module
-that cannot be imported in the test process goes into ``exclude_modules``.
+A code that is not a static string (an f-string, a variable, a call with
+``*args``/``**kwargs`` that may carry it, an ``__init__`` without Python
+source) cannot be checked and is reported as such; give it a constant, or
+pass its module in ``exclude_modules`` with a test of its own.
+
+Not seen at all: a class reached through a name that is not a module global
+or a module attribute, such as ``cls(...)`` in a classmethod,
+``type(self)(...)``, a local alias or ``(A if x else B)(...)``. Call such
+classes by their module-level name where their code should be checked.
+Codes raised only by the kit itself (cursor errors, auth) are not the
+application's catalog and are not read. Importing every module is the point
+(names resolve exactly), so the test needs the environment the application's
+settings read at import (``DATABASE_URL`` and the like); a module that still
+cannot be imported in the test process goes into ``exclude_modules``.
 """
 
 from __future__ import annotations
@@ -93,14 +105,14 @@ def _matches(module: str, prefix: str) -> bool:
 def _package_modules(
     package: str,
     exclude_modules: tuple[str, ...],
-) -> tuple[tuple[ModuleType, Path], ...]:
+) -> tuple[Path, tuple[tuple[ModuleType, Path], ...]]:
     root_module = importlib.import_module(package)
     root_file = getattr(root_module, "__file__", None)
     if root_file is None:
         raise ValueError(f"{package!r} is not a package with source files")
     root_path = Path(root_file)
     if root_path.name != "__init__.py":
-        return ((root_module, root_path),)
+        return root_path.parent, ((root_module, root_path),)
     modules: list[tuple[ModuleType, Path]] = []
     for path in sorted(root_path.parent.rglob("*.py")):
         parts = list(path.relative_to(root_path.parent).with_suffix("").parts)
@@ -119,7 +131,7 @@ def _package_modules(
                 "pass it in exclude_modules if it cannot load in tests"
             ) from error
         modules.append((module, path))
-    return tuple(modules)
+    return root_path.parent, tuple(modules)
 
 
 _MISSING = object()
@@ -191,13 +203,36 @@ def _raises(
     ]
 
 
+def _has_unpacking(call: ast.Call) -> bool:
+    return any(isinstance(arg, ast.Starred) for arg in call.args) or any(
+        keyword.arg is None for keyword in call.keywords
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _Forwarder:
-    """A function or class that passes one of its parameters on as a code."""
+    """A module-level function that passes one of its parameters on as a code."""
 
     parameter: str
     position: int | None
     errors: tuple[type, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _InitCode:
+    """One code an ``__init__`` ends up passing to ``ApplicationError``.
+
+    With ``parameter`` set, the code is that parameter of the ``__init__``
+    (``position`` at the call site, ``self`` not counted): the class's
+    callers decide it, and ``default`` is what it is when they omit it.
+    """
+
+    code: str | None
+    location: str
+    parameter: str | None = None
+    position: int | None = None
+    default: str | None = None
+    has_default: bool = False
 
 
 def _parameter(
@@ -227,6 +262,14 @@ def _parameter(
     return None
 
 
+def _init_owner(cls: type, after: type | None = None) -> type:
+    """The class in ``cls``'s MRO (after ``after``) whose ``__init__`` runs."""
+
+    mro = cls.__mro__
+    start = 0 if after is None else mro.index(after) + 1
+    return next(c for c in mro[start:] if "__init__" in vars(c))
+
+
 class _Reader:
     """Collects raised codes across one package; see the module docstring."""
 
@@ -234,7 +277,8 @@ class _Reader:
         self.package_root = package_root
         self.found: list[RaisedApplicationError] = []
         self.forwarders: dict[int, tuple[Any, list[_Forwarder]]] = {}
-        self.seen_classes: set[type] = set()
+        self.defined: set[type] = set()
+        self.init_cache: dict[tuple[type, type], tuple[_InitCode, ...] | None] = {}
 
     def location(self, path: Path | str, line: int) -> str:
         path = Path(path)
@@ -243,36 +287,8 @@ class _Reader:
         except ValueError:
             return f"{path}:{line}"
 
-    def code_or_forward(
-        self,
-        argument: ast.AST | None,
-        *,
-        scope: Mapping[str, Any],
-        errors: tuple[type, ...],
-        function: ast.FunctionDef | ast.AsyncFunctionDef | None,
-        target: Any,
-        skip_first: bool,
-        location: str,
-        def_location: str,
-    ) -> None:
-        if (
-            isinstance(argument, ast.Name)
-            and function is not None
-            and target is not None
-        ):
-            parameter = _parameter(function, argument.id, skip_first=skip_first)
-            if parameter is not None:
-                position, default = parameter
-                self.forwarders.setdefault(id(target), (target, []))[1].append(
-                    _Forwarder(argument.id, position, errors)
-                )
-                if default is not None:
-                    self.found.extend(
-                        _raises(_static_code(default, scope), errors, def_location)
-                    )
-                return
-        code = None if argument is None else _static_code(argument, scope)
-        self.found.extend(_raises(code, errors, location))
+    # Pass 1: direct calls of classes with the base __init__, and the
+    # functions that forward a code parameter to one.
 
     def read_call_sites(self, module: ModuleType, path: Path, tree: ast.Module) -> None:
         scope = vars(module)
@@ -294,12 +310,14 @@ class _Reader:
                     visit(child, None, None)
                     continue
                 if isinstance(child, ast.Call):
-                    self.read_call(child, scope, path, function, function_node)
+                    self.read_base_init_call(
+                        child, scope, path, function, function_node
+                    )
                 visit(child, function, function_node)
 
         visit(tree, None, None)
 
-    def read_call(
+    def read_base_init_call(
         self,
         call: ast.Call,
         scope: Mapping[str, Any],
@@ -308,22 +326,156 @@ class _Reader:
         function_node: Any,
     ) -> None:
         target = _resolve(call.func, scope)
-        if (
+        if not (
             _is_application_error_class(target)
             and target.__init__ is ApplicationError.__init__
         ):
-            self.code_or_forward(
-                _code_argument(call, position=0),
-                scope=scope,
-                errors=(target,),
-                function=function_node,
-                target=function,
-                skip_first=False,
-                location=self.location(path, call.lineno),
-                def_location=self.location(
-                    path, function_node.lineno if function_node else call.lineno
-                ),
-            )
+            return
+        argument = _code_argument(call, position=0)
+        errors = (target,)
+        if (
+            isinstance(argument, ast.Name)
+            and function is not None
+            and function_node is not None
+        ):
+            parameter = _parameter(function_node, argument.id, skip_first=False)
+            if parameter is not None:
+                position, default = parameter
+                self.forwarders.setdefault(id(function), (function, []))[1].append(
+                    _Forwarder(argument.id, position, errors)
+                )
+                if default is not None:
+                    self.found.extend(
+                        _raises(
+                            _static_code(default, scope),
+                            errors,
+                            self.location(path, function_node.lineno),
+                        )
+                    )
+                return
+        if argument is None and _has_unpacking(call):
+            code = None
+        else:
+            code = None if argument is None else _static_code(argument, scope)
+        self.found.extend(_raises(code, errors, self.location(path, call.lineno)))
+
+    # Pass 1: application error classes the package defines with an
+    # __init__ of their own. Their fixed codes belong to the class and to the
+    # subclasses that keep that __init__; forwarded codes wait for pass 2.
+
+    def read_defined_classes(self, module: ModuleType) -> None:
+        for value in vars(module).values():
+            if (
+                not _is_application_error_class(value)
+                or value in self.defined
+                or value.__module__ != module.__name__
+                or "__init__" not in vars(value)
+            ):
+                continue
+            self.defined.add(value)
+            codes = self.init_codes(value, value)
+            errors = tuple(_subclasses_sharing_init(value))
+            if codes is None or not codes:
+                self.found.extend(_raises(None, errors, self.class_location(value)))
+                continue
+            for init_code in codes:
+                if init_code.parameter is None:
+                    self.found.extend(
+                        _raises(init_code.code, errors, init_code.location)
+                    )
+
+    def class_location(self, cls: type) -> str:
+        try:
+            _lines, line = inspect.getsourcelines(cls)
+            return self.location(inspect.getsourcefile(cls) or "<unknown>", line)
+        except OSError, TypeError:
+            return _class_name(cls)
+
+    def init_codes(self, owner: type, cls: type) -> tuple[_InitCode, ...] | None:
+        """What ``owner.__init__`` passes on as codes when ``cls`` is built.
+
+        ``None`` when the ``__init__`` cannot be read (no Python source).
+        """
+
+        key = (owner, cls)
+        if key in self.init_cache:
+            return self.init_cache[key]
+        self.init_cache[key] = None  # a cycle reads as unreadable
+        init = vars(owner).get("__init__")
+        try:
+            if not isinstance(init, FunctionType):
+                raise TypeError
+            source_lines, first_line = inspect.getsourcelines(init)
+            source = inspect.getsourcefile(init) or "<unknown>"
+        except OSError, TypeError:
+            return None
+        function_node = ast.parse(textwrap.dedent("".join(source_lines))).body[0]
+        assert isinstance(function_node, ast.FunctionDef | ast.AsyncFunctionDef)
+        scope = init.__globals__
+        codes: list[_InitCode] = []
+        for node in ast.walk(function_node):
+            if not isinstance(node, ast.Call):
+                continue
+            if _is_super_init(node.func):
+                if owner not in cls.__mro__:
+                    continue
+                next_owner = _init_owner(cls, after=owner)
+                offset = 0
+            elif isinstance(node.func, ast.Attribute) and node.func.attr == "__init__":
+                base = _resolve(node.func.value, scope)
+                if not _is_application_error_class(base):
+                    continue
+                next_owner = _init_owner(base)
+                offset = 1
+            else:
+                continue
+            location = self.location(source, first_line + node.lineno - 1)
+            if next_owner is ApplicationError:
+                targets = [_InitCode(None, location, "code", 0)]
+            else:
+                nested = self.init_codes(next_owner, cls)
+                if nested is None:
+                    codes.append(_InitCode(None, location))
+                    continue
+                targets = list(nested)
+            for target in targets:
+                if target.parameter is None:
+                    codes.append(target)
+                    continue
+                position = None if target.position is None else target.position + offset
+                argument = _code_argument(
+                    node, position=position, name=target.parameter
+                )
+                if argument is None:
+                    if _has_unpacking(node):
+                        codes.append(_InitCode(None, location))
+                    elif target.has_default:
+                        codes.append(_InitCode(target.default, location))
+                    continue
+                parameter = (
+                    _parameter(function_node, argument.id, skip_first=True)
+                    if isinstance(argument, ast.Name)
+                    else None
+                )
+                if parameter is None:
+                    codes.append(_InitCode(_static_code(argument, scope), location))
+                    continue
+                own_position, default = parameter
+                codes.append(
+                    _InitCode(
+                        None,
+                        location,
+                        argument.id,
+                        own_position,
+                        None if default is None else _static_code(default, scope),
+                        default is not None,
+                    )
+                )
+        self.init_cache[key] = tuple(codes)
+        return self.init_cache[key]
+
+    # Pass 2: calls of forwarding functions and of classes whose __init__
+    # takes the code from its caller (or that the package did not define).
 
     def read_forwarded_calls(
         self, module: ModuleType, path: Path, tree: ast.Module
@@ -333,70 +485,58 @@ class _Reader:
             if not isinstance(node, ast.Call):
                 continue
             target = _resolve(node.func, scope)
+            location = self.location(path, node.lineno)
             entry = self.forwarders.get(id(target))
-            if entry is None or entry[0] is not target:
-                continue
-            for forwarder in entry[1]:
-                argument = _code_argument(
-                    node, position=forwarder.position, name=forwarder.parameter
-                )
-                if argument is None:
-                    continue
-                self.found.extend(
-                    _raises(
-                        _static_code(argument, scope),
-                        forwarder.errors,
-                        self.location(path, node.lineno),
+            if entry is not None and entry[0] is target:
+                for forwarder in entry[1]:
+                    argument = _code_argument(
+                        node, position=forwarder.position, name=forwarder.parameter
                     )
-                )
-
-    def read_defined_classes(self, module: ModuleType, path: Path) -> None:
-        for value in vars(module).values():
+                    if argument is None:
+                        if _has_unpacking(node):
+                            self.found.extend(_raises(None, forwarder.errors, location))
+                        continue
+                    self.found.extend(
+                        _raises(
+                            _static_code(argument, scope), forwarder.errors, location
+                        )
+                    )
             if (
-                not _is_application_error_class(value)
-                or value in self.seen_classes
-                or value.__module__ != module.__name__
-                or not isinstance(vars(value).get("__init__"), FunctionType)
+                _is_application_error_class(target)
+                and target.__init__ is not ApplicationError.__init__
             ):
-                continue
-            self.seen_classes.add(value)
-            self.read_init(value, vars(value)["__init__"])
+                self.read_class_call(node, target, scope, location)
 
-    def read_init(self, cls: type, init: FunctionType) -> None:
-        source_lines, first_line = inspect.getsourcelines(init)
-        tree = ast.parse(textwrap.dedent("".join(source_lines)))
-        function_node = tree.body[0]
-        assert isinstance(function_node, ast.FunctionDef | ast.AsyncFunctionDef)
-        source = inspect.getsourcefile(init) or "<unknown>"
-        scope = init.__globals__
-        errors = tuple(_subclasses_sharing_init(cls))
-        calls = 0
-        for node in ast.walk(function_node):
-            if not isinstance(node, ast.Call):
+    def read_class_call(
+        self,
+        call: ast.Call,
+        target: type,
+        scope: Mapping[str, Any],
+        location: str,
+    ) -> None:
+        owner = _init_owner(target)
+        codes = self.init_codes(owner, target)
+        fixed_codes_read = owner in self.defined
+        if codes is None or (not codes and not fixed_codes_read):
+            self.found.extend(_raises(None, (target,), location))
+            return
+        for init_code in codes:
+            if init_code.parameter is None:
+                if not fixed_codes_read:
+                    self.found.extend(_raises(init_code.code, (target,), location))
                 continue
-            if _is_super_init(node.func):
-                argument = _code_argument(node, position=0)
-            elif (
-                isinstance(node.func, ast.Attribute)
-                and node.func.attr == "__init__"
-                and _is_application_error_class(_resolve(node.func.value, scope))
-            ):
-                argument = _code_argument(node, position=1)
+            argument = _code_argument(
+                call, position=init_code.position, name=init_code.parameter
+            )
+            if argument is not None:
+                code = _static_code(argument, scope)
+            elif _has_unpacking(call):
+                code = None
+            elif init_code.has_default:
+                code = init_code.default
             else:
                 continue
-            calls += 1
-            self.code_or_forward(
-                argument,
-                scope=scope,
-                errors=errors,
-                function=function_node,
-                target=cls,
-                skip_first=True,
-                location=self.location(source, first_line + node.lineno - 1),
-                def_location=self.location(source, first_line),
-            )
-        if not calls:
-            self.found.extend(_raises(None, errors, self.location(source, first_line)))
+            self.found.extend(_raises(code, (target,), location))
 
 
 def _is_super_init(func: ast.AST) -> bool:
@@ -427,17 +567,15 @@ def find_raised_application_errors(
 ) -> tuple[RaisedApplicationError, ...]:
     """Every place in ``package`` that gives an application error its code."""
 
-    modules = _package_modules(package, tuple(exclude_modules))
-    if not modules:
-        return ()
-    reader = _Reader(modules[0][1].parent)
+    package_root, modules = _package_modules(package, tuple(exclude_modules))
+    reader = _Reader(package_root)
     trees = [
         (module, path, ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
         for module, path in modules
     ]
     for module, path, tree in trees:
         reader.read_call_sites(module, path, tree)
-        reader.read_defined_classes(module, path)
+        reader.read_defined_classes(module)
     for module, path, tree in trees:
         reader.read_forwarded_calls(module, path, tree)
     return tuple(dict.fromkeys(reader.found))

@@ -1213,8 +1213,11 @@ without `Retry-After`, not a 503.
 every module of the package, reads the codes it passes to `ApplicationError`
 classes (call sites, subclass `__init__`s, factories that forward a `code`
 parameter, module-level constants) and fails naming each `file:line` that
-would answer 500, including codes it cannot read statically.
-`exclude_modules=[...]` skips modules that cannot be imported in tests;
+would answer 500, including codes it cannot read statically. It does not see
+a class called through a name that is not a module global (`cls(...)` in a
+classmethod, `type(self)(...)`, a local alias). The test needs the
+environment the app's settings read at import (`DATABASE_URL` and the like);
+`exclude_modules=[...]` skips modules that still cannot be imported;
 `find_raised_application_errors` and
 `find_application_error_catalog_problems` return the same data unasserted.
 

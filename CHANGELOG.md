@@ -25,8 +25,13 @@ error catalog complete. Nothing has to change in an application.
 ### Upgrading
 
 - Nothing has to change. To adopt it, add one test per application (see
-  "Register the public error catalog" in `docs/new-application.md`); a
-  module that cannot be imported in tests goes into `exclude_modules`.
+  "Register the public error catalog" in `docs/new-application.md`). The
+  helper imports every module, so the test needs the environment the app's
+  settings read at import: cheatinator3000's `tests/conftest.py` sets it;
+  healthinator3000 sets `DATABASE_URL` and `JWT_SECRET` per test module, so
+  its test sets them too (excluding `app.config` does not help, nearly
+  everything imports it). A module that still cannot be imported goes into
+  `exclude_modules`.
 
 ## 0.25.2 — 2026-10-13
 
