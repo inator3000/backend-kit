@@ -3,6 +3,36 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 0.25.2 — 2026-10-13
+
+A patch release on 0.x: the bootstrap invite's startup hint works in the
+fleet's images. Nothing has to change in an application.
+
+### Fixed
+
+- The startup log line after a bootstrap invite is seeded named
+  `python -m inator_backend_kit.bootstrap_invite`. In the fleet's images the
+  kit lives in `/app/backend/.venv`, which is not on `PATH`, and
+  `docker compose exec` skips the entrypoint, so that bare `python` answered
+  `No module named 'inator_backend_kit'`. The line now names the interpreter
+  that runs the app (`sys.executable`, shell-quoted), e.g.
+  `/app/backend/.venv/bin/python -m inator_backend_kit.bootstrap_invite`.
+  `BOOTSTRAP_INVITE_COMMAND` keeps its value; the README shows the venv
+  command.
+
+### Changed
+
+- `AlembicMigrationRuntime._refuse_ascii_only_case_folding` is now
+  `_refuse_unsupported_locale` (private; it runs both the case-folding and
+  the `LC_CTYPE` check). No application in the fleet overrides it.
+
+### Upgrading
+
+- Nothing has to change. An application whose README names the venv
+  interpreter (cheatinator3000, healthinator3000) is already right; one that
+  documented a bare `python -m inator_backend_kit.bootstrap_invite` or a
+  workaround for it can point at the log line instead.
+
 ## 0.25.1 — 2026-10-12
 
 A patch release on 0.x: one additive opt-in that fills a gap an application
