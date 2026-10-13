@@ -33,7 +33,7 @@ from ._lifetimes import (
     lifetime_duration,
     parse_expires_in,
 )
-from .bootstrap_invite import _operator_command
+from .bootstrap_invite import MODULE_COMMAND, operator_command
 from .datetimes import is_expired
 from .dependency_error_responses import (
     DependencyErrorResponse,
@@ -48,7 +48,7 @@ DEFAULT_INVITE_MAX_UNUSED_PER_USER = 5
 
 
 DEFAULT_BOOTSTRAP_INVITE_EXPIRES_IN = "7d"
-BOOTSTRAP_INVITE_COMMAND = "python -m inator_backend_kit.bootstrap_invite"
+BOOTSTRAP_INVITE_COMMAND = MODULE_COMMAND
 
 
 async def ensure_first_invite(
@@ -99,7 +99,7 @@ async def ensure_first_invite(
     )
     print(
         f"{log_prefix} Bootstrap invite generated ({lifetime}). "
-        f"Print it in the app container with: {_operator_command()}",
+        f"Print it in the app container with: {operator_command()}",
         flush=True,
     )
     return code

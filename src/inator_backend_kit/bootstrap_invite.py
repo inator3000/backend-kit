@@ -34,10 +34,10 @@ from sqlalchemy.pool import NullPool
 from .datetimes import as_utc, is_expired
 
 DEFAULT_INVITE_TABLE = "invite_codes"
-_MODULE_COMMAND = "python -m inator_backend_kit.bootstrap_invite"
+MODULE_COMMAND = "python -m inator_backend_kit.bootstrap_invite"
 
 
-def _operator_command() -> str:
+def operator_command() -> str:
     """This command, run by the current process's interpreter.
 
     An app image keeps the kit in a venv that is not on ``PATH``, and
@@ -46,7 +46,7 @@ def _operator_command() -> str:
     can, wherever it lives.
     """
     if not sys.executable:
-        return _MODULE_COMMAND
+        return MODULE_COMMAND
     return f"{shlex.quote(sys.executable)} -m inator_backend_kit.bootstrap_invite"
 
 
@@ -96,7 +96,7 @@ async def read_bootstrap_invite(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog=_operator_command(),
+        prog=operator_command(),
         description="Print the bootstrap invite code of this install.",
     )
     parser.add_argument(
