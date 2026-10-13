@@ -21,6 +21,13 @@ fleet's images. Nothing has to change in an application.
   `BOOTSTRAP_INVITE_COMMAND` keeps its value; the README shows the venv
   command.
 
+### Added
+
+- `inator_backend_kit.bootstrap_invite.operator_command()`: the command that
+  prints the bootstrap invite, run by the current interpreter (what the log
+  line and `--help` show), and `bootstrap_invite.MODULE_COMMAND`, its bare
+  form, which `invites.BOOTSTRAP_INVITE_COMMAND` now aliases.
+
 ### Changed
 
 - `AlembicMigrationRuntime._refuse_ascii_only_case_folding` is now

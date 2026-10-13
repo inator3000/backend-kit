@@ -242,7 +242,7 @@ async def test_the_command_fails_once_the_invite_was_used(database, capsys) -> N
 
 
 def test_its_usage_names_a_command_that_runs_in_the_app_image(capsys, monkeypatch) -> None:
-    monkeypatch.setenv("NO_COLOR", "1")  # argparse 3.14 colours on FORCE_COLOR
+    monkeypatch.setenv("PYTHON_COLORS", "0")  # argparse 3.14 colours on FORCE_COLOR etc.
     with pytest.raises(SystemExit):
         main(["--help"])
     usage = capsys.readouterr().out
