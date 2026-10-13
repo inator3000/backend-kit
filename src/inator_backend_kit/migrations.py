@@ -398,7 +398,7 @@ class AlembicMigrationRuntime:
         engine = self._create_engine()
         try:
             with engine.begin() as connection:
-                self._refuse_ascii_only_case_folding(connection)
+                self._refuse_unsupported_locale(connection)
                 self._acquire_migration_lock(connection)
                 alembic_config.attributes["connection"] = connection
                 command.upgrade(alembic_config, "head")
@@ -428,7 +428,7 @@ class AlembicMigrationRuntime:
             with engine.connect() as connection:
                 transaction = connection.begin()
                 try:
-                    self._refuse_ascii_only_case_folding(connection)
+                    self._refuse_unsupported_locale(connection)
                     self._make_transaction_read_only(connection)
                     table_names = frozenset(
                         str(name)
@@ -464,7 +464,7 @@ class AlembicMigrationRuntime:
         finally:
             engine.dispose()
 
-    def _refuse_ascii_only_case_folding(self, connection: Connection) -> None:
+    def _refuse_unsupported_locale(self, connection: Connection) -> None:
         # First, before the lock and any validator: a refused database is
         # left exactly as it was found.
         if self.require_unicode_case_folding:
