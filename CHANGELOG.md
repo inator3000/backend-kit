@@ -3,7 +3,10 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.26.0 — 2026-10-13
+
+A minor release on 0.x: a test helper that keeps an application's HTTP
+error catalog complete. Nothing has to change in an application.
 
 ### Added
 
