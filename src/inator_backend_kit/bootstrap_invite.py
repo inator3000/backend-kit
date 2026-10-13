@@ -3,9 +3,10 @@
 ``ensure_first_invite`` no longer prints the code at startup: container logs
 are kept, shipped and shared, and the code is the only credential an empty
 install has. The operator reads it from the database instead, in the app
-container, where ``DATABASE_URL`` is already set::
+container, where ``DATABASE_URL`` is already set, with the interpreter that
+runs the app (the startup log line names it)::
 
-    docker compose exec app python -m inator_backend_kit.bootstrap_invite
+    docker compose exec app /app/backend/.venv/bin/python -m inator_backend_kit.bootstrap_invite
 
 The code goes to stdout alone (scriptable); its expiry goes to stderr. Exit
 status 1 means no bootstrap invite can be redeemed: someone already

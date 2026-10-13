@@ -316,8 +316,9 @@ def setup_inator_app(
 
     At startup :func:`ensure_first_invite` seeds the bootstrap invite while
     nobody can get in; it expires after ``bootstrap_invite_expires_in``
-    (7 days; "never" keeps it until used). Its code is not logged: the
-    operator prints it with ``python -m inator_backend_kit.bootstrap_invite``.
+    (7 days; "never" keeps it until used). Its code is not logged: the log
+    line names ``<the app's interpreter> -m inator_backend_kit.bootstrap_invite``,
+    which prints it.
 
     ``api_docs`` serves the interactive docs pages at the FastAPI app's
     ``docs_url``/``redoc_url``; ``False`` removes them. ``None`` (the

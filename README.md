@@ -111,10 +111,13 @@ async def _seed_invite():
 The bootstrap invite expires after 7 days (`expires_in=`, or
 `setup_inator_app(..., bootstrap_invite_expires_in=)`; `"never"` keeps it
 until used) and its code is not printed or logged. The operator prints it
-from the database, in the app container:
+from the database, in the app container, with the interpreter that runs the
+app (the startup log line names it; in the fleet's images the venv one, as
+`docker compose exec` skips the entrypoint and a bare `python` there lacks
+the kit):
 
 ```bash
-docker compose exec app python -m inator_backend_kit.bootstrap_invite
+docker compose exec app /app/backend/.venv/bin/python -m inator_backend_kit.bootstrap_invite
 ```
 
 The code is printed alone on stdout and its expiry on stderr; it reads

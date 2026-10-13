@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import re
 import secrets
+import shlex
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
@@ -50,6 +52,19 @@ DEFAULT_BOOTSTRAP_INVITE_EXPIRES_IN = "7d"
 BOOTSTRAP_INVITE_COMMAND = "python -m inator_backend_kit.bootstrap_invite"
 
 
+def _bootstrap_invite_command() -> str:
+    """The command that prints the code, run by this process's interpreter.
+
+    An app image keeps the kit in a venv that is not on ``PATH``, and
+    ``docker compose exec`` skips the image's entrypoint, so a bare
+    ``python`` there cannot import the kit. The interpreter running the app
+    can, wherever it lives.
+    """
+    if not sys.executable:
+        return BOOTSTRAP_INVITE_COMMAND
+    return f"{shlex.quote(sys.executable)} -m inator_backend_kit.bootstrap_invite"
+
+
 async def ensure_first_invite(
     db: AsyncSession,
     invite_model: type,
@@ -67,8 +82,9 @@ async def ensure_first_invite(
 
     It expires after ``expires_in`` ("<n>d", "<n>y" or "never"; 7 days by
     default) when the model has an ``expires_at`` column. The code is never
-    printed or logged: the log line names :data:`BOOTSTRAP_INVITE_COMMAND`,
-    which prints it from the database. Returns the code, or None when
+    printed or logged: the log line names the command that prints it from
+    the database (:data:`BOOTSTRAP_INVITE_COMMAND`, run by the interpreter
+    that runs the app). Returns the code, or None when
     nothing was inserted.
     """
     ttl = _configured_bootstrap_expiry(expires_in)
@@ -97,7 +113,7 @@ async def ensure_first_invite(
     )
     print(
         f"{log_prefix} Bootstrap invite generated ({lifetime}). "
-        f"Print it in the app container with: {BOOTSTRAP_INVITE_COMMAND}",
+        f"Print it in the app container with: {_bootstrap_invite_command()}",
         flush=True,
     )
     return code

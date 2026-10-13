@@ -9,6 +9,8 @@ next start, and the operator prints the code from the database instead.
 from __future__ import annotations
 
 import asyncio
+import shlex
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -77,6 +79,37 @@ async def test_the_code_expires_in_7_days_and_is_never_printed(database, capsys)
     output = capsys.readouterr()
     assert code not in output.out + output.err
     assert BOOTSTRAP_INVITE_COMMAND in output.out
+
+
+@pytest.mark.asyncio
+async def test_the_logged_command_prints_the_code_where_bare_python_lacks_the_kit(
+    database, capsys, tmp_path
+) -> None:
+    # An app image keeps the kit in a venv that is not on PATH, and
+    # `docker compose exec` skips the entrypoint: a bare `python` there is
+    # the base interpreter, which cannot import the kit.
+    url, sessions = database
+    code = await _seed(sessions)
+    hint = capsys.readouterr().out.split("Print it in the app container with: ", 1)[1]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    bare_python = bin_dir / "python"
+    bare_python.write_text(
+        "#!/bin/sh\necho \"No module named 'inator_backend_kit'\" >&2\nexit 1\n"
+    )
+    bare_python.chmod(0o755)
+
+    completed = await asyncio.to_thread(
+        subprocess.run,
+        shlex.split(hint),
+        env={"PATH": str(bin_dir), "DATABASE_URL": url},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == f"{code}\n"
 
 
 @pytest.mark.asyncio
