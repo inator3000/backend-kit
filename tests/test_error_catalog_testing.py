@@ -317,15 +317,17 @@ def test_a_factory_into_a_forwarding_init_and_a_chain_of_factories_are_read(
             def __init__(self, code, message="Busy", *, retry_after=None):
                 super().__init__(code, message)
 
-        def busy(code="busy.default"):
-            return Busy(code, "Busy")
-
         def very_busy(message, code="busy.very"):
             return busy(code)
+
+        def busy(code="busy.default"):
+            return Busy(code, "Busy")
         """,
     )
+    # The callers sort before the factories, and very_busy is defined above
+    # busy, so no single reading order meets each forwarder before its callers.
     package(
-        "use",
+        "a_use",
         f"""
         from {name}.errors import busy, very_busy
 
@@ -349,10 +351,10 @@ def test_a_factory_into_a_forwarding_init_and_a_chain_of_factories_are_read(
     assert _raised_where(name) == {
         ("busy.default", "Busy", _where(name, "errors", "def busy(")),
         ("busy.very", "Busy", _where(name, "errors", "def very_busy(")),
-        ("busy.a", "Busy", _where(name, "use", '"busy.a"')),
-        ("busy.chained", "Busy", _where(name, "use", '"busy.chained"')),
-        (None, "Busy", _where(name, "use", "very_busy(*ARGS)")),
-        (None, "Busy", _where(name, "use", "**KW)")),
+        ("busy.a", "Busy", _where(name, "a_use", '"busy.a"')),
+        ("busy.chained", "Busy", _where(name, "a_use", '"busy.chained"')),
+        (None, "Busy", _where(name, "a_use", "very_busy(*ARGS)")),
+        (None, "Busy", _where(name, "a_use", "**KW)")),
     }
     assert_application_error_catalog_complete(
         f"{name}.errors",
