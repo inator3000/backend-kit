@@ -290,6 +290,18 @@ declare_dependency_error_responses(upload_report, RATE_LIMITED)
 Errors of the application's catalog still go through
 `application_error_responses`.
 
+A statement that gave up waiting answers 503 `database_busy` with
+`Retry-After` (see "Async database sessions"). That is not listed by default,
+because only an application that bounds its statements can answer it. Such an
+application declares it on its session dependency, and every route that runs
+the dependency lists it:
+
+```python
+from inator_backend_kit import DATABASE_BUSY_RESPONSE, declare_dependency_error_responses
+
+declare_dependency_error_responses(get_db, DATABASE_BUSY_RESPONSE)
+```
+
 `codes` are the `detail.code` values of the canonical
 `{"detail": {"code", "message", "params"}}` body; without codes the body is
 `{"detail": "<message>"}`. `except_methods` keeps a write-only check off the
@@ -803,6 +815,23 @@ connection. Both default to `None`, which leaves the server's own setting
 (including any `ALTER DATABASE`/`ALTER ROLE` default); SQLite and other
 databases ignore them. They apply to the application's engine only:
 `AlembicMigrationRuntime` builds its own, so a long migration is not cut off.
+
+The usual statement over the limit is a write queued behind another
+transaction's lock. `setup_inator_app` answers it, and a statement refused by
+`lock_timeout` or `NOWAIT` (SQLSTATE 55P03), with 503 and `Retry-After: 5`
+instead of a bare 500:
+
+```json
+{"detail": {"code": "database_busy",
+            "message": "The database is busy; retry after the Retry-After delay"}}
+```
+
+It logs one warning line with the method and path, without the statement or
+its parameters. Every other database error stays a 500.
+`setup_inator_app(database_busy_retry_after_seconds=...)` sets the delay;
+`None` installs no handler. Without `setup_inator_app`, install
+`make_database_busy_handler(retry_after_seconds=...)` for `DBAPIError`;
+`is_database_busy(error)` is the classification alone.
 
 ### Alembic migration runtime
 

@@ -7,19 +7,24 @@ FastAPI-backed persistence adapters.
 
 from __future__ import annotations
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
+
+# query_canceled: the statement ran past ``statement_timeout`` (a write
+# queued behind another one's lock, usually). lock_not_available: it waited
+# past ``lock_timeout`` or asked for ``NOWAIT``.
+_BUSY_SQLSTATES = frozenset({"57014", "55P03"})
+
+
+def _sqlstate(error: DBAPIError) -> str | None:
+    original = error.orig
+    return getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
 
 
 def is_unique_violation(error: IntegrityError) -> bool:
     """Recognize common PostgreSQL, SQLite and MySQL duplicate violations."""
 
     original = error.orig
-    sqlstate = getattr(original, "sqlstate", None) or getattr(
-        original,
-        "pgcode",
-        None,
-    )
-    if sqlstate == "23505":
+    if _sqlstate(error) == "23505":
         return True
     args = getattr(original, "args", ())
     if args and args[0] == 1062:  # MySQL duplicate entry
@@ -32,4 +37,16 @@ def is_unique_violation(error: IntegrityError) -> bool:
     )
 
 
-__all__ = ["is_unique_violation"]
+def is_database_busy(error: DBAPIError) -> bool:
+    """Recognize a PostgreSQL statement that gave up waiting.
+
+    True for SQLSTATE 57014 (``query_canceled``, which is what
+    ``statement_timeout`` raises) and 55P03 (``lock_not_available``, from
+    ``lock_timeout`` or ``NOWAIT``). The same request is likely to succeed a
+    moment later, once the transaction it queued behind has finished.
+    """
+
+    return _sqlstate(error) in _BUSY_SQLSTATES
+
+
+__all__ = ["is_database_busy", "is_unique_violation"]

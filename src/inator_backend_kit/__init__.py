@@ -97,7 +97,7 @@ if TYPE_CHECKING:
         create_async_session_bundle,
         engine_config_from_env,
     )
-    from .database_errors import is_unique_violation
+    from .database_errors import is_database_busy, is_unique_violation
     from .database_locale import case_folding_problem, unicode_case_folding_problem
     from .database_observability import (
         PoolPressureConfig,
@@ -209,6 +209,10 @@ if TYPE_CHECKING:
         DEFAULT_HTTP_STATUS_BY_ERROR_KIND,
         ApplicationErrorHandler,
         ApplicationErrorHttpSpec,
+        DATABASE_BUSY_CODE,
+        DATABASE_BUSY_MESSAGE,
+        DEFAULT_DATABASE_BUSY_RETRY_AFTER_SECONDS,
+        DatabaseBusyHandler,
         ErrorDetailRenderer,
         ErrorHeadersRenderer,
         ServiceErrorHandler,
@@ -217,6 +221,7 @@ if TYPE_CHECKING:
         install_application_error_handler,
         install_service_error_handler,
         make_application_error_handler,
+        make_database_busy_handler,
         make_service_error_handler,
         no_error_headers,
         render_application_error_detail,
@@ -224,6 +229,7 @@ if TYPE_CHECKING:
     )
     from .dependency_error_responses import (
         CURSOR_ERROR_RESPONSE,
+        DATABASE_BUSY_RESPONSE,
         DependencyErrorResponse,
         cursor_error_responses,
         declare_dependency_error_responses,
@@ -539,6 +545,12 @@ __all__ = [
     "ServiceErrorHandler",
     "application_error_http_spec",
     "cursor_error_handler",
+    "DATABASE_BUSY_CODE",
+    "DATABASE_BUSY_MESSAGE",
+    "DATABASE_BUSY_RESPONSE",
+    "DEFAULT_DATABASE_BUSY_RETRY_AFTER_SECONDS",
+    "DatabaseBusyHandler",
+    "make_database_busy_handler",
     "application_error_responses",
     "CURSOR_ERROR_RESPONSE",
     "DependencyErrorResponse",
@@ -889,6 +901,7 @@ __all__ = [
     "stamp_created",
     "stamp_updated",
     "is_unique_violation",
+    "is_database_busy",
     "case_folding_problem",
     "unicode_case_folding_problem",
     "flush_or_409",
@@ -981,9 +994,14 @@ _MODULE_EXPORTS = {
         "ServiceErrorHandler",
         "application_error_http_spec",
         "cursor_error_handler",
+        "DATABASE_BUSY_CODE",
+        "DATABASE_BUSY_MESSAGE",
+        "DEFAULT_DATABASE_BUSY_RETRY_AFTER_SECONDS",
+        "DatabaseBusyHandler",
         "install_application_error_handler",
         "install_service_error_handler",
         "make_application_error_handler",
+        "make_database_busy_handler",
         "make_service_error_handler",
         "no_error_headers",
         "render_application_error_detail",
@@ -1237,6 +1255,7 @@ _MODULE_EXPORTS = {
     "http_error_responses": ("application_error_responses",),
     "dependency_error_responses": (
         "CURSOR_ERROR_RESPONSE",
+        "DATABASE_BUSY_RESPONSE",
         "DependencyErrorResponse",
         "cursor_error_responses",
         "declare_dependency_error_responses",
@@ -1261,7 +1280,7 @@ _MODULE_EXPORTS = {
         "create_async_session_bundle",
         "engine_config_from_env",
     ),
-    "database_errors": ("is_unique_violation",),
+    "database_errors": ("is_database_busy", "is_unique_violation"),
     "database_locale": ("case_folding_problem", "unicode_case_folding_problem"),
     "database_observability": (
         "PoolPressureConfig",

@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 from starlette.routing import Match, Route
@@ -28,7 +29,12 @@ from .api_models import StrictResponseModel
 from .delivery import DeliveryConfig, install_delivery_hardening
 from .dependency_error_responses import install_dependency_error_responses
 from .env import env_bool
-from .http_errors import cursor_error_handler, request_validation_error_handler
+from .http_errors import (
+    DEFAULT_DATABASE_BUSY_RETRY_AFTER_SECONDS,
+    cursor_error_handler,
+    make_database_busy_handler,
+    request_validation_error_handler,
+)
 from .pagination import CursorError
 from .invites import (
     DEFAULT_BOOTSTRAP_INVITE_EXPIRES_IN,
@@ -311,6 +317,7 @@ def setup_inator_app(
     api_cache_control: str | None = "no-store",
     api_docs: bool | None = None,
     bootstrap_invite_expires_in: str = DEFAULT_BOOTSTRAP_INVITE_EXPIRES_IN,
+    database_busy_retry_after_seconds: int | None = DEFAULT_DATABASE_BUSY_RETRY_AFTER_SECONDS,
 ) -> None:
     """Install shared middleware, system/auth routes, invite seed and SPA.
 
@@ -341,6 +348,11 @@ def setup_inator_app(
     The OpenAPI document lists, per operation, the refusals of the kit
     dependencies the route runs and of the body cap; see
     ``dependency_error_responses``.
+
+    A statement that gave up waiting for a lock (``statement_timeout``,
+    ``lock_timeout``) answers 503 ``database_busy`` with ``Retry-After:
+    database_busy_retry_after_seconds`` instead of a bare 500; see
+    ``make_database_busy_handler``. ``None`` installs no handler.
     """
     app.version = get_app_version(version_file)
     app.openapi_schema = None
@@ -385,6 +397,11 @@ def setup_inator_app(
         install_delivery_hardening(app, delivery)
     app.add_exception_handler(RequestValidationError, request_validation_error_handler)
     app.add_exception_handler(CursorError, cursor_error_handler)
+    if database_busy_retry_after_seconds is not None:
+        app.add_exception_handler(
+            DBAPIError,
+            make_database_busy_handler(retry_after_seconds=database_busy_retry_after_seconds),
+        )
 
     @app.get(f"{api_prefix}/health", response_model=HealthResponse)
     async def health() -> HealthResponse:

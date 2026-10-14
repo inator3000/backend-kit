@@ -12,8 +12,10 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
+from sqlalchemy.exc import DBAPIError
 from starlette.responses import JSONResponse, Response
 
+from .database_errors import is_database_busy
 from .errors import ApplicationError, ErrorKind, ServiceError, _validate_error_code
 from .pagination import CURSOR_ERROR_MESSAGE, CursorError
 
@@ -27,6 +29,11 @@ ApplicationErrorHandler: TypeAlias = Callable[
     [Request, ApplicationError], Awaitable[Response]
 ]
 ServiceErrorHandler: TypeAlias = Callable[[Request, Any], Awaitable[Response]]
+DatabaseBusyHandler: TypeAlias = Callable[[Request, DBAPIError], Awaitable[Response]]
+
+DATABASE_BUSY_CODE = "database_busy"
+DATABASE_BUSY_MESSAGE = "The database is busy; retry after the Retry-After delay"
+DEFAULT_DATABASE_BUSY_RETRY_AFTER_SECONDS = 5
 
 
 DEFAULT_HTTP_STATUS_BY_ERROR_KIND: Mapping[ErrorKind, int] = MappingProxyType(
@@ -244,6 +251,49 @@ def make_service_error_handler(
     return service_error_handler
 
 
+def make_database_busy_handler(
+    *,
+    retry_after_seconds: int = DEFAULT_DATABASE_BUSY_RETRY_AFTER_SECONDS,
+) -> DatabaseBusyHandler:
+    """Create the handler that answers a statement which gave up waiting with 503.
+
+    A write queued behind another transaction's lock past
+    ``statement_timeout`` (or ``lock_timeout``) raises SQLSTATE 57014 or
+    55P03 (``is_database_busy``). Unhandled, that was a bare 500 and a full
+    traceback for an expected condition. The handler answers
+    ``{"detail": {"code": "database_busy", "message": ...}}`` with
+    ``Retry-After: <retry_after_seconds>`` and logs one warning line without
+    the statement or its parameters. Any other ``DBAPIError`` is raised again
+    and stays a 500. ``setup_inator_app`` installs it.
+    """
+
+    if (
+        isinstance(retry_after_seconds, bool)
+        or not isinstance(retry_after_seconds, int)
+        or retry_after_seconds < 1
+    ):
+        raise ValueError("retry_after_seconds must be a positive whole number")
+    headers = {"Retry-After": str(retry_after_seconds)}
+
+    async def database_busy_handler(request: Request, error: DBAPIError) -> Response:
+        if not is_database_busy(error):
+            raise error
+        LOGGER.warning(
+            "Database busy on %s %s (%s); answered 503",
+            request.method,
+            request.url.path,
+            type(error.orig).__name__,
+        )
+        return await _render_http_exception(
+            request,
+            status_code=503,
+            detail={"code": DATABASE_BUSY_CODE, "message": DATABASE_BUSY_MESSAGE},
+            headers=headers,
+        )
+
+    return database_busy_handler
+
+
 _VALIDATION_ERROR_FIELDS = ("type", "loc", "msg")
 
 
@@ -303,7 +353,11 @@ def install_service_error_handler(
 __all__ = [
     "ApplicationErrorHandler",
     "ApplicationErrorHttpSpec",
+    "DATABASE_BUSY_CODE",
+    "DATABASE_BUSY_MESSAGE",
+    "DEFAULT_DATABASE_BUSY_RETRY_AFTER_SECONDS",
     "DEFAULT_HTTP_STATUS_BY_ERROR_KIND",
+    "DatabaseBusyHandler",
     "ErrorDetailRenderer",
     "ErrorHeadersRenderer",
     "ServiceErrorHandler",
@@ -312,6 +366,7 @@ __all__ = [
     "install_application_error_handler",
     "install_service_error_handler",
     "make_application_error_handler",
+    "make_database_busy_handler",
     "make_service_error_handler",
     "no_error_headers",
     "render_application_error_detail",

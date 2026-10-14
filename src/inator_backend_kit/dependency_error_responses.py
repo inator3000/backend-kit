@@ -40,6 +40,7 @@ from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 
 from .http_error_responses import _canonical_detail_schema
+from .http_errors import DATABASE_BUSY_CODE, DATABASE_BUSY_MESSAGE
 from .pagination import CURSOR_ERROR_CODES, CURSOR_ERROR_MESSAGE
 from .request_body_limits import (
     REQUEST_BODY_TIMEOUT,
@@ -316,6 +317,23 @@ in the route's ``responses=``.
 """
 
 
+DATABASE_BUSY_RESPONSE = DependencyErrorResponse(
+    503,
+    DATABASE_BUSY_MESSAGE,
+    codes=(DATABASE_BUSY_CODE,),
+    headers={"Retry-After": "Seconds to wait before retrying"},
+)
+"""The 503 ``setup_inator_app`` answers a statement that gave up waiting with.
+
+Not listed by default: only an application that bounds its statements
+(``EngineConfig(statement_timeout_seconds=...)``, ``lock_timeout``) can answer
+it. Such an application declares it on its session dependency, and every
+route that runs the dependency lists it::
+
+    declare_dependency_error_responses(get_db, DATABASE_BUSY_RESPONSE)
+"""
+
+
 def cursor_error_responses(
     responses: Mapping[int | str, dict[str, Any]] | None = None,
 ) -> dict[int | str, dict[str, Any]]:
@@ -409,6 +427,7 @@ def install_dependency_error_responses(
 
 __all__ = [
     "CURSOR_ERROR_RESPONSE",
+    "DATABASE_BUSY_RESPONSE",
     "DependencyErrorResponse",
     "cursor_error_responses",
     "declare_dependency_error_responses",
