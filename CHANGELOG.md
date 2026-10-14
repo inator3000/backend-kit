@@ -3,6 +3,47 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 0.26.1 — 2026-10-14
+
+A patch release on 0.x: a statement cut off by a statement or lock timeout is
+a 503 "busy, retry" instead of a 500. Nothing has to change in an
+application.
+
+### Fixed
+
+- A request whose statement was cut off by a timeout answered a bare 500
+  "Internal Server Error" with a traceback in the log. On PostgreSQL that is
+  SQLSTATE 57014 (any statement over `statement_timeout`, set by
+  `EngineConfig`; usually a write queued behind another transaction's lock,
+  which is likely to succeed a moment later, but a slow read too) or 55P03
+  (`lock_timeout`, `NOWAIT`). `setup_inator_app` now answers it with 503
+  `{"detail": {"code": "database_busy", ...}}` and `Retry-After: 5`, logs
+  one warning line with the SQLSTATE and without the statement, and leaves
+  every other database error a 500 (healthinator3000 audit, 2026-10-14,
+  B-P3-1). **API clients see 503 with `Retry-After` where they saw 500.**
+
+### Added
+
+- `setup_inator_app(database_busy_retry_after_seconds=5)`: the delay, or
+  `None` for no handler. `make_database_busy_handler`, `is_database_busy`,
+  `DATABASE_BUSY_CODE` / `DATABASE_BUSY_MESSAGE`, and
+  `DATABASE_BUSY_RESPONSE` for the OpenAPI document:
+  `declare_dependency_error_responses(get_db, DATABASE_BUSY_RESPONSE)` lists
+  the 503 on every route that runs the session dependency.
+
+### Upgrading
+
+- Nothing has to change; the OpenAPI document is unchanged until an
+  application declares `DATABASE_BUSY_RESPONSE`. An application that set
+  statement or lock timeouts declares it and regenerates its tracked
+  document. One that registered its own `DBAPIError` handler before
+  `setup_inator_app` passes `database_busy_retry_after_seconds=None`, or
+  registers its handler after the call. A handler for a base class
+  (`SQLAlchemyError`, `StatementError`) is shadowed whatever the order,
+  because Starlette picks the most specific class: pass `None` and call
+  `is_database_busy` from that handler. No fleet application registers
+  one.
+
 ## 0.26.0 — 2026-10-13
 
 A minor release on 0.x: a test helper that keeps an application's HTTP
