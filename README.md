@@ -817,7 +817,8 @@ databases ignore them. They apply to the application's engine only:
 `AlembicMigrationRuntime` builds its own, so a long migration is not cut off.
 
 The usual statement over the limit is a write queued behind another
-transaction's lock. `setup_inator_app` answers it, and a statement refused by
+transaction's lock. `setup_inator_app` answers any statement over it (a slow
+read too), and a statement refused by
 `lock_timeout` or `NOWAIT` (SQLSTATE 55P03), with 503 and `Retry-After: 5`
 instead of a bare 500:
 
@@ -826,8 +827,8 @@ instead of a bare 500:
             "message": "The database is busy; retry after the Retry-After delay"}}
 ```
 
-It logs one warning line with the method and path, without the statement or
-its parameters. Every other database error stays a 500.
+It logs one warning line with the method, path and SQLSTATE, without the
+statement or its parameters. Every other database error stays a 500.
 `setup_inator_app(database_busy_retry_after_seconds=...)` sets the delay;
 `None` installs no handler. Without `setup_inator_app`, install
 `make_database_busy_handler(retry_after_seconds=...)` for `DBAPIError`;

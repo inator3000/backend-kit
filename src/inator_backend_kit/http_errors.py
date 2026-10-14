@@ -15,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from sqlalchemy.exc import DBAPIError
 from starlette.responses import JSONResponse, Response
 
-from .database_errors import is_database_busy
+from .database_errors import _sqlstate, is_database_busy
 from .errors import ApplicationError, ErrorKind, ServiceError, _validate_error_code
 from .pagination import CURSOR_ERROR_MESSAGE, CursorError
 
@@ -255,15 +255,16 @@ def make_database_busy_handler(
     *,
     retry_after_seconds: int = DEFAULT_DATABASE_BUSY_RETRY_AFTER_SECONDS,
 ) -> DatabaseBusyHandler:
-    """Create the handler that answers a statement which gave up waiting with 503.
+    """Create the handler that answers a statement cut off by a timeout with 503.
 
-    A write queued behind another transaction's lock past
-    ``statement_timeout`` (or ``lock_timeout``) raises SQLSTATE 57014 or
-    55P03 (``is_database_busy``). Unhandled, that was a bare 500 and a full
+    A statement over ``statement_timeout`` raises SQLSTATE 57014, usually a
+    write queued behind another transaction's lock; ``lock_timeout`` and
+    ``NOWAIT`` raise 55P03 (``is_database_busy``). A slow read over the bound
+    is answered the same way. Unhandled, that was a bare 500 and a full
     traceback for an expected condition. The handler answers
     ``{"detail": {"code": "database_busy", "message": ...}}`` with
-    ``Retry-After: <retry_after_seconds>`` and logs one warning line without
-    the statement or its parameters. Any other ``DBAPIError`` is raised again
+    ``Retry-After: <retry_after_seconds>`` and logs one warning line with the
+    SQLSTATE, without the statement or its parameters. Any other ``DBAPIError`` is raised again
     and stays a 500. ``setup_inator_app`` installs it.
     """
 
@@ -279,10 +280,10 @@ def make_database_busy_handler(
         if not is_database_busy(error):
             raise error
         LOGGER.warning(
-            "Database busy on %s %s (%s); answered 503",
+            "Database busy on %s %s (SQLSTATE %s); answered 503",
             request.method,
             request.url.path,
-            type(error.orig).__name__,
+            _sqlstate(error),
         )
         return await _render_http_exception(
             request,

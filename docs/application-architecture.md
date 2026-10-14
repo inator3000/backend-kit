@@ -591,3 +591,10 @@ with `responses=cursor_error_responses(application_error_responses(...))`, or
 declare `CURSOR_ERROR_RESPONSE` on the dependency that decodes the cursor with
 `declare_dependency_error_responses`; either merges the cursor codes into a
 400 the route already documents.
+
+The same way, `setup_inator_app` answers a statement cut off by
+`statement_timeout` or `lock_timeout` (SQLSTATE 57014 / 55P03) with 503
+`database_busy` and `Retry-After`. An application that sets
+`EngineConfig(statement_timeout_seconds=...)` or a lock timeout publishes it
+with `declare_dependency_error_responses(get_db, DATABASE_BUSY_RESPONSE)` on
+its session dependency.

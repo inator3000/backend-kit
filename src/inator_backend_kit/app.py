@@ -349,8 +349,8 @@ def setup_inator_app(
     dependencies the route runs and of the body cap; see
     ``dependency_error_responses``.
 
-    A statement that gave up waiting for a lock (``statement_timeout``,
-    ``lock_timeout``) answers 503 ``database_busy`` with ``Retry-After:
+    A statement cut off by ``statement_timeout`` (usually a write queued
+    behind a lock) or ``lock_timeout`` answers 503 ``database_busy`` with ``Retry-After:
     database_busy_retry_after_seconds`` instead of a bare 500; see
     ``make_database_busy_handler``. ``None`` installs no handler.
     """

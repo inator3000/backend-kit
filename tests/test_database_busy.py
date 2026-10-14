@@ -84,6 +84,7 @@ async def test_a_statement_that_gave_up_waiting_answers_503_with_retry_after(
     assert "UPDATE items" not in answer.text
     assert "secret-param" not in caplog.text
     assert "/api/items/" in caplog.text
+    assert f"SQLSTATE {sqlstate}" in caplog.text
 
 
 @pytest.mark.asyncio

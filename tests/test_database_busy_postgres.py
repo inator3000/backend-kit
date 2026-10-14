@@ -12,6 +12,7 @@ the CI ``postgres-release-gate`` job fails if it is skipped.
 
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 import time
@@ -91,8 +92,9 @@ def _app(session_factory) -> FastAPI:
 
 @pytest.mark.parametrize("nowait", [False, True], ids=["statement_timeout", "nowait"])
 async def test_a_write_behind_a_held_lock_answers_503_and_the_next_one_succeeds(
-    database_url: URL, nowait: bool
+    database_url: URL, nowait: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
+    caplog.set_level(logging.WARNING, logger="inator_backend_kit.http_errors")
     bundle = create_async_session_bundle(
         database_url, config=EngineConfig(statement_timeout_seconds=0.5)
     )
@@ -119,5 +121,7 @@ async def test_a_write_behind_a_held_lock_answers_503_and_the_next_one_succeeds(
     assert busy.headers["Retry-After"] == "5"
     assert busy.json()["detail"]["code"] == "database_busy"
     assert waited < 4
+    # The log tells a statement timeout from a lock_timeout / NOWAIT refusal.
+    assert f"SQLSTATE {'55P03' if nowait else '57014'}" in caplog.text
     assert after.status_code == 200, after.text
     assert after.json() == {"name": "renamed"}
