@@ -3,7 +3,12 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 0.27.0 — 2026-10-15
+
+A minor release on 0.x: an application's own database defaults that the
+environment still overrides, and page cursors bound to the query they were
+issued for. Nothing has to change in an application; one with a tracked
+OpenAPI document regenerates it.
 
 ### Added
 
@@ -18,9 +23,9 @@ Releases before this file existed are described in their
   cursor bound to the request it was issued for (filters, day, list,
   workspace). A cursor used with another query raises `CursorQueryMismatch`,
   answered 400 `cursor_query_mismatch` like every other refused cursor; the
-  cursor carries a fingerprint, not the values. todo and health compared
-  their filters by hand under their own codes
-  (`todo.timeline_cursor_mismatch`, `cursor_filter_mismatch`).
+  cursor carries a fingerprint, not the values. todo, health and mail
+  compared their filters by hand under their own codes
+  (`todo.timeline_cursor_mismatch`; health and mail `cursor_filter_mismatch`).
 
 ### Upgrading
 
