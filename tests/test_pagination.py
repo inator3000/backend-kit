@@ -17,6 +17,7 @@ from inator_backend_kit.pagination import (
     CursorError,
     CursorNamespaceMismatch,
     CursorPage,
+    CursorQueryMismatch,
     CursorShapeMismatch,
     CursorSortMismatch,
     CursorVersionMismatch,
@@ -305,3 +306,85 @@ def test_keyset_predicate_rejects_unsafe_ambiguous_inputs() -> None:
         keyset_predicate((Item.id,), (None,))  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="one asc/desc"):
         keyset_predicate((Item.group, Item.id), (1, 2), direction=("asc",))
+
+
+# A listing whose page depends on its filters (a day, a list, a search) used
+# to prefix those filters into the keys and compare them itself, each app with
+# its own error code (todoinator3000 audit 2, 2026-10-15).
+TIMELINE = CursorCodec(namespace="timeline", sort="day_asc", key_types=(date, UUID))
+
+
+def test_a_query_bound_cursor_decodes_for_the_same_query() -> None:
+    row = uuid4()
+    query = {"day": date(2026, 10, 15), "list": uuid4(), "horizon": 7}
+    cursor = TIMELINE.encode(date(2026, 10, 16), row, query=query)
+
+    # Key order of the mapping is not part of the query.
+    same = dict(reversed(list(query.items())))
+    assert TIMELINE.decode(cursor, query=same) == (date(2026, 10, 16), row)
+
+
+@pytest.mark.parametrize(
+    ("issued", "asked"),
+    [
+        ({"day": date(2026, 10, 15)}, {"day": date(2026, 10, 16)}),
+        ({"day": date(2026, 10, 15)}, {"day": date(2026, 10, 15), "list": None}),
+        ({"day": date(2026, 10, 15)}, None),
+        (None, {"day": date(2026, 10, 15)}),
+    ],
+)
+def test_a_cursor_from_another_query_is_refused_with_its_own_code(
+    issued: dict[str, object] | None, asked: dict[str, object] | None
+) -> None:
+    cursor = TIMELINE.encode(date(2026, 10, 16), uuid4(), query=issued)
+
+    with pytest.raises(CursorQueryMismatch) as refused:
+        TIMELINE.decode(cursor, query=asked)
+
+    assert refused.value.code == "cursor_query_mismatch"
+
+
+def test_a_signed_cursor_cannot_be_moved_to_another_query_by_editing_it() -> None:
+    codec = CursorCodec(
+        namespace="timeline", sort="day_asc", key_types=(int,), secret="s3cret"
+    )
+    mine = codec.encode(1, query={"list": "a"})
+    theirs = codec.encode(1, query={"list": "b"})
+    # Splice the other query's payload under this cursor's signature.
+    forged = f"{theirs.split('.')[0]}.{mine.split('.')[1]}"
+
+    with pytest.raises(CursorError, match="signature"):
+        codec.decode(forged, query={"list": "b"})
+
+
+def test_the_query_does_not_travel_in_the_cursor() -> None:
+    cursor = TIMELINE.encode(
+        date(2026, 10, 16), uuid4(), query={"search": "dentist appointment"}
+    )
+
+    assert b"dentist" not in base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        {"at": datetime(2026, 10, 15, 12, 0)},
+        {"what": object()},
+        {"ratio": float("nan")},
+    ],
+)
+def test_a_query_value_without_one_stable_spelling_is_refused(
+    query: dict[str, object],
+) -> None:
+    with pytest.raises(TypeError):
+        TIMELINE.encode(date(2026, 10, 16), uuid4(), query=query)
+
+
+def test_an_aware_query_datetime_matches_in_any_zone() -> None:
+    from datetime import timedelta
+
+    at = datetime(2026, 10, 15, 12, 0, tzinfo=timezone.utc)
+    kyiv = at.astimezone(timezone(timedelta(hours=3)))
+    cursor = TIMELINE.encode(date(2026, 10, 16), UUID(int=1), query={"at": at})
+
+    assert TIMELINE.decode(cursor, query={"at": kyiv})[1] == UUID(int=1)

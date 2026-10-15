@@ -7,8 +7,9 @@ import binascii
 import hashlib
 import hmac
 import json
-from collections.abc import Callable, Sequence
-from datetime import date, datetime
+import math
+from collections.abc import Callable, Mapping, Sequence
+from datetime import date, datetime, timezone
 from typing import Any, Generic, Literal, TypeAlias, TypeVar
 from uuid import UUID
 
@@ -46,12 +47,19 @@ class CursorShapeMismatch(CursorError):
     code = "cursor_shape_mismatch"
 
 
+class CursorQueryMismatch(CursorError):
+    """A well-formed cursor issued for another query of the same listing."""
+
+    code = "cursor_query_mismatch"
+
+
 CURSOR_ERROR_CODES: tuple[str, ...] = (
     CursorError.code,
     CursorNamespaceMismatch.code,
     CursorSortMismatch.code,
     CursorVersionMismatch.code,
     CursorShapeMismatch.code,
+    CursorQueryMismatch.code,
 )
 """Every ``detail.code`` the kit answers a refused cursor with (400)."""
 CURSOR_ERROR_MESSAGE = "The page cursor is invalid or belongs to another listing"
@@ -69,6 +77,45 @@ def _b64decode(value: str) -> bytes:
         return base64.b64decode(padded, altchars=b"-_", validate=True)
     except (ValueError, TypeError, binascii.Error) as exc:
         raise CursorError("Cursor is not valid URL-safe base64") from exc
+
+
+CursorQuery: TypeAlias = Mapping[str, Any]
+
+
+def _query_value(value: Any) -> Any:
+    if isinstance(value, bool) or value is None or isinstance(value, int | str):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise TypeError("Cursor query numbers must be finite")
+        return value
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            raise TypeError("Cursor query datetimes must be timezone-aware")
+        return value.astimezone(timezone.utc).isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Mapping):
+        if not all(isinstance(key, str) for key in value):
+            raise TypeError("Cursor query keys must be strings")
+        return {key: _query_value(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_query_value(item) for item in value]
+    if isinstance(value, set | frozenset):
+        return sorted(
+            (_query_value(item) for item in value),
+            key=lambda item: json.dumps(item, sort_keys=True),
+        )
+    raise TypeError(f"Unsupported cursor query value type: {type(value).__name__}")
+
+
+def _query_fingerprint(query: CursorQuery) -> str:
+    canonical = json.dumps(
+        _query_value(query), ensure_ascii=True, separators=(",", ":"), sort_keys=True
+    ).encode("utf-8")
+    return _b64encode(hashlib.sha256(canonical).digest()[:18])
 
 
 def _encode_value(value: CursorValue) -> list[str]:
@@ -123,6 +170,12 @@ class CursorCodec:
     contract.  A cursor produced for one endpoint or sort cannot silently be
     reused by another.  ``secret`` optionally adds an HMAC-SHA256 signature;
     unsigned cursors remain safe SQL bind values but are user-modifiable.
+
+    ``query`` binds a cursor to the request it was issued for: the filters,
+    day or scope its page belongs to, as a mapping of JSON-like values
+    (UUIDs, dates and aware datetimes too).  The cursor carries a fingerprint,
+    not the values; ``decode`` with another query, or without one for a bound
+    cursor (and the reverse), raises ``CursorQueryMismatch``.
     """
 
     def __init__(
@@ -156,14 +209,16 @@ class CursorCodec:
             raise ValueError("Cursor signing secret cannot be empty")
         self._secret = secret
 
-    def encode(self, *values: CursorValue) -> str:
+    def encode(self, *values: CursorValue, query: CursorQuery | None = None) -> str:
         self._validate_types(values)
-        payload = {
+        payload: dict[str, Any] = {
             "v": self.version,
             "n": self.namespace,
             "s": self.sort,
             "k": [_encode_value(value) for value in values],
         }
+        if query is not None:
+            payload["q"] = _query_fingerprint(query)
         raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
         encoded = _b64encode(raw)
         if self._secret is None:
@@ -171,7 +226,10 @@ class CursorCodec:
         signature = hmac.new(self._secret, raw, hashlib.sha256).digest()
         return f"{encoded}.{_b64encode(signature)}"
 
-    def decode(self, cursor: str) -> tuple[CursorValue, ...]:
+    def decode(
+        self, cursor: str, *, query: CursorQuery | None = None
+    ) -> tuple[CursorValue, ...]:
+        expected_query = None if query is None else _query_fingerprint(query)
         encoded_payload, encoded_signature = self._split(cursor)
         raw = _b64decode(encoded_payload)
         if self._secret is not None:
@@ -184,7 +242,12 @@ class CursorCodec:
             payload = json.loads(raw)
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise CursorError("Cursor payload is not valid JSON") from exc
-        if not isinstance(payload, dict) or set(payload) != {"v", "n", "s", "k"}:
+        if not isinstance(payload, dict) or set(payload) - {"q"} != {
+            "v",
+            "n",
+            "s",
+            "k",
+        }:
             raise CursorShapeMismatch("Cursor payload has an unexpected shape")
         if type(payload["v"]) is not int:
             raise CursorShapeMismatch("Cursor version must be an integer")
@@ -206,15 +269,21 @@ class CursorCodec:
             )
         if not isinstance(payload["k"], list):
             raise CursorShapeMismatch("Cursor keys must be a list")
+        if "q" in payload and type(payload["q"]) is not str:
+            raise CursorShapeMismatch("Cursor query must be a string")
+        if payload.get("q") != expected_query:
+            raise CursorQueryMismatch("Cursor belongs to another query of this listing")
 
         values = tuple(_decode_value(value) for value in payload["k"])
         self._validate_types(values, error_type=CursorShapeMismatch)
         return values
 
-    def decode_or_422(self, cursor: str) -> tuple[CursorValue, ...]:
+    def decode_or_422(
+        self, cursor: str, *, query: CursorQuery | None = None
+    ) -> tuple[CursorValue, ...]:
         """Decode a cursor or raise a FastAPI-friendly HTTP 422 response."""
         try:
-            return self.decode(cursor)
+            return self.decode(cursor, query=query)
         except CursorError as exc:
             from fastapi import HTTPException
 

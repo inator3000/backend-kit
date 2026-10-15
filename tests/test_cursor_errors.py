@@ -50,6 +50,7 @@ def _app() -> FastAPI:
         ("not-a-cursor", "invalid_cursor"),
         (ITEMS.encode(7)[:-3], "invalid_cursor"),
         (OTHER.encode(7), "cursor_namespace_mismatch"),
+        (ITEMS.encode(7, query={"list": "other"}), "cursor_query_mismatch"),
     ],
 )
 async def test_a_refused_cursor_answers_400_with_its_code(cursor: str, code: str) -> None:

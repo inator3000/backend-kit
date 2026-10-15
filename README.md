@@ -2135,6 +2135,20 @@ Supported cursor keys are timezone-aware `datetime`, `date`, `int`, `str` and
 `CursorCodec` when cursors must also be tamper-evident. Namespace, sort and
 version mismatches have distinct error codes through `decode_or_422()`.
 
+A listing whose pages depend on the request (a day, a list, a search, the
+workspace) binds each cursor to it: pass the same `query=` mapping to
+`encode` and `decode`. The cursor carries a fingerprint of the query, not
+its values; a cursor used with other filters raises `CursorQueryMismatch`
+(`cursor_query_mismatch`) instead of quietly continuing another listing.
+Query values are JSON-like, `UUID`, `date` or timezone-aware `datetime`;
+key order does not matter.
+
+```python
+query = {"day": day, "list": list_id, "horizon": horizon_days}
+after = timeline_cursor.decode(cursor, query=query) if cursor else None
+next_cursor = timeline_cursor.encode(*position, query=query)
+```
+
 `keyset_predicate` uses SQLAlchemy bound expressions, not raw SQL. Null sort
 keys are deliberately rejected; use an endpoint-specific non-null `coalesce`
 expression so its ordering policy is explicit.
@@ -2143,7 +2157,8 @@ A cursor `decode` refuses (tampered, truncated, from another listing or an
 older release) raises `CursorError`. `setup_inator_app` answers it with 400
 `{"detail": {"code", "message"}}`, the code being the error's
 (`invalid_cursor`, `cursor_namespace_mismatch`, `cursor_sort_mismatch`,
-`cursor_version_mismatch`, `cursor_shape_mismatch`); the message never echoes
+`cursor_version_mismatch`, `cursor_shape_mismatch`, `cursor_query_mismatch`);
+the message never echoes
 the cursor. A route needs no wrapper around `decode`. An application without
 `setup_inator_app` installs `cursor_error_handler` for `CursorError` itself.
 The route publishes that 400 with

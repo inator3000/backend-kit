@@ -14,6 +14,13 @@ Releases before this file existed are described in their
   won over the environment, so an application with a smaller pool or
   shorter timeouts (todo, mail, cheat, fitness, steam) re-parsed all four
   variables itself (todoinator3000 audit 2, 2026-10-15, K-1).
+- `CursorCodec.encode(..., query=...)` / `decode(cursor, query=...)`: a
+  cursor bound to the request it was issued for (filters, day, list,
+  workspace). A cursor used with another query raises `CursorQueryMismatch`,
+  answered 400 `cursor_query_mismatch` like every other refused cursor; the
+  cursor carries a fingerprint, not the values. todo and health compared
+  their filters by hand under their own codes
+  (`todo.timeline_cursor_mismatch`, `cursor_filter_mismatch`).
 
 ### Upgrading
 
@@ -22,6 +29,13 @@ Releases before this file existed are described in their
   kit reads `0` for a timeout as "the server's setting" and bounds a timeout
   only by PostgreSQL's maximum; an application whose copy refused `0` or set
   a lower maximum names that in its own CHANGELOG when it switches.
+- `CURSOR_ERROR_CODES` gains `cursor_query_mismatch`, so every route
+  documented with `cursor_error_responses()` or `CURSOR_ERROR_RESPONSE` lists
+  it: an application with a tracked OpenAPI document regenerates it on the
+  bump (the check fails until it does). Cursors issued without `query=` decode
+  as before. An application that moves its own filter prefix into `query=`
+  changes its cursor format: a cursor a client holds across that deployment
+  is refused once with a 400 and the client starts the listing again.
 
 ## 0.26.1 — 2026-10-14
 
