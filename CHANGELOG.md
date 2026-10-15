@@ -3,6 +3,26 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+### Added
+
+- `engine_config_from_env(defaults={...})`: an application's own defaults
+  for `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_STATEMENT_TIMEOUT_SECONDS` and
+  `DB_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS`, keyed by the `EngineConfig`
+  field; the environment still overrides each. Until now keyword arguments
+  won over the environment, so an application with a smaller pool or
+  shorter timeouts (todo, mail, cheat, fitness, steam) re-parsed all four
+  variables itself (todoinator3000 audit 2, 2026-10-15, K-1).
+
+### Upgrading
+
+- Nothing has to change. An application that reads the four `DB_*`
+  variables itself can pass its defaults instead and delete its copy. The
+  kit reads `0` for a timeout as "the server's setting" and bounds a timeout
+  only by PostgreSQL's maximum; an application whose copy refused `0` or set
+  a lower maximum names that in its own CHANGELOG when it switches.
+
 ## 0.26.1 — 2026-10-14
 
 A patch release on 0.x: a statement cut off by a statement or lock timeout is

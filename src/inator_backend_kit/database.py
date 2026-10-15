@@ -88,8 +88,20 @@ DEFAULT_STATEMENT_TIMEOUT_SECONDS = 60.0
 DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS = 300.0
 
 
+_ENVIRONMENT_SETTINGS = {
+    "pool_size": "DB_POOL_SIZE",
+    "max_overflow": "DB_MAX_OVERFLOW",
+    "statement_timeout_seconds": "DB_STATEMENT_TIMEOUT_SECONDS",
+    "idle_in_transaction_session_timeout_seconds": (
+        "DB_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS"
+    ),
+}
+
+
 def engine_config_from_env(
     environ: Mapping[str, str] | None = None,
+    *,
+    defaults: Mapping[str, Any] | None = None,
     **overrides: Any,
 ) -> EngineConfig:
     """The ``EngineConfig`` an application reads from its environment.
@@ -100,26 +112,53 @@ def engine_config_from_env(
     leaves the server's own setting, as PostgreSQL reads 0. Unlike
     ``EngineConfig()``, whose timeouts default to the server's, this bounds
     both: one runaway query or forgotten transaction cannot hold a pooled
-    connection forever. ``overrides`` are passed to ``EngineConfig`` last.
+    connection forever.
+
+    ``defaults`` replaces the kit's default of any of these four settings,
+    keyed by its ``EngineConfig`` field (``{"pool_size": 5}``); the
+    environment still overrides it, and ``None`` for a timeout leaves the
+    server's setting. ``overrides`` are passed to ``EngineConfig`` last and
+    win over the environment.
     """
 
-    def timeout(name: str, default: float) -> float | None:
+    chosen = dict(defaults or {})
+    unknown = sorted(set(chosen) - set(_ENVIRONMENT_SETTINGS))
+    if unknown:
+        raise TypeError(
+            "engine_config_from_env defaults only replace the settings read from "
+            f"the environment ({', '.join(_ENVIRONMENT_SETTINGS)}); pass "
+            f"{', '.join(unknown)} as a keyword argument instead"
+        )
+
+    def default(field: str, kit_default: float) -> Any:
+        value = chosen.get(field, kit_default)
+        # A default that is not a valid setting is the application's bug:
+        # refuse it at import, not when the variable happens to be unset.
+        EngineConfig(**{field: value})
+        return value
+
+    def timeout(field: str, kit_default: float) -> float | None:
+        fallback = default(field, kit_default)
         value = env_seconds(
-            name,
-            default,
+            _ENVIRONMENT_SETTINGS[field],
+            0 if fallback is None else fallback,
             maximum=_POSTGRESQL_MAX_TIMEOUT_MS // 1000,
             environ=environ,
         )
         return None if value == 0 else value
 
     settings: dict[str, Any] = {
-        "pool_size": env_int("DB_POOL_SIZE", 20, minimum=1, environ=environ),
-        "max_overflow": env_int("DB_MAX_OVERFLOW", 10, minimum=0, environ=environ),
+        "pool_size": env_int(
+            "DB_POOL_SIZE", default("pool_size", 20), minimum=1, environ=environ
+        ),
+        "max_overflow": env_int(
+            "DB_MAX_OVERFLOW", default("max_overflow", 10), minimum=0, environ=environ
+        ),
         "statement_timeout_seconds": timeout(
-            "DB_STATEMENT_TIMEOUT_SECONDS", DEFAULT_STATEMENT_TIMEOUT_SECONDS
+            "statement_timeout_seconds", DEFAULT_STATEMENT_TIMEOUT_SECONDS
         ),
         "idle_in_transaction_session_timeout_seconds": timeout(
-            "DB_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS",
+            "idle_in_transaction_session_timeout_seconds",
             DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS,
         ),
     }

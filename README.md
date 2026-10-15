@@ -2051,9 +2051,26 @@ Most applications read these settings from the environment;
 | `DB_STATEMENT_TIMEOUT_SECONDS` | 60 | `0` leaves the server's setting |
 | `DB_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS` | 300 | `0` leaves the server's setting |
 
-A malformed value refuses to start, naming the variable. Keyword arguments
+A malformed value refuses to start, naming the variable. An application
+whose own defaults differ passes them, keyed by the `EngineConfig` field;
+the environment still overrides each one, and `None` for a timeout leaves
+the server's setting:
+
+```python
+engine_config = engine_config_from_env(
+    defaults={
+        "pool_size": 5,
+        "max_overflow": 5,
+        "statement_timeout_seconds": 30,
+        "idle_in_transaction_session_timeout_seconds": 60,
+    }
+)
+```
+
+A key other than these four, or a default `EngineConfig` would refuse,
+raises at import. Keyword arguments
 (`engine_config_from_env(pool_recycle_seconds=600)`) are passed to
-`EngineConfig` last.
+`EngineConfig` last and win over the environment.
 
 ### Settings from the environment
 

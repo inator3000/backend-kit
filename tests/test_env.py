@@ -96,6 +96,77 @@ def test_engine_settings_follow_the_environment() -> None:
     assert EngineConfig().statement_timeout_seconds is None
 
 
+def test_application_defaults_apply_when_the_environment_is_silent() -> None:
+    # An application with a small pool and short timeouts used to re-parse
+    # all four variables itself; its defaults now go to the kit's reader.
+    defaults = {
+        "pool_size": 5,
+        "max_overflow": 5,
+        "statement_timeout_seconds": 30,
+        "idle_in_transaction_session_timeout_seconds": 60,
+    }
+
+    config = engine_config_from_env(environ={}, defaults=defaults)
+
+    assert (config.pool_size, config.max_overflow) == (5, 5)
+    assert config.statement_timeout_seconds == 30
+    assert config.idle_in_transaction_session_timeout_seconds == 60
+
+
+def test_the_environment_overrides_application_defaults() -> None:
+    config = engine_config_from_env(
+        environ={"DB_POOL_SIZE": "12", "DB_STATEMENT_TIMEOUT_SECONDS": "0"},
+        defaults={"pool_size": 5, "statement_timeout_seconds": 30},
+    )
+
+    assert config.pool_size == 12
+    # 0 in the environment still leaves the server's setting.
+    assert config.statement_timeout_seconds is None
+    # A setting the application did not name keeps the kit's default.
+    assert config.max_overflow == 10
+    assert config.idle_in_transaction_session_timeout_seconds == 300
+
+
+def test_a_none_timeout_default_leaves_the_server_setting_unless_set() -> None:
+    defaults = {"idle_in_transaction_session_timeout_seconds": None}
+
+    unset = engine_config_from_env(environ={}, defaults=defaults)
+    chosen = engine_config_from_env(
+        environ={"DB_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS": "45"}, defaults=defaults
+    )
+
+    assert unset.idle_in_transaction_session_timeout_seconds is None
+    assert chosen.idle_in_transaction_session_timeout_seconds == 45
+
+
+def test_keyword_overrides_still_win_over_environment_and_defaults() -> None:
+    config = engine_config_from_env(
+        environ={"DB_POOL_SIZE": "12"}, defaults={"pool_size": 5}, pool_size=3
+    )
+
+    assert config.pool_size == 3
+
+
+@pytest.mark.parametrize(
+    ("defaults", "error"),
+    [
+        ({"pool_recycle_seconds": 600}, TypeError),
+        ({"pool_size": 0}, ValueError),
+        ({"statement_timeout_seconds": -1}, ValueError),
+    ],
+)
+def test_defaults_that_are_not_environment_settings_or_invalid_are_refused(
+    defaults: dict[str, object], error: type[Exception]
+) -> None:
+    # Refused even when the variable is set, so a bad default cannot hide
+    # until a deployment leaves the variable out.
+    with pytest.raises(error):
+        engine_config_from_env(
+            environ={"DB_POOL_SIZE": "4", "DB_STATEMENT_TIMEOUT_SECONDS": "9"},
+            defaults=defaults,
+        )
+
+
 @pytest.mark.parametrize(
     ("name", "raw"),
     [
