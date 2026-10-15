@@ -2140,8 +2140,8 @@ workspace) binds each cursor to it: pass the same `query=` mapping to
 `encode` and `decode`. The cursor carries a fingerprint of the query, not
 its values; a cursor used with other filters raises `CursorQueryMismatch`
 (`cursor_query_mismatch`) instead of quietly continuing another listing.
-Query values are JSON-like, `UUID`, `date` or timezone-aware `datetime`;
-key order does not matter.
+Query values are JSON-like (sets too), `UUID`, `date` or `datetime` (an
+aware one matches in any zone); key order does not matter.
 
 ```python
 query = {"day": day, "list": list_id, "horizon": horizon_days}

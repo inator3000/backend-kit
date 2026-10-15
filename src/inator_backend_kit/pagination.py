@@ -7,7 +7,6 @@ import binascii
 import hashlib
 import hmac
 import json
-import math
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, timezone
 from typing import Any, Generic, Literal, TypeAlias, TypeVar
@@ -86,14 +85,15 @@ def _query_value(value: Any) -> Any:
     if isinstance(value, bool) or value is None or isinstance(value, int | str):
         return value
     if isinstance(value, float):
-        if not math.isfinite(value):
-            raise TypeError("Cursor query numbers must be finite")
+        # json.dumps spells NaN and the infinities too; only equality matters.
         return value
     if isinstance(value, UUID):
         return str(value)
     if isinstance(value, datetime):
+        # A filter is often a plain query parameter, so a naive datetime is
+        # the client's: fingerprint it as given rather than answer 500.
         if value.tzinfo is None:
-            raise TypeError("Cursor query datetimes must be timezone-aware")
+            return value.isoformat()
         return value.astimezone(timezone.utc).isoformat()
     if isinstance(value, date):
         return value.isoformat()
@@ -173,7 +173,7 @@ class CursorCodec:
 
     ``query`` binds a cursor to the request it was issued for: the filters,
     day or scope its page belongs to, as a mapping of JSON-like values
-    (UUIDs, dates and aware datetimes too).  The cursor carries a fingerprint,
+    (UUIDs, dates and datetimes too).  The cursor carries a fingerprint,
     not the values; ``decode`` with another query, or without one for a bound
     cursor (and the reverse), raises ``CursorQueryMismatch``.
     """

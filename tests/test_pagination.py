@@ -365,19 +365,69 @@ def test_the_query_does_not_travel_in_the_cursor() -> None:
     assert b"dentist" not in base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
 
 
+def test_a_query_value_the_kit_cannot_spell_is_the_applications_error() -> None:
+    with pytest.raises(TypeError):
+        TIMELINE.encode(date(2026, 10, 16), uuid4(), query={"what": object()})
+
+
 @pytest.mark.parametrize(
-    "query",
+    ("issued", "other"),
     [
-        {"at": datetime(2026, 10, 15, 12, 0)},
-        {"what": object()},
-        {"ratio": float("nan")},
+        # Plain query parameters a client controls: a naive datetime, a
+        # non-finite float. They bind like any value instead of failing.
+        (datetime(2026, 10, 15, 12, 0), datetime(2026, 10, 15, 13, 0)),
+        (
+            datetime(2026, 10, 15, 12, 0),
+            datetime(2026, 10, 15, 12, 0, tzinfo=timezone.utc),
+        ),
+        (float("nan"), 0.5),
+        (float("inf"), float("-inf")),
     ],
 )
-def test_a_query_value_without_one_stable_spelling_is_refused(
-    query: dict[str, object],
+def test_client_spelled_query_values_bind_the_cursor(
+    issued: object, other: object
 ) -> None:
-    with pytest.raises(TypeError):
-        TIMELINE.encode(date(2026, 10, 16), uuid4(), query=query)
+    cursor = TIMELINE.encode(date(2026, 10, 16), UUID(int=2), query={"v": issued})
+
+    assert TIMELINE.decode(cursor, query={"v": issued})[1] == UUID(int=2)
+    with pytest.raises(CursorQueryMismatch):
+        TIMELINE.decode(cursor, query={"v": other})
+
+
+def test_a_set_in_the_query_binds_across_worker_processes() -> None:
+    # String hashing is seeded per process, so a set's iteration order
+    # differs between two workers serving the same listing.
+    import subprocess
+    import sys
+
+    script = (
+        "from inator_backend_kit.pagination import CursorCodec\n"
+        "codec = CursorCodec(namespace='t', sort='s', key_types=(int,))\n"
+        "print(codec.encode(1, query={'tags': {'alpha', 'beta', 'gamma', 'delta', 'eps'}}))\n"
+    )
+    cursors = {
+        subprocess.run(
+            [sys.executable, "-c", script],
+            env={"PYTHONHASHSEED": str(seed)},
+            capture_output=True,
+            check=True,
+            text=True,
+        ).stdout.strip()
+        for seed in range(1, 6)
+    }
+
+    assert len(cursors) == 1
+
+
+def test_a_cursor_whose_query_is_not_a_string_is_malformed() -> None:
+    codec = CursorCodec(namespace="timeline", sort="day_asc", key_types=(int,))
+    raw = json.dumps(
+        {"v": 1, "n": "timeline", "s": "day_asc", "k": [["int", "1"]], "q": 1}
+    )
+    forged = base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+    with pytest.raises(CursorShapeMismatch):
+        codec.decode(forged, query={"list": "a"})
 
 
 def test_an_aware_query_datetime_matches_in_any_zone() -> None:
