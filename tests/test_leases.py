@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from inator_backend_kit.leases import LeaseColumns, LeaseQueue, exponential_backoff
 from inator_backend_kit.testing import sqlite_test_engine
@@ -50,12 +51,14 @@ async def test_a_single_worker_claims_reclaims_and_completes_on_sqlite(
             assert await queue.claim(connection, now=T0 + timedelta(seconds=10)) == []
             assert await queue.complete(connection, first[1])
 
-        async with engine.begin() as connection:
-            [again] = await queue.claim(connection, now=T0 + timedelta(seconds=31))
+        # The same calls on an ORM session, as the applications hold them.
+        async with AsyncSession(engine) as session:
+            [again] = await queue.claim(session, now=T0 + timedelta(seconds=31))
             assert (again.id, again.attempts) == (1, 2)
-            assert not await queue.complete(connection, first[0])
-            assert await queue.complete(connection, again)
-            assert await queue.claim(connection, now=T0 + timedelta(days=1)) == []
+            assert not await queue.complete(session, first[0])
+            assert await queue.complete(session, again)
+            assert await queue.claim(session, now=T0 + timedelta(days=1)) == []
+            await session.commit()
     finally:
         await engine.dispose()
 

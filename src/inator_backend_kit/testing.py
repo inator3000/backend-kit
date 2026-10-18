@@ -180,13 +180,13 @@ def create_test_database(server_url: str | URL, name: str | None = None) -> str:
         try:
             return _on_connection(database, _unicode_problem)
         except BaseException:
-            drop_test_database(database)
+            drop_test_database(database, server)
             raise
 
     problem = create(f'CREATE DATABASE "{name}"')
     if problem is None:
         return database.render_as_string(hide_password=False)
-    drop_test_database(database)
+    drop_test_database(database, server)
     version = _on_connection(
         server,
         lambda connection: int(
@@ -199,20 +199,29 @@ def create_test_database(server_url: str | URL, name: str | None = None) -> str:
         f"{provider}LOCALE '{UNICODE_TEST_LOCALE}'"
     )
     if problem is not None:
-        drop_test_database(database)
+        drop_test_database(database, server)
         raise RuntimeError(f"test database cannot fold Unicode: {problem}")
     return database.render_as_string(hide_password=False)
 
 
-def drop_test_database(database_url: str | URL) -> None:
-    """Drop the database ``database_url`` names, closing its connections."""
+def drop_test_database(
+    database_url: str | URL, server_url: str | URL | None = None
+) -> None:
+    """Drop the database ``database_url`` names, closing its connections.
+
+    The statement runs on ``server_url`` (the URL the database was created
+    from), by default on the server's ``postgres`` database.
+    """
 
     database = make_url(database_url)
     name = database.database or ""
     if not _DATABASE_NAME.fullmatch(name):
         raise ValueError(f"not a plain lowercase database name: {name!r}")
+    server = (
+        database.set(database="postgres") if server_url is None else make_url(server_url)
+    )
     _on_connection(
-        database.set(database="postgres"),
+        server,
         lambda connection: connection.execute(
             sa.text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
         ),
@@ -235,7 +244,7 @@ def postgres_database(postgres_url: str) -> Iterator[str]:
     try:
         yield database
     finally:
-        drop_test_database(database)
+        drop_test_database(database, postgres_url)
 
 
 _SYSTEM_SCHEMAS = (
@@ -423,13 +432,14 @@ def postgres_migrated_session_database(
 ) -> Iterator[MigratedTestDatabase]:
     """One scratch database per session, migrated to the Alembic head."""
 
-    database = create_test_database(_postgres_url_or_skip())
+    server = _postgres_url_or_skip()
+    database = create_test_database(server)
     try:
         migrate_test_database(database, postgres_alembic_config)
         baseline = _on_connection(resolve_sync_database_url(database), _Baseline.capture)
         yield MigratedTestDatabase(database, baseline)
     finally:
-        drop_test_database(database)
+        drop_test_database(database, server)
 
 
 @pytest.fixture
