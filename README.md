@@ -1282,7 +1282,9 @@ PostgreSQL switch:
 - `postgres_migrated_database`: the application's Alembic head, migrated once
   per session (not `create_all`, so model/migration drift shows), and put
   back before every test to what the migrations left: tables emptied with
-  `TRUNCATE`, the rows the migrations inserted restored, sequences reset.
+  `TRUNCATE`, the rows the migrations inserted restored, sequences reset;
+  the application's own triggers (an append-only table's `BEFORE TRUNCATE`
+  guard, INSERT triggers on seeded tables) are off during the reset.
   Code under test may commit, open its own engines and run concurrent
   connections. Name the configuration in `conftest.py`:
 

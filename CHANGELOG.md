@@ -12,7 +12,8 @@ Releases before this file existed are described in their
   head (the application overrides `postgres_alembic_config` with its
   `alembic.ini`), reset before every test to what the migrations left:
   `TRUNCATE` of every table, the migrations' own rows restored, every
-  sequence back where they left it. A truncate rather than a rolled-back
+  sequence back where they left it, with the application's own triggers
+  off meanwhile. A truncate rather than a rolled-back
   transaction, because the applications' units of work commit, build their
   own engines and sessions, and the claims under test need concurrent
   connections. `migrate_test_database` and `MigratedTestDatabase.reset()`
