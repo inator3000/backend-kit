@@ -49,6 +49,28 @@ def upgrade():
         "INSERT INTO ledger.items (kind_id, name) "
         "SELECT id, 'Äpfel' FROM kinds WHERE name = 'fruit'"
     )
+    # An append-only table that refuses TRUNCATE, as cheat's merge audits
+    # do, and an INSERT trigger on a seeded table.
+    op.execute("CREATE TABLE audits (id bigserial PRIMARY KEY, what text)")
+    op.execute(
+        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS "
+        "$$ BEGIN RAISE EXCEPTION 'append-only' USING ERRCODE = '55000'; END $$"
+    )
+    op.execute(
+        "CREATE TRIGGER audits_append_only BEFORE TRUNCATE ON audits "
+        "FOR EACH STATEMENT EXECUTE FUNCTION refuse()"
+    )
+    op.execute("CREATE TABLE kind_log (name text NOT NULL)")
+    op.execute(
+        "CREATE FUNCTION log_kind() RETURNS trigger LANGUAGE plpgsql AS "
+        "$$ BEGIN INSERT INTO kind_log VALUES (NEW.name); RETURN NEW; END $$"
+    )
+    op.execute(
+        "CREATE TRIGGER kinds_logged AFTER INSERT ON kinds "
+        "FOR EACH ROW EXECUTE FUNCTION log_kind()"
+    )
+    op.execute("INSERT INTO kinds (name) VALUES ('car')")
+    op.execute("INSERT INTO audits (what) VALUES ('migrated')")
 '''
 
 
@@ -80,6 +102,8 @@ async def _state(url: str) -> dict[str, object]:
                     "SELECT id, kind_id, name, name_lower FROM ledger.items ORDER BY id"
                 ),
                 "notes": await rows("SELECT id, body FROM notes"),
+                "audits": await rows("SELECT what FROM audits"),
+                "kind_log": await rows("SELECT name FROM kind_log"),
             }
     finally:
         await engine.dispose()
@@ -87,9 +111,11 @@ async def _state(url: str) -> dict[str, object]:
 
 SEEDED = {
     "head": "0001",
-    "kinds": [(1, "fruit"), (2, "tool")],
+    "kinds": [(1, "fruit"), (2, "tool"), (3, "car")],
     "items": [(1, 1, "Äpfel", "äpfel")],
     "notes": [],
+    "audits": [("migrated",)],
+    "kind_log": [("car",)],
 }
 
 
@@ -122,9 +148,10 @@ async def test_each_test_starts_from_what_the_migrations_left(
             )
             ticket = await connection.scalar(sa.text("SELECT nextval('ticket_numbers')"))
             await connection.execute(sa.text("DELETE FROM ledger.items WHERE id = 1"))
+            await connection.execute(sa.text("INSERT INTO audits (what) VALUES ('test')"))
     finally:
         await engine.dispose()
 
     # Every sequence is back where the migrations left it.
-    assert (kind, item, note, ticket) == (3, 2, 1, 101)
+    assert (kind, item, note, ticket) == (4, 2, 1, 101)
 

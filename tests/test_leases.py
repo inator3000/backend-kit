@@ -97,3 +97,20 @@ def test_the_default_backoff_doubles_up_to_its_cap() -> None:
 
     assert [delay(n) for n in (1, 2, 3, 4)] == [5, 10, 20, 40]
     assert delay(10_000) == 3600
+
+
+@pytest.mark.asyncio
+async def test_a_zero_lease_is_refused_rather_than_replaced(tmp_path: Path) -> None:
+    engine = sqlite_test_engine(tmp_path / "queue.db")
+    queue = LeaseQueue(outbox, lease_seconds=30, columns=COLUMNS)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(metadata.create_all)
+            await connection.execute(outbox.insert(), [{"next_attempt_at": T0}])
+            with pytest.raises(ValueError, match="lease_seconds"):
+                await queue.claim(connection, lease_seconds=0, now=T0)
+            [lease] = await queue.claim(connection, now=T0)
+            with pytest.raises(ValueError, match="lease_seconds"):
+                await queue.extend(connection, lease, lease_seconds=0, now=T0)
+    finally:
+        await engine.dispose()

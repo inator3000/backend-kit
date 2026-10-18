@@ -268,6 +268,8 @@ class _Baseline:
     tables: list[str] = field(default_factory=list)
     rows: list[tuple[str, str, bytes]] = field(default_factory=list)
     sequences: list[tuple[str, int, bool]] = field(default_factory=list)
+    # Tables with triggers of the application's own (not FK constraints).
+    triggered: list[str] = field(default_factory=list)
 
     @classmethod
     def capture(cls, connection: Connection) -> _Baseline:
@@ -281,6 +283,11 @@ class _Baseline:
             )
         ).all()
         leaves: dict[int, str] = {}
+        with_triggers = set(
+            connection.scalars(
+                sa.text("SELECT DISTINCT tgrelid FROM pg_trigger WHERE NOT tgisinternal")
+            )
+        )
         for oid, schema, name, kind in listed:
             qualified = _quoted(schema, name)
             if kind == "S":
@@ -290,6 +297,8 @@ class _Baseline:
                 baseline.sequences.append((qualified, last_value, is_called))
                 continue
             baseline.tables.append(qualified)
+            if oid in with_triggers:
+                baseline.triggered.append(qualified)
             if kind == "r" and connection.scalar(
                 sa.text(f"SELECT EXISTS (SELECT 1 FROM {qualified})")
             ):
@@ -319,21 +328,30 @@ class _Baseline:
 
     def restore(self, connection: Connection) -> None:
         connection.execute(sa.text("SET LOCAL lock_timeout = '10s'"))
-        if self.tables:
-            try:
+        # The reset is not the application writing: an append-only table's
+        # BEFORE TRUNCATE guard or an INSERT trigger on seeded rows must not
+        # run (foreign keys, internal triggers, stay checked).
+        try:
+            for table in self.triggered:
+                connection.execute(sa.text(f"ALTER TABLE {table} DISABLE TRIGGER USER"))
+            if self.tables:
                 connection.execute(sa.text(f"TRUNCATE TABLE {', '.join(self.tables)}"))
-            except sa.exc.OperationalError as error:
-                raise RuntimeError(
-                    "could not empty the test database within 10 s: a connection "
-                    "of an earlier test is still in a transaction (dispose the "
-                    "engines a test creates)"
-                ) from error
+        except sa.exc.OperationalError as error:
+            if getattr(error.orig, "pgcode", None) != "55P03":
+                raise
+            raise RuntimeError(
+                "could not empty the test database within 10 s: a connection "
+                "of an earlier test is still in a transaction (dispose the "
+                "engines a test creates)"
+            ) from error
         cursor = connection.connection.dbapi_connection.cursor()  # type: ignore[union-attr]
         try:
             for table, columns, data in self.rows:
                 cursor.copy_expert(f"COPY {table} ({columns}) FROM STDIN", io.BytesIO(data))
         finally:
             cursor.close()
+        for table in self.triggered:
+            connection.execute(sa.text(f"ALTER TABLE {table} ENABLE TRIGGER USER"))
         for sequence, last_value, is_called in self.sequences:
             connection.execute(
                 sa.text("SELECT setval(CAST(:sequence AS regclass), :value, :called)"),
