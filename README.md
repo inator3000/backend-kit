@@ -668,7 +668,7 @@ async with session_factory() as session:
 - `complete`, `fail` and `extend` are token-checked and answer False (or
   None) when the lease was lost. `complete` closes the row
   (`available_at = NULL`) unless `values` reopen it (a recurring job's next
-  run) or `delete=True`; `fail` retries after `backoff(attempts)` seconds
+  run, whose attempts start over) or `delete=True`; `fail` retries after `backoff(attempts)` seconds
   (default `exponential_backoff(5, 3600)`), or closes the row at the cap or
   with `retry=False`.
 - Nothing commits; every method takes `now=` so tests move the clock. One-shot

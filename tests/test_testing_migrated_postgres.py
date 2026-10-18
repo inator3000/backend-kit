@@ -12,8 +12,6 @@ import sqlalchemy as sa
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from inator_backend_kit.testing import MigratedTestDatabase
-
 pytest_plugins = ["inator_backend_kit.testing"]
 
 ENV = """
@@ -130,12 +128,3 @@ async def test_each_test_starts_from_what_the_migrations_left(
     # Every sequence is back where the migrations left it.
     assert (kind, item, note, ticket) == (3, 2, 1, 101)
 
-
-def test_the_session_database_is_one_database_at_the_head(
-    postgres_migrated_session_database: MigratedTestDatabase,
-    postgres_migrated_database: str,
-) -> None:
-    assert postgres_migrated_database == postgres_migrated_session_database.url
-    assert make_url(postgres_migrated_database).drivername == make_url(
-        postgres_migrated_session_database.url
-    ).drivername

@@ -27,7 +27,8 @@ Releases before this file existed are described in their
   work-queue table. `claim` takes due, unheld rows with `FOR UPDATE SKIP
   LOCKED` under one token, an expiry and one more attempt, and reclaims
   expired leases; `complete` / `fail` / `extend` are token-checked and say
-  when the lease was lost; `fail` retries after a backoff, or closes the row
+  when the lease was lost; `complete` can reopen a recurring job, whose
+  attempts then start over; `fail` retries after a backoff, or closes the row
   at `max_attempts` or on a permanent error, and can give the attempt back
   for a rate limit. A row whose worker died during its last attempt is closed
   with `EXPIRED_ON_LAST_ATTEMPT` instead of being offered forever (the netrun

@@ -178,7 +178,7 @@ class LeaseQueue:
             raise ValueError("limit must be at least 1")
         now = now or datetime.now(UTC)
         expires_at = now + timedelta(
-            seconds=_positive_seconds(lease_seconds or self.lease_seconds, "lease_seconds")
+            seconds=_positive_seconds(self.lease_seconds if lease_seconds is None else lease_seconds, "lease_seconds")
         )
         available = [
             self._available_at.is_not(None),
@@ -277,23 +277,26 @@ class LeaseQueue:
     ) -> bool:
         """Finish the work: release the row and close it (``available_at``
         NULL), or delete it. ``values`` are written with it and may reopen the
-        row, e.g. ``{"available_at": next_run}`` for a recurring job. False
-        when the lease was lost; nothing is written then."""
+        row, e.g. ``{"available_at": next_run}`` for a recurring job; a
+        reopened row starts over at attempt 1 on its next claim (a closed row
+        keeps its count). False when the lease was lost; nothing is written
+        then."""
 
         if delete:
             result = await executor.execute(sa.delete(self.table).where(self._held(lease)))
             return result.rowcount == 1
-        return await self._finish(
-            executor,
-            lease,
-            {
-                self._token.name: None,
-                self._expires_at.name: None,
-                self._available_at.name: None,
-                **self._error(None),
-                **dict(values or {}),
-            },
-        )
+        update: dict[str, Any] = {
+            self._token.name: None,
+            self._expires_at.name: None,
+            self._available_at.name: None,
+            **self._error(None),
+        }
+        values = dict(values or {})
+        if self._attempts is not None and values.get(self._available_at.name) is not None:
+            # Attempts count failures of one run; successful runs of a
+            # recurring job must not use up its max_attempts or its backoff.
+            update[self._attempts.name] = 0
+        return await self._finish(executor, lease, {**update, **values})
 
     async def fail(
         self,
@@ -352,7 +355,7 @@ class LeaseQueue:
 
         now = now or datetime.now(UTC)
         expires_at = now + timedelta(
-            seconds=_positive_seconds(lease_seconds or self.lease_seconds, "lease_seconds")
+            seconds=_positive_seconds(self.lease_seconds if lease_seconds is None else lease_seconds, "lease_seconds")
         )
         held = await self._finish(executor, lease, {self._expires_at.name: expires_at})
         if not held:

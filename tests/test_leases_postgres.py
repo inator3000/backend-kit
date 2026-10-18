@@ -123,11 +123,12 @@ async def test_an_expired_lease_is_claimed_again_and_the_old_token_is_refused(
     async with engine.begin() as connection:
         assert await queue.complete(connection, second, values={"delivered_at": at(33)})
     done = await row(engine)
-    assert (done["lease_token"], done["available_at"], done["delivered_at"]) == (
-        None,
-        None,
-        at(33),
-    )
+    assert (
+        done["lease_token"],
+        done["available_at"],
+        done["delivered_at"],
+        done["attempt_count"],
+    ) == (None, None, at(33), 2)
     async with engine.begin() as connection:
         assert await queue.claim(connection, now=at(10_000)) == []
 
@@ -273,13 +274,24 @@ async def test_claims_follow_the_filter_and_order_given(engine: AsyncEngine) -> 
 
 
 @pytest.mark.asyncio
-async def test_completing_a_recurring_job_can_reopen_it(engine: AsyncEngine) -> None:
+async def test_a_recurring_job_reopened_on_completion_starts_each_run_afresh(
+    engine: AsyncEngine,
+) -> None:
     await add_jobs(engine, 1)
-    queue = LeaseQueue(jobs, lease_seconds=30)
+    queue = LeaseQueue(jobs, lease_seconds=30, max_attempts=2, backoff=lambda n: 10 * n)
 
+    # More successful runs than max_attempts: none of them uses up an attempt.
+    for run in range(4):
+        async with engine.begin() as connection:
+            assert await queue.claim(connection, now=at(3600 * run - 1)) == []
+            [lease] = await queue.claim(connection, now=at(3600 * run))
+            assert lease.attempts == 1
+            assert await queue.complete(
+                connection, lease, values={"available_at": at(3600 * (run + 1))}
+            )
+
+    # A failure after them backs off as a first failure does.
     async with engine.begin() as connection:
-        [lease] = await queue.claim(connection, now=at(0))
-        assert await queue.complete(connection, lease, values={"available_at": at(3600)})
-        assert await queue.claim(connection, now=at(3599)) == []
-        [again] = await queue.claim(connection, now=at(3600))
-    assert again.attempts == 2
+        [lease] = await queue.claim(connection, now=at(3600 * 4))
+        assert await queue.fail(connection, lease, now=at(3600 * 4))
+    assert (await row(engine))["available_at"] == at(3600 * 4 + 10)
