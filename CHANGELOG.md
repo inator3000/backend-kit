@@ -3,6 +3,45 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+### Added
+
+- `inator_backend_kit.testing.postgres_migrated_database` (#36): a scratch
+  PostgreSQL database migrated once per session to the application's Alembic
+  head (the application overrides `postgres_alembic_config` with its
+  `alembic.ini`), reset before every test to what the migrations left:
+  `TRUNCATE` of every table, the migrations' own rows restored, every
+  sequence back where they left it. A truncate rather than a rolled-back
+  transaction, because the applications' units of work commit, build their
+  own engines and sessions, and the claims under test need concurrent
+  connections. `migrate_test_database` and `MigratedTestDatabase.reset()`
+  are the same steps for a gate script.
+- `inator_backend_kit.testing.create_test_database` / `drop_test_database`.
+  `postgres_database` uses them, so its scratch databases now fold case
+  beyond ASCII on a server initialised with the `C` locale too: such a
+  database is recreated from `template0` with `C.UTF-8` (builtin provider on
+  PostgreSQL 17+). On a server whose default already folds Unicode nothing
+  changes.
+- `inator_backend_kit.leases.LeaseQueue` (#35): a lease on the rows of a
+  work-queue table. `claim` takes due, unheld rows with `FOR UPDATE SKIP
+  LOCKED` under one token, an expiry and one more attempt, and reclaims
+  expired leases; `complete` / `fail` / `extend` are token-checked and say
+  when the lease was lost; `fail` retries after a backoff, or closes the row
+  at `max_attempts` or on a permanent error, and can give the attempt back
+  for a rate limit. A row whose worker died during its last attempt is closed
+  with `EXPIRED_ON_LAST_ATTEMPT` instead of being offered forever (the netrun
+  outbox bug). Column names are configurable (`LeaseColumns`). It is the
+  claim-and-hold shape netrun (outbox, scan jobs), fitness (Healthinator
+  outbox), cheat (replay chunks) and dash (OAuth polls) hand-roll; one-shot
+  `SKIP LOCKED` sweeps and row allocations (health, mail, steam) and
+  fitness's fenced workout leases are other shapes and stay in the apps.
+
+### Changed
+
+- The kit's PostgreSQL CI job runs a second server initialised with
+  `--no-locale` for the Unicode scratch-database test.
+
 ## 0.27.0 — 2026-10-15
 
 A minor release on 0.x: an application's own database defaults that the

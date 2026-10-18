@@ -628,6 +628,53 @@ run in flight finish when the job is stopped, for a run that must not stop
 halfway; `stop_timeout_seconds` stays the hard bound (past it, the loop's
 teardown cancels the run), so size it for the longest run.
 
+### Work-queue leases
+
+A worker that must process each row of an outbox or job table once, with
+several workers or replicas, needs a claim that survives its own death.
+`inator_backend_kit.leases.LeaseQueue` is that claim on a table with a token,
+an expiry, a due time and (optionally) an attempt count and last error
+(`LeaseColumns` names them; defaults `lease_token`, `lease_expires_at`,
+`available_at`, `attempt_count`, `last_error`):
+
+```python
+from inator_backend_kit.leases import LeaseQueue
+
+queue = LeaseQueue(Outbox, lease_seconds=30, max_attempts=8)
+
+async with session_factory() as session:
+    leases = await queue.claim(session, limit=10, where=[Outbox.workspace_id == ws])
+    await session.commit()  # the lease is visible while the work runs
+    for lease in leases:
+        try:
+            await send(lease.row)
+        except RateLimited as error:
+            held = await queue.fail(
+                session, lease, retry_after=error.seconds, count_attempt=False
+            )
+        except Exception as error:
+            held = await queue.fail(session, lease, error=str(error))
+        else:
+            held = await queue.complete(session, lease, values={"delivered_at": now})
+        # held is False when the lease expired and another worker took the row.
+        await session.commit()
+```
+
+- `claim` takes due rows nobody holds (no token, or an expired lease) with
+  `FOR UPDATE SKIP LOCKED`, gives them one token, an expiry and one more
+  attempt. An expired lease is simply claimed again: the reclaim of a worker
+  that died. A row whose lease expired on attempt `max_attempts` is closed
+  with `last_error = EXPIRED_ON_LAST_ATTEMPT` instead of being offered again.
+- `complete`, `fail` and `extend` are token-checked and answer False (or
+  None) when the lease was lost. `complete` closes the row
+  (`available_at = NULL`) unless `values` reopen it (a recurring job's next
+  run) or `delete=True`; `fail` retries after `backoff(attempts)` seconds
+  (default `exponential_backoff(5, 3600)`), or closes the row at the cap or
+  with `retry=False`.
+- Nothing commits; every method takes `now=` so tests move the clock. One-shot
+  sweeps and fenced single-owner leases (fitness workouts) are different
+  shapes and stay in the applications.
+
 ### Server-sent events that recheck access
 
 A route's dependencies authorize an event stream once, when it opens.
@@ -1228,7 +1275,28 @@ PostgreSQL switch:
   `conftest.py`, the `postgres_url` fixture skips without it, and
   `postgres_database` gives each test an empty scratch database, dropped
   afterwards. `INATOR_TEST_POSTGRES_REQUIRED=1` in CI turns a missing URL into
-  a failure instead of a silent skip.
+  a failure instead of a silent skip. Scratch databases fold case beyond
+  ASCII even on a server initialised with the `C` locale
+  (`create_test_database` recreates them from `template0` with `C.UTF-8`
+  there), so `lower()` tests mean the same thing as in production.
+- `postgres_migrated_database`: the application's Alembic head, migrated once
+  per session (not `create_all`, so model/migration drift shows), and put
+  back before every test to what the migrations left: tables emptied with
+  `TRUNCATE`, the rows the migrations inserted restored, sequences reset.
+  Code under test may commit, open its own engines and run concurrent
+  connections. Name the configuration in `conftest.py`:
+
+  ```python
+  pytest_plugins = ["inator_backend_kit.testing"]
+
+  @pytest.fixture(scope="session")
+  def postgres_alembic_config():
+      return Path(__file__).parents[1] / "alembic.ini"
+  ```
+
+  Migrations run on the connection handed to `run_alembic_env` (sync driver
+  `psycopg2`, as `AlembicMigrationRuntime` uses). A connection a test leaves
+  inside a transaction makes the next reset fail after 10 s with that reason.
 - `asgi_client(app, origin=...)`: an `httpx.AsyncClient` on the app in
   process that sends the `Origin` browser sessions require;
   `await sign_in(client, username, password)` returns the `Authorization`

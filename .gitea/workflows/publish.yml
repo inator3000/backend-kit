@@ -202,12 +202,20 @@ jobs:
         image: ${{ matrix.postgres.image }}
         env:
           POSTGRES_PASSWORD: release-gate
+      # A server initialised with the C locale: the testing module's scratch
+      # databases must fold Unicode on it too.
+      postgres-c-locale:
+        image: ${{ matrix.postgres.image }}
+        env:
+          POSTGRES_PASSWORD: release-gate
+          POSTGRES_INITDB_ARGS: --no-locale --encoding=UTF8
     env:
       INATOR_KIT_RELEASE_GATE_DATABASE_URL: postgresql://postgres:release-gate@postgres:5432/postgres
       INATOR_BACKEND_KIT_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:release-gate@postgres:5432/postgres
       # The testing module's own switch, which applications use too.
       INATOR_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:release-gate@postgres:5432/postgres
       INATOR_TEST_POSTGRES_REQUIRED: "1"
+      INATOR_BACKEND_KIT_TEST_C_LOCALE_POSTGRES_URL: postgresql+asyncpg://postgres:release-gate@postgres-c-locale:5432/postgres
       # Each module skips itself without its URL; each must run here.
       POSTGRES_TEST_MODULES: >-
         tests/test_postgres_release_gate_postgres.py
@@ -221,6 +229,8 @@ jobs:
         tests/test_migration_lock_timeout_postgres.py
         tests/test_database_locale_postgres.py
         tests/test_testing_postgres.py
+        tests/test_testing_migrated_postgres.py
+        tests/test_leases_postgres.py
     steps:
       # actions/checkout v4.4.0
       - name: Checkout exact revision
@@ -253,17 +263,20 @@ jobs:
           import psycopg2
 
           deadline = time.monotonic() + 90
-          while True:
-              try:
-                  connection = psycopg2.connect(
-                      os.environ["INATOR_KIT_RELEASE_GATE_DATABASE_URL"],
-                      connect_timeout=3,
-                  )
-                  break
-              except psycopg2.OperationalError as error:
-                  if time.monotonic() > deadline:
-                      raise SystemExit(f"PostgreSQL service never answered: {error}")
-                  time.sleep(2)
+          for url in (
+              os.environ["INATOR_BACKEND_KIT_TEST_C_LOCALE_POSTGRES_URL"].replace(
+                  "+asyncpg", ""
+              ),
+              os.environ["INATOR_KIT_RELEASE_GATE_DATABASE_URL"],
+          ):
+              while True:
+                  try:
+                      connection = psycopg2.connect(url, connect_timeout=3)
+                      break
+                  except psycopg2.OperationalError as error:
+                      if time.monotonic() > deadline:
+                          raise SystemExit(f"PostgreSQL service never answered: {error}")
+                      time.sleep(2)
           with connection, connection.cursor() as cursor:
               cursor.execute("SHOW server_version_num")
               server_version = int(cursor.fetchone()[0])
