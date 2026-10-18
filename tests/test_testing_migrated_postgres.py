@@ -149,9 +149,21 @@ async def test_each_test_starts_from_what_the_migrations_left(
             ticket = await connection.scalar(sa.text("SELECT nextval('ticket_numbers')"))
             await connection.execute(sa.text("DELETE FROM ledger.items WHERE id = 1"))
             await connection.execute(sa.text("INSERT INTO audits (what) VALUES ('test')"))
+            # The application's triggers are on again for the test itself.
+            logged = list(
+                await connection.scalars(sa.text("SELECT name FROM kind_log ORDER BY name"))
+            )
+            truncate_refused = False
+            try:
+                async with connection.begin_nested():
+                    await connection.execute(sa.text("TRUNCATE audits"))
+            except sa.exc.DBAPIError:
+                truncate_refused = True
     finally:
         await engine.dispose()
 
     # Every sequence is back where the migrations left it.
     assert (kind, item, note, ticket) == (4, 2, 1, 101)
+    assert logged == ["car", "toy"]
+    assert truncate_refused
 
