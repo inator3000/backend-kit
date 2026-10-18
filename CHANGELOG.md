@@ -5,6 +5,12 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 0.28.0 — 2026-10-18
+
+A minor release on 0.x: migrated PostgreSQL test databases and token-checked
+work-queue leases. These APIs are additive; existing applications need no
+changes. Consumer adoption is separate from this kit release.
+
 ### Added
 
 - `inator_backend_kit.testing.postgres_migrated_database` (#36): a scratch
