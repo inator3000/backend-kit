@@ -5,6 +5,26 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.0.0 — 2026-10-18
+
+The first stable release establishes the existing 0.28.0 public behavior as
+the 1.x compatibility baseline. This release changes only release metadata
+and documentation: no runtime, dependency, schema or migration changes are
+introduced, and existing 0.28.0 consumers need no code changes.
+
+### Stable compatibility policy
+
+- Documented public APIs, configuration contracts and wire behavior follow
+  semantic versioning: backward-compatible fixes ship in patch releases and
+  backward-compatible additions ship in minor releases.
+- Breaking changes to those public contracts require a new major version.
+  Deprecations are documented before removal; deprecated public APIs remain
+  available throughout 1.x.
+- Private implementation details are not public compatibility contracts.
+  Python 3.14 remains the minimum supported Python version for this release.
+- Consumer upgrades and application releases are separate from publication
+  of the kit; pin the chosen kit version and regenerate the consumer lockfile.
+
 ## 0.28.0 — 2026-10-18
 
 A minor release on 0.x: migrated PostgreSQL test databases and token-checked

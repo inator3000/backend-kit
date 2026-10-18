@@ -589,7 +589,7 @@ wheels = [
 
 [[package]]
 name = "inator-backend-kit"
-version = "0.28.0"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
