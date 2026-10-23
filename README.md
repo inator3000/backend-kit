@@ -1313,8 +1313,11 @@ telemetry, goes through `replace_unstorable_text(value, replacement="\ufffd")`
 or, for a JSON value, `replace_unstorable_json` (a mapping key with such a
 character is dropped with its value). The kit's own text fields use the
 single-line policy: the profile fields of `PATCH /auth/me` and registration,
-the API token name, the invite note, and the sign-in username and invite code
-(a refusal there is FastAPI's validation list, as for a length limit).
+the API token name, the invite note and the sign-in username (after its
+spaces are trimmed). The registration invite code refuses only NUL, because
+the route trims a pasted code's spaces and line break itself. A refusal on
+the sign-in and registration forms is FastAPI's validation list, as for a
+length limit.
 
 `normalize_domain`, `validate_http_url` and `validate_optional_http_url`
 provide non-networking boundary validation. URL validation rejects embedded

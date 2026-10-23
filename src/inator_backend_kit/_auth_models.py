@@ -208,8 +208,10 @@ def _build_register_schema(
         "password": (_RegisterPasswordInput, ...),
     }
     if invite_required:
+        # Only NUL is refused here: the route trims a pasted code's spaces
+        # and line break before the lookup.
         field_map["invite_code"] = (
-            Annotated[str, storable_text(single_line=True)],
+            Annotated[str, storable_text()],
             Field(..., min_length=1, max_length=INVITE_CODE_MAX_LENGTH),
         )
     for name in extra_fields:
