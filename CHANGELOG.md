@@ -5,23 +5,32 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
-From the familyinator3000 audit of 2026-10-22 (A-P1-1, A-P2-2, D-P2-1).
+## 1.1.0 — 2026-10-23
+
+A minor release on 1.x: text a database can store and a multipart reader that
+keeps the body limit's 413. From the familyinator3000 audit of 2026-10-22
+(A-P1-1, A-P2-2, D-P2-1). The additions are backward compatible. Two checks are
+stricter on purpose: a NUL or a lone surrogate, which used to be stored (SQLite)
+or answer 500 (PostgreSQL), is a 422 now; and a control character or a line
+break in one of the kit's own one-line fields (profile fields, token name,
+invite note), which every database used to store, is a 422 now, as inside the
+sign-in username (see Upgrading). Consumer adoption is separate from this kit
+release.
 
 ### Fixed
 
-- A NUL in a request string answered 500 on PostgreSQL (the database refuses
-  it; SQLite stored it). Every `bounded_string` now refuses NUL and lone
-  surrogate halves with a 422 item naming the field (`loc`, type
-  `text_unstorable`), on every database. The kit's own text fields use the
-  stricter single-line policy below: the `PATCH /auth/me` profile fields
-  (`email`, `locale`, `avatar_url` and any other, also at registration), the
-  API token name and the invite note. The anonymous sign-in username and the
-  registration invite code, which are looked up as given, refused a NUL with
-  a 500 on PostgreSQL too; they answer FastAPI's 422 validation list now (the
-  username with the single-line policy; the invite code only for NUL, so a
-  pasted code with a line break still redeems). `DELETE /invites/{code}` with a
-  NUL in the code answered 500 there as well; it answers the 404 of an
-  unknown code now.
+- A NUL in a request string answered 500 on PostgreSQL (the database refuses it;
+  SQLite stored it). Every `bounded_string` now refuses NUL and lone surrogate
+  halves with a 422 item naming the field (`loc`, type `text_unstorable`), on
+  every database. The kit's own text fields use the stricter single-line policy
+  below: the `PATCH /auth/me` profile fields (`email`, `locale`, `avatar_url`
+  and any other, also at registration), the API token name and the invite note.
+  The anonymous sign-in username and the registration invite code, which are
+  looked up as given, refused a NUL with a 500 on PostgreSQL too; they answer
+  FastAPI's 422 validation list now (the username with the single-line policy;
+  the invite code only for NUL, so a pasted code with a line break still
+  redeems). `DELETE /invites/{code}` with a NUL in the code answered 500 there
+  as well; it answers the 404 of an unknown code now.
 - An upload over its route's body limit answered as a malformed form when the
   route caught Starlette's `HTTPException` around `request.form()`:
   `RequestBodyRejected` is its subclass, so the 413 became the route's own
@@ -29,28 +38,35 @@ From the familyinator3000 audit of 2026-10-22 (A-P1-1, A-P2-2, D-P2-1).
 
 ### Added
 
-- `bounded_string(..., single_line=True)` also refuses a control character
-  (Tab, LF, CR, every other C0 control, DEL, C1) and U+2028 / U+2029 with
+- `bounded_string(..., single_line=True)` also refuses a control character (Tab,
+  LF, CR, every other C0 control, DEL, C1) and U+2028 / U+2029 with
   `text_not_single_line`, for names, titles and labels. Multi-line text keeps
   its line breaks and tabs. `storable_text(single_line=...)` is the same check
   as Pydantic metadata, `validate_storable_text` the plain function;
   `TEXT_UNSTORABLE` / `TEXT_NOT_SINGLE_LINE` are the error types.
 - `replace_unstorable_text` / `replace_unstorable_json`: replace NUL and lone
-  surrogates (U+FFFD by default) in input that must be kept, such as an
-  imported file or telemetry; a JSON key with one is dropped.
+  surrogates (U+FFFD by default) in input that must be kept, such as an imported
+  file or telemetry; a JSON key with one is dropped.
 - `read_multipart_form(request, malformed=..., not_multipart=..., max_files=,
   max_fields=, max_part_size=)`: a route's own multipart form, read within the
-  route's body limit. An over-limit body answers 413 `request_body_too_large`
-  (a stalled one 408) in the kit's shape; a broken form, or one past the
-  limits, raises the route's `malformed()`; a body that is not
-  `multipart/form-data` raises `not_multipart()` (default `malformed()`).
+  route's body limit. An over-limit body answers 413 `request_body_too_large` (a
+  stalled one 408) in the kit's shape; a broken form, or one past the limits,
+  raises the route's `malformed()`; a body that is not `multipart/form-data`
+  raises `not_multipart()` (default `malformed()`).
 
 ### Upgrading
 
-- Nothing has to change. A client that sent NUL in a bounded string, a
-  control character in a profile field, token name or invite note, or a NUL in
-  the sign-in username or invite code now gets 422 instead of the value being
-  stored (SQLite) or a 500 (PostgreSQL).
+- No code has to change, but two refusals are new. A NUL or lone surrogate in a
+  bounded string used to be stored (SQLite) or answer 500 (PostgreSQL); it gets
+  422 now. A NUL in the sign-in username or the invite code used to answer 401 /
+  400 `invite_code_invalid` (SQLite) or 500 (PostgreSQL); it gets 422 now.
+  `DELETE /invites/{code}` with a NUL answers 404 on PostgreSQL too. A Tab, line
+  break or other control character in a profile field (`PATCH /auth/me`,
+  registration), an API token name or an invite note used to be stored on every
+  database (inside the sign-in username it answered 401); it gets 422
+  `text_not_single_line` now, a deliberate narrowing of those fields within 1.x
+  (they are shown and used as one line). A client that relied on storing such a
+  value has to send it without the control characters.
 - Applications should move their own free-text request fields onto
   `bounded_string` (single-line for names, titles and labels), and replace a
   `try: await request.form(...) except StarletteHTTPException` with
