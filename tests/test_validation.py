@@ -185,3 +185,30 @@ def test_unstorable_characters_are_replaced_where_input_is_kept() -> None:
             "bad\x00": "gone",
         }
     ) == {"name": "x\ufffd", "list": ["\ufffd", 1, None], "pair": ("a\ufffd",)}
+
+
+class _Nullable(StrictRequestModel):
+    note: Annotated[str | None, bounded_string(max_length=40)] = "unset"
+    label: Annotated[str | None, bounded_string(max_length=40, single_line=True)] = (
+        "unset"
+    )
+    loose: Annotated[str | None, Field(max_length=40), storable_text()] = "unset"
+
+
+def test_nullable_bounded_strings_take_null_and_blank_and_refuse_nul() -> None:
+    assert _Nullable(note=None, label=None, loose=None).model_dump() == {
+        "note": None,
+        "label": None,
+        "loose": None,
+    }
+    assert _Nullable(note="", label="", loose="").model_dump() == {
+        "note": "",
+        "label": "",
+        "loose": "",
+    }
+    for field in ("note", "label", "loose"):
+        with pytest.raises(ValidationError) as caught:
+            _Nullable(**{field: "a\x00"})
+        assert [(e["loc"], e["type"]) for e in caught.value.errors()] == [
+            ((field,), "text_unstorable")
+        ]

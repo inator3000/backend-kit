@@ -1294,7 +1294,10 @@ control character (Tab, LF, CR, every other C0 control, DEL and C1) and the
 Unicode line and paragraph separators, type `text_not_single_line`: use it for
 names, titles and labels, which are shown and exported as one line. Notes,
 descriptions and other multi-line text keep the default. The check runs after
-`strip_whitespace`, so a trailing newline is stripped, not refused:
+`strip_whitespace`, so a trailing newline is stripped, not refused. The
+strings inside a `bounded_json` value are not checked: pass a JSON value that
+is stored through `replace_unstorable_json` (PostgreSQL's `jsonb` refuses
+`\u0000` too):
 
 ```python
 class PlaceIn(StrictRequestModel):

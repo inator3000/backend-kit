@@ -66,20 +66,27 @@ def validate_storable_text(value: str, *, single_line: bool = False) -> str:
     return value
 
 
-def _validate_single_line_text(value: str) -> str:
-    return validate_storable_text(value, single_line=True)
+# The metadata may sit on a nullable annotation (``Annotated[str | None,
+# bounded_string(...)]``), where it wraps the whole schema and also sees None.
+def _storable_text(value: Any) -> Any:
+    return validate_storable_text(value) if isinstance(value, str) else value
+
+
+def _single_line_text(value: Any) -> Any:
+    if isinstance(value, str):
+        return validate_storable_text(value, single_line=True)
+    return value
 
 
 def storable_text(*, single_line: bool = False) -> AfterValidator:
     """Pydantic metadata applying :func:`validate_storable_text` to a ``str``.
 
     :func:`bounded_string` applies the policy itself; use this one on a string
-    whose bounds come from elsewhere, such as ``Field(max_length=...)``.
+    whose bounds come from elsewhere, such as ``Field(max_length=...)``. A
+    value that is not a string (``None`` on a nullable field) passes as it is.
     """
 
-    return AfterValidator(
-        _validate_single_line_text if single_line else validate_storable_text
-    )
+    return AfterValidator(_single_line_text if single_line else _storable_text)
 
 
 def replace_unstorable_text(value: str, replacement: str = "\ufffd") -> str:
