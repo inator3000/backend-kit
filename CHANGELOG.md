@@ -14,8 +14,10 @@ From the familyinator3000 audit of 2026-10-22 (A-P1-1, A-P2-2, D-P2-1).
   surrogate halves with a 422 item naming the field (`loc`, type
   `text_unstorable`), on every database. The kit's own text fields use the
   stricter single-line policy below: the `PATCH /auth/me` profile fields
-  (`email`, `locale`, `avatar_url` and any other), the API token name and the
-  invite note.
+  (`email`, `locale`, `avatar_url` and any other, also at registration), the
+  API token name and the invite note. The anonymous sign-in username and the
+  registration invite code, which are looked up as given, refused a NUL with
+  a 500 on PostgreSQL too; they answer FastAPI's 422 validation list now.
 - An upload over its route's body limit answered as a malformed form when the
   route caught Starlette's `HTTPException` around `request.form()`:
   `RequestBodyRejected` is its subclass, so the 413 became the route's own
@@ -42,8 +44,9 @@ From the familyinator3000 audit of 2026-10-22 (A-P1-1, A-P2-2, D-P2-1).
 ### Upgrading
 
 - Nothing has to change. A client that sent NUL in a bounded string, a
-  control character in a profile field, token name or invite note now gets
-  422 instead of the value being stored (SQLite) or a 500 (PostgreSQL).
+  control character in a profile field, token name or invite note, or a NUL in
+  the sign-in username or invite code now gets 422 instead of the value being
+  stored (SQLite) or a 500 (PostgreSQL).
 - Applications should move their own free-text request fields onto
   `bounded_string` (single-line for names, titles and labels), and replace a
   `try: await request.form(...) except StarletteHTTPException` with

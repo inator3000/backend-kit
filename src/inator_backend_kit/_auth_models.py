@@ -119,6 +119,8 @@ _LoginUsername = Annotated[
     str,
     Field(min_length=USERNAME_MIN_LENGTH, max_length=USERNAME_MAX_LENGTH),
     BeforeValidator(_canonicalize_username_input),
+    # Looked up as given: a NUL would reach PostgreSQL and answer 500.
+    storable_text(single_line=True),
 ]
 _LoginPassword = Annotated[
     str,
@@ -207,7 +209,7 @@ def _build_register_schema(
     }
     if invite_required:
         field_map["invite_code"] = (
-            str,
+            Annotated[str, storable_text(single_line=True)],
             Field(..., min_length=1, max_length=INVITE_CODE_MAX_LENGTH),
         )
     for name in extra_fields:

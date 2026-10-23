@@ -92,6 +92,25 @@ REFUSED = [
         ["body", "note"],
         "text_not_single_line",
     ),
+    # Anonymous: the username and the invite code are looked up as given.
+    (
+        "post",
+        "/auth/login",
+        {"username": "asu\x00ka", "password": PASSWORD},
+        ["body", "username"],
+        "text_unstorable",
+    ),
+    (
+        "post",
+        "/auth/register",
+        {
+            "username": "neo",
+            "password": "correct horse battery",
+            "invite_code": "x\x00y",
+        },
+        ["body", "invite_code"],
+        "text_unstorable",
+    ),
 ]
 
 

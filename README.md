@@ -1309,8 +1309,9 @@ must be kept rather than refused, such as an imported file or device
 telemetry, goes through `replace_unstorable_text(value, replacement="\ufffd")`
 or, for a JSON value, `replace_unstorable_json` (a mapping key with such a
 character is dropped with its value). The kit's own text fields use the
-single-line policy: the profile fields of `PATCH /auth/me`, the API token
-name and the invite note.
+single-line policy: the profile fields of `PATCH /auth/me` and registration,
+the API token name, the invite note, and the sign-in username and invite code
+(a refusal there is FastAPI's validation list, as for a length limit).
 
 `normalize_domain`, `validate_http_url` and `validate_optional_http_url`
 provide non-networking boundary validation. URL validation rejects embedded
