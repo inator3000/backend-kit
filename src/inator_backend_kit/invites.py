@@ -40,7 +40,7 @@ from .dependency_error_responses import (
     declare_dependency_error_responses,
 )
 from .api_models import InviteOut, OperationOkOut
-from .validation import bounded_string
+from .validation import bounded_string, validate_storable_text
 
 
 DEFAULT_INVITE_EXPIRES_IN = "7d"
@@ -416,6 +416,11 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
         user: Any = Depends(cfg.get_current_user),
         db: AsyncSession = Depends(cfg.get_db),
     ) -> dict:
+        try:
+            validate_storable_text(code)
+        except ValueError:
+            # No code holds a NUL; PostgreSQL would refuse the lookup (500).
+            raise HTTPException(404, "Invite not found") from None
         conditions = [Invite.code == code, Invite.used_at.is_(None)]
         is_admin = cfg.admin_sees_all and bool(getattr(user, "is_admin", False))
         if not is_admin:

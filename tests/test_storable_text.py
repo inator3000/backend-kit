@@ -175,6 +175,20 @@ async def assert_refusals_name_the_field(deployment: TextDeployment) -> None:
         assert (user.email, user.locale) == (None, "en-US")
 
 
+async def assert_unstorable_lookups_answer_not_found(
+    deployment: TextDeployment,
+) -> None:
+    """A code in the path is looked up as given: a NUL there is a code no one
+    has, never a database error."""
+
+    async with client(deployment) as tab:
+        headers = {"Authorization": f"Bearer {await sign_in(tab)}"}
+        unknown = await tab.delete("/invites/WI-ABCD-EFGH-JKLM", headers=headers)
+        with_nul = await tab.delete("/invites/WI-AB%00CD", headers=headers)
+    assert (unknown.status_code, with_nul.status_code) == (404, 404), with_nul.text
+    assert with_nul.json() == unknown.json()
+
+
 async def assert_single_line_text_is_stored(deployment: TextDeployment) -> None:
     async with client(deployment) as tab:
         headers = {"Authorization": f"Bearer {await sign_in(tab)}"}
@@ -214,6 +228,13 @@ async def test_kit_text_fields_refuse_unstorable_and_multi_line_text_by_name(
     sqlite_deployment: TextDeployment,
 ) -> None:
     await assert_refusals_name_the_field(sqlite_deployment)
+
+
+@pytest.mark.asyncio
+async def test_a_nul_in_a_looked_up_code_is_not_found(
+    sqlite_deployment: TextDeployment,
+) -> None:
+    await assert_unstorable_lookups_answer_not_found(sqlite_deployment)
 
 
 @pytest.mark.asyncio

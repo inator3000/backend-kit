@@ -24,6 +24,7 @@ from test_storable_text import (
     assert_notes_keep_lines_and_refuse_the_rest,
     assert_refusals_name_the_field,
     assert_single_line_text_is_stored,
+    assert_unstorable_lookups_answer_not_found,
     deploy_notes,
     deploy_text_routes,
 )
@@ -64,6 +65,7 @@ async def test_kit_text_fields_refuse_nul_on_postgresql() -> None:
         deployment = await deploy_text_routes(url)
         try:
             await assert_refusals_name_the_field(deployment)
+            await assert_unstorable_lookups_answer_not_found(deployment)
             await assert_single_line_text_is_stored(deployment)
         finally:
             await deployment.engine.dispose()

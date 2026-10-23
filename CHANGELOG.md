@@ -19,7 +19,9 @@ From the familyinator3000 audit of 2026-10-22 (A-P1-1, A-P2-2, D-P2-1).
   registration invite code, which are looked up as given, refused a NUL with
   a 500 on PostgreSQL too; they answer FastAPI's 422 validation list now (the
   username with the single-line policy; the invite code only for NUL, so a
-  pasted code with a line break still redeems).
+  pasted code with a line break still redeems). `DELETE /invites/{code}` with a
+  NUL in the code answered 500 there as well; it answers the 404 of an
+  unknown code now.
 - An upload over its route's body limit answered as a malformed form when the
   route caught Starlette's `HTTPException` around `request.form()`:
   `RequestBodyRejected` is its subclass, so the 413 became the route's own
