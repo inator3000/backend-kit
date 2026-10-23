@@ -32,7 +32,7 @@ import hashlib
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Literal, Optional
+from typing import Annotated, Any, Callable, Iterable, Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
@@ -51,6 +51,7 @@ from .dependency_error_responses import (
 from .deps import _access_token_user_loader, _register_access_token_dependency
 from .request_auth import get_request_auth_context, set_request_auth_context
 from .api_models import ApiTokenCreatedOut, ApiTokenOut, OperationOkOut
+from .validation import bounded_string
 from .auth import CURRENT_PASSWORD_INVALID
 from .rate_limit import SlidingWindowRateLimiter
 from .security import PasswordWorkLimiter, verify_password
@@ -250,7 +251,7 @@ def _token_out(
 
 
 class _CreateTokenIn(BaseModel):
-    name: str = Field(min_length=1, max_length=128)
+    name: Annotated[str, bounded_string(min_length=1, max_length=128, single_line=True)]
     expires_in: Optional[str] = Field(default="90d", alias="expiresIn")
 
     model_config = {"populate_by_name": True}

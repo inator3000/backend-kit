@@ -216,6 +216,34 @@ runs its own admission layer (healthinator's per-media-type admission).
 Keep a body cap on the public reverse proxy as well (`client_max_body_size`)
 at or above the largest route cap.
 
+A route that parses its own multipart form (a file upload with text fields
+beside it) reads it with `read_multipart_form`. Catching Starlette's
+`HTTPException` around `request.form()` to answer a malformed form also
+catches `RequestBodyRejected`, its subclass, and turns the 413 into that
+answer; the reader lets the 413/408 through and calls the route's own error
+only for a form that really is broken:
+
+```python
+from inator_backend_kit import read_multipart_form
+
+
+@router.post("/photos")
+@request_body_limit(16 * MiB)
+async def upload_photo(request: Request, ...):
+    form = await read_multipart_form(
+        request,
+        malformed=errors.file_missing,        # broken form, or over the limits below
+        not_multipart=errors.not_multipart,   # optional; defaults to `malformed`
+        max_files=1,
+        max_fields=8,
+        max_part_size=64 * 1024,              # text fields; files are not limited by it
+    )
+    try:
+        ...
+    finally:
+        await form.close()
+```
+
 ### Refusals in the OpenAPI document
 
 A route's handler is not the first thing that can answer. The dependency that
@@ -399,6 +427,7 @@ user has stored.
 | `DeliveryConfig` / `production_spa_delivery` | opt-in gzip, cache and browser headers |
 | `inator_spa_delivery` | canonical Inator CSP, Permissions-Policy, HSTS and delivery |
 | `RequestBodyLimits` / `request_body_limit` | default-on 413/408 request-body caps enforced before parsing and auth |
+| `read_multipart_form` | parses a route's own multipart form, keeping the 413/408 instead of calling it a malformed form |
 | `OutboundTargetPolicy` | refuses loopback, private, link-local, metadata and other internal targets for user-supplied URLs and hosts (SSRF) |
 | `CheckedTarget` | what `OutboundTargetPolicy.checked_url` / `checked_host` return: the addresses judged in one resolution, for a dial pinned to them |
 | `DiskSpaceGuard` / `disk_reserve_bytes_from_env` | 507 on writes and 503 readiness while a file store's disk is below `DISK_RESERVE_BYTES` |
@@ -415,6 +444,7 @@ user has stored.
 | runtime security primitives | fd-pinned storage ownership and verified privilege drop |
 | `SlidingWindowRateLimiter` | bounded in-process FastAPI request limiter |
 | `StrictRequestModel` / bounded validators | reject extra fields and cap strings, collections, URLs and JSON |
+| `bounded_string(single_line=...)` / `validate_storable_text` | 422 for NUL and lone surrogates in every bounded string; `single_line` also for Tab, line breaks and control characters |
 | application errors / HTTP adapters | transport-neutral failures with an explicit fail-closed app catalog |
 | `application_error_responses` | a route's OpenAPI `responses=` built from the codes it raises and the app's error catalog |
 | `DependencyErrorResponse` / `declare_dependency_error_responses` | the refusals a dependency answers before the handler, or a handler raises itself (401, 403, 429, …), listed in OpenAPI by `setup_inator_app` |
@@ -1254,6 +1284,33 @@ class BulkUpdate(StrictRequestModel):
     ids: Annotated[list[str], bounded_collection(min_length=1, max_length=500)]
     metadata: Annotated[dict[str, Any], bounded_json(max_bytes=64 * 1024)]
 ```
+
+Every `bounded_string` (and so `Name128`, `Tag64`, `Host256`, `Notes20000`)
+refuses text no database can store: NUL, which PostgreSQL refuses in text and
+JSON, and a lone surrogate half, which has no UTF-8 form. The refusal is a
+422 item with the field's `loc` and the type `text_unstorable`, instead of a
+500 from the database. `bounded_string(..., single_line=True)` also refuses a
+control character (Tab, LF, CR, every other C0 control, DEL and C1) and the
+Unicode line and paragraph separators, type `text_not_single_line`: use it for
+names, titles and labels, which are shown and exported as one line. Notes,
+descriptions and other multi-line text keep the default. The check runs after
+`strip_whitespace`, so a trailing newline is stripped, not refused:
+
+```python
+class PlaceIn(StrictRequestModel):
+    name: Annotated[str, bounded_string(min_length=1, max_length=200, strip_whitespace=True, single_line=True)]
+    notes: Annotated[str, bounded_string(max_length=20_000)]
+```
+
+`storable_text(single_line=...)` is the same check as Pydantic metadata for a
+string bounded some other way, and `validate_storable_text(value,
+single_line=...)` is the plain function (it raises a `ValueError`). Input that
+must be kept rather than refused, such as an imported file or device
+telemetry, goes through `replace_unstorable_text(value, replacement="\ufffd")`
+or, for a JSON value, `replace_unstorable_json` (a mapping key with such a
+character is dropped with its value). The kit's own text fields use the
+single-line policy: the profile fields of `PATCH /auth/me`, the API token
+name and the invite note.
 
 `normalize_domain`, `validate_http_url` and `validate_optional_http_url`
 provide non-networking boundary validation. URL validation rejects embedded

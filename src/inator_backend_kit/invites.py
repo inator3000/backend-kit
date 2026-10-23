@@ -20,7 +20,7 @@ import re
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Annotated, Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -40,6 +40,7 @@ from .dependency_error_responses import (
     declare_dependency_error_responses,
 )
 from .api_models import InviteOut, OperationOkOut
+from .validation import bounded_string
 
 
 DEFAULT_INVITE_EXPIRES_IN = "7d"
@@ -253,7 +254,9 @@ def _status(inv: Any) -> str:
 
 
 class _GenerateInviteIn(BaseModel):
-    note: Optional[str] = Field(default=None, max_length=128)
+    note: Optional[
+        Annotated[str, bounded_string(max_length=128, single_line=True)]
+    ] = None
     expires_in: Optional[str] = Field(default=None, alias="expiresIn")
 
     model_config = {"populate_by_name": True}

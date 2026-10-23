@@ -15,6 +15,7 @@ import pytest
 from inator_backend_kit.request_body_limits import (
     RequestBodyLimits,
     install_request_body_limits,
+    read_multipart_form,
     request_body_limit,
 )
 from starlette.types import Message, Receive, Scope, Send
@@ -533,3 +534,122 @@ def test_limits_reject_values_that_would_disable_the_cap() -> None:
             RequestBodyLimits(idle_timeout_seconds=invalid_seconds)  # type: ignore[arg-type]
         with pytest.raises((TypeError, ValueError)):
             RequestBodyLimits(total_timeout_seconds=invalid_seconds)  # type: ignore[arg-type]
+
+
+def _form_app() -> FastAPI:
+    """A route reading its own form the way the file-upload routes do."""
+
+    app = FastAPI()
+
+    def file_missing() -> HTTPException:
+        return HTTPException(status_code=422, detail={"code": "file.missing"})
+
+    def not_multipart() -> HTTPException:
+        return HTTPException(status_code=415, detail={"code": "file.not_multipart"})
+
+    async def read(request: Request, **options: Any) -> dict[str, Any]:
+        form = await read_multipart_form(
+            request, malformed=file_missing, max_files=2, max_fields=4, **options
+        )
+        try:
+            files = [
+                value for value in form.getlist("upload") if not isinstance(value, str)
+            ]
+            return {
+                "files": [len(await file.read()) for file in files],
+                "fields": {k: v for k, v in form.items() if isinstance(v, str)},
+            }
+        finally:
+            await form.close()
+
+    @app.post("/photos")
+    @request_body_limit(8 * CAP)
+    async def photos(request: Request) -> dict[str, Any]:
+        return await read(request, not_multipart=not_multipart)
+
+    @app.post("/attachments")
+    @request_body_limit(8 * CAP)
+    async def attachments(request: Request) -> dict[str, Any]:
+        return await read(request)
+
+    install_request_body_limits(
+        app, RequestBodyLimits(default_max_bytes=CAP, idle_timeout_seconds=None)
+    )
+    return app
+
+
+def _form_client(app: FastAPI) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
+
+
+_FORM = {"Content-Type": "multipart/form-data; boundary=kit-boundary"}
+
+
+def _form_with_field(size: int) -> bytes:
+    return (
+        b'--kit-boundary\r\nContent-Disposition: form-data; name="title"\r\n\r\n'
+        + "Фото".encode()
+        + b"\r\n"
+        + _multipart(size)
+    )
+
+
+@pytest.mark.asyncio
+async def test_form_reader_keeps_the_kit_413_for_an_oversized_form() -> None:
+    app = _form_app()
+    async with _form_client(app) as client:
+        declared = await client.post(
+            "/photos", content=_multipart(100 * CAP), headers=_FORM
+        )
+        streamed = await client.post(
+            "/photos", content=Chunks(_multipart(100 * CAP)), headers=_FORM
+        )
+
+    for refused in (declared, streamed):
+        assert refused.status_code == 413
+        assert refused.json() == _too_large(8 * CAP)
+
+
+@pytest.mark.asyncio
+async def test_form_reader_parses_a_form_within_the_limit() -> None:
+    app = _form_app()
+    async with _form_client(app) as client:
+        response = await client.post(
+            "/photos", content=Chunks(_form_with_field(3 * CAP)), headers=_FORM
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"files": [3 * CAP], "fields": {"title": "Фото"}}
+
+
+@pytest.mark.asyncio
+async def test_form_reader_answers_a_broken_form_with_the_routes_own_error() -> None:
+    app = _form_app()
+    three_files = b"".join(
+        _multipart(8)[: -len(b"--kit-boundary--\r\n")] for _ in range(3)
+    )
+    three_files += b"--kit-boundary--\r\n"
+    async with _form_client(app) as client:
+        too_many_fields = await client.post(
+            "/photos",
+            content=b"".join(
+                f'--kit-boundary\r\nContent-Disposition: form-data; name="f{index}"\r\n\r\nx\r\n'.encode()
+                for index in range(5)
+            )
+            + b"--kit-boundary--\r\n",
+            headers=_FORM,
+        )
+        no_boundary = await client.post(
+            "/photos", content=b"x", headers={"Content-Type": "multipart/form-data"}
+        )
+        too_many = await client.post("/photos", content=three_files, headers=_FORM)
+        json_body = await client.post("/photos", json={"upload": "x"})
+        json_without_own_error = await client.post("/attachments", json={"upload": "x"})
+
+    for malformed in (too_many_fields, no_boundary, too_many, json_without_own_error):
+        assert malformed.status_code == 422, malformed.text
+        assert malformed.json() == {"detail": {"code": "file.missing"}}
+    assert json_body.status_code == 415
+    assert json_body.json() == {"detail": {"code": "file.not_multipart"}}

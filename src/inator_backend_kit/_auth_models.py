@@ -20,6 +20,7 @@ from pydantic import (
 )
 
 from .api_models import StrictResponseModel
+from .validation import storable_text
 
 USERNAME_MIN_LENGTH = 2
 USERNAME_MAX_LENGTH = 64
@@ -64,10 +65,15 @@ _PROFILE_FIELD_VALIDATORS = {"avatar_url": AfterValidator(_validate_avatar_url)}
 
 
 def _profile_field_type(name: str, *, nullable: bool) -> Any:
-    """The request type of one editable profile field."""
+    """The request type of one editable profile field: one line of text a
+    database can store, plus the field's own check."""
 
     validator = _PROFILE_FIELD_VALIDATORS.get(name)
-    field_type: Any = str if validator is None else Annotated[str, validator]
+    field_type: Any = (
+        Annotated[str, storable_text(single_line=True)]
+        if validator is None
+        else Annotated[str, storable_text(single_line=True), validator]
+    )
     return Optional[field_type] if nullable else field_type
 
 

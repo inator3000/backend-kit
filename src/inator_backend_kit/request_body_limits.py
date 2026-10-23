@@ -12,6 +12,10 @@ wraps ``receive``:
   as it passes the cap;
 * optionally, a body that stops arriving is refused with 408.
 
+A route that parses a multipart form itself reads it with
+:func:`read_multipart_form`, which keeps those refusals instead of taking
+them for a malformed form.
+
 The cap is decided on the first ``receive`` call.  By then the router has
 chosen the endpoint and recorded it in the standard ``scope["endpoint"]`` key,
 but FastAPI has not read the body or run a dependency yet.  Endpoints marked
@@ -28,7 +32,10 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 
 import anyio
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from starlette.datastructures import FormData
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.formparsers import MultiPartException
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -317,3 +324,39 @@ def install_request_body_limits(
         raise TypeError("limits must be a RequestBodyLimits instance")
     app.add_middleware(RequestBodyLimitMiddleware, limits=resolved)
     return resolved
+
+
+async def read_multipart_form(
+    request: Request,
+    *,
+    malformed: Callable[[], BaseException],
+    not_multipart: Callable[[], BaseException] | None = None,
+    max_files: int = 1000,
+    max_fields: int = 1000,
+    max_part_size: int = MiB,
+) -> FormData:
+    """Parse a ``multipart/form-data`` body within the route's body limit.
+
+    The body is read through the request-body limit, so one over the route's
+    cap is refused with 413 ``request_body_too_large`` (and a stalled one with
+    408) in the kit's shape. Starlette's ``HTTPException`` from a broken form
+    is a base class of :class:`RequestBodyRejected`, so a route that catches
+    it would turn the 413 into its own "malformed form" answer; this reader
+    lets the rejection through and raises ``malformed()`` only for a form
+    that really is malformed, or past ``max_files`` / ``max_fields`` /
+    ``max_part_size``. A body that is not ``multipart/form-data`` raises
+    ``not_multipart()``, or ``malformed()`` when that is not given. The
+    caller closes the form (``await form.close()``) when done with its files.
+    """
+
+    content_type = request.headers.get("content-type", "")
+    if not content_type.lower().startswith("multipart/form-data"):
+        raise (not_multipart or malformed)()
+    try:
+        return await request.form(
+            max_files=max_files, max_fields=max_fields, max_part_size=max_part_size
+        )
+    except RequestBodyRejected:
+        raise
+    except (StarletteHTTPException, MultiPartException) as error:
+        raise malformed() from error

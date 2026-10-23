@@ -231,6 +231,7 @@ jobs:
         tests/test_testing_postgres.py
         tests/test_testing_migrated_postgres.py
         tests/test_leases_postgres.py
+        tests/test_storable_text_postgres.py
     steps:
       # actions/checkout v4.4.0
       - name: Checkout exact revision

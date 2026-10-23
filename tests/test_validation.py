@@ -13,9 +13,13 @@ from inator_backend_kit.validation import (
     bounded_string,
     normalize_domain,
     normalize_optional_string,
+    replace_unstorable_json,
+    replace_unstorable_text,
+    storable_text,
     validate_http_url,
     validate_json_size,
     validate_optional_http_url,
+    validate_storable_text,
 )
 
 
@@ -99,3 +103,85 @@ def test_json_size_validation_uses_compact_utf8_bytes() -> None:
 
 def test_bounded_json_returns_pydantic_validator_metadata() -> None:
     assert isinstance(bounded_json(), AfterValidator)
+
+
+class _Texts(StrictRequestModel):
+    label: Annotated[str, bounded_string(max_length=40, single_line=True)] = ""
+    notes: Annotated[str, bounded_string(max_length=400)] = ""
+    nested: list[Annotated[str, bounded_string(max_length=8)]] = Field(
+        default_factory=list
+    )
+    loose: Annotated[str, Field(max_length=40), storable_text(single_line=True)] = ""
+
+
+def _refusal(**fields: Any) -> tuple[tuple[Any, ...], str]:
+    with pytest.raises(ValidationError) as caught:
+        _Texts(**fields)
+    (error,) = caught.value.errors()
+    return error["loc"], error["type"]
+
+
+@pytest.mark.parametrize("field", ["label", "notes", "loose"])
+def test_every_bounded_string_refuses_nul_by_field(field: str) -> None:
+    assert _refusal(**{field: "a\x00b"}) == ((field,), "text_unstorable")
+
+
+def test_nested_strings_name_their_position() -> None:
+    assert _refusal(nested=["ok", "b\x00"]) == (("nested", 1), "text_unstorable")
+
+
+@pytest.mark.parametrize(
+    "character",
+    [
+        "\t",
+        "\n",
+        "\r",
+        "\x0b",
+        "\x0c",
+        "\x01",
+        "\x1f",
+        "\x7f",
+        "\x85",
+        "\x9f",
+        "\u2028",
+        "\u2029",
+    ],
+)
+def test_single_line_text_refuses_controls_and_line_breaks(character: str) -> None:
+    assert _refusal(label=f"a{character}b") == (("label",), "text_not_single_line")
+    assert _refusal(loose=f"a{character}b") == (("loose",), "text_not_single_line")
+
+
+def test_multi_line_text_keeps_line_breaks_and_tabs() -> None:
+    texts = _Texts(
+        label="Ім’я — «лапки» 🌳 \u200d", notes="one\n\ttwo\r\nthree\x0cfour"
+    )
+    assert texts.label == "Ім’я — «лапки» 🌳 \u200d"
+    assert texts.notes == "one\n\ttwo\r\nthree\x0cfour"
+
+
+def test_storable_text_check_works_outside_models() -> None:
+    assert validate_storable_text("a\nb") == "a\nb"
+    for value, single_line, message in [
+        ("a\x00", False, "NUL or unpaired surrogate"),
+        ("a\ud800", False, "NUL or unpaired surrogate"),
+        ("x\udfff", True, "NUL or unpaired surrogate"),
+        ("a\nb", True, "single line"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            validate_storable_text(value, single_line=single_line)
+
+
+def test_unstorable_characters_are_replaced_where_input_is_kept() -> None:
+    assert replace_unstorable_text("a\x00b\ud83dc\n") == "a\ufffdb\ufffdc\n"
+    assert replace_unstorable_text("a\x00b", "") == "ab"
+    # A real surrogate pair is one character in Python and stays.
+    assert replace_unstorable_text("🌳") == "🌳"
+    assert replace_unstorable_json(
+        {
+            "name": "x\x00",
+            "list": ["\ud800", 1, None],
+            "pair": ("a\x00",),
+            "bad\x00": "gone",
+        }
+    ) == {"name": "x\ufffd", "list": ["\ufffd", 1, None], "pair": ("a\ufffd",)}

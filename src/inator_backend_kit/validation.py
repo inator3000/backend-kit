@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
+from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
@@ -14,10 +18,113 @@ from pydantic import (
     StringConstraints,
 )
 from pydantic.fields import FieldInfo
+from pydantic_core import PydanticCustomError
 
 
 DEFAULT_JSON_MAX_BYTES = 64 * 1024
 DEFAULT_HTTP_URL_MAX_LENGTH = 2048
+
+
+# Validation error types of the character policy, the ``type`` of a 422 item.
+TEXT_UNSTORABLE = "text_unstorable"
+TEXT_NOT_SINGLE_LINE = "text_not_single_line"
+
+# What no database column can keep: PostgreSQL refuses NUL in text and JSON,
+# and a lone surrogate half has no UTF-8 encoding at all.
+_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+# A single line also excludes line and paragraph separators.
+_LINE_SEPARATORS = frozenset("\u2028\u2029")
+
+
+def _breaks_single_line(character: str) -> bool:
+    # Category Cc: the C0 controls (Tab, LF, CR and the rest), DEL and C1.
+    return unicodedata.category(character) == "Cc" or character in _LINE_SEPARATORS
+
+
+def validate_storable_text(value: str, *, single_line: bool = False) -> str:
+    """Return ``value`` when a database can store it, or raise a ``ValueError``.
+
+    Every text is refused with NUL or a lone surrogate half (``text_unstorable``).
+    ``single_line`` also refuses a control character (Tab, LF, CR and every
+    other C0 control, DEL, C1) and the Unicode line and paragraph separators
+    (``text_not_single_line``): for names, titles and labels, which are shown
+    and exported as one line. Multi-line text such as notes keeps its line
+    breaks and tabs. The raised ``PydanticCustomError`` is a ``ValueError``, so
+    the function also works outside a Pydantic model.
+    """
+
+    if _UNSTORABLE.search(value):
+        raise PydanticCustomError(
+            TEXT_UNSTORABLE,
+            "Text cannot contain NUL or unpaired surrogate characters",
+        )
+    if single_line and any(_breaks_single_line(character) for character in value):
+        raise PydanticCustomError(
+            TEXT_NOT_SINGLE_LINE,
+            "Text must be a single line without tabs or control characters",
+        )
+    return value
+
+
+def _validate_single_line_text(value: str) -> str:
+    return validate_storable_text(value, single_line=True)
+
+
+def storable_text(*, single_line: bool = False) -> AfterValidator:
+    """Pydantic metadata applying :func:`validate_storable_text` to a ``str``.
+
+    :func:`bounded_string` applies the policy itself; use this one on a string
+    whose bounds come from elsewhere, such as ``Field(max_length=...)``.
+    """
+
+    return AfterValidator(
+        _validate_single_line_text if single_line else validate_storable_text
+    )
+
+
+def replace_unstorable_text(value: str, replacement: str = "\ufffd") -> str:
+    """Replace NUL and lone surrogate halves, for text that is kept, not refused.
+
+    For input the application must accept as it comes, such as an imported
+    file or a device's telemetry: the default replacement is U+FFFD, and
+    ``replacement=""`` drops the characters.
+    """
+
+    return _UNSTORABLE.sub(replacement, value)
+
+
+def replace_unstorable_json(value: Any, replacement: str = "\ufffd") -> Any:
+    """:func:`replace_unstorable_text` through a JSON-compatible value.
+
+    Strings in lists, tuples and mapping values are cleaned. A mapping key with
+    an unstorable character is dropped with its value, because a cleaned key
+    could collide with another one.
+    """
+
+    if isinstance(value, str):
+        return replace_unstorable_text(value, replacement)
+    if isinstance(value, list):
+        return [replace_unstorable_json(item, replacement) for item in value]
+    if isinstance(value, tuple):
+        return tuple(replace_unstorable_json(item, replacement) for item in value)
+    if isinstance(value, dict):
+        return {
+            key: replace_unstorable_json(item, replacement)
+            for key, item in value.items()
+            if not (isinstance(key, str) and _UNSTORABLE.search(key))
+        }
+    return value
+
+
+@dataclass(frozen=True)
+class _BoundedString(StringConstraints):
+    """String constraints followed by the character policy."""
+
+    single_line: bool = False
+
+    def __iter__(self) -> Iterator[Any]:
+        yield from super().__iter__()
+        yield storable_text(single_line=self.single_line)
 
 
 class StrictRequestModel(BaseModel):
@@ -34,8 +141,14 @@ def bounded_string(
     pattern: str | None = None,
     to_lower: bool | None = None,
     to_upper: bool | None = None,
+    single_line: bool = False,
 ) -> StringConstraints:
-    """Build reusable Pydantic metadata for a bounded string annotation."""
+    """Build reusable Pydantic metadata for a bounded string annotation.
+
+    The text also passes :func:`validate_storable_text`: NUL and lone surrogate
+    halves are refused with 422, and with ``single_line`` every control
+    character and line break too. The check runs after ``strip_whitespace``.
+    """
 
     if max_length < 1:
         raise ValueError("max_length must be positive")
@@ -45,13 +158,14 @@ def bounded_string(
         raise ValueError("min_length cannot exceed max_length")
     if to_lower and to_upper:
         raise ValueError("to_lower and to_upper cannot both be enabled")
-    return StringConstraints(
+    return _BoundedString(
         strip_whitespace=strip_whitespace,
         to_lower=to_lower,
         to_upper=to_upper,
         min_length=min_length,
         max_length=max_length,
         pattern=pattern,
+        single_line=single_line,
     )
 
 
