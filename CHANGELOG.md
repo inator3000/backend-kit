@@ -5,6 +5,14 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.3.0 — 2026-10-25
+
+A minor release on 1.x: the release-gate runner gets the one step that kept
+familyinator3000, thinginator3000, cookinator3000 and todoinator3000 on
+their own gate scripts, and three conveniences and fixes from the
+familyinator3000 audit of 2026-10-22 (issue #85, PRs #86 and #87). Additive:
+consumers need no change; the fixes change only what was a failure.
+
 ### Added
 
 - `ConcurrentEntrypoints`, a release-gate runner step (and
@@ -37,6 +45,15 @@ Releases before this file existed are described in their
   `IanaTimezoneName` that was a 500: its 255-character limit lets in 200
   Cyrillic or accented letters, which are 400 bytes. Any other I/O failure
   of the lookup stays an error.
+
+### Upgrading
+
+- Nothing to change. An application that moves its release gate onto the
+  runner maps `_verify_parallel_migrations` to `ConcurrentEntrypoints` as
+  the first step of its fresh scenario (docs/release-gate-runner.md,
+  «Moving an application gate onto the runner», step 3).
+- A test suite that sets `INATOR_TEST_POSTGRES_URL` without a driver now
+  runs on asyncpg instead of failing on `import psycopg`.
 
 ## 1.2.0 — 2026-10-25
 
