@@ -113,7 +113,12 @@ Reads, liveness and startup do not depend on free space.
   plus whatever else shares the filesystem (the database volume, logs).
   The reserve is per filesystem and is not a per-workspace quota;
 - `.env.example` lists the variable with the default; compose files pass it
-  through without a different fallback.
+  through without a different fallback;
+- after restoring the database or a file store from backup (they are backed up
+  by different means at different moments), run the application's file check
+  (`python -m scripts.files_reconcile`, backend-kit `file_reconcile`) by hand:
+  it lists rows whose file is missing (restore those files) and files no row
+  names (`--delete` removes them).
 
 ## Summary for a new application
 

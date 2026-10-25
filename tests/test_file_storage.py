@@ -238,3 +238,50 @@ async def test_a_cancelled_commit_still_decides_about_its_files(tmp_path) -> Non
         )
     assert asked == [True]
     assert _variants_on_disk(tmp_path, workspace_id) == []
+
+
+@pytest.mark.asyncio
+async def test_a_commit_still_being_applied_is_asked_about_again(tmp_path, monkeypatch) -> None:
+    """"Not known yet" (a COMMIT the server is still applying) is no answer:
+    the check is repeated, and the files go only once it says it aborted."""
+
+    store = _store(tmp_path)
+    monkeypatch.setattr(file_storage, "COMMIT_CHECK_INTERVAL_SECONDS", 0.01)
+    answers = iter([None, None, False])
+    asked = []
+
+    async def commit():
+        raise ConnectionResetError("lost")
+
+    async def committed() -> bool | None:
+        answer = next(answers)
+        asked.append(answer)
+        return answer
+
+    workspace_id, file_id = uuid4(), uuid4()
+    with pytest.raises(ConnectionResetError):
+        await write_then_commit(
+            store, workspace_id, file_id, {Variant.ORIGINAL: b"raw"}, commit, committed=committed
+        )
+    assert asked == [None, None, False]
+    assert _variants_on_disk(tmp_path, workspace_id) == []
+
+
+@pytest.mark.asyncio
+async def test_a_commit_never_known_keeps_the_files(tmp_path, monkeypatch) -> None:
+    store = _store(tmp_path)
+    monkeypatch.setattr(file_storage, "COMMIT_CHECK_SECONDS", 0.05)
+    monkeypatch.setattr(file_storage, "COMMIT_CHECK_INTERVAL_SECONDS", 0.01)
+
+    async def commit():
+        raise ConnectionResetError("lost")
+
+    async def in_progress() -> bool | None:
+        return None
+
+    workspace_id, file_id = uuid4(), uuid4()
+    with pytest.raises(ConnectionResetError):
+        await write_then_commit(
+            store, workspace_id, file_id, {Variant.ORIGINAL: b"raw"}, commit, committed=in_progress
+        )
+    assert _variants_on_disk(tmp_path, workspace_id) == [f"{file_id.hex}.orig"]

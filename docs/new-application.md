@@ -142,7 +142,17 @@ full instead of dying with `ENOSPC`. Wire the kit's guard in three places:
 
 Test the adapter with `statvfs=` a fake that returns `f_bavail`/`f_frsize`
 rather than by patching `os`, and add one ASGI test per store that proves the
-507 envelope and the 503 readiness body below the reserve. `.env.example`
+507 envelope and the 503 readiness body below the reserve.
+
+An application that keeps uploads on disk uses the kit's `DiskFileStore`
+rather than its own (README «File storage and photos»), and three pieces
+around it: downloads open the file (`store.open()`) and stream it with
+`file_responses.stored_file_response()` and a `FileCache` policy instead of
+`read()`ing it whole; an upload writes its bytes and commits its row with
+`write_then_commit(..., committed=CommitCheck(...))`, so a failed commit
+removes the bytes only when it is known not to have applied; and a short
+`scripts/files_reconcile.py` hands its rows to `file_reconcile.reconcile_cli`,
+documented next to the backups as a manual operator check. `.env.example`
 lists `DISK_RESERVE_BYTES`; see
 [deployment configuration](deployment-configuration.md).
 

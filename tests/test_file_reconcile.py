@@ -244,3 +244,30 @@ async def test_a_missing_store_root_is_every_row_missing(tmp_path) -> None:
     rows = [StoredFileRef.of(workspace_id, uuid4(), [Variant.ORIGINAL])]
     report = await reconcile_file_store(tmp_path / "not-mounted", Variant, rows)
     assert len(report.missing) == 1
+
+
+@pytest.mark.asyncio
+async def test_deleting_young_files_needs_the_application_stopped(tmp_path, capsys) -> None:
+    """A grace below the default with --delete would remove an upload whose row
+    is about to commit; it is refused unless the application is stopped."""
+
+    store = _store(tmp_path)
+    workspace_id = uuid4()
+    young = _stored(store, workspace_id, variants=(Variant.ORIGINAL,), hours=0.1)
+
+    async def rows():
+        return []
+
+    targets = [ReconcileTarget("photos", store.root, Variant, rows)]
+    with pytest.raises(SystemExit):
+        await reconcile_cli(["--delete", "--grace-hours", "0"], targets, out=io.StringIO())
+    assert "--application-stopped" in capsys.readouterr().err
+    assert store.path(workspace_id, young, Variant.ORIGINAL).exists()
+
+    # A dry run with any grace is fine; so is a stopped application.
+    assert await reconcile_cli(["--grace-hours", "0"], targets, out=io.StringIO()) == 1
+    status = await reconcile_cli(
+        ["--delete", "--grace-hours", "0", "--application-stopped"], targets, out=io.StringIO()
+    )
+    assert status == 0
+    assert not store.path(workspace_id, young, Variant.ORIGINAL).exists()

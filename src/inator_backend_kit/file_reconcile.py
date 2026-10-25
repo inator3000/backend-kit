@@ -309,12 +309,27 @@ async def reconcile_cli(
         "--grace-hours",
         type=float,
         default=DEFAULT_GRACE.total_seconds() / 3600,
-        help="leave files younger than this alone (default: 1)",
+        help=(
+            "leave files younger than this alone (default: 1); with --delete, less "
+            "than 1 needs --application-stopped: a running application writes an "
+            "upload's bytes before its row commits"
+        ),
+    )
+    parser.add_argument(
+        "--application-stopped",
+        action="store_true",
+        help="the application is stopped, so no upload is between its write and its commit",
     )
     parser.add_argument("--limit", type=int, default=50, help="paths listed per category")
     args = parser.parse_args(argv)
     if args.grace_hours < 0:
         parser.error("--grace-hours must not be negative")
+    if args.delete and args.grace_hours < DEFAULT_GRACE.total_seconds() / 3600:
+        if not args.application_stopped:
+            parser.error(
+                "--delete with --grace-hours below 1 removes uploads that are still "
+                "committing; stop the application and add --application-stopped"
+            )
     out = out or sys.stdout
     grace = timedelta(hours=args.grace_hours)
     status = 0

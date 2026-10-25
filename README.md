@@ -526,11 +526,31 @@ return stored_file_response(
   stays for code that needs the bytes (decoding, exports).
 - **`write_then_commit(store, ws, file_id, contents, commit, committed=...)`**
   writes the variants, runs the transaction that adds the row, and when that
-  fails removes the files only if `committed()` (a fresh-session "does the
-  row exist?") answers `False`. A commit can fail after the server applied
-  it (lost acknowledgement, cancellation); removing the bytes then leaves a
-  row whose file is gone. If the check says yes, fails or takes longer than
-  10 s, the files stay for the reconcile tool.
+  fails removes the files only if `committed()` answers `False` (known not to
+  commit). A commit can fail after the server applied it, or while it is
+  still applying it (lost acknowledgement, cancellation, a slow WAL flush);
+  removing the bytes then leaves a row whose file is gone. `None` ("not
+  known yet") is asked again every 0.2 s; if it stays unknown, the check
+  fails or 10 s pass, the files stay for the reconcile tool. A fresh-session
+  "does the row exist?" is **not** conclusive (it answers no while a COMMIT
+  is being applied); use **`CommitCheck(session_factory, row_exists)`**:
+  call `await check.capture(session)` inside the transaction just before its
+  COMMIT and pass `committed=check`. On PostgreSQL it reads the captured
+  transaction's `pg_xact_status` (committed / aborted / in progress); without
+  a captured id (the failure came before the COMMIT, or SQLite) it asks
+  `row_exists(fresh_session)`:
+
+  ```python
+  check = CommitCheck(lambda: AsyncSession(db.bind), row_exists)
+
+  async def commit():
+      async with uow_factory() as uow:
+          db.add(FileRow(id=file_id, ...))
+          await check.capture(db)
+          await uow.commit()
+
+  await write_then_commit(store, ws, file_id, contents, commit, committed=check)
+  ```
 - **`inator_backend_kit.file_reconcile`** compares a store directory with the
   rows: `reconcile_file_store(root, Variant, rows)` reports unreferenced
   objects, rows whose required variants are missing, stale `.tmp`/`.part`
@@ -542,8 +562,10 @@ return stored_file_response(
   touched. The application owns the rows: `StoredFileRef.of(ws, file_id,
   required, optional)` per row. `reconcile_cli(argv, [ReconcileTarget(...)])`
   is the operator command (dry run, `--delete`, `--grace-hours`, exit 1 when
-  something is left); an application wraps it in a script that reads its
-  rows, and documents it next to its backups. Run it by hand after a restore
+  something is left; `--delete` with a grace under 1 h also needs
+  `--application-stopped`, because a running application has uploads between
+  their write and their commit); an application wraps it in a script that
+  reads its rows, and documents it next to its backups. Run it by hand after a restore
   or when the disk fills, never on a schedule in production.
 
 ## What's in the kit

@@ -13,7 +13,8 @@ members of an application's ``StrEnum``; their values are the file suffixes.
 ``open`` hands out an opened file to stream (a download never loads the whole
 object into memory; :mod:`inator_backend_kit.file_responses` sends it).
 ``write_then_commit`` is the upload order: bytes first, then the row, and the
-bytes are removed again only when the row is known not to have committed.
+bytes are removed again only when the row is known not to have committed
+(``CommitCheck`` knows it on PostgreSQL).
 :mod:`inator_backend_kit.file_reconcile` compares the directory with the rows.
 
 The free-space reserve is :class:`~inator_backend_kit.disk_space.DiskSpaceGuard`
@@ -40,6 +41,8 @@ from typing import BinaryIO, Generic, Protocol, TypeVar
 from uuid import UUID
 
 import anyio
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .disk_space import DiskSpaceGuard, disk_reserve_bytes_from_env
 
@@ -52,8 +55,10 @@ VariantContraT = TypeVar("VariantContraT", bound=StrEnum, contravariant=True)
 ResultT = TypeVar("ResultT")
 
 # How long write_then_commit may spend asking whether a failed commit went
-# through before it keeps the files (the reconcile tool sorts them out).
+# through before it keeps the files (the reconcile tool sorts them out), and
+# how often it asks again while the answer is "not known yet".
 COMMIT_CHECK_SECONDS = 10.0
+COMMIT_CHECK_INTERVAL_SECONDS = 0.2
 
 
 @dataclass(eq=False)
@@ -229,20 +234,25 @@ async def write_then_commit(
     contents: Mapping[VariantT, bytes],
     commit: Callable[[], Awaitable[ResultT]],
     *,
-    committed: Callable[[], Awaitable[bool]],
+    committed: Callable[[], Awaitable[bool | None]],
 ) -> ResultT:
     """Write a file's variants, then run ``commit`` (the transaction that adds
     the row naming ``file_id``) and return its result.
 
-    If ``commit`` fails, the files are removed only when ``committed`` (a
-    check in a fresh session: does the row exist?) answers ``False``. A
-    commit can fail after the database applied it (the acknowledgement lost
-    with the connection, a cancellation while awaiting it); removing the
-    files then would leave a row whose file is gone for good. When the check
-    says the row is there, fails, or takes longer than
-    ``COMMIT_CHECK_SECONDS``, the files stay: at worst they are unreferenced
-    bytes the reconcile tool lists. The check and the removal run even if
-    the request is cancelled. The original failure is raised either way.
+    If ``commit`` fails, the files are removed only when ``committed``
+    answers ``False``: the transaction is known not to have committed. A
+    commit can fail after the database applied it, or while it is still
+    being applied (the acknowledgement lost with the connection, a
+    cancellation while awaiting it); removing the files then would leave a
+    row whose file is gone for good. ``committed`` answers ``True`` (it
+    committed), ``False`` (it did not and will not) or ``None`` (not known
+    yet: asked again every ``COMMIT_CHECK_INTERVAL_SECONDS``). When the answer
+    is still ``None``, the check fails, or ``COMMIT_CHECK_SECONDS`` pass, the
+    files stay: at worst they are unreferenced bytes the reconcile tool
+    lists. A plain "does the row exist?" in a fresh session is not
+    conclusive: it answers no while a COMMIT is still being applied. Use
+    :class:`CommitCheck`. The check and the removal run even if the request
+    is cancelled. The original failure is raised either way.
     """
 
     store.check_free_space()
@@ -251,10 +261,11 @@ async def write_then_commit(
         return await commit()
     except BaseException:
         with anyio.CancelScope(shield=True):
-            keep = True
+            answer: bool | None = None
             with anyio.move_on_after(COMMIT_CHECK_SECONDS):
                 try:
-                    keep = await committed()
+                    while (answer := await committed()) is None:
+                        await anyio.sleep(COMMIT_CHECK_INTERVAL_SECONDS)
                 except Exception:
                     LOGGER.warning(
                         "Could not tell whether a file's row committed; keeping its files "
@@ -262,18 +273,66 @@ async def write_then_commit(
                         file_id,
                         exc_info=True,
                     )
-            if keep:
+            if answer is False:
+                await anyio.to_thread.run_sync(store.remove, workspace_id, file_id)
+            else:
                 LOGGER.warning(
                     "A failed commit may have stored a file's row; keeping its files file_id=%s",
                     file_id,
                 )
-            else:
-                await anyio.to_thread.run_sync(store.remove, workspace_id, file_id)
         raise
 
 
+class CommitCheck:
+    """The ``committed`` of :func:`write_then_commit`, conclusive on PostgreSQL.
+
+    ``await check.capture(session)`` inside the transaction that adds the
+    row, just before its COMMIT, records the transaction's id
+    (``pg_current_xact_id()``). After a failure, ``await check()`` asks a
+    fresh session (``session_factory()``) for that transaction's status
+    (``pg_xact_status``): committed is ``True``, aborted ``False``, still
+    in progress (a COMMIT being applied: the WAL flush, a synchronous
+    standby) ``None``, and an unknown status ``None`` too.
+
+    Without a captured id it calls ``row_exists(fresh session)``: on
+    PostgreSQL that means the failure came before the COMMIT, so the
+    answer is final; on SQLite (tests, local runs), which has no
+    transaction status, the row check is the best there is.
+    """
+
+    def __init__(
+        self,
+        session_factory: Callable[[], AsyncSession],
+        row_exists: Callable[[AsyncSession], Awaitable[bool]],
+    ) -> None:
+        self._session_factory = session_factory
+        self._row_exists = row_exists
+        self.transaction_id: str | None = None
+
+    async def capture(self, session: AsyncSession) -> None:
+        """Record the open transaction's id (PostgreSQL; nothing elsewhere)."""
+
+        connection = await session.connection()
+        if connection.dialect.name == "postgresql":
+            self.transaction_id = await session.scalar(
+                text("SELECT CAST(pg_current_xact_id() AS text)")
+            )
+
+    async def __call__(self) -> bool | None:
+        async with self._session_factory() as fresh:
+            if self.transaction_id is None:
+                return await self._row_exists(fresh)
+            status = await fresh.scalar(
+                text("SELECT pg_xact_status(CAST(CAST(:xid AS text) AS xid8))"),
+                {"xid": self.transaction_id},
+            )
+        return {"committed": True, "aborted": False}.get(status)
+
+
 __all__ = [
+    "COMMIT_CHECK_INTERVAL_SECONDS",
     "COMMIT_CHECK_SECONDS",
+    "CommitCheck",
     "DiskFileStore",
     "FileStore",
     "StoredObject",

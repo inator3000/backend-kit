@@ -18,9 +18,11 @@ Releases before this file existed are described in their
   is a 304. The applications loaded the whole object into memory per
   download (up to 25 MiB documents in a 1 GiB container) and cached
   authenticated documents for an hour.
-- `write_then_commit()` in `file_storage`: the upload order (bytes, then the
-  row) with the bytes removed after a failed commit only when a fresh check
-  says the row is not there (thinginator3000 audit A6, B4). Removing them
+- `write_then_commit()` and `CommitCheck` in `file_storage`: the upload
+  order (bytes, then the row) with the bytes removed after a failed commit
+  only when the transaction is known not to have committed — on PostgreSQL
+  by the captured transaction's `pg_xact_status`, so a COMMIT still being
+  applied keeps its files (thinginator3000 audit A6, B4). Removing them
   unconditionally left a row without its file when the commit had applied
   but its acknowledgement was lost.
 - `inator_backend_kit.file_reconcile`: compare a store directory with the
@@ -28,7 +30,8 @@ Releases before this file existed are described in their
   missing, stale temporaries and spool files, unrecognised entries — with a
   grace period for in-flight uploads, `delete_orphans()` and the operator
   command `reconcile_cli()` (dry run by default, `--delete`) (thinginator3000
-  audit B4, A5, D7).
+  audit B4, A5, D7). `--delete` with a grace under 1 h needs
+  `--application-stopped`.
 
 ### Upgrading
 
