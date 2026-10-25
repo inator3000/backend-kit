@@ -550,10 +550,7 @@ def test_concurrent_entrypoints_start_every_copy_at_once_on_the_scenario_databas
     world = World(module=entrypoint)
     gate = WorldGate(_harness(tmp_path, world), world)
     step = ConcurrentEntrypoints(
-        copies=3,
-        arguments=("--migrate-only",),
-        environment={"MIGRATION_CONNECT_ATTEMPTS": "1"},
-        timeout=30,
+        copies=3, environment={"MIGRATION_CONNECT_ATTEMPTS": "1"}, timeout=30
     )
 
     report = _run(gate, world, ReleaseScenario("fresh", (step,)))
@@ -597,7 +594,8 @@ def test_a_concurrent_copy_that_fails_fails_the_gate_with_its_output(
     assert 'exited 1:\nrelation "items" already exists' in message
     assert "migrated" not in message
     assert caught.value.__notes__ == [
-        "Release gate step failed: [fresh] 2 x python -m scripts.entrypoint at once"
+        "Release gate step failed: [fresh] "
+        "2 x python -m scripts.entrypoint --migrate-only at once"
     ]
     assert world.dropped == [_database("fresh")]
 
@@ -606,22 +604,37 @@ def test_a_concurrent_copy_that_hangs_fails_the_gate(tmp_path: Path) -> None:
     def entrypoint(
         _world: World, _database: str, command: str
     ) -> subprocess.CompletedProcess[str]:
-        raise subprocess.TimeoutExpired(command, 5)
+        # What subprocess.run raises after killing the copy: its partial
+        # output as bytes.
+        raise subprocess.TimeoutExpired(
+            command, 5, output=b"waiting for the migration lock", stderr=b"still waiting"
+        )
 
     world = World(module=entrypoint)
     gate = WorldGate(_harness(tmp_path, world), world)
 
-    with pytest.raises(ReleaseGateError, match="copy 1 ran past 5 s"):
+    with pytest.raises(ReleaseGateError) as caught:
         _run(
             gate,
             world,
             ReleaseScenario("fresh", (ConcurrentEntrypoints(timeout=5),)),
         )
 
+    message = str(caught.value)
+    assert "copy 1 ran past 5 s:\nwaiting for the migration lock\nstill waiting" in message
+    assert "copy 2 ran past 5 s" in message
+
 
 @pytest.mark.parametrize(
     "options",
-    [{"copies": 1}, {"copies": True}, {"timeout": 0}, {"timeout": -1.0}],
+    [
+        {"copies": 1},
+        {"copies": True},
+        {"timeout": 0},
+        {"timeout": -1.0},
+        {"timeout": float("inf")},
+        {"timeout": float("nan")},
+    ],
 )
 def test_concurrent_entrypoints_refuse_a_plan_that_proves_nothing(
     options: dict[str, Any],

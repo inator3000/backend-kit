@@ -338,7 +338,7 @@ def test_concurrent_entrypoints_pass_only_when_the_copies_serialise(
 
     report = gate.run(plan("1"))
     assert report.steps == (
-        ("fresh", "2 x python -m gate_concurrent_entry at once"),
+        ("fresh", "2 x python -m gate_concurrent_entry --migrate-only at once"),
     )
     with pytest.raises(ReleaseGateError, match="1 failed") as failure:
         gate.run(plan("0"))

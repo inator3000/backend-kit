@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+import math
 import os
 import re
 import subprocess
@@ -465,7 +466,9 @@ class PostgresReleaseGate:
         # at the same moment instead of one after the other's startup.
         start = threading.Barrier(copies)
 
-        def run_copy(_copy: int) -> subprocess.CompletedProcess[str] | None:
+        def run_copy(
+            _copy: int,
+        ) -> subprocess.CompletedProcess[str] | subprocess.TimeoutExpired:
             start.wait(timeout=timeout)
             try:
                 return self.run_module(
@@ -476,17 +479,18 @@ class PostgresReleaseGate:
                     drivername=drivername,
                     timeout=timeout,
                 )
-            except subprocess.TimeoutExpired:
-                return None
+            except subprocess.TimeoutExpired as hung:
+                # A hang is the deadlock case: keep what the copy said last.
+                return hung
 
         with ThreadPoolExecutor(max_workers=copies) as pool:
             results = list(pool.map(run_copy, range(copies)))
         failures = [
-            f"copy {number} ran past {timeout:g} s"
-            if result is None
+            f"copy {number} ran past {timeout:g} s:\n{_tail(_hung_output(result))}"
+            if isinstance(result, subprocess.TimeoutExpired)
             else f"copy {number} exited {result.returncode}:\n{_tail(_output(result))}"
             for number, result in enumerate(results, start=1)
-            if result is None or result.returncode != 0
+            if isinstance(result, subprocess.TimeoutExpired) or result.returncode != 0
         ]
         if failures:
             raise ReleaseGateError(
@@ -878,7 +882,9 @@ class ConcurrentEntrypoints:
     """
 
     copies: int = 2
-    arguments: tuple[str, ...] = ()
+    # The copies must exit: without --migrate-only the kit entrypoint goes on
+    # to serve the application.
+    arguments: tuple[str, ...] = ("--migrate-only",)
     module: str = "scripts.entrypoint"
     environment: Mapping[str, str] | None = None
     drivername: str = "postgresql+asyncpg"
@@ -1139,8 +1145,12 @@ def _require_copies(copies: int) -> None:
 
 
 def _require_timeout(timeout: float) -> None:
-    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or not timeout > 0:
-        raise ValueError("timeout must be a positive number of seconds")
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, int | float)
+        or not 0 < timeout < math.inf
+    ):
+        raise ValueError("timeout must be a positive, finite number of seconds")
 
 
 def _require_success(result: subprocess.CompletedProcess[str], label: str) -> None:
@@ -1156,6 +1166,15 @@ def _module_command(module: str, arguments: Sequence[str]) -> str:
 
 def _output(result: subprocess.CompletedProcess[str]) -> str:
     return f"{result.stdout or ''}\n{result.stderr or ''}"
+
+
+def _hung_output(hung: subprocess.TimeoutExpired) -> str:
+    # The partial output of a killed process is bytes, even with text=True.
+    parts = (hung.stdout, hung.stderr)
+    return "\n".join(
+        part.decode(errors="replace") if isinstance(part, bytes) else part or ""
+        for part in parts
+    )
 
 
 def _tail(output: str) -> str:

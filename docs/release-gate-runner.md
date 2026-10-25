@@ -123,10 +123,12 @@ reproduced its results.
      `Downgrade`, `CheckMigrations`, `RunEntrypoint`;
    - `_verify_parallel_migrations` (two `--migrate-only` processes started
      together on an empty database, both of which must succeed) →
-     `ConcurrentEntrypoints(arguments=("--migrate-only",), environment=...)`
-     as the first step of the fresh scenario. The copies start at the same
-     moment and each is killed after `timeout` seconds (180 by default); the
-     error carries the output of every copy that failed;
+     `ConcurrentEntrypoints(environment=...)` as the first step of the fresh
+     scenario. Its arguments default to `("--migrate-only",)`: the copies
+     must exit, and without the flag the kit entrypoint goes on to serve the
+     application. The copies start at the same moment and each is killed
+     after `timeout` seconds (180 by default); the error carries the output
+     of every copy that failed or hung;
    - `_assert_head` → `AssertRevision`;
    - `_run_expected_*_failure` together with the "revision did not move,
      table is gone, fixture is still there" checks → `ExpectUpgradeFailure`
