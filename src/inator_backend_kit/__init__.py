@@ -337,6 +337,7 @@ if TYPE_CHECKING:
         RELEASE_GATE_HOSTS,
         AssertRevision,
         CheckMigrations,
+        ConcurrentEntrypoints,
         Downgrade,
         ExpectCheckFailure,
         ExpectDowngradeFailure,
@@ -791,6 +792,7 @@ __all__ = [
     "PostgresTemporaryDatabasePolicy",
     "AssertRevision",
     "CheckMigrations",
+    "ConcurrentEntrypoints",
     "Downgrade",
     "ExpectCheckFailure",
     "ExpectDowngradeFailure",
@@ -1329,6 +1331,7 @@ _MODULE_EXPORTS = {
     "postgres_release_gate": (
         "AssertRevision",
         "CheckMigrations",
+        "ConcurrentEntrypoints",
         "Downgrade",
         "ExpectCheckFailure",
         "ExpectDowngradeFailure",

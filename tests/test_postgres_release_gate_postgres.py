@@ -25,6 +25,7 @@ import pytest
 from inator_backend_kit import (
     AssertRevision,
     CheckMigrations,
+    ConcurrentEntrypoints,
     ExpectEntrypointFailure,
     ExpectRejected,
     ExpectUpgradeFailure,
@@ -121,6 +122,28 @@ print(f"entrypoint ran against {database}")
 """
 
 
+# A migration entrypoint in miniature: check, create, and hold the
+# transaction open long enough that a second copy started at the same time
+# overlaps it. With GATE_MIGRATION_LOCK=1 it first takes a transaction-level
+# advisory lock, as the kit's migration runtime does.
+CONCURRENT_ENTRYPOINT = """
+import os
+
+import sqlalchemy as sa
+from sqlalchemy.engine import make_url
+
+url = make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql+psycopg2")
+engine = sa.create_engine(url, poolclass=sa.pool.NullPool)
+with engine.begin() as connection:
+    if os.environ.get("GATE_MIGRATION_LOCK") == "1":
+        connection.execute(sa.text("SELECT pg_advisory_xact_lock(4242)"))
+    if connection.scalar(sa.text("SELECT to_regclass('migrated')")) is None:
+        connection.execute(sa.text("CREATE TABLE migrated (id integer)"))
+        connection.execute(sa.text("SELECT pg_sleep(2)"))
+engine.dispose()
+"""
+
+
 def _project(root: Path, *, leak: str | None = None) -> Path:
     versions = root / "migrations" / "versions"
     versions.mkdir(parents=True)
@@ -134,6 +157,9 @@ def _project(root: Path, *, leak: str | None = None) -> Path:
         textwrap.dedent(head), encoding="utf-8"
     )
     (root / "gate_entry.py").write_text(ENTRYPOINT, encoding="utf-8")
+    (root / "gate_concurrent_entry.py").write_text(
+        CONCURRENT_ENTRYPOINT, encoding="utf-8"
+    )
     (root / "alembic.ini").write_text(
         "[alembic]\nscript_location = %(here)s/migrations\n", encoding="utf-8"
     )
@@ -288,6 +314,38 @@ def test_a_failed_upgrade_that_commits_outside_its_transaction_fails_the_gate(
         )
 
     assert leaked in str(failure.value)
+    assert _leftover_databases() == []
+
+
+def test_concurrent_entrypoints_pass_only_when_the_copies_serialise(
+    tmp_path: Path,
+) -> None:
+    gate = _gate(_project(tmp_path))
+
+    def plan(lock: str) -> tuple[ReleaseScenario, ...]:
+        return (
+            ReleaseScenario(
+                "fresh",
+                (
+                    ConcurrentEntrypoints(
+                        module="gate_concurrent_entry",
+                        environment={"GATE_MIGRATION_LOCK": lock},
+                        timeout=60,
+                    ),
+                ),
+            ),
+        )
+
+    report = gate.run(plan("1"))
+    assert report.steps == (
+        ("fresh", "2 x python -m gate_concurrent_entry at once"),
+    )
+    with pytest.raises(ReleaseGateError, match="1 failed") as failure:
+        gate.run(plan("0"))
+    # The second copy's CREATE TABLE collides with the first one's in the
+    # catalog (a duplicate key on pg_type or pg_class, naming the table).
+    assert "exited 1" in str(failure.value)
+    assert "migrated" in str(failure.value)
     assert _leftover_databases() == []
 
 

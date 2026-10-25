@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import subprocess
 import textwrap
+import threading
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ from sqlalchemy.engine import make_url
 
 from inator_backend_kit import (
     AssertRevision,
+    ConcurrentEntrypoints,
     ExpectCheckFailure,
     ExpectDowngradeFailure,
     ExpectEntrypointFailure,
@@ -528,6 +530,104 @@ def test_an_entrypoint_expected_to_fail_must_fail_for_the_stated_reason(
     world.created.clear()
     with pytest.raises(ReleaseGateError, match="but succeeded"):
         _run(gate, world, ReleaseScenario("fresh", (step,)))
+
+
+def test_concurrent_entrypoints_start_every_copy_at_once_on_the_scenario_database(
+    tmp_path: Path,
+) -> None:
+    # Each copy waits here for the other: a runner that started them one
+    # after another would break the barrier instead of passing it.
+    together = threading.Barrier(3, timeout=10)
+    seen: list[tuple[str, str]] = []
+
+    def entrypoint(
+        _world: World, database: str, command: str
+    ) -> subprocess.CompletedProcess[str]:
+        together.wait()
+        seen.append((database, command))
+        return completed(0)
+
+    world = World(module=entrypoint)
+    gate = WorldGate(_harness(tmp_path, world), world)
+    step = ConcurrentEntrypoints(
+        copies=3,
+        arguments=("--migrate-only",),
+        environment={"MIGRATION_CONNECT_ATTEMPTS": "1"},
+        timeout=30,
+    )
+
+    report = _run(gate, world, ReleaseScenario("fresh", (step,)))
+
+    assert seen == [(_database("fresh"), "scripts.entrypoint --migrate-only")] * 3
+    assert report.steps == (
+        ("fresh", "3 x python -m scripts.entrypoint --migrate-only at once"),
+    )
+    for _command, options in world.commands:
+        assert options["timeout"] == 30
+        assert options["env"]["MIGRATION_CONNECT_ATTEMPTS"] == "1"
+        assert make_url(options["env"]["DATABASE_URL"]).database == _database("fresh")
+
+
+def test_a_concurrent_copy_that_fails_fails_the_gate_with_its_output(
+    tmp_path: Path,
+) -> None:
+    lock = threading.Lock()
+    finished: list[str] = []
+
+    def entrypoint(
+        _world: World, database: str, _command: str
+    ) -> subprocess.CompletedProcess[str]:
+        # The copy that comes second finds the first one's table: what two
+        # startups do without the migration lock.
+        with lock:
+            finished.append(database)
+            if len(finished) == 1:
+                return completed(0, stdout="migrated")
+        return completed(1, stderr='relation "items" already exists')
+
+    world = World(module=entrypoint)
+    gate = WorldGate(_harness(tmp_path, world), world)
+
+    with pytest.raises(ReleaseGateError) as caught:
+        _run(gate, world, ReleaseScenario("fresh", (ConcurrentEntrypoints(),)))
+
+    message = str(caught.value)
+    assert "2 concurrent python -m scripts.entrypoint" in message
+    assert "1 failed" in message
+    assert 'exited 1:\nrelation "items" already exists' in message
+    assert "migrated" not in message
+    assert caught.value.__notes__ == [
+        "Release gate step failed: [fresh] 2 x python -m scripts.entrypoint at once"
+    ]
+    assert world.dropped == [_database("fresh")]
+
+
+def test_a_concurrent_copy_that_hangs_fails_the_gate(tmp_path: Path) -> None:
+    def entrypoint(
+        _world: World, _database: str, command: str
+    ) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(command, 5)
+
+    world = World(module=entrypoint)
+    gate = WorldGate(_harness(tmp_path, world), world)
+
+    with pytest.raises(ReleaseGateError, match="copy 1 ran past 5 s"):
+        _run(
+            gate,
+            world,
+            ReleaseScenario("fresh", (ConcurrentEntrypoints(timeout=5),)),
+        )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"copies": 1}, {"copies": True}, {"timeout": 0}, {"timeout": -1.0}],
+)
+def test_concurrent_entrypoints_refuse_a_plan_that_proves_nothing(
+    options: dict[str, Any],
+) -> None:
+    with pytest.raises(ValueError):
+        ConcurrentEntrypoints(**options)
 
 
 class Diagnostics:

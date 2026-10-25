@@ -98,6 +98,7 @@ PURE_MODULE_EXPORTS = {
     "postgres_release_gate": (
         "AssertRevision",
         "CheckMigrations",
+        "ConcurrentEntrypoints",
         "Downgrade",
         "ExpectCheckFailure",
         "ExpectDowngradeFailure",

@@ -13,6 +13,7 @@ each gate used to copy on top of it:
 | head, previous head, revisions anchored by migration file name, their order | `ReleaseRevisions` (`gate.revisions()`) |
 | `alembic upgrade`/`downgrade`/`check` with the output kept on failure | `Upgrade`, `Downgrade`, `CheckMigrations` |
 | `python -m scripts.entrypoint ...` bound to the scenario database | `RunEntrypoint` |
+| several entrypoint copies started at once, all of which must succeed | `ConcurrentEntrypoints` |
 | "the database is at revision X" | `AssertRevision` |
 | a migration, downgrade or entrypoint that must fail | `ExpectUpgradeFailure`, `ExpectDowngradeFailure`, `ExpectEntrypointFailure` |
 | transactional-rollback verification after that failure | built into the three steps above |
@@ -120,6 +121,12 @@ reproduced its results.
      and previous-head lookup, ordering checks → `ReleaseRevisions`;
    - `_run_alembic`, `_run_alembic_check`, `_run_entrypoint` → `Upgrade`,
      `Downgrade`, `CheckMigrations`, `RunEntrypoint`;
+   - `_verify_parallel_migrations` (two `--migrate-only` processes started
+     together on an empty database, both of which must succeed) →
+     `ConcurrentEntrypoints(arguments=("--migrate-only",), environment=...)`
+     as the first step of the fresh scenario. The copies start at the same
+     moment and each is killed after `timeout` seconds (180 by default); the
+     error carries the output of every copy that failed;
    - `_assert_head` → `AssertRevision`;
    - `_run_expected_*_failure` together with the "revision did not move,
      table is gone, fixture is still there" checks → `ExpectUpgradeFailure`

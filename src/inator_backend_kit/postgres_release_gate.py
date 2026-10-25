@@ -16,6 +16,7 @@ gate.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from types import ModuleType
 from typing import Protocol, cast
 
@@ -42,6 +44,7 @@ RELEASE_GATE_ADMIN_PASSWORD = "release-gate"
 RELEASE_GATE_HOSTS = frozenset({"postgres", "localhost", "127.0.0.1", "::1"})
 
 _OUTPUT_TAIL_CHARACTERS = 4000
+_CONCURRENT_TIMEOUT_SECONDS = 180.0
 _DIFFERENCE_ROWS = 20
 _VERSION_TABLE = re.compile(r"[a-z_][a-z0-9_]*")
 _MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
@@ -383,11 +386,13 @@ class PostgresReleaseGate:
         *arguments: str,
         environment: Mapping[str, str] | None = None,
         drivername: str = "postgresql+asyncpg",
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess[str]:
         """Run ``python -m module`` from the backend root, bound to *database*.
 
         ``DATABASE_URL`` always names the validated disposable database and
-        cannot be overridden through *environment*.
+        cannot be overridden through *environment*.  A *timeout* (seconds)
+        kills the process and raises ``subprocess.TimeoutExpired``.
         """
 
         if not isinstance(module, str) or _MODULE_NAME.fullmatch(module) is None:
@@ -399,6 +404,7 @@ class PostgresReleaseGate:
             raise ValueError(
                 "the release gate owns DATABASE_URL; it cannot be overridden"
             )
+        options: dict[str, object] = {} if timeout is None else {"timeout": timeout}
         return self.harness.process_runner(
             [sys.executable, "-m", module, *arguments],
             cwd=self.harness.backend_root,
@@ -409,6 +415,7 @@ class PostgresReleaseGate:
             check=False,
             capture_output=True,
             text=True,
+            **options,
         )
 
     def run_entrypoint(
@@ -431,6 +438,61 @@ class PostgresReleaseGate:
             ),
             f"{_module_command(module, arguments)} on {database}",
         )
+
+    def run_entrypoints_concurrently(
+        self,
+        database: str,
+        *arguments: str,
+        copies: int = 2,
+        module: str = "scripts.entrypoint",
+        environment: Mapping[str, str] | None = None,
+        drivername: str = "postgresql+asyncpg",
+        timeout: float = _CONCURRENT_TIMEOUT_SECONDS,
+    ) -> None:
+        """Start *copies* of the entrypoint on *database* at once; all must succeed.
+
+        Two replicas, or a restart racing a deploy job, run the migration
+        entrypoint side by side.  Each copy must wait for the others on the
+        migration lock and then find the database migrated.  A copy that
+        fails (a table created twice, a second version row) or runs past
+        *timeout* seconds fails the gate with every failing copy's output.
+        """
+
+        _require_copies(copies)
+        _require_timeout(timeout)
+        command = _module_command(module, arguments)
+        # The barrier releases every thread together, so the processes start
+        # at the same moment instead of one after the other's startup.
+        start = threading.Barrier(copies)
+
+        def run_copy(_copy: int) -> subprocess.CompletedProcess[str] | None:
+            start.wait(timeout=timeout)
+            try:
+                return self.run_module(
+                    database,
+                    module,
+                    *arguments,
+                    environment=environment,
+                    drivername=drivername,
+                    timeout=timeout,
+                )
+            except subprocess.TimeoutExpired:
+                return None
+
+        with ThreadPoolExecutor(max_workers=copies) as pool:
+            results = list(pool.map(run_copy, range(copies)))
+        failures = [
+            f"copy {number} ran past {timeout:g} s"
+            if result is None
+            else f"copy {number} exited {result.returncode}:\n{_tail(_output(result))}"
+            for number, result in enumerate(results, start=1)
+            if result is None or result.returncode != 0
+        ]
+        if failures:
+            raise ReleaseGateError(
+                f"{copies} concurrent {command} on {database}: "
+                f"{len(failures)} failed\n" + "\n".join(failures)
+            )
 
     # Expected failures ---------------------------------------------------
 
@@ -807,6 +869,45 @@ class RunEntrypoint:
 
 
 @dataclass(frozen=True, slots=True)
+class ConcurrentEntrypoints:
+    """*copies* of the migration entrypoint, started at once, must all succeed.
+
+    Proves that concurrent startups serialise on the migration lock instead
+    of racing each other into a half-migrated database.  Run it on an empty
+    database, where the race is widest.
+    """
+
+    copies: int = 2
+    arguments: tuple[str, ...] = ()
+    module: str = "scripts.entrypoint"
+    environment: Mapping[str, str] | None = None
+    drivername: str = "postgresql+asyncpg"
+    timeout: float = _CONCURRENT_TIMEOUT_SECONDS
+
+    def __post_init__(self) -> None:
+        _require_copies(self.copies)
+        _require_timeout(self.timeout)
+
+    @property
+    def description(self) -> str:
+        command = _module_command(self.module, self.arguments)
+        return f"{self.copies} x {command} at once"
+
+    def run(
+        self, gate: PostgresReleaseGate, database: str, databases: Mapping[str, str]
+    ) -> None:
+        gate.run_entrypoints_concurrently(
+            database,
+            *self.arguments,
+            copies=self.copies,
+            module=self.module,
+            environment=self.environment,
+            drivername=self.drivername,
+            timeout=self.timeout,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ExpectUpgradeFailure:
     """The upgrade must fail with *reason* and leave the database as it was."""
 
@@ -1030,6 +1131,16 @@ def _require_reason(reason: str) -> None:
             "an expected failure needs a non-empty reason, so that a failure for "
             "another cause cannot pass the gate"
         )
+
+
+def _require_copies(copies: int) -> None:
+    if type(copies) is not int or copies < 2:
+        raise ValueError("concurrent entrypoints need at least two copies")
+
+
+def _require_timeout(timeout: float) -> None:
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or not timeout > 0:
+        raise ValueError("timeout must be a positive number of seconds")
 
 
 def _require_success(result: subprocess.CompletedProcess[str], label: str) -> None:

@@ -5,6 +5,17 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Added
+
+- `ConcurrentEntrypoints`, a release-gate runner step (and
+  `PostgresReleaseGate.run_entrypoints_concurrently`): several copies of the
+  migration entrypoint start at the same moment on one scenario database and
+  must all succeed, which proves that concurrent startups serialise on the
+  migration lock. familyinator3000, thinginator3000, cookinator3000 and
+  todoinator3000 each carried this check as `_verify_parallel_migrations`,
+  the one scenario that kept them off the runner (issue #85).
+  `PostgresReleaseGate.run_module` takes an optional `timeout`.
+
 ## 1.2.0 — 2026-10-25
 
 A minor release on 1.x: file storage, photo decoding, a file-store launcher
