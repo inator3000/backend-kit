@@ -5,6 +5,14 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.4.0 — 2026-10-25
+
+A minor release on 1.x: the file storage of 1.2.0 gets streamed downloads
+with a cache policy, an upload commit that never removes the file of a row
+that committed, and a check that compares a store with its rows, from the
+thinginator3000 audit of 2026-10-22 (B3, A12, B4, A5, A6, D7; PR #90).
+Additive: consumers need no change until they adopt.
+
 ### Added
 
 - Streamed downloads of stored files (thinginator3000 audit 2026-10-22 B3,
@@ -37,6 +45,12 @@ Releases before this file existed are described in their
 
 - Nothing changes until an application adopts. `FileStore`, the protocol,
   gains `open()`; a test double typed against it needs one.
+- Adopting `stored_file_response()`: a test harness that calls the ASGI app
+  with its own `receive()` must not answer `http.disconnect` right after the
+  request body. A streamed response listens for the disconnect and stops,
+  so such a harness reads an empty body (thinginator3000's did). Make the
+  second call wait (`await anyio.sleep_forever()`), as a connected client
+  does; `httpx.ASGITransport` already does.
 
 ## 1.3.0 — 2026-10-25
 
