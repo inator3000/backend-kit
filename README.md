@@ -1185,7 +1185,7 @@ settings are parsed strictly.
 downgrade, another release that migrated under the running app). It costs one
 SELECT per readiness request.
 
-`require_unicode_case_folding` is True by default (since 1.4.0): every
+`require_unicode_case_folding` is True by default (since 1.5.0): every
 application's lookups and unique indexes may rely on `lower()`
 (case-insensitive logins, names, e-mail addresses, searches). `lower()`
 follows the database's character type: in a database created with

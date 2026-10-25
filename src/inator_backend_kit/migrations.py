@@ -271,7 +271,7 @@ class AlembicMigrationRuntime:
         a legacy schema opts in, and its ``preflight_validator`` then decides.
         The validator adds checks; it never replaces this refusal.
 
-        ``require_unicode_case_folding`` (True by default since 1.4.0):
+        ``require_unicode_case_folding`` (True by default since 1.5.0):
         ``upgrade`` and ``preflight`` refuse a PostgreSQL database that folds
         ASCII letters only (``LC_CTYPE=C``), naming its locale, how to
         recreate it and how to opt out, before anything else happens to it.

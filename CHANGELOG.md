@@ -27,11 +27,12 @@ Releases before this file existed are described in their
   application that passed nothing and runs on an ASCII-only database (the
   README promised it would keep migrating there). By the policy that needs a
   major; this ships in a 1.x minor on purpose, following the decision to turn it on
-  by default for every application and the round's plan, which named the
-  release 1.4.0. Why it is safe to: the kit's consumers are the fleet's 13
-  applications, all on one PostgreSQL 18.6 whose databases fold Unicode
-  (checked read-only 2026-10-25), and each moves to 1.4.0 in its own pull
-  request, which handles the one case that changes (below).
+  by default for every application and the round's plan, which made the
+  release a 1.x minor. Why it is
+  safe to: the kit's consumers are the fleet's 13 applications, all on one
+  PostgreSQL 18.6 whose databases fold Unicode (checked read-only
+  2026-10-25), and each moves to 1.5.0 in its own pull request, which
+  handles the one case that changes (below).
 
 ### Upgrading
 

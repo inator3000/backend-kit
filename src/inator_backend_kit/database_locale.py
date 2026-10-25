@@ -7,7 +7,7 @@ defaults) or with the SQL_ASCII encoding it folds ASCII letters only:
 ``lower(login)`` simply accepts ``Änne`` next to ``änne``, and a lookup by
 the other spelling finds nothing.
 
-Since 1.4.0 the kit states that precondition for every application instead
+Since 1.5.0 the kit states that precondition for every application instead
 of each one finding out from a user: ``AlembicMigrationRuntime`` refuses such
 a database before it migrates and in the preflight, and
 ``PostgresReleaseGate`` refuses its rehearsal databases with the same

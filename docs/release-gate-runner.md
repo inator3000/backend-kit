@@ -182,7 +182,7 @@ says.
    (`DATABASE_URL=postgresql+asyncpg://postgres:release-gate@127.0.0.1:5432/postgres`).
    Both must pass on the current head.
    The harness accepts port 5432 or none; a second server on another port
-   needs `release_gate_harness(..., allowed_ports=(5433,))`. Since 1.4.0
+   needs `release_gate_harness(..., allowed_ports=(5433,))`. Since 1.5.0
    `PostgresReleaseGate(harness)` refuses a scenario database that folds
    ASCII letters only (`require_unicode_case_folding` is True by default): on
    a server whose default locale is `C` the gate stops before its first step

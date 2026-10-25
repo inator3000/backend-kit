@@ -272,7 +272,7 @@ class PostgresReleaseGate:
         require_unicode_case_folding: bool = True,
         require_unicode_ctype: bool = False,
     ) -> None:
-        """``require_unicode_case_folding`` (True by default since 1.4.0):
+        """``require_unicode_case_folding`` (True by default since 1.5.0):
         the gate refuses, before its first step, a scenario database that
         folds ASCII letters only, with the sentence the migration runtime
         uses. An application whose lookups and unique indexes do not rely on

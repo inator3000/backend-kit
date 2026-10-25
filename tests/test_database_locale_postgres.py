@@ -193,7 +193,7 @@ def test_by_default_an_ascii_only_database_is_refused_and_left_untouched(
     create_database: CreateDatabase, tmp_path: Path
 ) -> None:
     url = create_database(ASCII_ONLY)
-    # No option: the check is on by default since 1.4.0.
+    # No option: the check is on by default since 1.5.0.
     runtime = _runtime(url, tmp_path)
 
     with pytest.raises(RuntimeError) as refusal:
