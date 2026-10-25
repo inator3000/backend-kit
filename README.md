@@ -406,6 +406,92 @@ path.write_bytes(chunk)
 The guard is a reserve, not a quota: it does not count what one workspace or
 user has stored.
 
+### File storage and photos
+
+Applications that keep uploaded files on a local directory (photos, scans,
+documents) share four modules. They are imported from their modules, not
+from the package facade; `photos` needs the `photos` extra (Pillow):
+
+```toml
+dependencies = ["inator-backend-kit[photos]==<version>"]
+```
+
+```python
+from enum import StrEnum
+
+from inator_backend_kit.file_storage import DiskFileStore
+from inator_backend_kit.photos import Crop, PhotoDecoder
+
+
+class Variant(StrEnum):  # the stored objects of one file id; values are suffixes
+    ORIGINAL = "orig"
+    THUMBNAIL = "thumb"
+
+
+store = DiskFileStore(settings.files_dir, variants=Variant)
+decoder = PhotoDecoder(refuse=errors.unsupported_file, preview_edge=1600)
+
+made = decoder.decode(upload)          # content_type, upright width/height, WebP variants
+store.check_free_space()
+store.write(workspace_id, file_id, {Variant.ORIGINAL: upload, Variant.THUMBNAIL: made.thumbnail})
+square = decoder.portrait(upload, Crop(x=0.1, y=0.1, w=0.2, h=0.25))
+```
+
+- **`DiskFileStore`** keeps `<root>/<workspace id hex>/<file id hex>.<variant>`:
+  no part of a path comes from the client. Each variant is written to a
+  temporary name, fsynced and renamed (then the directory is fsynced); a
+  failed write removes the variants it already wrote. Reads never follow a
+  symlink. `remove()` deletes every variant and only logs a failure (call it
+  after the commit that forgets the file). The default `guard` is a
+  `DiskSpaceGuard` on the root with `DISK_RESERVE_BYTES`.
+- **`PhotoDecoder`** judges a file by its bytes (JPEG, PNG, WebP, AVIF; a JPEG
+  with an MP index is a JPEG) and decodes it within a budget for a 1 GiB
+  container: one decode at a time per process, a per-format pixel budget
+  (`MAX_DECODED_PIXELS`: 40 MP JPEG/PNG, 16 MP WebP/AVIF), JPEG `draft`
+  decoding at a reduced scale with the budget on the declared size for a
+  JPEG whose first scan carries fewer components than the frame
+  (progressive, one scan per component), lossless and hierarchical JPEG
+  frames refused (libjpeg-turbo ignores the scale there and overruns the
+  buffer). No full-size copy is made; variants are WebP without metadata.
+  `refuse` builds the application's own 422; `thumbnail_edge` (480),
+  `preview_edge` (none), `portrait_edge` (256) and the qualities are the
+  per-app knobs, and `max_decoded_pixels` is a mutable copy every call reads.
+  `decode(read_exif=...)` hands the parsed EXIF to the application (a GPS
+  reader) inside the decode. `photo_type()` and `verified_type()` tell
+  whether a file is a photo without decoding it (a photo stored as a
+  document). `is_pdf()`, `is_plain_text()` (UTF-8, no NUL, not markup),
+  `clean_name()` (last path segment, `tidy` = control characters removed by
+  default, NFC, 200 characters), `download_name()` and `sha256()` cover the
+  rest of an upload.
+- **`runtime_launcher.launch()`** is the privileged launcher below for a file
+  store: as root it hands the store to 10001:10001 for the API and the storage
+  probe (not for `--migrate-only` / `--migration-preflight`), spools
+  multipart uploads on the store (`TMPDIR=<root>/.multipart-spool`), drops to
+  the app identity and execs the command. The application keeps a short
+  script run with `python -I -S`, because the virtualenv must be added
+  before the kit can be imported:
+
+  ```python
+  import sys
+  from pathlib import Path
+
+  sys.path.append(
+      f"/app/backend/.venv/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
+  )
+  from inator_backend_kit.runtime_launcher import launch
+
+  if __name__ == "__main__":
+      launch(sys.argv[1:], storage_root=Path("/app/thing-files"), storage_name="thing-files")
+  ```
+- **`python -m inator_backend_kit.storage_probe --root <store> --hold-ready-file <path>`**
+  is the release-test Compose service that proves the launcher handed a
+  fresh root-owned volume over: it must run as 10001:10001 with no
+  capabilities, spool on the store, write, read and remove a file, then it
+  writes the ready file and holds. It opens no database.
+
+The original upload is the application's to keep: the kit never rewrites
+it, so its EXIF (and GPS) stays as uploaded.
+
 ## What's in the kit
 
 | Symbol                  | Purpose                                                      |
@@ -1210,9 +1296,11 @@ supplementary groups, and `NoNewPrivs` from `/proc/self/status`.
 `RuntimeIdentityOperations` make the operating-system boundary injectable for
 tests and constrained runtimes.
 
-Command detection, fixed product paths, special directory preparation (for
-example Health's multipart spool), and application error classes remain in
-the consumer launcher.
+`runtime_launcher.launch()` composes both for an application whose file
+store is one bind mount (see File storage and photos). An application with
+other commands or directories (Health's document store) keeps its own
+launcher with its command detection, product paths, special directories and
+error classes.
 
 ### Public auth throttling
 

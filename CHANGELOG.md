@@ -5,6 +5,32 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Added
+
+- File storage and photos for applications that keep uploads on disk, from
+  the copies familyinator3000, thinginator3000 and cookinator3000 carried
+  (familyinator3000 audit 2026-10-22, cookinator3000 audit E-P2-2; issue
+  #82). Each is imported from its module; `photos` needs the new `photos`
+  extra (Pillow 13):
+  - `inator_backend_kit.file_storage.DiskFileStore`: atomic, fsynced writes
+    under server-made `<workspace>/<file>.<variant>` paths, a failed write
+    leaves no variant behind, reads never follow a symlink, the
+    `DiskSpaceGuard` reserve; `FileStore` is its protocol.
+  - `inator_backend_kit.photos.PhotoDecoder`: JPEG/PNG/WebP/AVIF by their
+    bytes, decoded one at a time within a per-format pixel budget, at a
+    reduced JPEG scale, with lossless/hierarchical JPEG frames refused, MPO
+    read as JPEG and multi-scan JPEGs held to their declared size; upright
+    WebP thumbnail, optional viewer preview and portrait squares without
+    metadata. The refusal, the edges, the qualities and the budget are the
+    application's. Also `clean_name`, `download_name`, `is_pdf`,
+    `is_plain_text`, `sha256` and the type constants.
+  - `inator_backend_kit.runtime_launcher.launch()`: the root launcher that
+    hands a file store to 10001:10001, spools multipart uploads on it, drops
+    every privilege and execs the API; the application keeps a short
+    `python -I -S` script that adds its virtualenv and calls it.
+  - `python -m inator_backend_kit.storage_probe`: the release-test probe that
+    the launcher handed a fresh root-owned store over.
+
 ## 1.1.0 — 2026-10-23
 
 A minor release on 1.x: text a database can store and a multipart reader that

@@ -20,6 +20,10 @@ dependencies = [
 secrets = [
     "cryptography>=46",
 ]
+# inator_backend_kit.photos: photo decoding, thumbnails, previews, portraits.
+photos = [
+    "pillow>=13",
+]
 # inator_backend_kit.testing: test engines, the PostgreSQL switch, ASGI client.
 testing = [
     "aiosqlite>=0.20",
@@ -32,6 +36,7 @@ test = [
     "cryptography>=46",
     "cyclonedx-bom>=7.0,<8.0",
     "httpx>=0.27",
+    "pillow>=13",
     "psycopg2-binary>=2.9.11",
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
