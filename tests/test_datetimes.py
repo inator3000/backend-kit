@@ -285,3 +285,24 @@ def test_posix_and_right_trees_are_refused_where_the_host_ships_them(
     finally:
         reset_tzpath()
         ZoneInfo.clear_cache()
+
+
+def test_a_zone_lookup_that_fails_for_another_reason_stays_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Only a name too long for a file name is an unknown zone; a lookup the
+    # server cannot do (EACCES, EMFILE, EIO) is the server's failure, not
+    # the client's bad input.
+    import errno
+
+    from inator_backend_kit import datetimes
+
+    def unreadable(_name: str) -> ZoneInfo:
+        raise OSError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(datetimes, "ZoneInfo", unreadable)
+
+    with pytest.raises(OSError) as raised:
+        canonical_timezone_name("Europe/Kyiv")
+    assert not isinstance(raised.value, InvalidTimezoneError)
+    assert raised.value.errno == errno.EACCES
