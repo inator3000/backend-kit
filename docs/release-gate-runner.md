@@ -107,14 +107,18 @@ creates a migration role or builtin-locale databases through
 Do this one application at a time. The old script stays until the new one has
 reproduced its results. That can be one change, when steps 5 and 6 are run
 before it and recorded in its pull request: both gates against the same
-server, and every deliberate break rejected by both. The runner then takes
-the old path at once, as familyinator3000 #140, thinginator3000 #45 and
-cookinator3000 #31 did (the old script is in the history, and CI runs the new
-one before the merge). Without that record, keep the old script for a
-release, as step 7 says.
+server, all three kinds of break from step 6, and every break the old gate
+rejects rejected by the runner too, in the same scenario. A break only the
+runner rejects is a gap it closes; record it, it does not hold the change
+back. The runner then takes the old path at once, as familyinator3000 #140
+did (the old script is in the history, and CI runs the new one before the
+merge). Without that record, keep the old script for a release, as step 7
+says.
 
 1. **Pin a kit that ships the runner.** Keep `postgres_release_gate.py`
-   untouched and add `postgres_release_gate_runner.py` beside it.
+   untouched and add `postgres_release_gate_runner.py` beside it. On the
+   one-change path the two stand side by side only in the working tree for
+   steps 5 and 6; the pull request replaces the old script in place.
 2. **Keep the fixtures and assertions.** Move the app-owned functions (seeds,
    domain schema checks, lock-order and ASGI contracts) unchanged, or import
    them from the old script. Change only their signature to take the database
@@ -185,9 +189,9 @@ release, as step 7 says.
    An application that uses `pg_trgm` adds `require_unicode_ctype=True`.
 6. **Break the head migration on purpose and run both gates again.** Try a
    missing index, a failing statement, and a fixture that no longer collides.
-   Both gates must reject each break, and the runner should name the same
-   scenario. Where the runner rejects and the old gate passes, the old gate
-   had a gap. Record it in the pull request.
+   Every break the old gate rejects, the runner must reject too, in the
+   same scenario. Where the runner rejects and the old gate passes, the old
+   gate had a gap. Record it in the pull request.
 7. **Switch CI to the new script** only after steps 5 and 6, and only on a
    kit release whose own CI ran `tests/test_postgres_release_gate_postgres.py`
    against a PostgreSQL service. It does: the `postgres-release-gate` job in
