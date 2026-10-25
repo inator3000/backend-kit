@@ -5,6 +5,15 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.5.0 — 2026-10-25
+
+A minor release on 1.x with one deliberate behaviour change: the Unicode
+case-folding check is on by default for every application
+(PR #91). A C-locale or SQL_ASCII PostgreSQL database now refuses to start an
+application that did not opt out; the fleet's databases all fold Unicode, so
+nothing in production changes. This is a recorded exception to the 1.x
+compatibility policy (below).
+
 ### Changed
 
 - `require_unicode_case_folding` is True by default in
@@ -28,8 +37,7 @@ Releases before this file existed are described in their
   README promised it would keep migrating there). By the policy that needs a
   major; this ships in a 1.x minor on purpose, following the decision to turn it on
   by default for every application and the round's plan, which made the
-  release a 1.x minor. Why it is
-  safe to: the kit's consumers are the fleet's 13 applications, all on one
+  release a 1.x minor. Why it is safe to: the kit's consumers are the fleet's 13 applications, all on one
   PostgreSQL 18.6 whose databases fold Unicode (checked read-only
   2026-10-25), and each moves to 1.5.0 in its own pull request, which
   handles the one case that changes (below).
