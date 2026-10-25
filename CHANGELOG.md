@@ -22,6 +22,16 @@ Releases before this file existed are described in their
   application whose lookups and unique indexes do not rely on `lower()`
   beyond ASCII. SQLite is never refused. `require_unicode_ctype` stays off by
   default.
+- **An exception to the stable compatibility policy (1.0.0).** Turning the
+  default around breaks the documented 1.x behaviour for one case: an
+  application that passed nothing and runs on an ASCII-only database (the
+  README promised it would keep migrating there). By the policy that needs a
+  major; this ships in a 1.x minor on purpose, following the decision to turn it on
+  by default for every application and the round's plan, which named the
+  release 1.4.0. Why it is safe to: the kit's consumers are the fleet's 13
+  applications, all on one PostgreSQL 18.6 whose databases fold Unicode
+  (checked read-only 2026-10-25), and each moves to 1.4.0 in its own pull
+  request, which handles the one case that changes (below).
 
 ### Upgrading
 
@@ -29,10 +39,14 @@ Releases before this file existed are described in their
   (PostgreSQL 18.6, provider libc, `en_US.utf8`) fold Unicode, as do the
   `postgres` images CI runs on. An application that passed
   `require_unicode_case_folding=True` may drop the argument.
-- A test that builds a `PostgresReleaseGate` on a fake connection, or that
-  migrates a C-locale database on purpose, passes
+- A gate or test that migrates an ASCII-only database on purpose, or builds a
+  `PostgresReleaseGate` on a fake connection, passes
   `require_unicode_case_folding=False`: the gate now runs one locale probe
-  per scenario database before its first step.
+  per scenario database before its first step. In the fleet that is
+  healthinator3000's `locales` gate (`PostgresReleaseGate(OWNER)` in
+  `scripts/postgres_release_gate.py`, whose `ascii_case_folding` scenario is a
+  libc `C` database so that the gate can show the application refusing it);
+  it becomes `PostgresReleaseGate(OWNER, require_unicode_case_folding=False)`.
 
 ## 1.4.0 — 2026-10-25
 
