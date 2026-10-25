@@ -49,8 +49,9 @@ they adopt (see Upgrading).
   `max_decoded_pixels` the app re-exports if its tests patch the budget, the
   launcher body with `launch(sys.argv[1:], storage_root=..., storage_name=...)`
   under the existing `-I -S` stub, and the release-test probe command with
-  `python -m inator_backend_kit.storage_probe --root <store>` (it imports no
-  application settings). The README's «File storage and photos» shows each.
+  `python -m inator_backend_kit.storage_probe --root <store>
+  --hold-ready-file <the existing ready file>` (it imports no application
+  settings). The README's «File storage and photos» shows each.
 
 ## 1.1.0 — 2026-10-23
 
