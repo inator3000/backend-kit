@@ -492,6 +492,60 @@ square = decoder.portrait(upload, Crop(x=0.1, y=0.1, w=0.2, h=0.25))
 The original upload is the application's to keep: the kit never rewrites
 it, so its EXIF (and GPS) stays as uploaded.
 
+#### Downloads, upload commits and reconciling the store
+
+```python
+from inator_backend_kit.file_responses import FileCache, file_etag, stored_file_response
+from inator_backend_kit.file_storage import write_then_commit
+
+stored = await anyio.to_thread.run_sync(store.open, workspace_id, file.id, Variant.THUMBNAIL)
+if stored is None:
+    raise errors.file_not_found()
+return stored_file_response(
+    stored,
+    request=request,
+    media_type="image/webp",
+    file_name=name,
+    cache=FileCache.IMMUTABLE,  # a file id's bytes never change
+    etag=file_etag(file.sha256, Variant.THUMBNAIL, name),
+)
+```
+
+- **`DiskFileStore.open()`** returns a `StoredObject` (an opened handle and
+  its size; no symlink followed, only a regular file) or `None`.
+  **`stored_file_response()`** streams it in 64 KiB chunks read off the event
+  loop and closes it however the response ends, so a 25 MiB document costs
+  one chunk of memory, not 25 MiB per download. It sets `Content-Length`,
+  `Content-Disposition` (ASCII fallback + UTF-8 name, also as
+  `content_disposition()`), `nosniff` and a sandboxing CSP. `cache` is
+  `FileCache.IMMUTABLE` (`private, max-age=31536000, immutable`: content
+  addressed by its file id, such as photos and their thumbnails),
+  `REVALIDATE` (`private, no-cache`) or `NO_STORE` (`private, no-store`: a
+  document whose deletion or the reader's removal must take effect at once).
+  With an `etag`, a matching `If-None-Match` is a body-less 304. `read()`
+  stays for code that needs the bytes (decoding, exports).
+- **`write_then_commit(store, ws, file_id, contents, commit, committed=...)`**
+  writes the variants, runs the transaction that adds the row, and when that
+  fails removes the files only if `committed()` (a fresh-session "does the
+  row exist?") answers `False`. A commit can fail after the server applied
+  it (lost acknowledgement, cancellation); removing the bytes then leaves a
+  row whose file is gone. If the check says yes, fails or takes longer than
+  10 s, the files stay for the reconcile tool.
+- **`inator_backend_kit.file_reconcile`** compares a store directory with the
+  rows: `reconcile_file_store(root, Variant, rows)` reports unreferenced
+  objects, rows whose required variants are missing, stale `.tmp`/`.part`
+  names and multipart spool files, and anything unrecognised; files younger
+  than the grace (1 h) are left alone, because an upload's bytes land before
+  its row. `delete_orphans(report)` removes unreferenced objects and stale
+  temporaries after re-checking each path; rows with missing files are only
+  reported (a backup may still hold the file), unrecognised entries never
+  touched. The application owns the rows: `StoredFileRef.of(ws, file_id,
+  required, optional)` per row. `reconcile_cli(argv, [ReconcileTarget(...)])`
+  is the operator command (dry run, `--delete`, `--grace-hours`, exit 1 when
+  something is left); an application wraps it in a script that reads its
+  rows, and documents it next to its backups. Run it by hand after a restore
+  or when the disk fills, never on a schedule in production.
+
 ## What's in the kit
 
 | Symbol                  | Purpose                                                      |

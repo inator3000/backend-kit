@@ -8,10 +8,12 @@ from enum import StrEnum
 from types import SimpleNamespace
 from uuid import uuid4
 
+import anyio
 import pytest
 
 from inator_backend_kit import DiskSpaceGuard, InsufficientStorageError
-from inator_backend_kit.file_storage import DiskFileStore
+from inator_backend_kit import file_storage
+from inator_backend_kit.file_storage import DiskFileStore, write_then_commit
 
 
 class Variant(StrEnum):
@@ -96,3 +98,143 @@ def test_ensure_root_creates_a_private_directory(tmp_path) -> None:
     store = _store(tmp_path)
     store.ensure_root()
     assert (tmp_path / "files").stat().st_mode & 0o777 == 0o700
+
+
+def test_open_hands_out_the_checked_file_even_if_its_path_changes(tmp_path) -> None:
+    store = _store(tmp_path)
+    workspace_id, file_id = uuid4(), uuid4()
+    store.write(workspace_id, file_id, {Variant.ORIGINAL: b"first bytes"})
+    with store.open(workspace_id, file_id, Variant.ORIGINAL) as stored:
+        assert stored.size == len(b"first bytes")
+        store.remove(workspace_id, file_id)
+        assert stored.handle.read() == b"first bytes"
+    assert stored.handle.closed
+    assert store.open(workspace_id, file_id, Variant.ORIGINAL) is None
+
+
+def test_open_refuses_a_symlink_or_a_directory_in_a_files_place(tmp_path) -> None:
+    store = _store(tmp_path)
+    workspace_id, file_id = uuid4(), uuid4()
+    secret = tmp_path / "secret"
+    secret.write_bytes(b"not yours")
+    path = store.path(workspace_id, file_id, Variant.ORIGINAL)
+    path.parent.mkdir(parents=True)
+    path.symlink_to(secret)
+    with pytest.raises(OSError):
+        store.open(workspace_id, file_id, Variant.ORIGINAL)
+    store.path(workspace_id, file_id, Variant.THUMBNAIL).mkdir()
+    with pytest.raises(OSError):
+        store.open(workspace_id, file_id, Variant.THUMBNAIL)
+
+
+def _variants_on_disk(tmp_path, workspace_id) -> list[str]:
+    directory = tmp_path / "files" / workspace_id.hex
+    return sorted(os.listdir(directory)) if directory.exists() else []
+
+
+@pytest.mark.asyncio
+async def test_write_then_commit_keeps_the_files_of_a_committed_row(tmp_path) -> None:
+    store = _store(tmp_path)
+    workspace_id, file_id = uuid4(), uuid4()
+
+    async def commit() -> str:
+        return "row"
+
+    async def committed() -> bool:
+        raise AssertionError("not asked when the commit succeeds")
+
+    result = await write_then_commit(
+        store, workspace_id, file_id, {Variant.ORIGINAL: b"raw"}, commit, committed=committed
+    )
+    assert result == "row"
+    assert _variants_on_disk(tmp_path, workspace_id) == [f"{file_id.hex}.orig"]
+
+
+@pytest.mark.asyncio
+async def test_a_commit_refused_before_it_applied_removes_the_files(tmp_path) -> None:
+    store = _store(tmp_path)
+    workspace_id, file_id = uuid4(), uuid4()
+
+    async def commit():
+        raise LookupError("thing went away")
+
+    async def committed() -> bool:
+        return False
+
+    with pytest.raises(LookupError):
+        await write_then_commit(
+            store,
+            workspace_id,
+            file_id,
+            {Variant.ORIGINAL: b"raw", Variant.THUMBNAIL: b"x"},
+            commit,
+            committed=committed,
+        )
+    assert _variants_on_disk(tmp_path, workspace_id) == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_commit_whose_row_is_there_keeps_the_files(tmp_path) -> None:
+    """The server applied the commit, the acknowledgement was lost: the row
+    names the file, so the file must stay."""
+
+    store = _store(tmp_path)
+    workspace_id, file_id = uuid4(), uuid4()
+
+    async def commit():
+        raise ConnectionResetError("connection lost while awaiting COMMIT")
+
+    async def committed() -> bool:
+        return True
+
+    with pytest.raises(ConnectionResetError):
+        await write_then_commit(
+            store, workspace_id, file_id, {Variant.ORIGINAL: b"raw"}, commit, committed=committed
+        )
+    assert _variants_on_disk(tmp_path, workspace_id) == [f"{file_id.hex}.orig"]
+
+
+@pytest.mark.asyncio
+async def test_an_unanswerable_commit_check_keeps_the_files(tmp_path, monkeypatch) -> None:
+    store = _store(tmp_path)
+    monkeypatch.setattr(file_storage, "COMMIT_CHECK_SECONDS", 0.05)
+
+    async def commit():
+        raise ConnectionResetError("lost")
+
+    async def failing_check() -> bool:
+        raise ConnectionRefusedError("database down")
+
+    async def hanging_check() -> bool:
+        await anyio.sleep(30)
+        return False
+
+    for check in (failing_check, hanging_check):
+        workspace_id, file_id = uuid4(), uuid4()
+        with pytest.raises(ConnectionResetError):
+            await write_then_commit(
+                store, workspace_id, file_id, {Variant.ORIGINAL: b"raw"}, commit, committed=check
+            )
+        assert _variants_on_disk(tmp_path, workspace_id) == [f"{file_id.hex}.orig"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_commit_still_decides_about_its_files(tmp_path) -> None:
+    store = _store(tmp_path)
+    workspace_id, file_id = uuid4(), uuid4()
+    asked = []
+
+    async def commit():
+        await anyio.sleep(30)
+
+    async def committed() -> bool:
+        await anyio.sleep(0)
+        asked.append(True)
+        return False
+
+    with anyio.move_on_after(0.05):
+        await write_then_commit(
+            store, workspace_id, file_id, {Variant.ORIGINAL: b"raw"}, commit, committed=committed
+        )
+    assert asked == [True]
+    assert _variants_on_disk(tmp_path, workspace_id) == []

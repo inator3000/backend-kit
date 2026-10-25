@@ -10,6 +10,12 @@ place, so a reader never sees half a file and a crash leaves at most a
 The variants of one file id (the bytes as uploaded, a thumbnail, ...) are the
 members of an application's ``StrEnum``; their values are the file suffixes.
 
+``open`` hands out an opened file to stream (a download never loads the whole
+object into memory; :mod:`inator_backend_kit.file_responses` sends it).
+``write_then_commit`` is the upload order: bytes first, then the row, and the
+bytes are removed again only when the row is known not to have committed.
+:mod:`inator_backend_kit.file_reconcile` compares the directory with the rows.
+
 The free-space reserve is :class:`~inator_backend_kit.disk_space.DiskSpaceGuard`
 on the same directory: ``check_free_space`` refuses a write with 507
 ``insufficient_storage``, and the guard's readiness check fails ``/api/ready``
@@ -25,11 +31,15 @@ import contextlib
 import logging
 import os
 import secrets
-from collections.abc import Mapping
+import stat
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Generic, Protocol, TypeVar
+from typing import BinaryIO, Generic, Protocol, TypeVar
 from uuid import UUID
+
+import anyio
 
 from .disk_space import DiskSpaceGuard, disk_reserve_bytes_from_env
 
@@ -39,6 +49,32 @@ _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 VariantT = TypeVar("VariantT", bound=StrEnum)
 VariantContraT = TypeVar("VariantContraT", bound=StrEnum, contravariant=True)
+ResultT = TypeVar("ResultT")
+
+# How long write_then_commit may spend asking whether a failed commit went
+# through before it keeps the files (the reconcile tool sorts them out).
+COMMIT_CHECK_SECONDS = 10.0
+
+
+@dataclass(eq=False)
+class StoredObject:
+    """An opened stored variant: read it in chunks, then close it.
+
+    The handle is opened without following a symlink, so it stays the file
+    that was checked even if the path is replaced or removed meanwhile.
+    """
+
+    handle: BinaryIO
+    size: int
+
+    def close(self) -> None:
+        self.handle.close()
+
+    def __enter__(self) -> StoredObject:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
 
 class FileStore(Protocol[VariantContraT]):
@@ -58,6 +94,11 @@ class FileStore(Protocol[VariantContraT]):
     def read(
         self, workspace_id: UUID, file_id: UUID, variant: VariantContraT
     ) -> bytes | None: ...
+
+    def open(
+        self, workspace_id: UUID, file_id: UUID, variant: VariantContraT
+    ) -> StoredObject | None:
+        """The variant opened for streaming, or ``None`` when it is not there."""
 
     def remove(self, workspace_id: UUID, file_id: UUID) -> None:
         """Remove every variant; a missing one is already gone."""
@@ -121,6 +162,26 @@ class DiskFileStore(Generic[VariantT]):
         with os.fdopen(fd, "rb") as handle:
             return handle.read()
 
+    def open(self, workspace_id: UUID, file_id: UUID, variant: VariantT) -> StoredObject | None:
+        """The variant opened for streaming (the caller closes it), or ``None``
+        when it is not there. A symlink in its place is never followed and
+        anything but a regular file is refused (``OSError``)."""
+
+        path = self.path(workspace_id, file_id, variant)
+        try:
+            fd = os.open(path, os.O_RDONLY | _NOFOLLOW)
+        except FileNotFoundError:
+            return None
+        try:
+            status = os.fstat(fd)
+            if not stat.S_ISREG(status.st_mode):
+                raise OSError(f"Not a regular file: {path}")
+            handle = os.fdopen(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
+        return StoredObject(handle, status.st_size)
+
     def remove(self, workspace_id: UUID, file_id: UUID) -> None:
         """Remove every variant of a file; a missing one is already gone.
 
@@ -161,4 +222,60 @@ class DiskFileStore(Generic[VariantT]):
             os.close(directory_fd)
 
 
-__all__ = ["DiskFileStore", "FileStore"]
+async def write_then_commit(
+    store: FileStore[VariantT],
+    workspace_id: UUID,
+    file_id: UUID,
+    contents: Mapping[VariantT, bytes],
+    commit: Callable[[], Awaitable[ResultT]],
+    *,
+    committed: Callable[[], Awaitable[bool]],
+) -> ResultT:
+    """Write a file's variants, then run ``commit`` (the transaction that adds
+    the row naming ``file_id``) and return its result.
+
+    If ``commit`` fails, the files are removed only when ``committed`` (a
+    check in a fresh session: does the row exist?) answers ``False``. A
+    commit can fail after the database applied it (the acknowledgement lost
+    with the connection, a cancellation while awaiting it); removing the
+    files then would leave a row whose file is gone for good. When the check
+    says the row is there, fails, or takes longer than
+    ``COMMIT_CHECK_SECONDS``, the files stay: at worst they are unreferenced
+    bytes the reconcile tool lists. The check and the removal run even if
+    the request is cancelled. The original failure is raised either way.
+    """
+
+    store.check_free_space()
+    await anyio.to_thread.run_sync(store.write, workspace_id, file_id, contents)
+    try:
+        return await commit()
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            keep = True
+            with anyio.move_on_after(COMMIT_CHECK_SECONDS):
+                try:
+                    keep = await committed()
+                except Exception:
+                    LOGGER.warning(
+                        "Could not tell whether a file's row committed; keeping its files "
+                        "file_id=%s",
+                        file_id,
+                        exc_info=True,
+                    )
+            if keep:
+                LOGGER.warning(
+                    "A failed commit may have stored a file's row; keeping its files file_id=%s",
+                    file_id,
+                )
+            else:
+                await anyio.to_thread.run_sync(store.remove, workspace_id, file_id)
+        raise
+
+
+__all__ = [
+    "COMMIT_CHECK_SECONDS",
+    "DiskFileStore",
+    "FileStore",
+    "StoredObject",
+    "write_then_commit",
+]

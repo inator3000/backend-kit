@@ -5,6 +5,36 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Added
+
+- Streamed downloads of stored files (thinginator3000 audit 2026-10-22 B3,
+  A12): `DiskFileStore.open()` returns a `StoredObject` (the opened file,
+  no symlink followed, and its size), and
+  `inator_backend_kit.file_responses.stored_file_response()` streams it in
+  chunks with `Content-Length`, the download headers the applications
+  carried (`content_disposition()`, `nosniff`, sandboxing CSP) and a cache
+  policy: `FileCache.IMMUTABLE` for content addressed by its file id,
+  `REVALIDATE` or `NO_STORE`; with `file_etag()` a matching `If-None-Match`
+  is a 304. The applications loaded the whole object into memory per
+  download (up to 25 MiB documents in a 1 GiB container) and cached
+  authenticated documents for an hour.
+- `write_then_commit()` in `file_storage`: the upload order (bytes, then the
+  row) with the bytes removed after a failed commit only when a fresh check
+  says the row is not there (thinginator3000 audit A6, B4). Removing them
+  unconditionally left a row without its file when the commit had applied
+  but its acknowledgement was lost.
+- `inator_backend_kit.file_reconcile`: compare a store directory with the
+  rows that name its files — unreferenced objects, rows whose files are
+  missing, stale temporaries and spool files, unrecognised entries — with a
+  grace period for in-flight uploads, `delete_orphans()` and the operator
+  command `reconcile_cli()` (dry run by default, `--delete`) (thinginator3000
+  audit B4, A5, D7).
+
+### Upgrading
+
+- Nothing changes until an application adopts. `FileStore`, the protocol,
+  gains `open()`; a test double typed against it needs one.
+
 ## 1.3.0 — 2026-10-25
 
 A minor release on 1.x: the release-gate runner gets the one step that kept
