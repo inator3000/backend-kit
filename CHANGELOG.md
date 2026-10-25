@@ -10,8 +10,9 @@ Releases before this file existed are described in their
 A minor release on 1.x: the file storage of 1.2.0 gets streamed downloads
 with a cache policy, an upload commit that never removes the file of a row
 that committed, and a check that compares a store with its rows, from the
-thinginator3000 audit of 2026-10-22 (B3, A12, B4, A5, A6, D7; PR #90).
-Additive: consumers need no change until they adopt.
+thinginator3000 audit of 2026-10-22 (B3, A12, B4, A5, A6, D7; PR #90),
+and a documented one-change path for moving a release gate onto the runner
+(PR #89). Additive: consumers need no change until they adopt.
 
 ### Added
 
@@ -40,6 +41,14 @@ Additive: consumers need no change until they adopt.
   command `reconcile_cli()` (dry run by default, `--delete`) (thinginator3000
   audit B4, A5, D7). `--delete` with a grace under 1 h needs
   `--application-stopped`.
+
+### Docs
+
+- `docs/release-gate-runner.md` «Moving an application gate onto the
+  runner»: the move may be one change (the runner replaces the old script in
+  the same pull request) when steps 5 and 6 are run and recorded in that
+  pull request, as familyinator3000 #140 did; without that record the
+  two-step path stays (PR #89).
 
 ### Upgrading
 
