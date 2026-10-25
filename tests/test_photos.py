@@ -8,6 +8,7 @@ this decoder the kit replaces.
 
 from __future__ import annotations
 
+import threading
 from io import BytesIO
 
 import pytest
@@ -206,11 +207,15 @@ def test_photos_are_decoded_within_a_pixel_budget() -> None:
     assert decoded(made.preview).size == (1600, 1200)
     assert decoded(made.thumbnail).size == (480, 360)
 
+    # The same size buffered at full size (progressive, one scan per
+    # component) is refused, by the decode and by the portrait.
     progressive = BytesIO()
-    Image.new("RGB", (4000, 3000), "teal").save(progressive, "JPEG", progressive=True)
-    for data in (progressive.getvalue(), multiscan_jpeg(4000, 3000)):
+    Image.new("RGB", (6400, 4800), "teal").save(progressive, "JPEG", progressive=True)
+    for data in (progressive.getvalue(), multiscan_jpeg(6400, 4800)):
         with pytest.raises(Refused):
             decoder.decode(data)
+        with pytest.raises(Refused):
+            decoder.portrait(data, Crop(0, 0, 0.5, 0.5))
     decoder.decode(multiscan_jpeg(1600, 1200))
 
     with pytest.raises(Refused):
@@ -319,6 +324,56 @@ def test_a_portrait_is_a_square_of_the_crop() -> None:
     square = decoded(_decoder(portrait_edge=128).portrait(two_halves(), Crop(0.6, 0, 0.3, 0.4)))
     assert square.size == (128, 128)
     assert _close(square.convert("RGB").getpixel((64, 64)), (0, 0, 255))
+
+
+def test_the_preview_is_decoded_at_its_own_scale() -> None:
+    """A 5120 x 3840 JPEG decodes at 1/2 scale for a 1600 px preview (1/4
+    would leave 1280 px); without a preview, at 1/4 for the thumbnail."""
+
+    data = image_bytes(size=(5120, 3840), fmt="JPEG")
+    made = _decoder(**FAMILY).decode(data)
+    assert decoded(made.preview).size == (1600, 1200)
+    assert decoded(made.thumbnail).size == (480, 360)
+    assert decoded(_decoder(**THING).decode(data).thumbnail).size == (480, 360)
+
+
+def test_a_portrait_is_held_to_the_budget_of_formats_that_cannot_scale() -> None:
+    data = image_bytes(size=(2400, 1800))  # a 4.3 MP PNG decodes whole
+    budget = dict(photos.MAX_DECODED_PIXELS, PNG=4_000_000)
+    with pytest.raises(Refused):
+        _decoder(max_decoded_pixels=budget).portrait(data, Crop(0, 0, 0.25, 1 / 3))
+    _decoder().portrait(data, Crop(0, 0, 0.25, 1 / 3))
+
+
+def test_one_decode_runs_at_a_time_across_decoders() -> None:
+    """Two decoders in two threads: the second decode waits until the first
+    has finished (the memory budget is per process)."""
+
+    inside = threading.Event()
+    release = threading.Event()
+    order: list[str] = []
+
+    def hold(_exif: Image.Exif) -> None:
+        order.append("first in")
+        inside.set()
+        release.wait(5)
+        order.append("first out")
+
+    def note(_exif: Image.Exif) -> None:
+        order.append("second in")
+
+    data = image_bytes(fmt="JPEG")
+    first = threading.Thread(target=lambda: _decoder().decode(data, read_exif=hold))
+    second = threading.Thread(target=lambda: _decoder(**FAMILY).decode(data, read_exif=note))
+    first.start()
+    assert inside.wait(5)
+    second.start()
+    second.join(0.3)
+    assert second.is_alive()
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert order == ["first in", "first out", "second in"]
 
 
 def test_a_small_face_in_a_big_camera_jpeg_still_makes_a_portrait() -> None:

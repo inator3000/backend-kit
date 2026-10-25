@@ -43,7 +43,7 @@ def test_variants_round_trip_under_server_made_paths(tmp_path) -> None:
 def test_remove_drops_every_variant_and_a_missing_one_is_fine(tmp_path) -> None:
     store = _store(tmp_path)
     workspace_id, file_id = uuid4(), uuid4()
-    store.write(workspace_id, file_id, {Variant.ORIGINAL: b"raw"})
+    store.write(workspace_id, file_id, {Variant.ORIGINAL: b"raw", Variant.THUMBNAIL: b"x"})
     store.remove(workspace_id, file_id)
     store.remove(workspace_id, file_id)
     assert os.listdir(tmp_path / "files" / workspace_id.hex) == []
