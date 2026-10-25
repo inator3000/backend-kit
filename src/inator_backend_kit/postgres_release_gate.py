@@ -457,6 +457,10 @@ class PostgresReleaseGate:
         migration lock and then find the database migrated.  A copy that
         fails (a table created twice, a second version row) or runs past
         *timeout* seconds fails the gate with every failing copy's output.
+
+        The copies must exit: pass ``--migrate-only`` to the kit entrypoint,
+        which otherwise goes on to serve the application until the timeout
+        kills it.  `ConcurrentEntrypoints` passes it by default.
         """
 
         _require_copies(copies)
