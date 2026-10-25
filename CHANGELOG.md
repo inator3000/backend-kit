@@ -5,6 +5,15 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.2.0 — 2026-10-25
+
+A minor release on 1.x: file storage, photo decoding, a file-store launcher
+and its release-gate probe, extracted from the copies familyinator3000,
+thinginator3000 and cookinator3000 carried (familyinator3000 audit of
+2026-10-22, cookinator3000 audit E-P2-2). Additive: four new modules and a
+`photos` extra; nothing existing changes, and consumers need no change until
+they adopt (see Upgrading).
+
 ### Added
 
 - File storage and photos for applications that keep uploads on disk, from
@@ -30,6 +39,18 @@ Releases before this file existed are described in their
     `python -I -S` script that adds its virtualenv and calls it.
   - `python -m inator_backend_kit.storage_probe`: the release-test probe that
     the launcher handed a fresh root-owned store over.
+
+### Upgrading
+
+- Nothing changes for a consumer that does not adopt. To adopt: depend on
+  `inator-backend-kit[photos]` (Pillow), replace the local store with
+  `DiskFileStore(root, guard, variants=<Variant>)`, the decoder with a
+  module-level `PhotoDecoder(refuse=<the app's 422>, ...)` whose
+  `max_decoded_pixels` the app re-exports if its tests patch the budget, the
+  launcher body with `launch(sys.argv[1:], storage_root=..., storage_name=...)`
+  under the existing `-I -S` stub, and the release-test probe command with
+  `python -m inator_backend_kit.storage_probe --root <store>` (it imports no
+  application settings). The README's «File storage and photos» shows each.
 
 ## 1.1.0 — 2026-10-23
 
