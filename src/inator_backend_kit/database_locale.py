@@ -7,12 +7,12 @@ defaults) or with the SQL_ASCII encoding it folds ASCII letters only:
 ``lower(login)`` simply accepts ``Änne`` next to ``änne``, and a lookup by
 the other spelling finds nothing.
 
-An application whose lookups or unique indexes rely on ``lower()`` states the
-precondition instead of finding out from a user:
-``AlembicMigrationRuntime(require_unicode_case_folding=True)`` refuses such a
-database before it migrates and in the preflight, and
-``PostgresReleaseGate(require_unicode_case_folding=True)`` refuses its
-rehearsal databases with the same sentence.
+Since 1.4.0 the kit states that precondition for every application instead
+of each one finding out from a user: ``AlembicMigrationRuntime`` refuses such
+a database before it migrates and in the preflight, and
+``PostgresReleaseGate`` refuses its rehearsal databases with the same
+sentence. An application that does not rely on ``lower()`` beyond ASCII opts
+out with ``require_unicode_case_folding=False``.
 
 Case folding is not the whole story. ``lower()`` follows the collation
 provider, but some features classify characters by the database's libc
@@ -79,13 +79,38 @@ def case_folding_problem(query: RowQuery) -> str | None:
     catalog = json.loads(str(query(_LOCALE)[0][0]))
     return (
         f'PostgreSQL database "{database}" folds case for ASCII letters only '
-        f"({_described_locale(str(encoding), catalog)}): lower('Ä') is not 'ä' "
-        "there, so case-insensitive lookups and unique indexes built on lower() "
-        "would treat 'Änne' and 'änne' as two values. Use a UTF8 database with a "
-        "Unicode-aware character type, for example CREATE DATABASE ... TEMPLATE "
-        "template0 ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8' "
-        "(PostgreSQL 17 or newer) or LC_CTYPE 'en_US.UTF-8', and move existing "
+        f"({_described_with_ctype(str(encoding), catalog)}): lower('Ä') is not "
+        "'ä' there, so case-insensitive lookups and unique indexes built on "
+        "lower() would treat 'Änne' and 'änne' as two values. Recreate it as a "
+        "UTF8 database with a UTF-8 libc locale or an ICU locale, for example "
+        "CREATE DATABASE ... TEMPLATE template0 ENCODING 'UTF8' "
+        "LC_COLLATE 'en_US.UTF-8' LC_CTYPE 'en_US.UTF-8', or ENCODING 'UTF8' "
+        "LOCALE_PROVIDER icu ICU_LOCALE 'und', or LOCALE_PROVIDER builtin "
+        "BUILTIN_LOCALE 'C.UTF-8' (PostgreSQL 17 or newer), and move existing "
         "data there with pg_dump and pg_restore."
+    )
+
+
+def _described_with_ctype(encoding: str, catalog: dict[str, object]) -> str:
+    described = _described_locale(encoding, catalog)
+    if "LC_CTYPE" not in described:
+        described += f', LC_CTYPE "{catalog.get("datctype", "?")}"'
+    return described
+
+
+def case_folding_refusal(problem: str, owner: str) -> str:
+    """``problem`` as a refusal of ``owner``, with the way to opt out.
+
+    ``owner`` is the class that refuses, by name: the sentence tells an
+    application that does not rely on ``lower()`` beyond ASCII which
+    argument turns the check off.
+    """
+
+    return (
+        f"{problem} {owner} refuses this database because "
+        "require_unicode_case_folding is True by default; an application "
+        "whose lookups and unique indexes do not rely on lower() beyond ASCII "
+        f"can pass {owner}(..., require_unicode_case_folding=False) instead."
     )
 
 
@@ -119,9 +144,7 @@ def character_type_problem(query: RowQuery) -> str | None:
     if ctype.upper() not in _ASCII_ONLY_CTYPES:
         return None
     encoding = query("SELECT current_setting('server_encoding')")[0][0]
-    described = _described_locale(str(encoding), catalog)
-    if "LC_CTYPE" not in described:
-        described += f', LC_CTYPE "{ctype}"'
+    described = _described_with_ctype(str(encoding), catalog)
     return (
         f'PostgreSQL database "{catalog.get("datname", "?")}" classifies '
         f"characters for ASCII only ({described}): pg_trgm and other features "
@@ -154,6 +177,7 @@ def unicode_character_type_problem(connection: Connection) -> str | None:
 __all__ = [
     "RowQuery",
     "case_folding_problem",
+    "case_folding_refusal",
     "character_type_problem",
     "unicode_case_folding_problem",
     "unicode_character_type_problem",

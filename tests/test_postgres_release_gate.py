@@ -133,7 +133,10 @@ class WorldGate(PostgresReleaseGate):
     """Reads the database through the world instead of a PostgreSQL server."""
 
     def __init__(self, harness: PostgresReleaseHarness, world: World) -> None:
-        super().__init__(harness, report=lambda _line: None)
+        # The world has no server whose locale could be checked.
+        super().__init__(
+            harness, report=lambda _line: None, require_unicode_case_folding=False
+        )
         self.world = world
 
     def current_revisions(self, database: str) -> tuple[str, ...]:
@@ -690,7 +693,11 @@ def _rejection_gate(
     connection = StatementConnection(error)
     world = World()
     harness = _harness(tmp_path, world, connection_factory=lambda _dsn: connection)
-    return PostgresReleaseGate(harness, report=lambda _line: None), connection
+    # The statement connection answers no locale probe.
+    gate = PostgresReleaseGate(
+        harness, report=lambda _line: None, require_unicode_case_folding=False
+    )
+    return gate, connection
 
 
 def test_expect_rejected_accepts_only_the_named_constraint_and_never_commits(

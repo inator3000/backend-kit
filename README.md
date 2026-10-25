@@ -1185,34 +1185,42 @@ settings are parsed strictly.
 downgrade, another release that migrated under the running app). It costs one
 SELECT per readiness request.
 
-`require_unicode_case_folding=True` is for an application whose lookups or
-unique indexes rely on `lower()` (case-insensitive logins, names, e-mail
-addresses). `lower()` follows the database's character type: in a database
-created with `LC_CTYPE=C` (`initdb --no-locale`, `--locale=C`, some managed
-defaults) it folds ASCII letters only, so `Änne` and `änne` are two values to
-a `lower(login)` unique index and a lookup by the other spelling finds
-nothing. Nothing fails; the data is simply wrong. With the option, `upgrade()`
-and `preflight()` refuse such a PostgreSQL database first, before the
-advisory lock and any validator, and leave it as it was:
+`require_unicode_case_folding` is True by default (since 1.4.0): every
+application's lookups and unique indexes may rely on `lower()`
+(case-insensitive logins, names, e-mail addresses, searches). `lower()`
+follows the database's character type: in a database created with
+`LC_CTYPE=C` (`initdb --no-locale`, `--locale=C`, some managed defaults) it
+folds ASCII letters only, so `Änne` and `änne` are two values to a
+`lower(login)` unique index and a lookup by the other spelling finds nothing.
+Nothing fails; the data is simply wrong. So `upgrade()` and `preflight()`
+refuse such a PostgreSQL database first, before the advisory lock and any
+validator, and leave it as it was:
+
+```text
+PostgreSQL database "app" folds case for ASCII letters only (encoding UTF8,
+locale provider libc, LC_CTYPE "C"): lower('Ä') is not 'ä' there, so ...
+Recreate it as a UTF8 database with a UTF-8 libc locale or an ICU locale, ...
+AlembicMigrationRuntime refuses this database because
+require_unicode_case_folding is True by default; an application whose lookups
+and unique indexes do not rely on lower() beyond ASCII can pass
+AlembicMigrationRuntime(..., require_unicode_case_folding=False) instead.
+```
+
+The refusal names the database, its encoding, locale provider, locale and
+`LC_CTYPE`, says how to create a database that works (any libc `*.UTF-8`
+locale, an ICU locale, or the builtin `C.UTF-8` of PostgreSQL 17 and newer;
+then `pg_dump` and `pg_restore`), and how to opt out. An application without
+`lower()` semantics that must keep migrating on a `C` database opts out:
 
 ```python
 runtime = AlembicMigrationRuntime(
     config,
     head_schema_validator=validate_head_schema,
-    require_unicode_case_folding=True,
+    require_unicode_case_folding=False,
 )
 ```
 
-```text
-PostgreSQL database "app" folds case for ASCII letters only (encoding UTF8,
-locale provider libc, LC_CTYPE "C"): lower('Ä') is not 'ä' there, so ...
-```
-
-The refusal names the database, its encoding, locale provider and locale, and
-says how to create a database that works: any libc `*.UTF-8` locale, ICU, or
-the builtin `C.UTF-8` of PostgreSQL 17 and newer. It is off by default,
-because an application without `lower()` semantics runs correctly on a `C`
-database and must keep migrating there. SQLite is never refused.
+SQLite is never refused.
 `unicode_case_folding_problem(connection)` returns the same sentence (or
 `None`) for an application's own check. Say the requirement in the
 application's self-hosting notes as well: an operator fixes it by creating
@@ -1311,12 +1319,13 @@ database needs custom creation options, pass app-owned `create_database` and
 `drop_database` callbacks to `temporary_databases()`; generated names remain
 bound to the shared `PostgresTemporaryDatabasePolicy`.
 
-`PostgresReleaseGate(harness, require_unicode_case_folding=True)` is the gate's
-half of the migration runtime's option of the same name. Before its first
-step the gate refuses a scenario database that folds ASCII letters only, with
-the same sentence. Without it, a gate on a server whose default locale is `C`
-fails much later, in whichever test first looks a non-ASCII value up by
-another spelling, and the failure reads like an application bug.
+`PostgresReleaseGate(harness)` has the gate's half of the migration runtime's
+`require_unicode_case_folding`, True by default as well. Before its first step
+the gate refuses a scenario database that folds ASCII letters only, with the
+same sentence (its opt-out names `PostgresReleaseGate`). Without the check, a
+gate on a server whose default locale is `C` fails much later, in whichever
+test first looks a non-ASCII value up by another spelling, and the failure
+reads like an application bug.
 `require_unicode_ctype=True` is the gate's half of the runtime option of that
 name: the gate also refuses, before its first step, a scenario database whose
 `LC_CTYPE` is `C` or `POSIX`.

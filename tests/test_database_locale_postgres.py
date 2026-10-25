@@ -189,11 +189,12 @@ def _second_spelling_is_refused(url: sa.URL) -> bool:
         engine.dispose()
 
 
-def test_migrating_an_ascii_only_database_is_refused_and_leaves_it_untouched(
+def test_by_default_an_ascii_only_database_is_refused_and_left_untouched(
     create_database: CreateDatabase, tmp_path: Path
 ) -> None:
     url = create_database(ASCII_ONLY)
-    runtime = _runtime(url, tmp_path, require_unicode_case_folding=True)
+    # No option: the check is on by default since 1.4.0.
+    runtime = _runtime(url, tmp_path)
 
     with pytest.raises(RuntimeError) as refusal:
         runtime.upgrade()
@@ -201,7 +202,14 @@ def test_migrating_an_ascii_only_database_is_refused_and_leaves_it_untouched(
     message = str(refusal.value)
     assert f'PostgreSQL database "{url.database}" folds case for ASCII letters only' in message
     assert 'locale provider libc, LC_CTYPE "C"' in message
+    # How to fix it: a UTF-8 libc locale or an ICU locale.
+    assert "LC_CTYPE 'en_US.UTF-8'" in message
+    assert "LOCALE_PROVIDER icu" in message
     assert "BUILTIN_LOCALE 'C.UTF-8'" in message
+    # How to opt out.
+    assert (
+        "AlembicMigrationRuntime(..., require_unicode_case_folding=False)" in message
+    )
     assert _table_names(url) == set()
 
 
@@ -209,9 +217,9 @@ def test_the_preflight_refuses_an_ascii_only_database_with_the_same_sentence(
     create_database: CreateDatabase, tmp_path: Path
 ) -> None:
     url = create_database(ASCII_ONLY)
-    # A deployed release: migrated before the application asked for the check.
-    _runtime(url, tmp_path / "deployed").upgrade()
-    runtime = _runtime(url, tmp_path / "next", require_unicode_case_folding=True)
+    # A deployed release: migrated before the kit made the check the default.
+    _runtime(url, tmp_path / "deployed", require_unicode_case_folding=False).upgrade()
+    runtime = _runtime(url, tmp_path / "next")
 
     with pytest.raises(RuntimeError) as refusal:
         runtime.preflight()
@@ -236,8 +244,10 @@ def test_an_ascii_only_builtin_locale_is_refused_by_its_provider_and_locale(
 ) -> None:
     url = create_database(BUILTIN_ASCII_ONLY)
 
-    with pytest.raises(RuntimeError, match='locale provider builtin, locale "C"\\)'):
-        _runtime(url, tmp_path, require_unicode_case_folding=True).upgrade()
+    with pytest.raises(
+        RuntimeError, match='locale provider builtin, locale "C", LC_CTYPE "[^"]+"\\)'
+    ):
+        _runtime(url, tmp_path).upgrade()
 
 
 def test_a_unicode_database_migrates_and_its_index_folds_both_spellings(
@@ -251,11 +261,11 @@ def test_a_unicode_database_migrates_and_its_index_folds_both_spellings(
     assert _second_spelling_is_refused(url) is True
 
 
-def test_without_the_requirement_an_ascii_only_database_migrates_as_before(
+def test_an_application_that_opts_out_migrates_an_ascii_only_database(
     create_database: CreateDatabase, tmp_path: Path
 ) -> None:
     url = create_database(ASCII_ONLY)
-    runtime = _runtime(url, tmp_path)
+    runtime = _runtime(url, tmp_path, require_unicode_case_folding=False)
 
     assert runtime.upgrade() == "0001_people"
     assert runtime.preflight().is_at_head
@@ -341,7 +351,12 @@ def test_the_ctype_requirement_alone_refuses_an_ascii_only_libc_database(
     with pytest.raises(
         RuntimeError, match='locale provider libc, LC_CTYPE "C"\\)'
     ) as refusal:
-        _runtime(url, tmp_path, require_unicode_ctype=True).upgrade()
+        _runtime(
+            url,
+            tmp_path,
+            require_unicode_case_folding=False,
+            require_unicode_ctype=True,
+        ).upgrade()
 
     assert "classifies characters for ASCII only" in str(refusal.value)
     assert _table_names(url) == set()
@@ -416,10 +431,10 @@ def _leftover_databases() -> list[str]:
         engine.dispose()
 
 
-def test_the_release_gate_refuses_an_ascii_only_database_before_its_first_step(
+def test_the_release_gate_by_default_refuses_an_ascii_only_database_first(
     tmp_path: Path,
 ) -> None:
-    gate, lines = _gate(tmp_path, require_unicode_case_folding=True)
+    gate, lines = _gate(tmp_path)
     ran: list[str] = []
     scenario = ReleaseScenario(
         "fresh",
@@ -432,20 +447,21 @@ def test_the_release_gate_refuses_an_ascii_only_database_before_its_first_step(
     message = str(refusal.value)
     assert "folds case for ASCII letters only" in message
     assert 'locale provider libc, LC_CTYPE "C"' in message
+    assert "PostgresReleaseGate(..., require_unicode_case_folding=False)" in message
     assert ran == [] and lines == []
     assert _leftover_databases() == []
 
 
-def test_the_release_gate_runs_on_a_unicode_database_and_by_default_on_any(
+def test_the_release_gate_runs_on_a_unicode_database_and_opted_out_on_any(
     tmp_path: Path,
 ) -> None:
     scenario = ReleaseScenario("fresh", (Upgrade(),))
 
-    gate, lines = _gate(tmp_path / "unicode", require_unicode_case_folding=True)
+    gate, lines = _gate(tmp_path / "unicode")
     report = gate.run((scenario,), create_database=_creator(gate, UNICODE))
     assert report.head == "0001_people" and len(lines) == 1
 
-    gate, _lines = _gate(tmp_path / "default")
+    gate, _lines = _gate(tmp_path / "opted-out", require_unicode_case_folding=False)
     report = gate.run((scenario,), create_database=_creator(gate, ASCII_ONLY))
     assert report.head == "0001_people"
 

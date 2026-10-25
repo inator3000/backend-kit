@@ -31,7 +31,12 @@ from typing import Protocol, cast
 
 from alembic.script import Script, ScriptDirectory
 
-from .database_locale import case_folding_problem, character_type_problem
+from .database_locale import (
+    RowQuery,
+    case_folding_problem,
+    case_folding_refusal,
+    character_type_problem,
+)
 from .postgres_release import (
     PostgresConnectionFactory,
     PostgresReleaseHarness,
@@ -248,6 +253,13 @@ class ReleaseGateReport:
     steps: tuple[tuple[str, str], ...]
 
 
+def _case_folding_refusal(query: RowQuery) -> str | None:
+    problem = case_folding_problem(query)
+    if problem is None:
+        return None
+    return case_folding_refusal(problem, "PostgresReleaseGate")
+
+
 class PostgresReleaseGate:
     """Run release scenarios, each in its own policy-bound disposable database."""
 
@@ -257,13 +269,14 @@ class PostgresReleaseGate:
         *,
         version_table: str = "alembic_version",
         report: Callable[[str], None] = print,
-        require_unicode_case_folding: bool = False,
+        require_unicode_case_folding: bool = True,
         require_unicode_ctype: bool = False,
     ) -> None:
-        """``require_unicode_case_folding`` is for an application whose
-        lookups or unique indexes rely on ``lower()``: the gate then refuses,
-        before its first step, a scenario database that folds ASCII letters
-        only, with the sentence the migration runtime uses.
+        """``require_unicode_case_folding`` (True by default since 1.4.0):
+        the gate refuses, before its first step, a scenario database that
+        folds ASCII letters only, with the sentence the migration runtime
+        uses. An application whose lookups and unique indexes do not rely on
+        ``lower()`` beyond ASCII may pass False.
 
         ``require_unicode_ctype`` is for an application that relies on a
         feature classifying characters by the libc ``LC_CTYPE`` (``pg_trgm``):
@@ -320,7 +333,7 @@ class PostgresReleaseGate:
             checks = [
                 check
                 for check, required in (
-                    (case_folding_problem, self._require_unicode_case_folding),
+                    (_case_folding_refusal, self._require_unicode_case_folding),
                     (character_type_problem, self._require_unicode_ctype),
                 )
                 if required

@@ -5,6 +5,35 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Changed
+
+- `require_unicode_case_folding` is True by default in
+  `AlembicMigrationRuntime` (startup migration and preflight) and in
+  `PostgresReleaseGate` (before its first step). **A database whose
+  `lower()` folds ASCII letters only — a C-locale PostgreSQL database
+  (`LC_CTYPE=C`, `initdb --no-locale`) or SQL_ASCII — now refuses to start
+  every application**, where before only the applications that passed the
+  option refused it. The refusal names the database, its
+  encoding, locale provider, locale and `LC_CTYPE`, says how to recreate it
+  (a UTF-8 libc locale such as `en_US.UTF-8`, an ICU locale, or the builtin
+  `C.UTF-8` of PostgreSQL 17+, then `pg_dump` / `pg_restore`) and how to opt
+  out: `AlembicMigrationRuntime(..., require_unicode_case_folding=False)` or
+  `PostgresReleaseGate(..., require_unicode_case_folding=False)` for an
+  application whose lookups and unique indexes do not rely on `lower()`
+  beyond ASCII. SQLite is never refused. `require_unicode_ctype` stays off by
+  default.
+
+### Upgrading
+
+- On the fleet's databases nothing changes: all 13 production databases
+  (PostgreSQL 18.6, provider libc, `en_US.utf8`) fold Unicode, as do the
+  `postgres` images CI runs on. An application that passed
+  `require_unicode_case_folding=True` may drop the argument.
+- A test that builds a `PostgresReleaseGate` on a fake connection, or that
+  migrates a C-locale database on purpose, passes
+  `require_unicode_case_folding=False`: the gate now runs one locale probe
+  per scenario database before its first step.
+
 ## 1.4.0 — 2026-10-25
 
 A minor release on 1.x: the file storage of 1.2.0 gets streamed downloads

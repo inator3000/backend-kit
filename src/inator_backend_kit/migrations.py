@@ -27,6 +27,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 from .database_locale import (
+    case_folding_refusal,
     unicode_case_folding_problem,
     unicode_character_type_problem,
 )
@@ -261,7 +262,7 @@ class AlembicMigrationRuntime:
         *,
         head_schema_validator: HeadSchemaValidator | None = None,
         preflight_validator: PreflightValidator | None = None,
-        require_unicode_case_folding: bool = False,
+        require_unicode_case_folding: bool = True,
         require_unicode_ctype: bool = False,
         allow_unstamped_database: bool = False,
     ) -> None:
@@ -270,11 +271,12 @@ class AlembicMigrationRuntime:
         a legacy schema opts in, and its ``preflight_validator`` then decides.
         The validator adds checks; it never replaces this refusal.
 
-        ``require_unicode_case_folding`` is for an application whose
-        lookups or unique indexes rely on ``lower()``: ``upgrade`` and
-        ``preflight`` then refuse a PostgreSQL database that folds ASCII
-        letters only (``LC_CTYPE=C``), naming its locale, before anything
-        else happens to it.
+        ``require_unicode_case_folding`` (True by default since 1.4.0):
+        ``upgrade`` and ``preflight`` refuse a PostgreSQL database that folds
+        ASCII letters only (``LC_CTYPE=C``), naming its locale, how to
+        recreate it and how to opt out, before anything else happens to it.
+        An application whose lookups and unique indexes do not rely on
+        ``lower()`` beyond ASCII may pass False.
 
         ``require_unicode_ctype`` is for an application that relies on a
         feature classifying characters by the libc ``LC_CTYPE`` whatever the
@@ -470,7 +472,9 @@ class AlembicMigrationRuntime:
         if self.require_unicode_case_folding:
             problem = unicode_case_folding_problem(connection)
             if problem is not None:
-                raise RuntimeError(problem)
+                raise RuntimeError(
+                    case_folding_refusal(problem, "AlembicMigrationRuntime")
+                )
         if self.require_unicode_ctype:
             problem = unicode_character_type_problem(connection)
             if problem is not None:
