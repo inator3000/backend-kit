@@ -105,7 +105,13 @@ creates a migration role or builtin-locale databases through
 ## Moving an application gate onto the runner
 
 Do this one application at a time. The old script stays until the new one has
-reproduced its results.
+reproduced its results. That can be one change, when steps 5 and 6 are run
+before it and recorded in its pull request: both gates against the same
+server, and every deliberate break rejected by both. The runner then takes
+the old path at once, as familyinator3000 #140, thinginator3000 #45 and
+cookinator3000 #31 did (the old script is in the history, and CI runs the new
+one before the merge). Without that record, keep the old script for a
+release, as step 7 says.
 
 1. **Pin a kit that ships the runner.** Keep `postgres_release_gate.py`
    untouched and add `postgres_release_gate_runner.py` beside it.
@@ -192,7 +198,8 @@ reproduced its results.
    before that job lack this proof of the
    SQL behind the rollback check (the version-table read and the schema
    signature). Keep the old script for one release, then delete it in a
-   separate change. The step that deletes it belongs to the plan from the
+   separate change, unless the pull request that switches records steps 5
+   and 6 (see above). The step that deletes it belongs to the plan from the
    start; it is not optional follow-up. In that change the runner script
    takes the old path, `backend/scripts/postgres_release_gate.py`, and the
    compose command goes back to `scripts.postgres_release_gate`. ci-kit's
