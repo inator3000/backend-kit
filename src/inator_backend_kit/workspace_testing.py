@@ -17,6 +17,7 @@ The module needs no HTTP client library: the application passes two
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -411,6 +412,10 @@ async def run_cross_workspace_probes(
     refusal_statuses: Iterable[int] = _DEFAULT_REFUSALS,
     absent_id: Callable[[str], str] | None = None,
     normalize: Callable[[str], str] | None = None,
+    fresh_own_ids: Callable[
+        [str], Mapping[str, str] | Awaitable[Mapping[str, str]]
+    ]
+    | None = None,
 ) -> CrossWorkspaceProbeReport:
     """Call every id-taking route as workspace A with workspace B's ids.
 
@@ -447,7 +452,12 @@ async def run_cross_workspace_probes(
     - ``route_ids``: :class:`RouteIds` by route key, for a name that means
       another entity on that route (``parent_id`` is a category on one
       route and an envelope on another). They replace ``foreign_ids`` and
-      ``own_ids`` entries for that route only.
+      ``own_ids`` entries for that route only;
+    - ``fresh_own_ids``: called with the route key right before each write
+      control (once per body variant), sync or async; the ids it returns
+      replace A's for that control only. Seed a fresh row of A's there, so
+      a control that deletes or merges consumes its own row and never one
+      that a later control needs.
 
     Checks, each reported as one problem string:
 
@@ -754,7 +764,13 @@ async def run_cross_workspace_probes(
     writes.sort(key=lambda plan: plan.route.method == "DELETE")
     for plan in writes:
         route_ids = plan.url_ids + plan.body_ids
-        lacking = [name for name in route_ids if name not in plan.own]
+        own = dict(plan.own)
+        if fresh_own_ids is not None:
+            fresh = fresh_own_ids(plan.route.key)
+            if inspect.isawaitable(fresh):
+                fresh = await fresh
+            own.update(fresh)
+        lacking = [name for name in route_ids if name not in own]
         if lacking:
             problems.append(
                 f"{plan.label}: no control without A's {', '.join(lacking)} in "
@@ -763,7 +779,7 @@ async def run_cross_workspace_probes(
                 "never-existing one alike"
             )
             continue
-        values = {**shared, **plan.foreign, **{n: plan.own[n] for n in route_ids}}
+        values = {**shared, **plan.foreign, **{n: own[n] for n in route_ids}}
         response = await client_a(
             _request(
                 route=plan.route,

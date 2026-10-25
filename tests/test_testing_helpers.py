@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.engine import make_url
 
 from inator_backend_kit.testing import (
     asgi_client,
@@ -114,9 +115,32 @@ def test_when_required_a_missing_url_fails_instead_of_skipping(
 
 def test_a_blank_url_counts_as_unset() -> None:
     assert postgres_test_url({"INATOR_TEST_POSTGRES_URL": "  "}) is None
-    assert postgres_test_url({"INATOR_TEST_POSTGRES_URL": "postgresql://x/y"}) == (
-        "postgresql://x/y"
+    assert postgres_test_url(
+        {"INATOR_TEST_POSTGRES_URL": "postgresql+psycopg2://x/y"}
+    ) == ("postgresql+psycopg2://x/y")
+
+
+@pytest.mark.parametrize(
+    "configured",
+    [
+        "postgresql://postgres:secret@127.0.0.1:5432/postgres",
+        " postgresql://postgres:secret@[::1]:5432/postgres ",
+    ],
+)
+def test_a_url_without_a_driver_gets_one_the_tests_can_load(configured: str) -> None:
+    # SQLAlchemy's default PostgreSQL driver is psycopg 3, which the fleet
+    # does not install: a plain URL used to fail every test on its import.
+    url = postgres_test_url({"INATOR_TEST_POSTGRES_URL": configured})
+
+    assert url is not None
+    loaded = make_url(url)
+    assert loaded.get_dialect().driver == "asyncpg"
+    assert (loaded.username, loaded.password, loaded.database) == (
+        "postgres",
+        "secret",
+        "postgres",
     )
+    assert loaded.host == make_url(configured.strip()).host
 
 
 @pytest.mark.asyncio

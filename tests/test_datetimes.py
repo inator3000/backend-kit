@@ -59,9 +59,14 @@ def test_timezone_names_are_strictly_validated_and_canonicalized() -> None:
         " Europe/Kyiv",
         "Europe/Kyiv ",
         "Mars/Olympus_Mons",
+        # Longer than a file name may be: the lookup raises OSError.
+        "Europe/" + "x" * 300,
+        "x" * 300,
     ):
         with pytest.raises(InvalidTimezoneError):
             canonical_timezone_name(invalid)
+        with pytest.raises(InvalidTimezoneError):
+            iana_timezone(invalid)
 
     with pytest.raises(InvalidTimezoneError):
         canonical_timezone_name(None)  # type: ignore[arg-type]

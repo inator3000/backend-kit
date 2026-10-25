@@ -650,3 +650,102 @@ def test_the_in_process_client_hands_the_route_the_id_a_server_would() -> None:
         "id": "a@example.test x",
         "sent": "/accounts/a%40example.test%20x",
     }
+
+
+def _app_with_two_deleting_routes() -> tuple[FastAPI, dict[str, str]]:
+    # Deleting an item also takes its tags, so whichever of the two DELETE
+    # controls runs second finds A's item gone when both use the same row.
+    items = {"ia": "A", "ib": "B"}
+    app = FastAPI()
+
+    def own_item(item_id: str, workspace: str) -> None:
+        if items.get(item_id) != workspace:
+            raise HTTPException(404, "item not found")
+
+    @app.get("/items/{item_id}")
+    def get_item(item_id: str, x_workspace: str = Header()) -> dict[str, str]:
+        own_item(item_id, x_workspace)
+        return {"title": f"{x_workspace} secret item"}
+
+    @app.delete("/items/{item_id}")
+    def delete_item(item_id: str, x_workspace: str = Header()) -> dict[str, bool]:
+        own_item(item_id, x_workspace)
+        del items[item_id]
+        return {"deleted": True}
+
+    @app.delete("/items/{item_id}/tags")
+    def clear_tags(item_id: str, x_workspace: str = Header()) -> dict[str, bool]:
+        own_item(item_id, x_workspace)
+        return {"cleared": True}
+
+    return app, items
+
+
+def _probe_two_deleting_routes(**overrides: Any) -> CrossWorkspaceProbeReport:
+    app, _items = _app_with_two_deleting_routes()
+    kwargs: dict[str, Any] = {
+        "client_a": asgi_probe_client(app, headers={"X-Workspace": "A"}),
+        "client_b": asgi_probe_client(app, headers={"X-Workspace": "B"}),
+        "foreign_ids": {"item_id": "ib"},
+        "own_ids": {"item_id": "ia"},
+        "foreign_markers": ["B secret item"],
+    }
+    kwargs.update(overrides)
+    return asyncio.run(run_cross_workspace_probes(app.openapi(), **kwargs))
+
+
+def test_controls_that_share_one_own_row_report_the_second_as_refused() -> None:
+    report = _probe_two_deleting_routes()
+
+    assert len(_problems_about(report, "A got 404 with its own ids")) == 1, report.problems
+
+
+def test_fresh_own_ids_give_each_write_control_a_row_of_its_own() -> None:
+    app, items = _app_with_two_deleting_routes()
+    seeded: list[str] = []
+
+    async def fresh_item(route_key: str) -> dict[str, str]:
+        item_id = f"ia{len(seeded) + 1}"
+        items[item_id] = "A"
+        seeded.append(route_key)
+        return {"item_id": item_id}
+
+    report = asyncio.run(
+        run_cross_workspace_probes(
+            app.openapi(),
+            client_a=asgi_probe_client(app, headers={"X-Workspace": "A"}),
+            client_b=asgi_probe_client(app, headers={"X-Workspace": "B"}),
+            foreign_ids={"item_id": "ib"},
+            own_ids={"item_id": "ia"},
+            foreign_markers=["B secret item"],
+            fresh_own_ids=fresh_item,
+        )
+    )
+
+    report.assert_clean()
+    assert sorted(seeded) == ["DELETE /items/{item_id}", "DELETE /items/{item_id}/tags"]
+    # The probes themselves still use own_ids: A's original row is untouched.
+    assert items["ia"] == "A"
+
+
+def test_fresh_own_ids_may_be_a_plain_function() -> None:
+    app, items = _app_with_two_deleting_routes()
+
+    def fresh_item(route_key: str) -> dict[str, str]:
+        item_id = "ia-" + route_key.rsplit("/", 1)[-1]
+        items[item_id] = "A"
+        return {"item_id": item_id}
+
+    report = asyncio.run(
+        run_cross_workspace_probes(
+            app.openapi(),
+            client_a=asgi_probe_client(app, headers={"X-Workspace": "A"}),
+            client_b=asgi_probe_client(app, headers={"X-Workspace": "B"}),
+            foreign_ids={"item_id": "ib"},
+            own_ids={"item_id": "ia"},
+            foreign_markers=["B secret item"],
+            fresh_own_ids=fresh_item,
+        )
+    )
+
+    report.assert_clean()

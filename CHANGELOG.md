@@ -16,6 +16,27 @@ Releases before this file existed are described in their
   the one scenario that kept them off the runner (issue #85).
   `PostgresReleaseGate.run_module` takes an optional `timeout`.
 
+- `run_cross_workspace_probes(..., fresh_own_ids=...)`: called with the
+  route key before each write control, sync or async; the ids it returns
+  replace A's for that control. A control that deletes or merges then
+  consumes a row of its own, not one a later control needs (familyinator3000
+  audit 2026-10-22: its probe harness reported A's own DELETE controls as
+  refused after an earlier DELETE took their row; issue #85). The README
+  gains «How to adopt the probe», step by step.
+
+### Fixed
+
+- `INATOR_TEST_POSTGRES_URL` without a driver (`postgresql://…`) now means
+  asyncpg. SQLAlchemy's default is psycopg 3, which no application installs,
+  so such a URL failed every PostgreSQL test on its import although the
+  documentation promised any driver (familyinator3000 and cookinator3000
+  audits; issue #85). A URL with a driver is used as it is.
+- `canonical_timezone_name` and `iana_timezone` refuse a name longer than a
+  file name may be with `InvalidTimezoneError`, as for any other unknown
+  zone; the zone lookup's `OSError` escaped before. `IanaTimezoneName`
+  (at most 255 characters) never reached it; a direct caller, such as a
+  header parser, did.
+
 ## 1.2.0 — 2026-10-25
 
 A minor release on 1.x: file storage, photo decoding, a file-store launcher

@@ -1423,7 +1423,9 @@ PostgreSQL switch:
   engine. Use a file under `tmp_path`, not `:memory:` (SQLAlchemy 2.1
   invalidates a cancelled connection, and an in-memory database goes with it).
 - `INATOR_TEST_POSTGRES_URL` is the one variable that enables PostgreSQL
-  tests. With `pytest_plugins = ["inator_backend_kit.testing"]` in
+  tests. Any driver works; a URL without one (`postgresql://…`) gets
+  asyncpg, since SQLAlchemy's own default, psycopg 3, is installed nowhere
+  in the fleet. With `pytest_plugins = ["inator_backend_kit.testing"]` in
   `conftest.py`, the `postgres_url` fixture skips without it, and
   `postgres_database` gives each test an empty scratch database, dropped
   afterwards. `INATOR_TEST_POSTGRES_REQUIRED=1` in CI turns a missing URL into
@@ -2137,6 +2139,48 @@ that only the database enforces (a composite foreign key) is reported as
 the test. Ids default
 to fresh UUIDv7 strings for the never-existing variant; pass `absent_id=`
 for integer ids.
+
+##### How to adopt the probe
+
+1. **Two workspaces, twin rows.** A fixture signs in two users in two
+   workspaces and seeds, through the API or the application's own commands,
+   one row of every entity a route can name in each: a person and a
+   partner, a family, an event, a place, a source, a photo, a link. Give
+   B's rows names that appear nowhere else (`"GivenBbb"`, `"TownBbb"`):
+   they are the `foreign_markers`.
+2. **Ids by parameter name.** Build `foreign_ids` from B's rows and
+   `own_ids` from A's, keyed by every name the OpenAPI document uses for an
+   id: path parameters, query parameters and body fields alike
+   (`person_id`, `partner1_id`, `into`, `focus`). A name that means another
+   entity on one route goes into `route_ids` for that route.
+3. **Run it once with no bodies and no exclusions.** The report names every
+   route it cannot probe yet and why: a missing id, a required body, a
+   multipart upload. Answer each: a body in `bodies` (with `BodyVariants`
+   where the valid shape depends on a field), a value in `shared_values`
+   for a parameter that is no workspace id, or an entry in `excluded` with
+   a reason (auth routes, uploads covered by their own tests).
+4. **Give the write controls their own rows.** Every write route is called
+   once more with A's own ids and must succeed. A control that deletes or
+   merges consumes its row, and a later control that needs the same row
+   fails with A's own ids. Seed a fresh row per control instead:
+
+   ```python
+   async def fresh_own_ids(route_key: str) -> dict[str, str]:
+       if route_key.startswith("DELETE /api/people/") or route_key.endswith("/merge"):
+           person = await seed_person(a, "Fresh")
+           return {"person_id": person.id}
+       return {}
+
+   report = await run_cross_workspace_probes(..., fresh_own_ids=fresh_own_ids)
+   ```
+
+   The function gets the route key before each write control (once per
+   body variant), may be sync or async, and the ids it returns replace A's
+   for that control only. The probes themselves keep using `own_ids`.
+5. **`report.assert_clean()`**, on SQLite and, where the suite has one, on
+   the PostgreSQL leg. Then a new route without a filter, or a new id field
+   in a body, turns the test red until it is probed or excluded with a
+   reason.
 
 ##### Twin tenants
 

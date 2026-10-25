@@ -66,7 +66,8 @@ def canonical_timezone_name(
         raise InvalidTimezoneError(f"unknown IANA timezone: {value!r}")
     try:
         ZoneInfo(canonical)
-    except (ZoneInfoNotFoundError, ValueError) as exc:
+    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+        # OSError: a name longer than a file name may be (ENAMETOOLONG).
         raise InvalidTimezoneError(f"unknown IANA timezone: {value!r}") from exc
     if known_names is not None and canonical not in known_names:
         raise InvalidTimezoneError(f"unsupported timezone: {value!r}")

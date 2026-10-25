@@ -12,7 +12,8 @@ environment variable for the opt-in PostgreSQL suite and its own ASGI client.
   invalidates a connection whose statement is cancelled, and an in-memory
   database would vanish with it.
 - PostgreSQL: one variable, ``INATOR_TEST_POSTGRES_URL`` (a server URL,
-  any driver). Load the plugin with ``pytest_plugins =
+  any driver; a URL without one, ``postgresql://``, means asyncpg, the
+  driver the fleet's applications run on). Load the plugin with ``pytest_plugins =
   ["inator_backend_kit.testing"]`` in ``conftest.py``; the ``postgres_url``
   fixture skips without the variable, and ``postgres_database`` gives each
   test a scratch database it drops afterwards. With
@@ -95,12 +96,30 @@ def sqlite_test_sync_engine(path: str | Path, **engine_options: Any) -> sa.Engin
     return engine
 
 
+POSTGRES_DEFAULT_TEST_DRIVER = "postgresql+asyncpg"
+
+
 def postgres_test_url(environ: Mapping[str, str] | None = None) -> str | None:
-    """``INATOR_TEST_POSTGRES_URL``, or None when it is unset or blank."""
+    """``INATOR_TEST_POSTGRES_URL``, or None when it is unset or blank.
+
+    A URL without a driver (``postgresql://``) gets asyncpg: SQLAlchemy's own
+    default is psycopg 3, which no application installs, so every PostgreSQL
+    test would fail on its import instead of running.
+    """
 
     source = os.environ if environ is None else environ
     value = source.get(POSTGRES_URL_ENV, "").strip()
-    return value or None
+    if not value:
+        return None
+    try:
+        url = make_url(value)
+    except sa.exc.ArgumentError:
+        return value
+    if url.drivername != "postgresql":
+        return value
+    return url.set(drivername=POSTGRES_DEFAULT_TEST_DRIVER).render_as_string(
+        hide_password=False
+    )
 
 
 def _postgres_url_or_skip() -> str:
