@@ -107,10 +107,11 @@ creates a migration role or builtin-locale databases through
 Do this one application at a time. The old script stays until the new one has
 reproduced its results. That can be one change, when steps 5 and 6 are run
 before it and recorded in its pull request: both gates against the same
-server, all three kinds of break from step 6, and every break the old gate
-rejects rejected by the runner too, in the same scenario. A break only the
-runner rejects is a gap it closes; record it, it does not hold the change
-back. The runner then takes the old path at once, as familyinator3000 #140
+server, all three kinds of break from step 6, the runner rejecting every
+break, and the old gate, where it rejects one too, in the same scenario. A
+break only the runner rejects is a gap it closes; record it, it does not hold
+the change back. A break neither gate rejects is a finding in both, and the
+change waits for it. The runner then takes the old path at once, as familyinator3000 #140
 did (the old script is in the history, and CI runs the new one before the
 merge). Without that record, keep the old script for a release, as step 7
 says.
@@ -189,9 +190,10 @@ says.
    An application that uses `pg_trgm` adds `require_unicode_ctype=True`.
 6. **Break the head migration on purpose and run both gates again.** Try a
    missing index, a failing statement, and a fixture that no longer collides.
-   Every break the old gate rejects, the runner must reject too, in the
-   same scenario. Where the runner rejects and the old gate passes, the old
-   gate had a gap. Record it in the pull request.
+   The runner must reject each break; where the old gate rejects it too,
+   in the same scenario. Where the runner rejects and the old gate passes,
+   the old gate had a gap. Record it in the pull request. A break neither
+   rejects is a finding in both.
 7. **Switch CI to the new script** only after steps 5 and 6, and only on a
    kit release whose own CI ran `tests/test_postgres_release_gate_postgres.py`
    against a PostgreSQL service. It does: the `postgres-release-gate` job in
