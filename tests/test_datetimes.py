@@ -92,6 +92,11 @@ def test_iana_timezone_name_is_a_reusable_fastapi_contract() -> None:
     assert Payload(timezone="Europe/Kiev").timezone == "Europe/Kyiv"
     with pytest.raises(ValidationError, match="unknown IANA timezone"):
         Payload(timezone="Mars/Olympus_Mons")
+    # Within the type's 255 characters but over a file name's 255 bytes: the
+    # zone lookup's OSError used to escape the validator (a 500).
+    for long_name in ("é" * 200, "Europe/" + "é" * 200):
+        with pytest.raises(ValidationError, match="unknown IANA timezone"):
+            TypeAdapter(IanaTimezoneName).validate_python(long_name)
 
     app = FastAPI()
 

@@ -653,8 +653,9 @@ def test_the_in_process_client_hands_the_route_the_id_a_server_would() -> None:
 
 
 def _app_with_two_deleting_routes() -> tuple[FastAPI, dict[str, str]]:
-    # Deleting an item also takes its tags, so whichever of the two DELETE
-    # controls runs second finds A's item gone when both use the same row.
+    # Deleting an item also takes its tags. The controls run in OpenAPI
+    # order, so the tags control comes after the item's DELETE and finds
+    # A's item gone when both use the same row.
     items = {"ia": "A", "ib": "B"}
     app = FastAPI()
 

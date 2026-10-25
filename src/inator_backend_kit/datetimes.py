@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection
+import errno
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -66,8 +67,13 @@ def canonical_timezone_name(
         raise InvalidTimezoneError(f"unknown IANA timezone: {value!r}")
     try:
         ZoneInfo(canonical)
-    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
-        # OSError: a name longer than a file name may be (ENAMETOOLONG).
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise InvalidTimezoneError(f"unknown IANA timezone: {value!r}") from exc
+    except OSError as exc:
+        # A part longer than a file name may be (255 bytes, so 128 Cyrillic
+        # letters) is no zone either; any other I/O failure stays an error.
+        if exc.errno != errno.ENAMETOOLONG:
+            raise
         raise InvalidTimezoneError(f"unknown IANA timezone: {value!r}") from exc
     if known_names is not None and canonical not in known_names:
         raise InvalidTimezoneError(f"unsupported timezone: {value!r}")

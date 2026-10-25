@@ -31,11 +31,12 @@ Releases before this file existed are described in their
   so such a URL failed every PostgreSQL test on its import although the
   documentation promised any driver (familyinator3000 and cookinator3000
   audits; issue #85). A URL with a driver is used as it is.
-- `canonical_timezone_name` and `iana_timezone` refuse a name longer than a
-  file name may be with `InvalidTimezoneError`, as for any other unknown
-  zone; the zone lookup's `OSError` escaped before. `IanaTimezoneName`
-  (at most 255 characters) never reached it; a direct caller, such as a
-  header parser, did.
+- `canonical_timezone_name`, `iana_timezone` and `IanaTimezoneName` refuse a
+  name with a part longer than a file name may be (255 bytes) as an unknown
+  zone; the zone lookup's `OSError` (`ENAMETOOLONG`) escaped before. Through
+  `IanaTimezoneName` that was a 500: its 255-character limit lets in 200
+  Cyrillic or accented letters, which are 400 bytes. Any other I/O failure
+  of the lookup stays an error.
 
 ## 1.2.0 — 2026-10-25
 
