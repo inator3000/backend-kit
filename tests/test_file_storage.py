@@ -412,8 +412,10 @@ async def test_a_batch_that_reaches_the_disk_reserve_stores_nothing(tmp_path) ->
         variants=Variant,
     )
     real_write = store.write
+    writes = []
 
     def write(workspace, file_id, contents):
+        writes.append(file_id)
         real_write(workspace, file_id, contents)
         stats.f_bavail -= sum(len(data) for data in contents.values())
 
@@ -434,4 +436,5 @@ async def test_a_batch_that_reaches_the_disk_reserve_stores_nothing(tmp_path) ->
             commit,
             committed=committed,
         )
+    assert len(writes) == 2  # the third file was refused before it was written
     assert _variants_on_disk(tmp_path, workspace_id) == []
