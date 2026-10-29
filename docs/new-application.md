@@ -149,7 +149,8 @@ rather than its own (README «File storage and photos»), and three pieces
 around it: downloads open the file (`store.open()`) and stream it with
 `file_responses.stored_file_response()` and a `FileCache` policy instead of
 `read()`ing it whole; an upload writes its bytes and commits its row with
-`write_then_commit(..., committed=CommitCheck(...))`, so a failed commit
+`write_then_commit(..., committed=CommitCheck(...))` (a batch of files in one
+transaction: `write_all_then_commit`), so a failed commit
 removes the bytes only when it is known not to have applied; and a short
 `scripts/files_reconcile.py` hands its rows to `file_reconcile.reconcile_cli`,
 documented next to the backups as a manual operator check. `.env.example`

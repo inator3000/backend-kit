@@ -13,7 +13,11 @@ import pytest
 
 from inator_backend_kit import DiskSpaceGuard, InsufficientStorageError
 from inator_backend_kit import file_storage
-from inator_backend_kit.file_storage import DiskFileStore, write_then_commit
+from inator_backend_kit.file_storage import (
+    DiskFileStore,
+    write_all_then_commit,
+    write_then_commit,
+)
 
 
 class Variant(StrEnum):
@@ -285,3 +289,111 @@ async def test_a_commit_never_known_keeps_the_files(tmp_path, monkeypatch) -> No
             store, workspace_id, file_id, {Variant.ORIGINAL: b"raw"}, commit, committed=in_progress
         )
     assert _variants_on_disk(tmp_path, workspace_id) == [f"{file_id.hex}.orig"]
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_commit_answer_was_lost_keeps_every_file(tmp_path) -> None:
+    """Several files, one transaction: the lost acknowledgement of its
+    COMMIT keeps all of them, not just the first."""
+
+    store = _store(tmp_path)
+    workspace_id, first, second = uuid4(), uuid4(), uuid4()
+
+    async def commit():
+        raise ConnectionResetError("connection lost while awaiting COMMIT")
+
+    async def committed() -> bool:
+        return True
+
+    with pytest.raises(ConnectionResetError):
+        await write_all_then_commit(
+            store,
+            workspace_id,
+            {first: {Variant.ORIGINAL: b"a"}, second: {Variant.ORIGINAL: b"b", Variant.THUMBNAIL: b"t"}},
+            commit,
+            committed=committed,
+        )
+    assert _variants_on_disk(tmp_path, workspace_id) == sorted(
+        [f"{first.hex}.orig", f"{second.hex}.orig", f"{second.hex}.thumb"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_surely_did_not_commit_removes_every_file(tmp_path) -> None:
+    store = _store(tmp_path)
+    workspace_id = uuid4()
+    asked = []
+
+    async def commit():
+        raise LookupError("place went away")
+
+    async def committed() -> bool:
+        asked.append(True)
+        return False
+
+    with pytest.raises(LookupError):
+        await write_all_then_commit(
+            store,
+            workspace_id,
+            {uuid4(): {Variant.ORIGINAL: b"a"}, uuid4(): {Variant.ORIGINAL: b"b"}},
+            commit,
+            committed=committed,
+        )
+    assert asked == [True]  # one decision for the whole batch
+    assert _variants_on_disk(tmp_path, workspace_id) == []
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_committed_returns_the_commit_result(tmp_path) -> None:
+    store = _store(tmp_path)
+    workspace_id, first, second = uuid4(), uuid4(), uuid4()
+
+    async def commit() -> str:
+        return "rows"
+
+    async def committed() -> bool:
+        raise AssertionError("not asked when the commit succeeds")
+
+    result = await write_all_then_commit(
+        store,
+        workspace_id,
+        {first: {Variant.ORIGINAL: b"a"}, second: {Variant.ORIGINAL: b"b"}},
+        commit,
+        committed=committed,
+    )
+    assert result == "rows"
+    assert _variants_on_disk(tmp_path, workspace_id) == sorted(
+        [f"{first.hex}.orig", f"{second.hex}.orig"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_write_fails_removes_the_written_files_and_never_commits(
+    tmp_path, monkeypatch
+) -> None:
+    store = _store(tmp_path)
+    workspace_id, first, second = uuid4(), uuid4(), uuid4()
+    real_write = store.write
+
+    def write(workspace, file_id, contents):
+        if file_id == second:
+            raise OSError("disk went away")
+        real_write(workspace, file_id, contents)
+
+    monkeypatch.setattr(store, "write", write)
+
+    async def commit():
+        raise AssertionError("no commit after a failed write")
+
+    async def committed() -> bool:
+        raise AssertionError("nothing to decide")
+
+    with pytest.raises(OSError, match="disk went away"):
+        await write_all_then_commit(
+            store,
+            workspace_id,
+            {first: {Variant.ORIGINAL: b"a"}, second: {Variant.ORIGINAL: b"b"}},
+            commit,
+            committed=committed,
+        )
+    assert _variants_on_disk(tmp_path, workspace_id) == []

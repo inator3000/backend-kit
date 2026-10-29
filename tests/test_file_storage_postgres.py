@@ -19,7 +19,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from inator_backend_kit import DiskSpaceGuard
-from inator_backend_kit.file_storage import CommitCheck, DiskFileStore, write_then_commit
+from inator_backend_kit.file_storage import (
+    CommitCheck,
+    DiskFileStore,
+    write_all_then_commit,
+    write_then_commit,
+)
 
 POSTGRES_URL = os.environ.get("INATOR_BACKEND_KIT_TEST_POSTGRES_URL", "")
 
@@ -126,3 +131,45 @@ async def test_write_then_commit_judges_a_failed_commit_by_its_transaction(
     refused = await upload(lose_answer=False)
     assert store.path(workspace_id, applied, Variant.ORIGINAL).exists()
     assert not store.path(workspace_id, refused, Variant.ORIGINAL).exists()
+
+
+async def test_a_batch_is_judged_by_its_one_transaction(engine, tmp_path) -> None:
+    engine, table = engine
+    stats = SimpleNamespace(f_bavail=10**12, f_frsize=1)
+    store = DiskFileStore(
+        tmp_path / "files",
+        DiskSpaceGuard(tmp_path, 0, statvfs=lambda _path: stats),
+        variants=Variant,
+    )
+    workspace_id = uuid4()
+
+    async def upload(*, lose_answer: bool) -> list:
+        file_ids = [uuid4(), uuid4()]
+        check = _check(engine, table, file_ids[0])
+
+        async def commit() -> None:
+            async with AsyncSession(engine) as session:
+                for file_id in file_ids:
+                    await session.execute(
+                        text(f"INSERT INTO {table} VALUES (:id)"), {"id": file_id}
+                    )
+                await check.capture(session)
+                if lose_answer:
+                    await session.commit()
+                    raise ConnectionResetError("the answer to COMMIT was lost")
+                raise LookupError("refused before COMMIT")
+
+        with pytest.raises((ConnectionResetError, LookupError)):
+            await write_all_then_commit(
+                store,
+                workspace_id,
+                {file_id: {Variant.ORIGINAL: b"raw"} for file_id in file_ids},
+                commit,
+                committed=check,
+            )
+        return file_ids
+
+    applied = await upload(lose_answer=True)
+    refused = await upload(lose_answer=False)
+    assert all(store.path(workspace_id, i, Variant.ORIGINAL).exists() for i in applied)
+    assert not any(store.path(workspace_id, i, Variant.ORIGINAL).exists() for i in refused)

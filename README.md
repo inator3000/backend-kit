@@ -551,6 +551,13 @@ return stored_file_response(
 
   await write_then_commit(store, ws, file_id, contents, commit, committed=check)
   ```
+- **`write_all_then_commit(store, ws, files, commit, committed=...)`** is the
+  same for several files whose rows one transaction adds (a batch upload):
+  `files` maps each file id to its variants, and one decision covers the
+  batch, so every file stays unless `committed()` answers `False`, and then
+  they all go. A write that fails part-way removes the files already written
+  and runs no commit. `row_exists` may ask for any one of the batch's rows:
+  they commit together.
 - **`inator_backend_kit.file_reconcile`** compares a store directory with the
   rows: `reconcile_file_store(root, Variant, rows)` reports unreferenced
   objects, rows whose required variants are missing, stale `.tmp`/`.part`

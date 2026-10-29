@@ -253,10 +253,43 @@ async def write_then_commit(
     conclusive: it answers no while a COMMIT is still being applied. Use
     :class:`CommitCheck`. The check and the removal run even if the request
     is cancelled. The original failure is raised either way.
+
+    The one-file case of :func:`write_all_then_commit`.
+    """
+
+    return await write_all_then_commit(
+        store, workspace_id, {file_id: contents}, commit, committed=committed
+    )
+
+
+async def write_all_then_commit(
+    store: FileStore[VariantT],
+    workspace_id: UUID,
+    files: Mapping[UUID, Mapping[VariantT, bytes]],
+    commit: Callable[[], Awaitable[ResultT]],
+    *,
+    committed: Callable[[], Awaitable[bool | None]],
+) -> ResultT:
+    """:func:`write_then_commit` for several files whose rows ``commit`` adds
+    in one transaction (a batch upload): ``files`` maps each file id to its
+    variants.
+
+    One transaction, one decision: when ``commit`` fails, every file of the
+    batch stays unless ``committed`` answers ``False``, and then they all
+    go. If writing a file fails, the files already written are removed (no
+    commit ran) and the failure is raised.
     """
 
     store.check_free_space()
-    await anyio.to_thread.run_sync(store.write, workspace_id, file_id, contents)
+    written: list[UUID] = []
+    try:
+        for file_id, contents in files.items():
+            await anyio.to_thread.run_sync(store.write, workspace_id, file_id, contents)
+            written.append(file_id)
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(_remove_all, store, workspace_id, written)
+        raise
     try:
         return await commit()
     except BaseException:
@@ -269,18 +302,27 @@ async def write_then_commit(
                 except Exception:
                     LOGGER.warning(
                         "Could not tell whether a file's row committed; keeping its files "
-                        "file_id=%s",
-                        file_id,
+                        "file_ids=%s",
+                        _ids(written),
                         exc_info=True,
                     )
             if answer is False:
-                await anyio.to_thread.run_sync(store.remove, workspace_id, file_id)
+                await anyio.to_thread.run_sync(_remove_all, store, workspace_id, written)
             else:
                 LOGGER.warning(
-                    "A failed commit may have stored a file's row; keeping its files file_id=%s",
-                    file_id,
+                    "A failed commit may have stored a file's row; keeping its files file_ids=%s",
+                    _ids(written),
                 )
         raise
+
+
+def _remove_all(store: FileStore[VariantT], workspace_id: UUID, file_ids: list[UUID]) -> None:
+    for file_id in file_ids:
+        store.remove(workspace_id, file_id)
+
+
+def _ids(file_ids: list[UUID]) -> str:
+    return ",".join(str(file_id) for file_id in file_ids)
 
 
 class CommitCheck:
@@ -336,5 +378,6 @@ __all__ = [
     "DiskFileStore",
     "FileStore",
     "StoredObject",
+    "write_all_then_commit",
     "write_then_commit",
 ]

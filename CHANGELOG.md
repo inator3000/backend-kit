@@ -5,6 +5,16 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Added
+
+- `file_storage.write_all_then_commit(store, workspace_id, files, commit,
+  committed=...)`: `write_then_commit` for a batch of files whose rows commit
+  in one transaction (familyinator3000 audit 2026-10-27 D-P1-3, issue #94).
+  One decision for the batch: when the commit fails, every file stays unless
+  `committed` answers `False` (known not to have committed); then they all
+  go. A write that fails part-way removes the files already written and runs
+  no commit. `write_then_commit` is its one-file case and behaves as before.
+
 ## 1.5.0 — 2026-10-25
 
 A minor release on 1.x with one deliberate behaviour change: the Unicode
