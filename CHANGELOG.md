@@ -5,6 +5,12 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.6.0 — 2026-10-29
+
+A minor release on 1.x: the upload commit of 1.4.0 for a batch of files whose
+rows commit in one transaction (familyinator3000 audit 2026-10-27 D-P1-3,
+PR #95). Additive: consumers need no change until they adopt.
+
 ### Added
 
 - `file_storage.write_all_then_commit(store, workspace_id, files, commit,
