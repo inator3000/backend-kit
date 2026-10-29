@@ -436,5 +436,14 @@ async def test_a_batch_that_reaches_the_disk_reserve_stores_nothing(tmp_path) ->
             commit,
             committed=committed,
         )
-    assert len(writes) == 2  # the third file was refused before it was written
+    assert len(writes) == 2
     assert _variants_on_disk(tmp_path, workspace_id) == []
+
+    # Already below the reserve: refused before the first write.
+    stats.f_bavail = 4_000
+    writes.clear()
+    with pytest.raises(InsufficientStorageError):
+        await write_all_then_commit(
+            store, uuid4(), {uuid4(): {Variant.ORIGINAL: b"x"}}, commit, committed=committed
+        )
+    assert writes == []
