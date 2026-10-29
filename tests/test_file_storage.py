@@ -397,3 +397,41 @@ async def test_a_batch_whose_write_fails_removes_the_written_files_and_never_com
             committed=committed,
         )
     assert _variants_on_disk(tmp_path, workspace_id) == []
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_reaches_the_disk_reserve_stores_nothing(tmp_path) -> None:
+    """The reserve is asked before every file of a batch: once the batch has
+    eaten into it, the next file is refused (507) and the batch leaves
+    nothing behind."""
+
+    stats = SimpleNamespace(f_bavail=10_000, f_frsize=1)
+    store = DiskFileStore(
+        tmp_path / "files",
+        DiskSpaceGuard(tmp_path, 5_000, statvfs=lambda _path: stats),
+        variants=Variant,
+    )
+    real_write = store.write
+
+    def write(workspace, file_id, contents):
+        real_write(workspace, file_id, contents)
+        stats.f_bavail -= sum(len(data) for data in contents.values())
+
+    store.write = write
+    workspace_id = uuid4()
+
+    async def commit():
+        raise AssertionError("no commit for a refused batch")
+
+    async def committed() -> bool:
+        raise AssertionError("nothing to decide")
+
+    with pytest.raises(InsufficientStorageError):
+        await write_all_then_commit(
+            store,
+            workspace_id,
+            {uuid4(): {Variant.ORIGINAL: b"x" * 3_000} for _ in range(3)},
+            commit,
+            committed=committed,
+        )
+    assert _variants_on_disk(tmp_path, workspace_id) == []

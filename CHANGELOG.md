@@ -12,8 +12,8 @@ Releases before this file existed are described in their
   in one transaction (familyinator3000 audit 2026-10-27 D-P1-3, issue #94).
   One decision for the batch: when the commit fails, every file stays unless
   `committed` answers `False` (known not to have committed); then they all
-  go. A write that fails part-way removes the files already written and runs
-  no commit. `write_then_commit` is its one-file case and behaves as before.
+  go. The disk reserve is asked before each file; a refused or failed write
+  part-way removes the files already written and runs no commit. `write_then_commit` is its one-file case and behaves as before.
 
 ## 1.5.0 — 2026-10-25
 

@@ -555,8 +555,8 @@ return stored_file_response(
   same for several files whose rows one transaction adds (a batch upload):
   `files` maps each file id to its variants, and one decision covers the
   batch, so every file stays unless `committed()` answers `False`, and then
-  they all go. A write that fails part-way removes the files already written
-  and runs no commit. `row_exists` may ask for any one of the batch's rows:
+  they all go. The disk reserve is asked before each file; a refused or
+  failed write part-way removes the files already written and runs no commit. `row_exists` may ask for any one of the batch's rows:
   they commit together.
 - **`inator_backend_kit.file_reconcile`** compares a store directory with the
   rows: `reconcile_file_store(root, Variant, rows)` reports unreferenced

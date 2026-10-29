@@ -276,14 +276,15 @@ async def write_all_then_commit(
 
     One transaction, one decision: when ``commit`` fails, every file of the
     batch stays unless ``committed`` answers ``False``, and then they all
-    go. If writing a file fails, the files already written are removed (no
-    commit ran) and the failure is raised.
+    go. The disk reserve is asked before each file; if it refuses one, or
+    writing a file fails, the files already written are removed (no commit
+    ran) and the failure is raised.
     """
 
-    store.check_free_space()
     written: list[UUID] = []
     try:
         for file_id, contents in files.items():
+            store.check_free_space()
             await anyio.to_thread.run_sync(store.write, workspace_id, file_id, contents)
             written.append(file_id)
     except BaseException:
