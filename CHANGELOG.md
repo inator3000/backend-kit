@@ -5,6 +5,9 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+- CI runs Python 3.14.10 (CVE-2026-115557 in 3.14.8) and uv 0.13.6, the
+  fleet's pair since ci-kit `da98f1a8`. CI only; the package is unchanged.
+
 ## 1.6.0 — 2026-10-29
 
 A minor release on 1.x: the upload commit of 1.4.0 for a batch of files whose
