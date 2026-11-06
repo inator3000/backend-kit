@@ -631,6 +631,7 @@ return stored_file_response(
 | `hash_secret` / `generate_secret` / `pepper_from_env` | peppered HMAC-SHA256 for stored bearer secrets |
 | `SecretStorageFormat` / `Keyring` / `KeyringFile` | AES-256-GCM envelopes for recoverable secrets, file-backed keyring with rotation and a lookup digest (`secrets` extra) |
 | `EncryptedText` / `transform_secret_rows` / `ensure_database_keyring` | encrypted TEXT columns, legacy encryption and rotation, keyring-matches-database checks |
+| `push.PushSender` / `push.create_push_router` | Web Push: VAPID keys from the environment, subscribe/unsubscribe routes, send / replace / withdraw by tag, pruning of gone subscriptions (`push` extra) |
 | `AgentCredentialPolicy` / `AgentCredentials` | issue, authenticate, recheck and revoke machine-agent credentials over an app-owned repository |
 | `parse_entity_id` / `entity_id_parser_for_model` | integer-or-UUID boundary parsing |
 | `uuid7` / `UUIDv7PrimaryKeyMixin` | RFC 9562 UUIDv7 IDs without a DB extension |
@@ -1503,6 +1504,138 @@ length limit.
 provide non-networking boundary validation. URL validation rejects embedded
 credentials and control characters; outbound clients remain responsible for
 DNS/IP policy, redirect handling and response-size limits.
+
+## Web Push notifications
+
+`inator_backend_kit.push` (the `push` extra: `inator-backend-kit[push]`) lets
+a PWA show, replace and withdraw notifications on its users' devices. The
+browser half is the UI kit: its service worker
+(`@inator/ui-kit/push-sw`, emitted by `inatorPushServiceWorker()` from
+`@inator/ui-kit/vite`) and `usePushNotifications` / `PushNotificationsRow`
+from `@inator/ui-kit/v2`.
+
+### Keys
+
+Generate the installation's VAPID key pair once and keep the private half
+with the deployment's other secrets:
+
+```bash
+python -m inator_backend_kit.push generate-vapid-keys --subject mailto:ops@example.org
+# WEB_PUSH_VAPID_PRIVATE_KEY=...   (secret)
+# WEB_PUSH_VAPID_SUBJECT=mailto:ops@example.org
+```
+
+`vapid_config_from_env()` reads `WEB_PUSH_VAPID_PRIVATE_KEY` (the raw 32-byte
+P-256 key, base64url, as `web-push generate-vapid-keys` prints it too) and
+`WEB_PUSH_VAPID_SUBJECT` (a `mailto:` address or an `https:` URL push
+services may contact). Neither set: `None`, push is off. One without the
+other or a malformed value refuses to start, naming the variable and never
+the key. Each subscription is bound to the public key it was made with: a new
+key strands every stored subscription until the browser subscribes again
+(the UI kit does this on its own when it sees the served key change).
+
+### Wiring
+
+```python
+from inator_backend_kit.push import (
+    IntegerPushSubscriptionMixin,
+    PushRouterConfig,
+    PushSender,
+    SqlAlchemyPushSubscriptionStore,
+    create_push_router,
+    vapid_config_from_env,
+)
+
+
+class PushSubscription(Base, IntegerPushSubscriptionMixin):  # or UUIDv7PushSubscriptionMixin
+    __tablename__ = "push_subscriptions"  # the app writes the Alembic migration
+
+
+VAPID = vapid_config_from_env()
+push_store = SqlAlchemyPushSubscriptionStore(async_session, PushSubscription)
+push = PushSender(VAPID, push_store) if VAPID else None
+
+if VAPID:
+    app.include_router(
+        create_push_router(
+            PushRouterConfig(
+                vapid=VAPID,
+                store=push_store,
+                get_current_user=get_current_user,
+                sender=push,  # optional: POST /push/test
+            )
+        ),
+        prefix="/api",
+    )
+# close the sender's HTTP client at shutdown: await push.aclose()
+```
+
+The routes, all for the signed-in user:
+
+| route | answers |
+|---|---|
+| `GET /push/vapid-public-key` | `{"public_key": "<base64url>"}`, the browser's `applicationServerKey` |
+| `POST /push/subscribe` | 204; body is `PushSubscription.toJSON()`. 422 `push_subscription_invalid` for an endpoint that is not HTTPS at a known push service, or malformed keys |
+| `POST /push/unsubscribe` | 204; body `{"endpoint"}`. Forgets the endpoint only if it is the caller's; idempotent |
+| `POST /push/test` | with a `sender`: a test notification to the caller, `{"delivered", "failed"}`; 6 a minute per client |
+
+An endpoint belongs to one user: subscribing an endpoint another user had
+moves it (the device now signs in as someone else). The reference store keeps
+at most 10 subscriptions a user (`max_per_user=`) and forgets the least
+recently saved. An application with its own persistence implements
+`PushSubscriptionStore` (`save`, `remove`, `for_user`, `prune`; each its own
+transaction) instead.
+
+### Sending
+
+```python
+await push.send(user.id, "Coffee is ready", "Lungo, 110 ml",
+                tag="coffee", url="/coffee", ttl=600, urgency="high")
+await push.replace(user.id, "coffee", "Coffee is getting cold")  # same tag, no new alert
+await push.withdraw(user.id, "coffee")  # closes it where the platform allows
+```
+
+`send(user_id, title, body, *, tag, data, ttl, urgency, url, icon, badge,
+renotify, require_interaction, silent)` goes to every subscription of the
+user. A tag replaces the visible notification with the same tag; `send`
+alerts again (`renotify`), `replace` does not. `url` is a path on the app's
+origin that a click opens or focuses; `data` is free JSON for the app's own
+service-worker code. The whole message must fit one push record
+(`MAX_PAYLOAD_BYTES`, 3993 bytes of JSON) or `PushPayloadTooLarge` is raised
+before anything is sent. A tagged message also carries a `Topic` header, so
+while a device is offline the push service keeps only the newest message of
+that tag: a withdraw that overtakes an undelivered "coffee is ready" replaces
+it there.
+
+Each call returns a `PushReport` with one `PushResult(host, outcome, status,
+retry_after)` per subscription. `delivered`; `gone` (404/410: the
+subscription was pruned from the store); `failed` (network, 429, 5xx, 403
+from a key mismatch: kept, `retry_after` when the service sent one);
+`refused` (a stored endpoint outside the allowed push services: not dialled);
+`skipped` (see below). Payloads are encrypted per subscription (RFC 8291,
+`aes128gcm`, with `http-ece`) and signed with the VAPID key (RFC 8292). The
+HTTP client never follows redirects and dials only `PUSH_SERVICE_HOSTS`
+(FCM, Mozilla, WNS, Apple; `allowed_hosts=` to change it). Logs name the push
+service host and the status, never the endpoint path, the keys or the token;
+the kit also strips push endpoint paths from httpx's own request log.
+
+### What each platform does
+
+| platform | show / replace by tag | withdraw |
+|---|---|---|
+| Android (Chrome, Edge, Firefox, Samsung Internet) | yes | yes |
+| desktop Chrome, Edge, Firefox | yes | yes |
+| Safari on macOS 13+ | yes | not sent |
+| iOS / iPadOS 16.4+ | only for the app added to the Home Screen; permission must be asked from a tap | not sent |
+| iOS in a Safari tab, older iOS | no Web Push at all | — |
+
+Safari (macOS and iOS) revokes the permission of a site whose push shows
+nothing, so a withdraw is not sent to Apple endpoints (`skipped`); replace the
+notification with the same tag instead ("Coffee was taken"). Pass
+`withdraw_to_silent_intolerant=True` to send it anyway. Chrome tolerates an
+occasional push that leaves no notification on screen; when a site does it
+often, Chrome shows its own "This site has been updated in the background".
+Withdraw is for the notification that became wrong, not a routine message.
 
 ## Testing helpers
 

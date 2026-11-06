@@ -539,6 +539,15 @@ wheels = [
 ]
 
 [[package]]
+name = "http-ece"
+version = "1.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/7c/af/249d1576653b69c20b9ac30e284b63bd94af6a175d72d87813235caf2482/http_ece-1.2.1.tar.gz", hash = "sha256:8c6ab23116bbf6affda894acfd5f2ca0fb8facbcbb72121c11c75c33e7ce8cff", size = 8830, upload-time = "2024-08-08T00:10:47.301Z" }
+
+[[package]]
 name = "httpcore"
 version = "1.0.9"
 source = { registry = "https://pypi.org/simple" }
@@ -605,6 +614,11 @@ dependencies = [
 photos = [
     { name = "pillow" },
 ]
+push = [
+    { name = "cryptography" },
+    { name = "http-ece" },
+    { name = "httpx" },
+]
 secrets = [
     { name = "cryptography" },
 ]
@@ -613,6 +627,7 @@ test = [
     { name = "asyncpg" },
     { name = "cryptography" },
     { name = "cyclonedx-bom" },
+    { name = "http-ece" },
     { name = "httpx" },
     { name = "pillow" },
     { name = "psycopg2-binary" },
@@ -636,10 +651,14 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.20" },
     { name = "asyncpg", marker = "extra == 'test'", specifier = ">=0.31" },
     { name = "bcrypt", specifier = ">=4.0" },
+    { name = "cryptography", marker = "extra == 'push'", specifier = ">=46" },
     { name = "cryptography", marker = "extra == 'secrets'", specifier = ">=46" },
     { name = "cryptography", marker = "extra == 'test'", specifier = ">=46" },
     { name = "cyclonedx-bom", marker = "extra == 'test'", specifier = ">=7.0,<8.0" },
     { name = "fastapi", specifier = ">=0.142" },
+    { name = "http-ece", marker = "extra == 'push'", specifier = ">=1.2.1" },
+    { name = "http-ece", marker = "extra == 'test'", specifier = ">=1.2.1" },
+    { name = "httpx", marker = "extra == 'push'", specifier = ">=0.27" },
     { name = "httpx", marker = "extra == 'test'", specifier = ">=0.27" },
     { name = "httpx", marker = "extra == 'testing'", specifier = ">=0.27" },
     { name = "pillow", marker = "extra == 'photos'", specifier = ">=13" },
@@ -657,7 +676,7 @@ requires-dist = [
     { name = "tzdata", specifier = ">=2025.2" },
     { name = "uvicorn", marker = "extra == 'test'", specifier = ">=0.30" },
 ]
-provides-extras = ["secrets", "photos", "testing", "test"]
+provides-extras = ["secrets", "photos", "push", "testing", "test"]
 
 [[package]]
 name = "iniconfig"

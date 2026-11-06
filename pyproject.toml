@@ -24,6 +24,12 @@ secrets = [
 photos = [
     "pillow>=13",
 ]
+# inator_backend_kit.push: Web Push (RFC 8291 encryption, VAPID, delivery).
+push = [
+    "cryptography>=46",
+    "http-ece>=1.2.1",
+    "httpx>=0.27",
+]
 # inator_backend_kit.testing: test engines, the PostgreSQL switch, ASGI client.
 testing = [
     "aiosqlite>=0.20",
@@ -35,6 +41,7 @@ test = [
     "asyncpg>=0.31",
     "cryptography>=46",
     "cyclonedx-bom>=7.0,<8.0",
+    "http-ece>=1.2.1",
     "httpx>=0.27",
     "pillow>=13",
     "psycopg2-binary>=2.9.11",

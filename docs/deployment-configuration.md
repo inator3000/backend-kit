@@ -128,6 +128,9 @@ Reads, liveness and startup do not depend on free space.
 - an application with a file store reads `DISK_RESERVE_BYTES` through
   `disk_reserve_bytes_from_env()` and wires a `DiskSpaceGuard` into its writes
   and readiness;
+- an application with Web Push reads `WEB_PUSH_VAPID_PRIVATE_KEY` (a secret)
+  and `WEB_PUSH_VAPID_SUBJECT` through `vapid_config_from_env()`; both unset
+  turns push off (README "Web Push notifications");
 - `.env.example` lists every required variable with a placeholder, not a real
   value;
 - the repository contains no deployment domain;
