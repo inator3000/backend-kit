@@ -1,0 +1,810 @@
+"""The equipment routes, driven as a client drives them.
+
+A coffee-machine provider with a secret API key stands in for any device.
+The rules pinned here are the contract in docs/equipment.md: a secret never
+comes back (in an answer, a stream frame or a log line), a secret left out
+of an update is kept, settings are refused per field, and the live status
+and diagnostics streams follow what the runtime publishes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from typing import Any
+from uuid import UUID
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from inator_backend_kit.equipment import (
+    EQUIPMENT_ERROR_CATALOG,
+    ConfigField,
+    ConnectionTestResult,
+    EquipmentChange,
+    EquipmentConfigError,
+    EquipmentContent,
+    EquipmentRecord,
+    EquipmentRouterConfig,
+    EquipmentState,
+    EquipmentStateHub,
+    FieldOption,
+    FieldType,
+    Health,
+    ProviderManifest,
+    ProviderRegistry,
+    create_equipment_router,
+)
+from inator_backend_kit.http_errors import install_application_error_handler
+from inator_backend_kit.ids import uuid7
+from inator_backend_kit.testing import asgi_client
+
+API_KEY = "s3cr3t-api-key-0451"
+NEW_KEY = "rotated-key-9876"
+
+COFFEE = ProviderManifest(
+    id="delonghi.ecam",
+    label="DeLonghi ECAM (ESPHome)",
+    description="An ESPHome bridge on the machine's service port.",
+    kind="coffee machine",
+    capabilities=frozenset({"brew", "telemetry"}),
+    fields=(
+        ConfigField("host", "Address", required=True, placeholder="coffee.local"),
+        ConfigField("port", "Port", type=FieldType.INTEGER, default=6053, minimum=1, maximum=65535),
+        ConfigField("api_key", "API encryption key", secret=True, required=True),
+        ConfigField(
+            "cup",
+            "Default cup",
+            type=FieldType.SELECT,
+            default="mug",
+            options=(FieldOption("espresso", "Espresso"), FieldOption("mug", "Mug")),
+        ),
+        ConfigField("auto_off", "Turn off when idle", type=FieldType.BOOLEAN, default=False),
+    ),
+    stale_after_seconds=60,
+    extensions={"brew_limits": True},
+)
+
+
+class CoffeeProvider:
+    manifest = COFFEE
+
+    def __init__(self) -> None:
+        self.tested_with: list[dict[str, Any]] = []
+        self.validated_previous: list[Mapping[str, Any] | None] = []
+        self.answer: str = "Connected"
+
+    def validate_config(
+        self, config: Mapping[str, Any], *, previous: Mapping[str, Any] | None
+    ) -> Mapping[str, Any]:
+        self.validated_previous.append(previous)
+        if config["host"] == "bad.example":
+            # A careless provider quotes the configuration it refuses.
+            raise ValueError(f"cannot reach {config['host']} with key {config['api_key']}")
+        if config["host"] == "field.example":
+            raise EquipmentConfigError(
+                "Check the address", fields={"host": f"no device answers {config['api_key']}"}
+            )
+        return {**config, "host": config["host"].lower()}
+
+    async def test_connection(self, config: Mapping[str, Any]) -> ConnectionTestResult:
+        self.tested_with.append(dict(config))
+        if config["host"] == "boom.example":
+            raise RuntimeError(f"handshake failed for key {config['api_key']}")
+        if config["host"] == "slow.example":
+            await asyncio.sleep(5)
+        return ConnectionTestResult(
+            ok=True,
+            message=f"{self.answer} using {config['api_key']}",
+            state=EquipmentState(status="ready", health=Health.OK, metrics={"cups": 12}),
+            details={"firmware": "1.4"},
+        )
+
+
+class ManualProvider:
+    """No hooks: settings checked by the kit alone, no connection test."""
+
+    manifest = ProviderManifest(id="manual", label="Manual equipment", kind="device")
+
+
+class MemoryRepository:
+    def __init__(self) -> None:
+        self.rows: dict[UUID, EquipmentRecord] = {}
+
+    async def list_equipment(self) -> Sequence[EquipmentRecord]:
+        return list(self.rows.values())
+
+    async def get_equipment(self, equipment_id: UUID) -> EquipmentRecord | None:
+        return self.rows.get(equipment_id)
+
+    async def add_equipment(self, content: EquipmentContent) -> EquipmentRecord:
+        record = EquipmentRecord(
+            id=uuid7(),
+            provider_id=content.provider_id,
+            name=content.name,
+            notes=content.notes,
+            config=dict(content.config),
+            secrets=dict(content.secrets),
+        )
+        self.rows[record.id] = record
+        return record
+
+    async def replace_equipment(
+        self, equipment_id: UUID, content: EquipmentContent
+    ) -> EquipmentRecord | None:
+        if equipment_id not in self.rows:
+            return None
+        record = replace(
+            self.rows[equipment_id],
+            name=content.name,
+            notes=content.notes,
+            config=dict(content.config),
+            secrets=dict(content.secrets),
+        )
+        self.rows[equipment_id] = record
+        return record
+
+    async def delete_equipment(self, equipment_id: UUID) -> bool:
+        return self.rows.pop(equipment_id, None) is not None
+
+
+class Harness:
+    def __init__(self, *, may_change_secrets: bool = True) -> None:
+        self.provider = CoffeeProvider()
+        self.registry = ProviderRegistry([self.provider, ManualProvider()])
+        self.repository = MemoryRepository()
+        self.hub = EquipmentStateHub()
+        self.changes: list[EquipmentChange] = []
+        self.may_change_secrets = may_change_secrets
+
+        async def on_change(change: EquipmentChange) -> None:
+            self.changes.append(change)
+
+        app = FastAPI()
+        install_application_error_handler(app, catalog=EQUIPMENT_ERROR_CATALOG)
+        app.include_router(
+            create_equipment_router(
+                EquipmentRouterConfig(
+                    registry=self.registry,
+                    get_repository=lambda: self.repository,
+                    stream_recheck=lambda: None,
+                    state=self.hub,
+                    may_change_secrets=lambda: self.may_change_secrets,
+                    on_change=on_change,
+                    test_timeout_seconds=0.5,
+                    stream_refresh_seconds=0.05,
+                ),
+                prefix="/api/equipment",
+            )
+        )
+        self.app = app
+
+    def client(self) -> httpx.AsyncClient:
+        return asgi_client(self.app)
+
+
+def coffee(**config: Any) -> dict[str, Any]:
+    return {
+        "provider_id": "delonghi.ecam",
+        "name": "Eletta",
+        "config": {"host": "Coffee.local", "api_key": API_KEY, **config},
+    }
+
+
+def assert_no_secret(value: Any, *secrets: str) -> None:
+    text = value if isinstance(value, str) else json.dumps(value)
+    for secret in secrets or (API_KEY, NEW_KEY):
+        assert secret not in text
+
+
+@pytest.fixture
+def harness() -> Harness:
+    return Harness()
+
+
+@pytest.mark.asyncio
+async def test_manifests_describe_the_settings_form(harness: Harness) -> None:
+    async with harness.client() as client:
+        answer = await client.get("/api/equipment/providers")
+
+    assert answer.status_code == 200
+    coffee_manifest, manual = answer.json()
+    assert coffee_manifest["id"] == "delonghi.ecam"
+    assert coffee_manifest["kind"] == "coffee machine"
+    assert coffee_manifest["capabilities"] == ["brew", "telemetry"]
+    assert coffee_manifest["can_test"] is True
+    assert coffee_manifest["extensions"] == {"brew_limits": True}
+    fields = {field["key"]: field for field in coffee_manifest["fields"]}
+    assert fields["api_key"]["secret"] is True and fields["api_key"]["required"] is True
+    assert fields["host"]["secret"] is False and fields["host"]["placeholder"] == "coffee.local"
+    assert fields["port"]["default"] == 6053 and fields["port"]["maximum"] == 65535
+    assert fields["cup"]["options"] == [
+        {"value": "espresso", "label": "Espresso"},
+        {"value": "mug", "label": "Mug"},
+    ]
+    assert manual["can_test"] is False and manual["fields"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_created_secret_is_stored_but_never_answered(harness: Harness) -> None:
+    async with harness.client() as client:
+        created = await client.post("/api/equipment", json=coffee())
+        listed = await client.get("/api/equipment")
+        one = await client.get(f"/api/equipment/{created.json()['id']}")
+
+    assert created.status_code == 201
+    body = created.json()
+    assert body["config"] == {"host": "coffee.local", "port": 6053, "cup": "mug", "auto_off": False}
+    assert body["stored_secrets"] == ["api_key"]
+    assert body["provider_label"] == "DeLonghi ECAM (ESPHome)"
+    assert body["state"]["status"] == "unknown"
+    for answer in (created, listed, one):
+        assert_no_secret(answer.text)
+    (stored,) = harness.repository.rows.values()
+    assert stored.secrets == {"api_key": API_KEY}
+    assert "api_key" not in stored.config
+    assert harness.changes[0].kind == "created" and harness.changes[0].record == stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("left_out", [{}, {"api_key": ""}, {"api_key": None}, {"api_key": "  "}])
+async def test_an_update_that_leaves_a_secret_out_or_blank_keeps_it(
+    harness: Harness, left_out: dict[str, Any]
+) -> None:
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        updated = await client.put(
+            f"/api/equipment/{created['id']}",
+            json={"name": "Kitchen", "config": {"host": "kitchen.local", **left_out}},
+        )
+
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["stored_secrets"] == ["api_key"]
+    stored = harness.repository.rows[UUID(created["id"])]
+    assert stored.secrets == {"api_key": API_KEY}
+    assert stored.config["host"] == "kitchen.local"
+    assert stored.name == "Kitchen"
+    # The provider saw the stored configuration it is replacing, secret included.
+    assert harness.provider.validated_previous[-1]["api_key"] == API_KEY
+
+
+@pytest.mark.asyncio
+async def test_an_update_with_a_new_secret_replaces_it(harness: Harness) -> None:
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        updated = await client.put(
+            f"/api/equipment/{created['id']}",
+            json={"name": "Eletta", "config": {"host": "coffee.local", "api_key": NEW_KEY}},
+        )
+
+    assert updated.status_code == 200
+    assert_no_secret(updated.text)
+    assert harness.repository.rows[UUID(created["id"])].secrets == {"api_key": NEW_KEY}
+
+
+@pytest.mark.asyncio
+async def test_clear_secrets_removes_an_optional_secret_and_refuses_a_required_one() -> None:
+    harness = Harness()
+    optional = ProviderManifest(
+        id="optional.key",
+        label="Optional key",
+        fields=(
+            ConfigField("host", "Address"),
+            ConfigField("unlock_key", "Unlock key", secret=True),
+        ),
+    )
+
+    class OptionalKeyProvider:
+        manifest = optional
+
+    harness.registry.register(OptionalKeyProvider())
+    async with harness.client() as client:
+        with_key = (
+            await client.post(
+                "/api/equipment",
+                json={"provider_id": "optional.key", "name": "T", "config": {"unlock_key": "abc123"}},
+            )
+        ).json()
+        cleared = await client.put(
+            f"/api/equipment/{with_key['id']}",
+            json={"name": "T", "config": {}, "clear_secrets": ["unlock_key"]},
+        )
+        coffee_machine = (await client.post("/api/equipment", json=coffee())).json()
+        refused = await client.put(
+            f"/api/equipment/{coffee_machine['id']}",
+            json={"name": "Eletta", "config": {"host": "coffee.local"}, "clear_secrets": ["api_key"]},
+        )
+        both = await client.put(
+            f"/api/equipment/{coffee_machine['id']}",
+            json={
+                "name": "Eletta",
+                "config": {"host": "coffee.local", "api_key": NEW_KEY},
+                "clear_secrets": ["api_key"],
+            },
+        )
+        not_secret = await client.put(
+            f"/api/equipment/{coffee_machine['id']}",
+            json={"name": "Eletta", "config": {"host": "coffee.local"}, "clear_secrets": ["host"]},
+        )
+
+    assert cleared.status_code == 200 and cleared.json()["stored_secrets"] == []
+    assert harness.repository.rows[UUID(with_key["id"])].secrets == {}
+    assert refused.status_code == 400
+    assert refused.json()["detail"]["code"] == "equipment.config_invalid"
+    assert refused.json()["detail"]["fields"] == {"api_key": "Required"}
+    assert both.json()["detail"]["fields"] == {
+        "api_key": "Enter a new value or remove the stored one, not both"
+    }
+    assert not_secret.json()["detail"]["fields"] == {"host": "Only a secret setting can be removed"}
+    # Nothing refused was stored.
+    assert harness.repository.rows[UUID(coffee_machine["id"])].secrets == {"api_key": API_KEY}
+
+
+@pytest.mark.asyncio
+async def test_settings_are_refused_per_field(harness: Harness) -> None:
+    async with harness.client() as client:
+        answer = await client.post(
+            "/api/equipment",
+            json={
+                "provider_id": "delonghi.ecam",
+                "name": "Eletta",
+                "config": {
+                    "port": 70000,
+                    "cup": "bucket",
+                    "auto_off": "yes",
+                    "colour": "red",
+                },
+            },
+        )
+        wrong_type = await client.post("/api/equipment", json=coffee(port="6053"))
+        two_lines = await client.post("/api/equipment", json=coffee(host="a\nb"))
+
+    assert answer.status_code == 400
+    detail = answer.json()["detail"]
+    assert detail["code"] == "equipment.config_invalid"
+    assert detail["fields"] == {
+        "host": "Required",
+        "api_key": "Required",
+        "port": "Must be at most 65535",
+        "cup": "Choose one of the options",
+        "auto_off": "Must be on or off",
+        "colour": "Not a setting of this provider",
+    }
+    assert wrong_type.json()["detail"]["fields"] == {"port": "Must be a whole number"}
+    assert two_lines.json()["detail"]["fields"] == {"host": "Must be one line of text"}
+    assert harness.repository.rows == {}
+
+
+@pytest.mark.asyncio
+async def test_a_provider_refusal_is_answered_without_the_secret_it_quoted(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    async with harness.client() as client:
+        plain = await client.post("/api/equipment", json=coffee(host="bad.example"))
+        per_field = await client.post("/api/equipment", json=coffee(host="field.example"))
+
+    assert plain.status_code == 400
+    assert plain.json()["detail"]["message"] == "cannot reach bad.example with key ••••••"
+    assert per_field.json()["detail"]["message"] == "Check the address"
+    assert per_field.json()["detail"]["fields"] == {"host": "no device answers ••••••"}
+    assert_no_secret(plain.text)
+    assert_no_secret(per_field.text)
+    assert_no_secret(caplog.text)
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_provider_and_missing_equipment_are_refused(harness: Harness) -> None:
+    missing = uuid7()
+    async with harness.client() as client:
+        unknown = await client.post(
+            "/api/equipment", json={"provider_id": "nope", "name": "X", "config": {}}
+        )
+        got = await client.get(f"/api/equipment/{missing}")
+        put = await client.put(f"/api/equipment/{missing}", json={"name": "X", "config": {}})
+        deleted = await client.delete(f"/api/equipment/{missing}")
+        tested = await client.post(f"/api/equipment/{missing}/test")
+        diagnostics = await client.get(f"/api/equipment/{missing}/diagnostics")
+        stream = await client.get(f"/api/equipment/{missing}/diagnostics/events")
+
+    assert unknown.status_code == 400
+    assert unknown.json()["detail"]["code"] == "equipment.provider_unknown"
+    for answer in (got, put, deleted, tested, diagnostics, stream):
+        assert answer.status_code == 404
+        assert answer.json()["detail"]["code"] == "equipment.not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_connection_test_answers_and_publishes_without_the_secret(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        tested = await client.post(f"/api/equipment/{created['id']}/test")
+        listed = await client.get("/api/equipment")
+        diagnostics = await client.get(f"/api/equipment/{created['id']}/diagnostics")
+
+    assert tested.status_code == 200
+    result = tested.json()
+    assert result["ok"] is True
+    assert result["message"] == "Connected using ••••••"
+    assert result["details"] == {"firmware": "1.4"}
+    assert result["state"]["status"] == "ready"
+    # The provider was given the stored secret to connect with.
+    assert harness.provider.tested_with[-1]["api_key"] == API_KEY
+    (item,) = listed.json()
+    assert item["state"]["status"] == "ready" and item["state"]["health"] == "ok"
+    assert item["state"]["stale"] is False
+    feed = diagnostics.json()["events"]
+    assert feed[0]["kind"] == "connection_test"
+    assert feed[0]["summary"] == "Connected using ••••••"
+    for text in (tested.text, listed.text, diagnostics.text, caplog.text):
+        assert_no_secret(text)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_or_silent_device_is_a_failed_test_not_an_error(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    async with harness.client() as client:
+        boom = await client.post(
+            "/api/equipment/test",
+            json={"provider_id": "delonghi.ecam", "config": {"host": "boom.example", "api_key": API_KEY}},
+        )
+        slow = await client.post(
+            "/api/equipment/test",
+            json={"provider_id": "delonghi.ecam", "config": {"host": "slow.example", "api_key": API_KEY}},
+        )
+        manual = await client.post("/api/equipment/test", json={"provider_id": "manual"})
+
+    assert boom.status_code == 200
+    assert boom.json()["ok"] is False
+    assert boom.json()["message"] == "handshake failed for key ••••••"
+    assert slow.json() == {
+        **slow.json(),
+        "ok": False,
+        "message": "The device did not answer within 0.5 s",
+    }
+    assert manual.status_code == 400
+    assert manual.json()["detail"]["code"] == "equipment.test_unsupported"
+    assert "RuntimeError" in caplog.text
+    assert_no_secret(boom.text)
+    assert_no_secret(caplog.text)
+
+
+@pytest.mark.asyncio
+async def test_a_draft_test_of_saved_equipment_uses_the_stored_secret(harness: Harness) -> None:
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        tested = await client.post(
+            "/api/equipment/test",
+            json={
+                "provider_id": "delonghi.ecam",
+                "equipment_id": created["id"],
+                "config": {"host": "coffee.local", "api_key": ""},
+            },
+        )
+        without = await client.post(
+            "/api/equipment/test",
+            json={"provider_id": "delonghi.ecam", "config": {"host": "coffee.local"}},
+        )
+
+    assert tested.status_code == 200 and tested.json()["ok"] is True
+    assert harness.provider.tested_with[-1]["api_key"] == API_KEY
+    assert_no_secret(tested.text)
+    # Without the equipment there is no stored secret to fall back on.
+    assert without.json()["detail"]["fields"] == {"api_key": "Required"}
+    # A draft test stores nothing and publishes nothing.
+    assert harness.hub.current(UUID(created["id"])) is None
+
+
+@pytest.mark.asyncio
+async def test_without_secret_rights_a_secret_can_be_neither_set_nor_repointed() -> None:
+    harness = Harness()
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        harness.may_change_secrets = False
+        create = await client.post("/api/equipment", json=coffee())
+        set_key = await client.put(
+            f"/api/equipment/{created['id']}",
+            json={"name": "Eletta", "config": {"host": "coffee.local", "api_key": NEW_KEY}},
+        )
+        repoint = await client.put(
+            f"/api/equipment/{created['id']}",
+            json={"name": "Eletta", "config": {"host": "evil.example"}},
+        )
+        repoint_test = await client.post(
+            "/api/equipment/test",
+            json={
+                "provider_id": "delonghi.ecam",
+                "equipment_id": created["id"],
+                "config": {"host": "evil.example"},
+            },
+        )
+        rename = await client.put(
+            f"/api/equipment/{created['id']}",
+            json={"name": "Renamed", "notes": "by a member", "config": {"host": "coffee.local"}},
+        )
+        own_key_test = await client.post(
+            "/api/equipment/test",
+            json={
+                "provider_id": "delonghi.ecam",
+                "equipment_id": created["id"],
+                "config": {"host": "elsewhere.example", "api_key": NEW_KEY},
+            },
+        )
+
+    for refused in (create, set_key, repoint, repoint_test):
+        assert refused.status_code == 403
+        assert refused.json()["detail"]["code"] == "equipment.secret_forbidden"
+    assert harness.provider.tested_with[-1]["host"] == "elsewhere.example"
+    assert all(call["host"] != "evil.example" for call in harness.provider.tested_with)
+    assert rename.status_code == 200 and rename.json()["name"] == "Renamed"
+    assert own_key_test.status_code == 200
+    stored = harness.repository.rows[UUID(created["id"])]
+    assert stored.config["host"] == "coffee.local" and stored.secrets == {"api_key": API_KEY}
+
+
+@pytest.mark.asyncio
+async def test_deleted_equipment_is_gone_with_its_state(harness: Harness) -> None:
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        equipment_id = UUID(created["id"])
+        harness.hub.publish(equipment_id, EquipmentState(status="ready", health=Health.OK))
+        deleted = await client.delete(f"/api/equipment/{equipment_id}")
+        again = await client.get(f"/api/equipment/{equipment_id}")
+
+    assert deleted.status_code == 204
+    assert again.status_code == 404
+    assert harness.hub.current(equipment_id) is None
+    assert [change.kind for change in harness.changes] == ["created", "deleted"]
+    assert harness.changes[-1].record is None
+
+
+@pytest.mark.asyncio
+async def test_equipment_of_an_uninstalled_provider_is_listed_but_not_changed(
+    harness: Harness,
+) -> None:
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        harness.registry._providers.pop("delonghi.ecam")
+        listed = await client.get("/api/equipment")
+        updated = await client.put(
+            f"/api/equipment/{created['id']}", json={"name": "X", "config": {}}
+        )
+
+    (item,) = listed.json()
+    assert item["provider_available"] is False
+    assert item["state"]["status"] == "unavailable" and item["state"]["health"] == "error"
+    assert item["stored_secrets"] == ["api_key"]
+    assert_no_secret(listed.text)
+    assert updated.status_code == 409
+    assert updated.json()["detail"]["code"] == "equipment.provider_unavailable"
+
+
+async def _stream_frames(
+    app: FastAPI, path: str, count: int
+) -> tuple[dict[str, str], list[tuple[str, dict[str, Any]]]]:
+    """The first ``count`` events of an endless event stream at ``path``.
+
+    httpx's ASGI transport reads a whole body before it answers, so the
+    stream is read from the ASGI messages and the request then cancelled.
+    """
+
+    frames: list[tuple[str, dict[str, Any]]] = []
+    headers: dict[str, str] = {}
+    buffer = ""
+    enough = asyncio.Event()
+
+    async def receive() -> dict[str, Any]:
+        await enough.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        nonlocal buffer
+        if message["type"] == "http.response.start":
+            headers.update({key.decode(): value.decode() for key, value in message["headers"]})
+            headers[":status"] = str(message["status"])
+            return
+        buffer += message.get("body", b"").decode()
+        while "\n\n" in buffer:
+            block, buffer = buffer.split("\n\n", 1)
+            event, data = "", None
+            for line in block.splitlines():
+                if line.startswith("event: "):
+                    event = line.removeprefix("event: ")
+                elif line.startswith("data: "):
+                    data = json.loads(line.removeprefix("data: "))
+            if data is not None and len(frames) < count:
+                frames.append((event, data))
+        if len(frames) >= count:
+            enough.set()
+
+    route, _, query = path.partition("?")
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": route,
+        "raw_path": route.encode(),
+        "query_string": query.encode(),
+        "root_path": "",
+        "headers": [(b"accept", b"text/event-stream")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("test", 80),
+    }
+    task = asyncio.create_task(app(scope, receive, send))
+    try:
+        await asyncio.wait_for(enough.wait(), timeout=5)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    return headers, frames
+
+
+@pytest.mark.asyncio
+async def test_the_diagnostics_stream_sends_new_events_as_the_runtime_records_them(
+    harness: Harness,
+) -> None:
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        equipment_id = UUID(created["id"])
+        first = harness.hub.record_event(equipment_id, kind="state", summary="Standby")
+        harness.hub.publish(equipment_id, EquipmentState(status="standby", health=Health.WARNING))
+
+        async def runtime() -> None:
+            await asyncio.sleep(0.1)
+            harness.hub.record_event(
+                equipment_id,
+                kind="frame",
+                summary=f"key {API_KEY} accepted",
+                direction="in",
+                raw_hex="d00775",
+            )
+            harness.hub.publish(
+                equipment_id, EquipmentState(status="brewing", health=Health.OK, metrics={"progress": 40})
+            )
+
+        task = asyncio.create_task(runtime())
+        headers, frames = await _stream_frames(
+            harness.app, f"/api/equipment/{equipment_id}/diagnostics/events", 4
+        )
+        await task
+
+    assert headers[":status"] == "200"
+    assert headers["content-type"].startswith("text/event-stream")
+
+    assert all(event == "diagnostics" for event, _ in frames)
+    opening = frames[0][1]
+    assert opening["state"]["status"] == "standby"
+    assert opening["freshness"]["state"] == "live"
+    assert [event["id"] for event in opening["events"]] == [first.id]
+    later = [frame for _, frame in frames[1:] if frame["events"]]
+    assert later, "the recorded event reached the stream"
+    assert later[0]["events"][0]["summary"] == "key •••••• accepted"
+    assert later[0]["events"][0]["direction"] == "in"
+    assert all(first.id not in [event["id"] for event in frame["events"]] for _, frame in frames[1:])
+    assert frames[-1][1]["state"]["status"] == "brewing"
+    assert_no_secret([frame for _, frame in frames])
+
+
+@pytest.mark.asyncio
+async def test_the_diagnostics_resume_after_the_last_event_a_client_has(harness: Harness) -> None:
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        equipment_id = UUID(created["id"])
+        events = [
+            harness.hub.record_event(equipment_id, kind="tick", summary=str(n)) for n in range(5)
+        ]
+        newest = await client.get(
+            f"/api/equipment/{equipment_id}/diagnostics", params={"limit": 2}
+        )
+        resumed = await client.get(
+            f"/api/equipment/{equipment_id}/diagnostics", params={"after": events[2].id}
+        )
+        foreign = await client.get(
+            f"/api/equipment/{equipment_id}/diagnostics", params={"after": "0000-99"}
+        )
+
+    assert [event["summary"] for event in newest.json()["events"]] == ["4", "3"]
+    assert newest.json()["latest_event_id"] == events[4].id
+    assert [event["summary"] for event in resumed.json()["events"]] == ["4", "3"]
+    # An id from before a restart does not hide the feed.
+    assert len(foreign.json()["events"]) == 5
+
+
+@pytest.mark.asyncio
+async def test_the_status_stream_follows_every_device_of_the_caller(harness: Harness) -> None:
+    async with harness.client() as client:
+        first = (await client.post("/api/equipment", json=coffee())).json()
+        second = (await client.post("/api/equipment", json={**coffee(), "name": "Second"})).json()
+        stranger = uuid7()
+
+        async def runtime() -> None:
+            await asyncio.sleep(0.1)
+            harness.hub.publish(stranger, EquipmentState(status="elsewhere"))
+            harness.hub.publish(UUID(second["id"]), EquipmentState(status="ready", health=Health.OK))
+
+        task = asyncio.create_task(runtime())
+        _, frames = await _stream_frames(harness.app, "/api/equipment/status/events", 2)
+        await task
+
+    assert [event for event, _ in frames] == ["status", "status"]
+    opening = {item["id"]: item["state"]["status"] for item in frames[0][1]["items"]}
+    assert opening == {first["id"]: "unknown", second["id"]: "unknown"}
+    later = {item["id"]: item["state"]["status"] for item in frames[1][1]["items"]}
+    assert later == {first["id"]: "unknown", second["id"]: "ready"}
+    assert str(stranger) not in json.dumps(frames)
+
+
+def test_a_manifest_refuses_a_form_a_client_could_not_render() -> None:
+    with pytest.raises(ValueError, match="string or text"):
+        ConfigField("pin", "PIN", type=FieldType.INTEGER, secret=True)
+    with pytest.raises(ValueError, match="needs options"):
+        ConfigField("mode", "Mode", type=FieldType.SELECT)
+    with pytest.raises(ValueError, match="Default"):
+        ConfigField("port", "Port", type=FieldType.INTEGER, default="x")
+    with pytest.raises(ValueError, match="cannot have a default"):
+        ConfigField("key", "Key", secret=True, default="x")
+    with pytest.raises(ValueError, match="repeats"):
+        ProviderManifest(
+            id="dup", label="Dup", fields=(ConfigField("a", "A"), ConfigField("a", "B"))
+        )
+    with pytest.raises(ValueError, match="identifier"):
+        ProviderManifest(id="Bad Id", label="Bad")
+
+
+def test_the_registry_loads_providers_from_the_application_entry_point_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from inator_backend_kit.equipment import providers as module
+
+    class Loaded:
+        def __init__(self, name: str, value: Any) -> None:
+            self.name = name
+            self._value = value
+
+        def load(self) -> Any:
+            return self._value
+
+    seen: list[str] = []
+
+    def fake_entry_points(*, group: str) -> list[Loaded]:
+        seen.append(group)
+        return [
+            Loaded("a-instance", CoffeeProvider()),
+            Loaded("b-class", ManualProvider),
+            Loaded(
+                "c-factory",
+                lambda: type(
+                    "Factory", (), {"manifest": ProviderManifest(id="made", label="Made")}
+                )(),
+            ),
+        ]
+
+    monkeypatch.setattr(module, "entry_points", fake_entry_points)
+    registry = ProviderRegistry.from_entry_points("cookinator.equipment")
+
+    assert seen == ["cookinator.equipment"]
+    assert [provider.manifest.id for provider in registry.all()] == [
+        "delonghi.ecam",
+        "manual",
+        "made",
+    ]
+    with pytest.raises(ValueError, match="already registered"):
+        registry.register(ManualProvider())
+
+    def not_a_provider(*, group: str) -> list[Loaded]:
+        return [Loaded("broken", lambda: object())]
+
+    monkeypatch.setattr(module, "entry_points", not_a_provider)
+    with pytest.raises(TypeError, match="'broken'"):
+        ProviderRegistry.from_entry_points("cookinator.equipment")

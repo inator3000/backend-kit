@@ -5,6 +5,24 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Added
+
+- `inator_backend_kit.equipment`: the shared Equipment backend, generalised
+  from fitnessinator3000's integrations so that it and cookinator3000 serve
+  one page (docs/equipment.md). A provider contract (`ProviderManifest` with
+  a `ConfigField` settings form, capabilities, `extensions`; optional
+  `validate_config`, `redact_config`, `test_connection` hooks), a
+  `ProviderRegistry` that loads an application's entry-point group, an
+  `EquipmentService` and `create_equipment_router` (list, create, update,
+  delete, saved and draft connection tests, diagnostics, `diagnostics` and
+  `status` SSE streams), an in-memory `EquipmentStateHub` for the device
+  runtime, the `EquipmentRepository` port with `EquipmentRecordMixin` and
+  `SQLAlchemyEquipmentRepository`, and `EQUIPMENT_ERROR_CATALOG`. Secret
+  settings are stored apart, never answered or logged, kept when an update
+  leaves them blank, removed only by `clear_secrets`, and masked wherever a
+  provider quotes them. Additive: nothing changes until an application
+  mounts the router.
+
 ## 1.7.0 — 2026-11-06
 
 A minor release on 1.x: Web Push for the fleet's PWAs (`inator_backend_kit.push`,

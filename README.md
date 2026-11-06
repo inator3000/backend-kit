@@ -3103,6 +3103,26 @@ Database operations work on `encrypted_columns(Base.metadata)`, a
   command (`--offline` required to write); a failure prints one fixed line,
   never a value, the URL or a driver error.
 
+## Equipment
+
+`inator_backend_kit.equipment` is the backend of an Equipment page: devices
+reached through providers installed under an entry-point group the
+application names. A provider declares a `ProviderManifest` (label, kind,
+capabilities and its settings form as `ConfigField`s, some of them
+`secret`) and optional `validate_config`, `redact_config` and
+`test_connection` hooks. `create_equipment_router(EquipmentRouterConfig(...))`
+serves list, create, update, delete, connection tests (saved and draft),
+diagnostics and two server-sent event streams (diagnostics per device,
+status of all devices) over the application's `EquipmentRepository`
+(`EquipmentRecordMixin` + `SQLAlchemyEquipmentRepository` for the usual
+table). Secret settings are stored apart, never answered or logged, kept
+when an update leaves them blank, and masked in any message a provider
+writes. The runtime publishes live state to an `EquipmentStateHub`. The
+routes raise codes from `EQUIPMENT_ERROR_CATALOG`, which the application
+merges into its catalog. The contract, endpoints and wire shapes:
+[docs/equipment.md](docs/equipment.md); ui-kit's v2 `Equipment*`
+components render it.
+
 ## Agent credentials
 
 A machine agent (Cheatinator's device agent, Steaminator's farm agent) holds
