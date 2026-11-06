@@ -7,7 +7,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from .vapid import VAPID_PRIVATE_KEY_ENV, VAPID_SUBJECT_ENV, generate_vapid_keys
+from .vapid import VAPID_PRIVATE_KEY_ENV, VAPID_SUBJECT_ENV, _check_subject, generate_vapid_keys
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -22,6 +22,11 @@ def main(argv: list[str] | None = None) -> int:
         help="contact for push services: mailto: address or https: URL",
     )
     args = parser.parse_args(argv)
+    try:
+        _check_subject(args.subject)
+    except ValueError as error:
+        # The same refusal vapid_config_from_env() would give at start-up.
+        parser.error(f"--subject: {error}")
     private, public = generate_vapid_keys()
     sys.stdout.write(
         f"{VAPID_PRIVATE_KEY_ENV}={private}\n"

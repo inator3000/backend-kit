@@ -163,6 +163,10 @@ def _check_url(url: str | None) -> str | None:
     # origin, never another site.
     if url is None:
         return None
+    # A URL parser drops tab, CR and LF, so "/\t/evil.example" would read as
+    # "//evil.example": no control character or space at all.
+    if any(ord(char) <= 0x20 or ord(char) == 0x7F for char in url):
+        raise ValueError("url must not contain spaces or control characters")
     if not url.startswith("/") or url.startswith("//") or "\\" in url:
         raise ValueError("url must be a path on the application's origin, such as /coffee")
     return url

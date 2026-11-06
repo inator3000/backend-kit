@@ -183,6 +183,14 @@ def test_the_cli_prints_a_key_pair_the_env_reader_accepts(capsys):
     assert config is not None and config.subject == "https://cook.example.org"
 
 
+def test_the_cli_refuses_a_subject_the_env_reader_would_refuse(capsys):
+    with pytest.raises(SystemExit) as refused:
+        push_cli(["generate-vapid-keys", "--subject", "ops@example.org"])
+    assert refused.value.code == 2
+    out = capsys.readouterr()
+    assert "WEB_PUSH_VAPID_PRIVATE_KEY" not in out.out and "mailto:" in out.err
+
+
 @pytest.mark.asyncio
 async def test_the_vapid_token_verifies_against_the_served_public_key(vapid):
     service = PushService()
@@ -352,7 +360,9 @@ async def test_an_oversized_message_is_refused_before_anything_is_sent(vapid):
     assert report.delivered == 1 and len(service.requests) == 1
 
 
-@pytest.mark.parametrize("url", ["https://evil.example/", "//evil.example/x", "coffee"])
+@pytest.mark.parametrize(
+    "url", ["https://evil.example/", "//evil.example/x", "coffee", "/\t/evil.example/x", "/\n/evil.example", "/coffee now"]
+)
 @pytest.mark.asyncio
 async def test_a_click_target_off_the_application_origin_is_refused(vapid, url):
     async with sender_for(vapid, MemoryStore(), PushService()) as sender:
