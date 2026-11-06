@@ -939,6 +939,28 @@ async def test_a_replaced_key_the_runtime_quotes_late_is_masked(harness: Harness
 
 
 @pytest.mark.asyncio
+async def test_a_new_key_that_contains_the_old_one_is_masked_whole(harness: Harness) -> None:
+    longer = f"{API_KEY}-2027"
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        equipment_id = UUID(created["id"])
+        rotated = await client.put(
+            f"/api/equipment/{equipment_id}",
+            json={"name": "Eletta", "config": coffee(api_key=longer)["config"]},
+        )
+        assert rotated.status_code == 200
+        harness.hub.record_event(equipment_id, kind="auth", summary=f"key {longer} ok")
+        harness.hub.publish(
+            equipment_id, EquipmentState(status="online", health=Health.OK, detail=f"using {longer}")
+        )
+        diagnostics = (await client.get(f"/api/equipment/{equipment_id}/diagnostics")).json()
+        one = (await client.get(f"/api/equipment/{equipment_id}")).json()
+
+    assert [event["summary"] for event in diagnostics["events"]] == ["key •••••• ok"]
+    assert diagnostics["state"]["detail"] == one["state"]["detail"] == "using ••••••"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("runtime", ["switches", "is abandoned"])
 async def test_a_replaced_key_is_masked_while_the_runtime_switches_and_after(
     harness: Harness, runtime: str

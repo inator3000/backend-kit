@@ -424,17 +424,20 @@ class EquipmentService:
         # what it quoted while switching.
         retired = set(record.secrets.values()) - set(stored.secrets.values())
         if retired:
-            await self._retire(stored.id, retired)
+            await self._retire(stored, retired)
         try:
             await self._notify(EquipmentChange(ChangeKind.UPDATED, stored.id, stored))
         finally:
             if retired:
-                await self._retire(stored.id, retired)
+                await self._retire(stored, retired)
         return answer
 
-    async def _retire(self, equipment_id: UUID, secrets: Collection[str]) -> None:
+    async def _retire(self, stored: EquipmentRecord, secrets: Collection[str]) -> None:
+        equipment_id = stored.id
         try:
-            await self.state.retire_secrets(equipment_id, secrets)
+            await self.state.retire_secrets(
+                equipment_id, secrets, current=list(stored.secrets.values())
+            )
         except Exception as error:
             # Fail closed: what cannot be cleaned is dropped.
             LOGGER.warning(

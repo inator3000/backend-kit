@@ -154,11 +154,15 @@ class EquipmentStateSource(Protocol):
         """The equipment was deleted."""
         ...
 
-    async def retire_secrets(self, equipment_id: UUID, secrets: Collection[str]) -> None:
+    async def retire_secrets(
+        self, equipment_id: UUID, secrets: Collection[str], *, current: Collection[str]
+    ) -> None:
         """An update replaced or removed these secret values: the state and
         events kept for the device must not quote them any more, nor what
         the runtime publishes for it later (mask them or drop what does).
-        The routes only mask the secrets stored now."""
+        The routes only mask the secrets stored now, ``current``: mask both
+        in one :func:`scrub_secrets` call, or a new key that contains the
+        old one would be masked only in part."""
         ...
 
 
@@ -179,9 +183,11 @@ class EquipmentStateHub:
         self._states: dict[UUID, EquipmentState] = {}
         self._events: dict[UUID, deque[tuple[int, DiagnosticEvent]]] = {}
         self._versions: dict[UUID, int] = {}
-        # Secret values an update replaced, per device until it is deleted:
-        # the runtime may still quote one late (a call that started on it).
+        # Per device until it is deleted, the secret values an update
+        # replaced (the runtime may still quote one late: a call that started
+        # on it) together with the current ones, masked in one pass.
         self._retired: dict[UUID, set[str]] = {}
+        self._masks: dict[UUID, frozenset[str]] = {}
         self._version = 0
         self._signal = asyncio.Event()
 
@@ -196,7 +202,7 @@ class EquipmentStateHub:
 
         if state.updated_at is None:
             state = replace(state, updated_at=datetime.now(UTC))
-        state = _scrubbed_state(state, self._retired.get(equipment_id, ()))
+        state = _scrubbed_state(state, self._masks.get(equipment_id, ()))
         self._states[equipment_id] = state
         self._changed(equipment_id)
         return state
@@ -224,7 +230,7 @@ class EquipmentStateHub:
             data=dict(data) if data is not None else None,
             raw_hex=raw_hex,
         )
-        event = _scrubbed_event(event, self._retired.get(equipment_id, ()))
+        event = _scrubbed_event(event, self._masks.get(equipment_id, ()))
         feed = self._events.setdefault(equipment_id, deque(maxlen=self._max_events))
         feed.append((self._sequence, event))
         self._changed(equipment_id)
@@ -283,24 +289,29 @@ class EquipmentStateHub:
         self._states.pop(equipment_id, None)
         self._events.pop(equipment_id, None)
         self._retired.pop(equipment_id, None)
+        self._masks.pop(equipment_id, None)
         self._changed(equipment_id)
 
-    async def retire_secrets(self, equipment_id: UUID, secrets: Collection[str]) -> None:
+    async def retire_secrets(
+        self, equipment_id: UUID, secrets: Collection[str], *, current: Collection[str]
+    ) -> None:
         """Mask ``secrets`` in what is kept, and in whatever is published for
-        the device from now until it is deleted."""
+        the device from now until it is deleted, in one pass with ``current``."""
 
         values = {value for value in secrets if value}
         if not values:
             return
         retired = self._retired.setdefault(equipment_id, set())
         retired |= values
+        masks = frozenset(retired | {value for value in current if value})
+        self._masks[equipment_id] = masks
         state = self._states.get(equipment_id)
         if state is not None:
-            self._states[equipment_id] = _scrubbed_state(state, retired)
+            self._states[equipment_id] = _scrubbed_state(state, masks)
         feed = self._events.get(equipment_id)
         if feed:
             for index, (sequence, event) in enumerate(feed):
-                feed[index] = (sequence, _scrubbed_event(event, retired))
+                feed[index] = (sequence, _scrubbed_event(event, masks))
 
 
 def _scrubbed_state(state: EquipmentState, secrets: Collection[str]) -> EquipmentState:
