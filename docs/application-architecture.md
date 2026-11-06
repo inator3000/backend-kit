@@ -569,6 +569,24 @@ If a helper mentions an app entity, table, provider or error code, it normally
 belongs in that app. Promote it only after multiple consumers share the same
 contract and tests, not merely similar-looking code.
 
+### Shared feature modules
+
+A few kit packages are whole features several applications serve the same
+way: `workspaces` and `equipment` (docs/equipment.md). They own what the
+list above gives to applications (error codes and catalog, a reference
+repository and model mixin, provider ports), because the point is one
+contract and one client for all of them. They follow the rest of this
+document like an application would: commands own their transaction through
+a unit of work, repositories never commit, an endpoint makes one awaited
+service call, streaming routes live in their own module. The application
+still owns its table, migration, scoping, authorization and every adapter
+that reaches the outside world.
+
+A new shared feature module is provisional until a first application runs
+on it with its own tests passing: it says so in its doc and may change in a
+minor release until then. Its source must be an application's working code,
+not a design for one.
+
 ## Legacy migration
 
 Migrations are additive and feature-by-feature:

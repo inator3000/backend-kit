@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 from uuid import UUID
@@ -111,15 +111,31 @@ class ManualProvider:
     manifest = ProviderManifest(id="manual", label="Manual equipment", kind="device")
 
 
-class MemoryRepository:
+class MemoryStore:
+    """The committed rows."""
+
     def __init__(self) -> None:
         self.rows: dict[UUID, EquipmentRecord] = {}
 
-    async def list_equipment(self) -> Sequence[EquipmentRecord]:
-        return list(self.rows.values())
 
-    async def get_equipment(self, equipment_id: UUID) -> EquipmentRecord | None:
-        return self.rows.get(equipment_id)
+class MemoryRepository:
+    """Reads the store through this unit of work's own uncommitted writes."""
+
+    def __init__(self, store: MemoryStore) -> None:
+        self.store = store
+        self.pending: dict[UUID, EquipmentRecord | None] = {}
+
+    def _rows(self) -> dict[UUID, EquipmentRecord]:
+        rows = {**self.store.rows, **self.pending}
+        return {key: value for key, value in rows.items() if value is not None}
+
+    async def list_equipment(self) -> Sequence[EquipmentRecord]:
+        return list(self._rows().values())
+
+    async def get_equipment(
+        self, equipment_id: UUID, *, for_update: bool = False
+    ) -> EquipmentRecord | None:
+        return self._rows().get(equipment_id)
 
     async def add_equipment(self, content: EquipmentContent) -> EquipmentRecord:
         record = EquipmentRecord(
@@ -130,33 +146,59 @@ class MemoryRepository:
             config=dict(content.config),
             secrets=dict(content.secrets),
         )
-        self.rows[record.id] = record
+        self.pending[record.id] = record
         return record
 
     async def replace_equipment(
         self, equipment_id: UUID, content: EquipmentContent
     ) -> EquipmentRecord | None:
-        if equipment_id not in self.rows:
+        current = self._rows().get(equipment_id)
+        if current is None:
             return None
         record = replace(
-            self.rows[equipment_id],
+            current,
             name=content.name,
             notes=content.notes,
             config=dict(content.config),
             secrets=dict(content.secrets),
         )
-        self.rows[equipment_id] = record
+        self.pending[equipment_id] = record
         return record
 
     async def delete_equipment(self, equipment_id: UUID) -> bool:
-        return self.rows.pop(equipment_id, None) is not None
+        if equipment_id not in self._rows():
+            return False
+        self.pending[equipment_id] = None
+        return True
+
+
+class MemoryUnitOfWork:
+    def __init__(self, store: MemoryStore) -> None:
+        self.equipment = MemoryRepository(store)
+
+    async def __aenter__(self) -> MemoryUnitOfWork:
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        self.equipment.pending.clear()
+
+    async def commit(self) -> None:
+        for key, value in self.equipment.pending.items():
+            if value is None:
+                self.equipment.store.rows.pop(key, None)
+            else:
+                self.equipment.store.rows[key] = value
+        self.equipment.pending.clear()
+
+    async def rollback(self) -> None:
+        self.equipment.pending.clear()
 
 
 class Harness:
     def __init__(self, *, may_change_secrets: bool = True) -> None:
         self.provider = CoffeeProvider()
         self.registry = ProviderRegistry([self.provider, ManualProvider()])
-        self.repository = MemoryRepository()
+        self.store = MemoryStore()
         self.hub = EquipmentStateHub()
         self.changes: list[EquipmentChange] = []
         self.may_change_secrets = may_change_secrets
@@ -170,7 +212,7 @@ class Harness:
             create_equipment_router(
                 EquipmentRouterConfig(
                     registry=self.registry,
-                    get_repository=lambda: self.repository,
+                    get_unit_of_work=lambda: lambda: MemoryUnitOfWork(self.store),
                     stream_recheck=lambda: None,
                     state=self.hub,
                     may_change_secrets=lambda: self.may_change_secrets,
@@ -244,7 +286,7 @@ async def test_a_created_secret_is_stored_but_never_answered(harness: Harness) -
     assert body["state"]["status"] == "unknown"
     for answer in (created, listed, one):
         assert_no_secret(answer.text)
-    (stored,) = harness.repository.rows.values()
+    (stored,) = harness.store.rows.values()
     assert stored.secrets == {"api_key": API_KEY}
     assert "api_key" not in stored.config
     assert harness.changes[0].kind == "created" and harness.changes[0].record == stored
@@ -264,7 +306,7 @@ async def test_an_update_that_leaves_a_secret_out_or_blank_keeps_it(
 
     assert updated.status_code == 200, updated.text
     assert updated.json()["stored_secrets"] == ["api_key"]
-    stored = harness.repository.rows[UUID(created["id"])]
+    stored = harness.store.rows[UUID(created["id"])]
     assert stored.secrets == {"api_key": API_KEY}
     assert stored.config["host"] == "kitchen.local"
     assert stored.name == "Kitchen"
@@ -283,7 +325,7 @@ async def test_an_update_with_a_new_secret_replaces_it(harness: Harness) -> None
 
     assert updated.status_code == 200
     assert_no_secret(updated.text)
-    assert harness.repository.rows[UUID(created["id"])].secrets == {"api_key": NEW_KEY}
+    assert harness.store.rows[UUID(created["id"])].secrets == {"api_key": NEW_KEY}
 
 
 @pytest.mark.asyncio
@@ -332,7 +374,7 @@ async def test_clear_secrets_removes_an_optional_secret_and_refuses_a_required_o
         )
 
     assert cleared.status_code == 200 and cleared.json()["stored_secrets"] == []
-    assert harness.repository.rows[UUID(with_key["id"])].secrets == {}
+    assert harness.store.rows[UUID(with_key["id"])].secrets == {}
     assert refused.status_code == 400
     assert refused.json()["detail"]["code"] == "equipment.config_invalid"
     assert refused.json()["detail"]["fields"] == {"api_key": "Required"}
@@ -341,7 +383,7 @@ async def test_clear_secrets_removes_an_optional_secret_and_refuses_a_required_o
     }
     assert not_secret.json()["detail"]["fields"] == {"host": "Only a secret setting can be removed"}
     # Nothing refused was stored.
-    assert harness.repository.rows[UUID(coffee_machine["id"])].secrets == {"api_key": API_KEY}
+    assert harness.store.rows[UUID(coffee_machine["id"])].secrets == {"api_key": API_KEY}
 
 
 @pytest.mark.asyncio
@@ -376,7 +418,7 @@ async def test_settings_are_refused_per_field(harness: Harness) -> None:
     }
     assert wrong_type.json()["detail"]["fields"] == {"port": "Must be a whole number"}
     assert two_lines.json()["detail"]["fields"] == {"host": "Must be one line of text"}
-    assert harness.repository.rows == {}
+    assert harness.store.rows == {}
 
 
 @pytest.mark.asyncio
@@ -547,7 +589,7 @@ async def test_without_secret_rights_a_secret_can_be_neither_set_nor_repointed()
     assert all(call["host"] != "evil.example" for call in harness.provider.tested_with)
     assert rename.status_code == 200 and rename.json()["name"] == "Renamed"
     assert own_key_test.status_code == 200
-    stored = harness.repository.rows[UUID(created["id"])]
+    stored = harness.store.rows[UUID(created["id"])]
     assert stored.config["host"] == "coffee.local" and stored.secrets == {"api_key": API_KEY}
 
 
@@ -588,10 +630,20 @@ async def test_equipment_of_an_uninstalled_provider_is_listed_but_not_changed(
     assert updated.json()["detail"]["code"] == "equipment.provider_unavailable"
 
 
+Frames = list[tuple[str, dict[str, Any]]]
+
+
 async def _stream_frames(
-    app: FastAPI, path: str, count: int
-) -> tuple[dict[str, str], list[tuple[str, dict[str, Any]]]]:
-    """The first ``count`` events of an endless event stream at ``path``.
+    app: FastAPI,
+    path: str,
+    count: int,
+    *,
+    until: Callable[[Frames], bool] | None = None,
+    ended: list[bool] | None = None,
+) -> tuple[dict[str, str], Frames]:
+    """The first ``count`` events of an event stream at ``path``, or those
+    up to the one ``until`` accepts, or all of them if the stream ends
+    (then ``ended`` gets True when it ended cleanly).
 
     httpx's ASGI transport reads a whole body before it answers, so the
     stream is read from the ASGI messages and the request then cancelled.
@@ -621,8 +673,10 @@ async def _stream_frames(
                     event = line.removeprefix("event: ")
                 elif line.startswith("data: "):
                     data = json.loads(line.removeprefix("data: "))
-            if data is not None and len(frames) < count:
+            if data is not None and len(frames) < count and not enough.is_set():
                 frames.append((event, data))
+                if until is not None and until(frames):
+                    enough.set()
         if len(frames) >= count:
             enough.set()
 
@@ -642,11 +696,16 @@ async def _stream_frames(
         "server": ("test", 80),
     }
     task = asyncio.create_task(app(scope, receive, send))
+    waiter = asyncio.create_task(enough.wait())
     try:
-        await asyncio.wait_for(enough.wait(), timeout=5)
+        done, _ = await asyncio.wait({task, waiter}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+        assert done, "the stream sent what was expected within 5 s"
+        if task in done and ended is not None:
+            ended.append(task.exception() is None)
     finally:
+        waiter.cancel()
         task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.gather(task, waiter, return_exceptions=True)
     return headers, frames
 
 
@@ -743,6 +802,125 @@ async def test_the_status_stream_follows_every_device_of_the_caller(harness: Har
     later = {item["id"]: item["state"]["status"] for item in frames[1][1]["items"]}
     assert later == {first["id"]: "unknown", second["id"]: "ready"}
     assert str(stranger) not in json.dumps(frames)
+
+
+def _quotes(frames: Frames, text: str) -> bool:
+    return text in json.dumps(frames, ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", ["diagnostics", "status"])
+async def test_a_secret_changed_while_a_stream_is_open_is_masked_in_it(
+    harness: Harness, stream: str
+) -> None:
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        equipment_id = UUID(created["id"])
+        path = (
+            f"/api/equipment/{equipment_id}/diagnostics/events"
+            if stream == "diagnostics"
+            else "/api/equipment/status/events"
+        )
+
+        async def owner_rotates_the_key() -> None:
+            await asyncio.sleep(0.1)
+            changed = await client.put(
+                f"/api/equipment/{equipment_id}", json={"name": "Eletta", "config": coffee(api_key=NEW_KEY)["config"]}
+            )
+            assert changed.status_code == 200
+            # The runtime got the new key through on_change and quotes it,
+            # and the old one too.
+            assert harness.changes[-1].record.secrets == {"api_key": NEW_KEY}
+            harness.hub.record_event(equipment_id, kind="auth", summary=f"key {NEW_KEY} accepted")
+            harness.hub.record_event(equipment_id, kind="auth", summary=f"key {API_KEY} retired")
+            harness.hub.publish(
+                equipment_id,
+                EquipmentState(status="online", health=Health.OK, detail=f"auth {NEW_KEY}"),
+            )
+
+        task = asyncio.create_task(owner_rotates_the_key())
+        _, frames = await _stream_frames(
+            harness.app, path, 50, until=lambda frames: _quotes(frames, "auth ")
+        )
+        await task
+
+    assert _quotes(frames, "auth ••••••"), "the frame after the change reached the client"
+    if stream == "diagnostics":
+        summaries = [event["summary"] for _, frame in frames for event in frame["events"]]
+        assert "key •••••• accepted" in summaries and "key •••••• retired" in summaries
+    assert_no_secret([frame for _, frame in frames])
+
+
+@pytest.mark.asyncio
+async def test_the_diagnostics_stream_ends_when_its_equipment_is_deleted(harness: Harness) -> None:
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        equipment_id = UUID(created["id"])
+
+        async def delete() -> None:
+            await asyncio.sleep(0.1)
+            assert (await client.delete(f"/api/equipment/{equipment_id}")).status_code == 204
+
+        task = asyncio.create_task(delete())
+        ended: list[bool] = []
+        _, frames = await _stream_frames(
+            harness.app, f"/api/equipment/{equipment_id}/diagnostics/events", 1000, ended=ended
+        )
+        await task
+
+    assert frames and all(event == "diagnostics" for event, _ in frames)
+    assert ended == [True]
+
+
+@pytest.mark.asyncio
+async def test_the_status_stream_shows_equipment_added_while_it_is_open(harness: Harness) -> None:
+    async with harness.client() as client:
+        first = (await client.post("/api/equipment", json=coffee())).json()
+        added: dict[str, Any] = {}
+
+        async def add() -> None:
+            await asyncio.sleep(0.1)
+            added.update((await client.post("/api/equipment", json={**coffee(), "name": "Second"})).json())
+            harness.hub.publish(UUID(added["id"]), EquipmentState(status="ready", health=Health.OK))
+
+        task = asyncio.create_task(add())
+        _, frames = await _stream_frames(
+            harness.app,
+            "/api/equipment/status/events",
+            50,
+            until=lambda frames: len(frames[-1][1]["items"]) == 2
+            and frames[-1][1]["items"][1]["state"]["status"] == "ready",
+        )
+        await task
+
+    assert [item["id"] for item in frames[0][1]["items"]] == [first["id"]]
+    assert [item["id"] for item in frames[-1][1]["items"]] == [first["id"], added["id"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["create", "update"])
+async def test_a_change_whose_answer_cannot_be_built_is_not_stored(command: str) -> None:
+    harness = Harness()
+    async with harness.client() as client:
+        existing = (await client.post("/api/equipment", json=coffee())).json()
+        before = dict(harness.store.rows)
+        changes = len(harness.changes)
+
+        async def broken(_: UUID) -> EquipmentState | None:
+            raise RuntimeError("state source down")
+
+        harness.hub.state = broken  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match="state source down"):
+            if command == "create":
+                await client.post("/api/equipment", json={**coffee(), "name": "Second"})
+            else:
+                await client.put(
+                    f"/api/equipment/{existing['id']}",
+                    json={"name": "Renamed", "config": coffee(api_key=NEW_KEY)["config"]},
+                )
+
+    assert harness.store.rows == before
+    assert len(harness.changes) == changes, "the runtime heard of no change"
 
 
 def test_a_manifest_refuses_a_form_a_client_could_not_render() -> None:

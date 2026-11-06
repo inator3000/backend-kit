@@ -1,8 +1,8 @@
 """The reference equipment table and repository, on SQLite.
 
 Secrets live in their own column, encrypted when the application says so;
-a repository sees only its scope's rows; a read leaves no transaction open
-for the device I/O that follows it.
+a repository sees only its scope's rows and leaves the commit to the unit
+of work that holds it.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from inator_backend_kit.equipment import (
     EquipmentContent,
     EquipmentRecordMixin,
     SQLAlchemyEquipmentRepository,
+    equipment_unit_of_work_factory,
 )
 from inator_backend_kit.ids import uuid7
 from inator_backend_kit.secret_columns import EncryptedText
@@ -67,13 +68,15 @@ async def sessions(tmp_path: Path):
 async def test_a_record_round_trips_with_its_secret_encrypted_at_rest(sessions) -> None:
     engine, make_session = sessions
     async with make_session() as session:
-        repository = SQLAlchemyEquipmentRepository(session, Equipment, scope={"workspace_id": "w1"})
-        added = await repository.add_equipment(content(api_key=API_KEY))
-        assert not session.in_transaction()
+        uow = equipment_unit_of_work_factory(session, Equipment, scope={"workspace_id": "w1"})()
+        async with uow:
+            added = await uow.equipment.add_equipment(content(api_key=API_KEY))
+            await uow.commit()
 
     async with make_session() as session:
-        repository = SQLAlchemyEquipmentRepository(session, Equipment, scope={"workspace_id": "w1"})
-        read = await repository.get_equipment(added.id)
+        uow = equipment_unit_of_work_factory(session, Equipment, scope={"workspace_id": "w1"})()
+        async with uow:
+            read = await uow.equipment.get_equipment(added.id)
         assert not session.in_transaction()
 
     assert read is not None
@@ -114,12 +117,54 @@ async def test_a_repository_sees_and_changes_only_its_scope(sessions) -> None:
 async def test_without_an_encrypted_type_the_secrets_column_is_plain_text(sessions) -> None:
     engine, make_session = sessions
     async with make_session() as session:
-        repository = SQLAlchemyEquipmentRepository(session, PlainEquipment)
-        added = await repository.add_equipment(content(api_key=API_KEY))
-        assert (await repository.get_equipment(added.id)).secrets == {"api_key": API_KEY}
+        async with equipment_unit_of_work_factory(session, PlainEquipment)() as uow:
+            added = await uow.equipment.add_equipment(content(api_key=API_KEY))
+            assert (await uow.equipment.get_equipment(added.id)).secrets == {"api_key": API_KEY}
+            await uow.commit()
     async with engine.connect() as connection:
         raw = (await connection.execute(sa.text("SELECT secrets FROM plain_equipment"))).scalar()
     assert raw == '{"api_key":"s3cr3t-api-key-0451"}'
+
+
+@pytest.mark.asyncio
+async def test_a_write_is_the_unit_of_works_to_commit_with_the_rest_of_it(sessions) -> None:
+    # The repository shares the caller's session: committing there would
+    # also commit whatever else the command has pending, before it is done.
+    engine, make_session = sessions
+    async with make_session() as session:
+        uow = equipment_unit_of_work_factory(session, Equipment, scope={"workspace_id": "w1"})()
+        async with uow:
+            session.add(PlainEquipment(provider_id="manual", name="Unrelated"))
+            added = await uow.equipment.add_equipment(content(api_key=API_KEY))
+            assert added.created_at is not None, "server-set columns are read back"
+            await uow.rollback()
+        uow = equipment_unit_of_work_factory(session, Equipment, scope={"workspace_id": "w1"})()
+        async with uow:
+            assert await uow.equipment.list_equipment() == []
+
+    async with engine.connect() as connection:
+        assert (await connection.execute(sa.text("SELECT count(*) FROM equipment"))).scalar() == 0
+        assert (await connection.execute(sa.text("SELECT count(*) FROM plain_equipment"))).scalar() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write", ["replace", "delete"])
+async def test_a_change_left_uncommitted_is_rolled_back(sessions, write: str) -> None:
+    _, make_session = sessions
+    async with make_session() as session:
+        factory = equipment_unit_of_work_factory(session, Equipment, scope={"workspace_id": "w1"})
+        async with factory() as uow:
+            added = await uow.equipment.add_equipment(content(api_key=API_KEY))
+            await uow.commit()
+        async with factory() as uow:
+            if write == "replace":
+                await uow.equipment.replace_equipment(added.id, content("Renamed", api_key="new"))
+            else:
+                assert await uow.equipment.delete_equipment(added.id) is True
+        async with factory() as uow:
+            kept = await uow.equipment.get_equipment(added.id)
+
+    assert kept is not None and kept.name == "Eletta" and kept.secrets == {"api_key": API_KEY}
 
 
 def test_a_scope_must_name_a_column() -> None:

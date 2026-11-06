@@ -15,6 +15,14 @@ serve the same page from the same code. Fitness-specific parts (BLE
 transports, `MotorSafetyPolicy`, treadmill telemetry) stay in that
 application; the extension points below are where they plug in.
 
+## Status: provisional
+
+This is a shared feature module, like `workspaces` (application-architecture.md
+§ Kit-owned versus app-owned). Until fitnessinator3000 runs its equipment
+page on it with its own tests passing, the API is provisional: its first
+consumer may still change it in a minor release, named under **Changed** in
+the changelog. cookinator3000 adopts it after fitnessinator3000.
+
 ## Wiring
 
 ```python
@@ -24,8 +32,8 @@ from inator_backend_kit.equipment import (
     EquipmentRouterConfig,
     EquipmentStateHub,
     ProviderRegistry,
-    SQLAlchemyEquipmentRepository,
     create_equipment_router,
+    equipment_unit_of_work_factory,
 )
 
 
@@ -38,15 +46,16 @@ providers = ProviderRegistry.from_entry_points("cookinator.equipment")
 hub = EquipmentStateHub()          # the device runtime publishes here
 
 
-def equipment_repository(context: Operation, db: Session) -> SQLAlchemyEquipmentRepository:
-    return SQLAlchemyEquipmentRepository(db, Equipment, scope={"workspace_id": context.workspace_id})
+def equipment_units_of_work(context: Operation, db: Session):
+    # A fresh unit of work per command or query, over the request's session.
+    return equipment_unit_of_work_factory(db, Equipment, scope={"workspace_id": context.workspace_id})
 
 
 api.include_router(
     create_equipment_router(
         EquipmentRouterConfig(
             registry=providers,
-            get_repository=equipment_repository,
+            get_unit_of_work=equipment_units_of_work,
             stream_recheck=stream_access_recheck,   # AccessRecheck | None, see sse.event_stream
             state=hub,
             read_dependencies=[require_member],
@@ -64,7 +73,20 @@ Each application keeps its own table and Alembic migration. The reference
 `config` (JSON, the non-secret settings), `secrets` (a JSON object in one
 text column, of `__equipment_secrets_type__`: plain `Text` unless the
 application sets `EncryptedText`), `created_at`, `updated_at`. Any other
-repository implementing `EquipmentRepository` works the same.
+`EquipmentUnitOfWork` (a `UnitOfWork` with an `equipment` repository
+implementing `EquipmentRepository`) works the same.
+
+### Transactions
+
+Each command owns one transaction: create, update and delete enter a fresh
+unit of work, write, build the answer, then commit; `on_change` runs after
+the commit. An answer that cannot be built rolls the write back. An update
+reads the row `for_update` (a row lock until its commit), so an update
+computed from that read cannot write over a concurrent one: a rename by a
+member without secret rights while the owner rotates the key keeps the new
+key. The repository flushes and never commits. A query (list, get,
+diagnostics, a test's read of stored settings) leaves its unit of work
+without committing, so no transaction is open while a device is reached.
 
 ## Providers
 
@@ -248,10 +270,16 @@ so the client reopens through the dependencies.
   freshness and only the events not yet sent on this stream. A frame is
   sent when the source reports a change and every
   `stream_refresh_seconds` (10 s) so freshness ages. Missing equipment
-  answers 404 before the stream starts.
-- `status/events`: the caller's equipment as the stream opens; a frame
-  with every device's state whenever one of them changes (and when a state
-  turns stale). Equipment added later appears when the client reopens.
+  answers 404 before the stream starts; equipment deleted while it is open
+  ends the stream.
+- `status/events`: a frame with every device of the caller's and its state
+  whenever one of them changes (and when a state turns stale). Equipment
+  added or deleted while it is open appears or goes in the next frame.
+
+Each frame re-reads the equipment (one scoped read per frame, after the
+state it carries) and is scrubbed with its secrets as they are then, plus
+every secret the stream has read before: a key changed while a page is open
+is masked in the next frame, and the key it replaced stays masked.
 
 ## Live state: `EquipmentStateHub`
 

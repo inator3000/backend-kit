@@ -3113,9 +3113,10 @@ capabilities and its settings form as `ConfigField`s, some of them
 `test_connection` hooks. `create_equipment_router(EquipmentRouterConfig(...))`
 serves list, create, update, delete, connection tests (saved and draft),
 diagnostics and two server-sent event streams (diagnostics per device,
-status of all devices) over the application's `EquipmentRepository`
-(`EquipmentRecordMixin` + `SQLAlchemyEquipmentRepository` for the usual
-table). Secret settings are stored apart, never answered or logged, kept
+status of all devices) over the application's `EquipmentUnitOfWork`
+(`EquipmentRecordMixin` + `equipment_unit_of_work_factory` for the usual
+table; each command owns its transaction). Provisional until
+fitnessinator3000 runs on it. Secret settings are stored apart, never answered or logged, kept
 when an update leaves them blank, and masked in any message a provider
 writes. The runtime publishes live state to an `EquipmentStateHub`. The
 routes raise codes from `EQUIPMENT_ERROR_CATALOG`, which the application

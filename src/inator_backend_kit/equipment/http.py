@@ -14,26 +14,23 @@
     GET    /equipment/{id}/diagnostics              state, freshness, newest events
     GET    /equipment/{id}/diagnostics/events       SSE ``diagnostics`` frames
 
-docs/equipment.md is the contract.
+The two SSE routes live in :mod:`.streams`. docs/equipment.md is the contract.
 """
 
 
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
-from fastapi.encoders import jsonable_encoder
-from fastapi.responses import StreamingResponse
 from pydantic import Field
 
 from ..api_models import StrictResponseModel
 from ..http_error_responses import application_error_responses
-from ..sse import ServerSentEvent, event_stream
 from ..validation import StrictRequestModel, bounded_collection, bounded_json, bounded_string
-from .config import CONFIG_MAX_BYTES, scrub_secrets
+from .config import CONFIG_MAX_BYTES
 from .errors import (
     EQUIPMENT_CONFIG_INVALID,
     EQUIPMENT_ERROR_CATALOG,
@@ -44,17 +41,11 @@ from .errors import (
     EQUIPMENT_TEST_UNSUPPORTED,
 )
 from .providers import ProviderRegistry
-from .service import (
-    DEFAULT_TEST_TIMEOUT_SECONDS,
-    EquipmentRecord,
-    EquipmentRepository,
-    EquipmentService,
-    OnEquipmentChange,
-)
+from .service import DEFAULT_TEST_TIMEOUT_SECONDS, EquipmentService, OnEquipmentChange
 from .state import EquipmentStateHub, EquipmentStateSource
+from .streams import MAX_DIAGNOSTICS_LIMIT, EquipmentStreams, equipment_stream_routes
 
 DEFAULT_DIAGNOSTICS_LIMIT = 100
-MAX_DIAGNOSTICS_LIMIT = 200
 
 ProviderId = Annotated[
     str, bounded_string(min_length=1, max_length=64, strip_whitespace=True, single_line=True)
@@ -205,8 +196,10 @@ class EquipmentRouterConfig:
     """Glue for the equipment routes.
 
     registry:          the installed providers (``ProviderRegistry.from_entry_points``).
-    get_repository:    FastAPI dependency answering the caller's
-                       :class:`EquipmentRepository`.
+    get_unit_of_work:  FastAPI dependency answering the caller's
+                       ``EquipmentUnitOfWorkFactory``: a fresh
+                       :class:`EquipmentUnitOfWork` per call, scoped to the
+                       caller (``equipment_unit_of_work_factory``).
     stream_recheck:    FastAPI dependency answering the ``AccessRecheck`` an open
                        stream runs every ``stream_recheck_seconds``, or None for
                        none (see ``event_stream``); required on purpose.
@@ -224,7 +217,7 @@ class EquipmentRouterConfig:
     """
 
     registry: ProviderRegistry
-    get_repository: Callable[..., Any]
+    get_unit_of_work: Callable[..., Any]
     stream_recheck: Callable[..., Any]
     state: EquipmentStateSource = field(default_factory=EquipmentStateHub)
     read_dependencies: Sequence[Callable[..., Any]] = ()
@@ -236,14 +229,6 @@ class EquipmentRouterConfig:
     stream_refresh_seconds: float = 10.0
     stream_recheck_seconds: float = 60.0
     stream_max_age_seconds: float | None = None
-
-
-_SSE_RESPONSES: dict[int | str, dict[str, Any]] = {
-    200: {
-        "description": "A server-sent event stream",
-        "content": {"text/event-stream": {"schema": {"type": "string"}}},
-    }
-}
 
 
 def _responses(*codes: str) -> dict[int | str, dict[str, Any]]:
@@ -274,12 +259,10 @@ def create_equipment_router(
     )
     writes = [Depends(dependency) for dependency in cfg.write_dependencies]
 
-    def service(
-        repository: EquipmentRepository = Depends(cfg.get_repository),
-    ) -> EquipmentService:
+    def service(unit_of_work: Any = Depends(cfg.get_unit_of_work)) -> EquipmentService:
         return EquipmentService(
             registry=cfg.registry,
-            repository=repository,
+            unit_of_work=unit_of_work,
             state=cfg.state,
             on_change=cfg.on_change,
             test_timeout_seconds=cfg.test_timeout_seconds,
@@ -287,45 +270,12 @@ def create_equipment_router(
 
     Service = Annotated[EquipmentService, Depends(service)]
     MayChangeSecrets = Annotated[bool, Depends(cfg.may_change_secrets)]
-    Recheck = Annotated[Any, Depends(cfg.stream_recheck)]
     Limit = Annotated[int, Query(ge=1, le=MAX_DIAGNOSTICS_LIMIT)]
     After = Annotated[str | None, Query(max_length=64)]
-
-    def stream(frames: AsyncIterator[ServerSentEvent], recheck: Any) -> StreamingResponse:
-        return event_stream(
-            frames,
-            recheck=recheck,
-            recheck_seconds=cfg.stream_recheck_seconds,
-            max_age_seconds=cfg.stream_max_age_seconds,
-        )
 
     @router.get("/providers", response_model=list[ProviderManifestOut])
     async def list_equipment_providers(equipment: Service) -> list[dict[str, Any]]:
         return equipment.manifests()
-
-    @router.get("/status/events", response_class=StreamingResponse, responses=_SSE_RESPONSES)
-    async def equipment_status_events(equipment: Service, recheck: Recheck) -> StreamingResponse:
-        # The caller's equipment as the stream opens: a stream never reads
-        # another scope's devices, and reopens (max age, reconnect) to see
-        # equipment added since.
-        records = await equipment.repository.list_equipment()
-
-        async def frames() -> AsyncIterator[ServerSentEvent]:
-            last: list[dict[str, Any]] | None = None
-            while True:
-                items = []
-                for record in records:
-                    state = await equipment.state_json(record)
-                    items.append({"id": str(record.id), "state": _scrubbed(state, record)})
-                encoded = _encoded(items)
-                if encoded != last:
-                    last = encoded
-                    yield ServerSentEvent({"items": encoded}, event="status")
-                await equipment.state.wait_for_change(
-                    None, timeout=cfg.stream_refresh_seconds
-                )
-
-        return stream(frames(), recheck)
 
     @router.post(
         "/test",
@@ -439,46 +389,21 @@ def create_equipment_router(
         after: After = None,
         limit: Limit = cfg.diagnostics_limit,
     ) -> dict[str, Any]:
-        record = await equipment.record(equipment_id)
-        return await equipment.diagnostics(record, after=after, limit=limit)
+        return await equipment.diagnostics(equipment_id, after=after, limit=limit)
 
-    @router.get(
-        "/{equipment_id}/diagnostics/events",
-        response_class=StreamingResponse,
-        responses={**_SSE_RESPONSES, **_responses(EQUIPMENT_NOT_FOUND)},
+    router.include_router(
+        equipment_stream_routes(
+            service,
+            EquipmentStreams(
+                recheck=cfg.stream_recheck,
+                refresh_seconds=cfg.stream_refresh_seconds,
+                recheck_seconds=cfg.stream_recheck_seconds,
+                max_age_seconds=cfg.stream_max_age_seconds,
+                diagnostics_limit=cfg.diagnostics_limit,
+            ),
+        )
     )
-    async def equipment_diagnostics_events(
-        equipment_id: UUID,
-        equipment: Service,
-        recheck: Recheck,
-        after: After = None,
-        limit: Limit = cfg.diagnostics_limit,
-    ) -> StreamingResponse:
-        # Read before the response starts: missing equipment answers 404,
-        # not a stream that breaks.
-        record = await equipment.record(equipment_id)
-
-        async def frames() -> AsyncIterator[ServerSentEvent]:
-            cursor = after
-            while True:
-                snapshot = await equipment.diagnostics(record, after=cursor, limit=limit)
-                cursor = snapshot["latest_event_id"]
-                yield ServerSentEvent(_encoded(snapshot), event="diagnostics")
-                await equipment.state.wait_for_change(
-                    record.id, timeout=cfg.stream_refresh_seconds
-                )
-
-        return stream(frames(), recheck)
-
     return router
-
-
-def _scrubbed(state: dict[str, Any], record: EquipmentRecord) -> dict[str, Any]:
-    return scrub_secrets(state, record.secrets.values())
-
-
-def _encoded(value: Any) -> Any:
-    return jsonable_encoder(value)
 
 
 __all__ = [

@@ -1,16 +1,21 @@
-"""Equipment commands and queries over an application's repository.
+"""Equipment commands and queries over an application's unit of work.
 
 :class:`EquipmentService` is what the routes call; an application may call
 it too (a CLI, a background job). Every answer it builds is JSON-ready and
 has passed through :func:`scrub_secrets` with the equipment's stored
 secrets: no secret value leaves it, whoever put one in a message.
+
+Each command owns one transaction (``EquipmentUnitOfWork``): it reads what
+it changes under a row lock, writes, builds its answer, then commits. A
+query reads in a unit of work it leaves without committing, so no
+transaction stays open while a device is reached.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -18,6 +23,7 @@ from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 from uuid import UUID
 
+from ..uow import UnitOfWork
 from .config import merge_submitted_config, scrub_secrets, split_config
 from .errors import (
     EquipmentConfigError,
@@ -72,14 +78,19 @@ class EquipmentRepository(Protocol):
     """The application's equipment table, scoped to the caller.
 
     Scoping (a workspace, a user) is the repository's: the kit never sees
-    another scope's rows because the repository never answers them. A
-    write is durable when it returns. A read must not leave a transaction
-    open: the routes reach devices after reading.
+    another scope's rows because the repository never answers them. It
+    never commits or rolls back: the unit of work it belongs to does. A
+    write is flushed when it returns, with server-set columns read back.
     """
 
     async def list_equipment(self) -> Sequence[EquipmentRecord]: ...
 
-    async def get_equipment(self, equipment_id: UUID) -> EquipmentRecord | None: ...
+    async def get_equipment(
+        self, equipment_id: UUID, *, for_update: bool = False
+    ) -> EquipmentRecord | None:
+        """``for_update``: lock the row until the unit of work ends, so the
+        update computed from this read is the one written."""
+        ...
 
     async def add_equipment(self, content: EquipmentContent) -> EquipmentRecord: ...
 
@@ -92,6 +103,30 @@ class EquipmentRepository(Protocol):
     async def delete_equipment(self, equipment_id: UUID) -> bool:
         """False when there was no such equipment."""
         ...
+
+
+@runtime_checkable
+class EquipmentUnitOfWork(UnitOfWork, Protocol):
+    """One transaction over the caller's equipment table."""
+
+    equipment: EquipmentRepository
+
+
+EquipmentUnitOfWorkFactory = Callable[[], EquipmentUnitOfWork]
+"""A fresh :class:`EquipmentUnitOfWork` per call: one per command or query."""
+
+
+@dataclass(frozen=True, slots=True)
+class StatusSnapshot:
+    """One ``status`` frame.
+
+    ``records`` is what the next snapshot reads states for; ``complete`` is
+    false when equipment appeared whose state this one did not read yet.
+    """
+
+    items: list[dict[str, Any]]
+    records: tuple[EquipmentRecord, ...]
+    complete: bool
 
 
 class ChangeKind(StrEnum):
@@ -127,13 +162,13 @@ class EquipmentService:
         self,
         *,
         registry: ProviderRegistry,
-        repository: EquipmentRepository,
+        unit_of_work: EquipmentUnitOfWorkFactory,
         state: EquipmentStateSource,
         on_change: OnEquipmentChange | None = None,
         test_timeout_seconds: float = DEFAULT_TEST_TIMEOUT_SECONDS,
     ) -> None:
         self.registry = registry
-        self.repository = repository
+        self.unit_of_work = unit_of_work
         self.state = state
         self.on_change = on_change
         self.test_timeout_seconds = test_timeout_seconds
@@ -147,14 +182,19 @@ class EquipmentService:
         ]
 
     async def record(self, equipment_id: UUID) -> EquipmentRecord:
-        record = await self.repository.get_equipment(equipment_id)
+        # Left without a commit: the read transaction ends here.
+        async with self.unit_of_work() as uow:
+            record = await uow.equipment.get_equipment(equipment_id)
         if record is None:
             raise EquipmentNotFound()
         return record
 
+    async def records(self) -> list[EquipmentRecord]:
+        async with self.unit_of_work() as uow:
+            return list(await uow.equipment.list_equipment())
+
     async def list(self) -> list[dict[str, Any]]:
-        records = await self.repository.list_equipment()
-        return [await self.view(record) for record in records]
+        return [await self.view(record) for record in await self.records()]
 
     async def get(self, equipment_id: UUID) -> dict[str, Any]:
         return await self.view(await self.record(equipment_id))
@@ -214,6 +254,16 @@ class EquipmentService:
     async def state_json(
         self, record: EquipmentRecord, provider: EquipmentProvider | None = None
     ) -> dict[str, Any]:
+        """The record's live state, unscrubbed."""
+
+        return self._state_json(record, provider, await self.state.state(record.id))
+
+    def _state_json(
+        self,
+        record: EquipmentRecord,
+        provider: EquipmentProvider | None,
+        current: EquipmentState | None,
+    ) -> dict[str, Any]:
         provider = provider or self.registry.find(record.provider_id)
         if provider is None:
             state = EquipmentState(
@@ -223,22 +273,37 @@ class EquipmentService:
             )
             stale_after = None
         else:
-            state = await self.state.state(record.id) or UNKNOWN_STATE
+            state = current or UNKNOWN_STATE
             stale_after = provider.manifest.stale_after_seconds
         result = state.as_json()
         age = _age_seconds(state.updated_at)
         result["stale"] = age is not None and stale_after is not None and age > stale_after
         return result
 
-    async def diagnostics(
-        self, record: EquipmentRecord, *, after: str | None, limit: int
-    ) -> dict[str, Any]:
-        """State, freshness and the newest ``limit`` events after ``after``."""
+    # A stream frame quotes what the runtime published; the runtime may hold
+    # a secret newer than the one a stream read before. So a frame's state is
+    # read first and the secrets that scrub it after it, and a stream passes
+    # ``seen``: every secret it has read stays masked (an old key too).
 
+    async def diagnostics(
+        self,
+        equipment_id: UUID,
+        *,
+        after: str | None,
+        limit: int,
+        seen: set[str] | None = None,
+    ) -> dict[str, Any]:
+        """State, freshness and the newest ``limit`` events after ``after``.
+
+        ``seen``: a set the caller keeps across calls (a stream); the
+        secrets read are added to it and all of it is masked.
+        """
+
+        state = await self.state.state(equipment_id)
+        events = await self.state.events(equipment_id, after=after, limit=limit)
+        record = await self.record(equipment_id)
         provider = self.registry.find(record.provider_id)
         manifest = provider.manifest if provider is not None else None
-        state = await self.state.state(record.id)
-        events = await self.state.events(record.id, after=after, limit=limit)
         age = _age_seconds(state.updated_at if state else None)
         stale_after = (
             manifest.stale_after_seconds if manifest else DEFAULT_STALE_AFTER_SECONDS
@@ -249,7 +314,7 @@ class EquipmentService:
             "name": record.name,
             "provider_id": record.provider_id,
             "provider_label": manifest.label if manifest else None,
-            "state": await self.state_json(record, provider),
+            "state": self._state_json(record, provider, state),
             "freshness": {
                 "state": freshness,
                 "last_update_at": state.updated_at if state else None,
@@ -259,7 +324,38 @@ class EquipmentService:
             "events": [event.as_json() for event in events],
             "latest_event_id": events[0].id if events else after,
         }
-        return scrub_secrets(result, record.secrets.values())
+        return scrub_secrets(result, _remember(seen, record.secrets.values()))
+
+    async def status_snapshot(
+        self,
+        previous: Sequence[EquipmentRecord] | None = None,
+        *,
+        seen: set[str] | None = None,
+    ) -> StatusSnapshot:
+        """Every device's state: ``{"id", "state"}`` items.
+
+        ``previous`` is the last snapshot's ``records`` (one scoped read per
+        snapshot then); without it the equipment is read first as well.
+        """
+
+        if previous is None:
+            previous = await self.records()
+        states = {record.id: await self.state.state(record.id) for record in previous}
+        records = await self.records()
+        secrets = _remember(seen, (value for record in records for value in record.secrets.values()))
+        items = [
+            {
+                "id": str(record.id),
+                "state": scrub_secrets(
+                    self._state_json(record, None, states[record.id]), secrets
+                ),
+            }
+            for record in records
+            if record.id in states
+        ]
+        return StatusSnapshot(
+            items, tuple(records), all(record.id in states for record in records)
+        )
 
     # Commands
 
@@ -278,12 +374,15 @@ class EquipmentService:
         ):
             raise SecretChangeForbidden()
         public, secrets = self.prepare(provider, config, previous=None)
-        record = await self.repository.add_equipment(
-            EquipmentContent(provider_id, name, notes, public, secrets)
-        )
+        async with self.unit_of_work() as uow:
+            record = await uow.equipment.add_equipment(
+                EquipmentContent(provider_id, name, notes, public, secrets)
+            )
+            answer = await self.view(record)
+            await uow.commit()
         LOGGER.info("Equipment %s added (provider %s)", record.id, provider_id)
         await self._notify(EquipmentChange(ChangeKind.CREATED, record.id, record))
-        return await self.view(record)
+        return answer
 
     async def update(
         self,
@@ -295,24 +394,32 @@ class EquipmentService:
         clear_secrets: Collection[str] = (),
         may_change_secrets: bool = True,
     ) -> dict[str, Any]:
-        record = await self.record(equipment_id)
-        provider = self.registry.find(record.provider_id)
-        if provider is None:
-            raise ProviderUnavailable(record.provider_id)
-        public, secrets = self.prepare(
-            provider, config, previous=record, clear_secrets=clear_secrets
-        )
-        if not may_change_secrets:
-            self._refuse_secret_change(provider, config, clear_secrets, record, public)
-        stored = await self.repository.replace_equipment(
-            equipment_id,
-            EquipmentContent(record.provider_id, name, notes, public, secrets),
-        )
-        if stored is None:
-            raise EquipmentNotFound()
+        async with self.unit_of_work() as uow:
+            # Locked until the commit: a concurrent update (a key rotation)
+            # either lands before this read or waits for this write, never
+            # under it.
+            record = await uow.equipment.get_equipment(equipment_id, for_update=True)
+            if record is None:
+                raise EquipmentNotFound()
+            provider = self.registry.find(record.provider_id)
+            if provider is None:
+                raise ProviderUnavailable(record.provider_id)
+            public, secrets = self.prepare(
+                provider, config, previous=record, clear_secrets=clear_secrets
+            )
+            if not may_change_secrets:
+                self._refuse_secret_change(provider, config, clear_secrets, record, public)
+            stored = await uow.equipment.replace_equipment(
+                equipment_id,
+                EquipmentContent(record.provider_id, name, notes, public, secrets),
+            )
+            if stored is None:
+                raise EquipmentNotFound()
+            answer = await self.view(stored)
+            await uow.commit()
         LOGGER.info("Equipment %s updated (provider %s)", stored.id, stored.provider_id)
         await self._notify(EquipmentChange(ChangeKind.UPDATED, stored.id, stored))
-        return await self.view(stored)
+        return answer
 
     @staticmethod
     def _refuse_secret_change(
@@ -332,8 +439,10 @@ class EquipmentService:
             raise SecretChangeForbidden()
 
     async def delete(self, equipment_id: UUID) -> None:
-        if not await self.repository.delete_equipment(equipment_id):
-            raise EquipmentNotFound()
+        async with self.unit_of_work() as uow:
+            if not await uow.equipment.delete_equipment(equipment_id):
+                raise EquipmentNotFound()
+            await uow.commit()
         LOGGER.info("Equipment %s deleted", equipment_id)
         await self.state.forget(equipment_id)
         await self._notify(EquipmentChange(ChangeKind.DELETED, equipment_id, None))
@@ -476,6 +585,13 @@ class EquipmentService:
             )
 
 
+def _remember(seen: set[str] | None, secrets: Iterable[str]) -> Collection[str]:
+    if seen is None:
+        return list(secrets)
+    seen.update(value for value in secrets if value)
+    return seen
+
+
 def _message(text: str, fallback: str = _REFUSED) -> str:
     text = " ".join(text.split())
     return text or fallback
@@ -528,5 +644,8 @@ __all__ = [
     "EquipmentRecord",
     "EquipmentRepository",
     "EquipmentService",
+    "EquipmentUnitOfWork",
+    "EquipmentUnitOfWorkFactory",
     "OnEquipmentChange",
+    "StatusSnapshot",
 ]

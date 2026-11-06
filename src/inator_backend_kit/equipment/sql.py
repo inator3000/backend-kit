@@ -9,15 +9,18 @@ Each application declares its own mapped class and Alembic migration::
             "equipment.secrets", keyring=KeyringFile.load
         )
 
-and builds a :class:`SQLAlchemyEquipmentRepository` per request, scoped by
-the columns it filters on (``scope={"workspace_id": context.workspace_id}``).
+and answers, per request, a factory of units of work over the request's
+session, scoped by the columns it filters on::
+
+    equipment_unit_of_work_factory(db, Equipment, scope={"workspace_id": context.workspace_id})
+
 Without ``__equipment_secrets_type__`` the secrets column is plain text.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, ClassVar, Optional
 from uuid import UUID
 
@@ -27,7 +30,7 @@ from sqlalchemy.orm import Mapped, declared_attr, mapped_column
 from sqlalchemy.types import TypeEngine
 
 from ..models import CreatedAtMixin, UpdatedAtMixin, UUIDv7PrimaryKeyMixin
-from ..uow import close_clean_read_transaction
+from ..uow import SQLAlchemyUnitOfWork
 from .service import EquipmentContent, EquipmentRecord
 
 
@@ -68,9 +71,8 @@ class SQLAlchemyEquipmentRepository:
     """:class:`EquipmentRepository` over a model with :class:`EquipmentRecordMixin`.
 
     ``scope`` maps column names to values: every read filters on them and
-    every insert sets them. Each write commits; each read releases its
-    transaction before returning (``close_clean_read_transaction``), so the
-    routes reach devices with no transaction open.
+    every insert sets them. A write flushes and never commits: the unit of
+    work that holds the session does (:class:`SQLAlchemyEquipmentUnitOfWork`).
     """
 
     def __init__(
@@ -90,12 +92,11 @@ class SQLAlchemyEquipmentRepository:
     def _where(self) -> list[Any]:
         return [getattr(self.model, column) == value for column, value in self.scope.items()]
 
-    async def _row(self, equipment_id: UUID) -> Any:
-        return (
-            await self.session.execute(
-                select(self.model).where(self.model.id == equipment_id, *self._where())
-            )
-        ).scalar_one_or_none()
+    async def _row(self, equipment_id: UUID, *, for_update: bool = False) -> Any:
+        query = select(self.model).where(self.model.id == equipment_id, *self._where())
+        if for_update:
+            query = query.with_for_update()
+        return (await self.session.execute(query)).scalar_one_or_none()
 
     @staticmethod
     def _record(row: Any) -> EquipmentRecord:
@@ -118,15 +119,13 @@ class SQLAlchemyEquipmentRepository:
                 .order_by(self.model.created_at, self.model.id)
             )
         ).scalars()
-        records = [self._record(row) for row in rows]
-        await close_clean_read_transaction(self.session)
-        return records
+        return [self._record(row) for row in rows]
 
-    async def get_equipment(self, equipment_id: UUID) -> EquipmentRecord | None:
-        row = await self._row(equipment_id)
-        record = self._record(row) if row is not None else None
-        await close_clean_read_transaction(self.session)
-        return record
+    async def get_equipment(
+        self, equipment_id: UUID, *, for_update: bool = False
+    ) -> EquipmentRecord | None:
+        row = await self._row(equipment_id, for_update=for_update)
+        return self._record(row) if row is not None else None
 
     async def add_equipment(self, content: EquipmentContent) -> EquipmentRecord:
         row = self.model(
@@ -138,28 +137,23 @@ class SQLAlchemyEquipmentRepository:
             secrets=_secrets_text(content.secrets),
         )
         self.session.add(row)
-        await self.session.commit()
+        await self.session.flush()
         await self.session.refresh(row)
-        record = self._record(row)
-        await close_clean_read_transaction(self.session)
-        return record
+        return self._record(row)
 
     async def replace_equipment(
         self, equipment_id: UUID, content: EquipmentContent
     ) -> EquipmentRecord | None:
         row = await self._row(equipment_id)
         if row is None:
-            await close_clean_read_transaction(self.session)
             return None
         row.name = content.name
         row.notes = content.notes
         row.config = dict(content.config)
         row.secrets = _secrets_text(content.secrets)
-        await self.session.commit()
+        await self.session.flush()
         await self.session.refresh(row)
-        record = self._record(row)
-        await close_clean_read_transaction(self.session)
-        return record
+        return self._record(row)
 
     async def delete_equipment(self, equipment_id: UUID) -> bool:
         deleted = (
@@ -169,8 +163,38 @@ class SQLAlchemyEquipmentRepository:
                 .returning(self.model.id)
             )
         ).scalar_one_or_none()
-        await self.session.commit()
         return deleted is not None
 
 
-__all__ = ["EquipmentRecordMixin", "SQLAlchemyEquipmentRepository"]
+class SQLAlchemyEquipmentUnitOfWork(SQLAlchemyUnitOfWork):
+    """:class:`SQLAlchemyUnitOfWork` with ``equipment``, the scoped repository."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        model: type[EquipmentRecordMixin],
+        *,
+        scope: Mapping[str, Any] | None = None,
+    ) -> None:
+        super().__init__(session)
+        self.equipment = SQLAlchemyEquipmentRepository(session, model, scope=scope)
+
+
+def equipment_unit_of_work_factory(
+    session: AsyncSession,
+    model: type[EquipmentRecordMixin],
+    *,
+    scope: Mapping[str, Any] | None = None,
+) -> Callable[[], SQLAlchemyEquipmentUnitOfWork]:
+    """A fresh unit of work over ``session`` per call (``get_unit_of_work``)."""
+
+    SQLAlchemyEquipmentRepository(session, model, scope=scope)  # refuse a bad scope now
+    return lambda: SQLAlchemyEquipmentUnitOfWork(session, model, scope=scope)
+
+
+__all__ = [
+    "EquipmentRecordMixin",
+    "SQLAlchemyEquipmentRepository",
+    "SQLAlchemyEquipmentUnitOfWork",
+    "equipment_unit_of_work_factory",
+]
