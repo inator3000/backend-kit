@@ -377,6 +377,76 @@ async def test_logs_name_the_host_but_not_the_endpoint_or_token(vapid, caplog):
         assert secret not in text
 
 
+def off_curve(endpoint: str) -> PushSubscriptionInfo:
+    """A subscription whose p256dh has the right length and prefix but is no P-256 point."""
+
+    good = Browser(endpoint).subscription
+    return PushSubscriptionInfo(endpoint, b64(b"\x04" + b"\x01" * 64), good.auth)
+
+
+@pytest.mark.asyncio
+async def test_a_stored_key_off_the_curve_is_pruned_and_the_other_devices_still_get_the_message(vapid):
+    good = Browser(FCM + "good")
+    store = MemoryStore()
+    await store.save(1, off_curve(FCM + "bad"))
+    await store.save(1, good.subscription)
+    service = PushService()
+    async with sender_for(vapid, store, service) as sender:
+        report = await sender.send(1, "Coffee is ready")
+    assert report.delivered == 1 and report.pruned == 1
+    assert [str(r.url) for r in service.requests] == [good.endpoint]
+    assert [info.endpoint for info in await store.for_user(1)] == [good.endpoint]
+
+
+class BrokenPruneStore(MemoryStore):
+    async def prune(self, endpoint) -> None:
+        raise RuntimeError("database is down")
+
+
+@pytest.mark.asyncio
+async def test_one_devices_failure_is_its_own_result_not_an_exception(vapid):
+    gone, alive = Browser(FCM + "gone"), Browser(FCM + "alive")
+    store = BrokenPruneStore()
+    await store.save(1, gone.subscription)
+    await store.save(1, alive.subscription)
+    async with sender_for(vapid, store, PushService({gone.endpoint: 410})) as sender:
+        report = await sender.send(1, "Coffee is ready")
+    outcomes = sorted(result.outcome for result in report.results)
+    assert outcomes == [PushOutcome.DELIVERED, PushOutcome.FAILED]
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_is_not_followed_even_by_a_client_that_follows_them(vapid):
+    browser = Browser(FCM + "a")
+    store = MemoryStore()
+    await store.save(1, browser.subscription)
+    requests: list[httpx.Request] = []
+
+    def redirecting(request):
+        requests.append(request)
+        return httpx.Response(307, headers={"Location": "http://127.0.0.1:5432/"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(redirecting), follow_redirects=True)
+    report = await PushSender(vapid, store, client=client).send(1, "Coffee")
+    assert len(requests) == 1
+    (result,) = report.results
+    assert result.outcome is PushOutcome.FAILED and result.status == 307
+
+
+@pytest.mark.asyncio
+async def test_a_widened_host_list_is_redacted_from_the_logs_too(vapid, caplog):
+    secret_path = "capability-" + b64(os.urandom(12))
+    fork = Browser("https://push.example-fork.net/send/" + secret_path)
+    store = MemoryStore()
+    await store.save(1, fork.subscription)
+    caplog.set_level(logging.DEBUG)
+    allowed = ("fcm.googleapis.com", "push.example-fork.net")
+    async with sender_for(vapid, store, PushService(), allowed_hosts=allowed) as sender:
+        assert (await sender.send(1, "Coffee")).delivered == 1
+    assert "push.example-fork.net" in caplog.text
+    assert secret_path not in caplog.text
+
+
 # --- the SQLAlchemy store ------------------------------------------------------
 
 
@@ -532,7 +602,14 @@ async def test_subscribe_refuses_an_endpoint_outside_the_push_services(vapid, en
     assert store.rows == {}
 
 
-@pytest.mark.parametrize("keys", [{"p256dh": "AAAA", "auth": b64(os.urandom(16))}, {"p256dh": None, "auth": "short"}])
+@pytest.mark.parametrize(
+    "keys",
+    [
+        {"p256dh": "AAAA", "auth": b64(os.urandom(16))},
+        {"p256dh": None, "auth": "short"},
+        {"p256dh": off_curve(FCM + "a").p256dh, "auth": b64(os.urandom(16))},
+    ],
+)
 @pytest.mark.asyncio
 async def test_subscribe_refuses_keys_that_cannot_encrypt(vapid, keys):
     store = MemoryStore()

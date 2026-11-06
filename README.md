@@ -1597,7 +1597,10 @@ await push.withdraw(user.id, "coffee")  # closes it where the platform allows
 
 `send(user_id, title, body, *, tag, data, ttl, urgency, url, icon, badge,
 renotify, require_interaction, silent)` goes to every subscription of the
-user. A tag replaces the visible notification with the same tag; `send`
+user. It makes one HTTP request per device (up to 10 s each, 8 at a time):
+call `send`, `replace` and `withdraw` after the command's transaction has
+committed, or from an outbox worker, never inside a unit of work or under its
+row locks. A tag replaces the visible notification with the same tag; `send`
 alerts again (`renotify`), `replace` does not. `url` is a path on the app's
 origin that a click opens or focuses; `data` is free JSON for the app's own
 service-worker code. The whole message must fit one push record
@@ -1612,12 +1615,16 @@ retry_after)` per subscription. `delivered`; `gone` (404/410: the
 subscription was pruned from the store); `failed` (network, 429, 5xx, 403
 from a key mismatch: kept, `retry_after` when the service sent one);
 `refused` (a stored endpoint outside the allowed push services: not dialled);
-`skipped` (see below). Payloads are encrypted per subscription (RFC 8291,
+`skipped` (see below). One device's failure, even an unexpected exception,
+is that device's `failed` result: the report always comes back for the
+others. Payloads are encrypted per subscription (RFC 8291,
 `aes128gcm`, with `http-ece`) and signed with the VAPID key (RFC 8292). The
-HTTP client never follows redirects and dials only `PUSH_SERVICE_HOSTS`
-(FCM, Mozilla, WNS, Apple; `allowed_hosts=` to change it). Logs name the push
-service host and the status, never the endpoint path, the keys or the token;
-the kit also strips push endpoint paths from httpx's own request log.
+sender never follows a redirect (also with a `client=` of the application's)
+and dials only `PUSH_SERVICE_HOSTS` (FCM, Mozilla, WNS, Apple; `allowed_hosts=`
+to change it). A subscription whose `p256dh` is not a point on P-256 is
+refused at subscribe and pruned at send. Logs name the push service host and
+the status, never the endpoint path, the keys or the token; the kit also
+strips the path from httpx's own log line of every request the sender makes.
 
 ### What each platform does
 

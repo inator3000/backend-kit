@@ -28,6 +28,7 @@ in the background" notice.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import logging
@@ -55,16 +56,27 @@ from .vapid import VapidConfig, b64url_decode, b64url_encode
 logger = logging.getLogger("inator_backend_kit.push")
 
 
+# Set while a PushSender posts, whatever host it dials (allowed_hosts= may
+# widen the list) and whatever client it was given.
+_POSTING_PUSH: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "inator_backend_kit_push_posting", default=False
+)
+
+
 class _RedactPushEndpoints(logging.Filter):
     """httpx logs every request's full URL at INFO; for a push endpoint that is
-    the capability itself. Its records about push services keep the host."""
+    the capability itself. Its records about a push request keep the host."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
-        if isinstance(args, tuple) and len(args) > 1 and isinstance(args[1], httpx.URL):
+        if (
+            _POSTING_PUSH.get()
+            and isinstance(args, tuple)
+            and len(args) > 1
+            and isinstance(args[1], httpx.URL)
+        ):
             url = args[1]
-            if host_matches(url.host, PUSH_SERVICE_HOSTS):
-                record.args = (args[0], f"{url.scheme}://{url.host}/…", *args[2:])
+            record.args = (args[0], f"{url.scheme}://{url.host}/…", *args[2:])
         return True
 
 
@@ -347,9 +359,18 @@ class PushSender[UserIdT]:
 
         async def one(subscription: PushSubscriptionInfo) -> PushResult:
             async with gate:
-                return await self._post(
-                    subscription, payload, ttl=ttl, urgency=urgency, tag=tag, withdraw=withdraw
-                )
+                try:
+                    return await self._post(
+                        subscription, payload, ttl=ttl, urgency=urgency, tag=tag, withdraw=withdraw
+                    )
+                except Exception as error:
+                    # One device's failure (a store error while pruning, an
+                    # encryption error) must not cost the others their report:
+                    # a caller that retried on an exception would send the
+                    # message again to the devices that did get it.
+                    host = endpoint_host(subscription.endpoint)
+                    logger.warning("push: sending to %s failed (%s)", host, type(error).__name__)
+                    return PushResult(host, PushOutcome.FAILED)
 
         results = await asyncio.gather(*(one(item) for item in subscriptions))
         return PushReport(tuple(results))
@@ -386,15 +407,18 @@ class PushSender[UserIdT]:
         }
         if tag is not None:
             headers["Topic"] = _topic(tag)
+        body = encrypt_payload(payload, subscription)
+        posting = _POSTING_PUSH.set(True)
         try:
+            # Per request, so it holds for a client the application passed in.
             response = await self._client.post(
-                subscription.endpoint,
-                content=encrypt_payload(payload, subscription),
-                headers=headers,
+                subscription.endpoint, content=body, headers=headers, follow_redirects=False
             )
         except httpx.HTTPError as error:
             logger.warning("push: %s unreachable (%s)", host, type(error).__name__)
             return PushResult(host, PushOutcome.FAILED)
+        finally:
+            _POSTING_PUSH.reset(posting)
 
         status = response.status_code
         if status in (404, 410):

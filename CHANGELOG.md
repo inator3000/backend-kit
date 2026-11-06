@@ -5,6 +5,9 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+- CI runs Python 3.14.10 (CVE-2026-115557 in 3.14.8) and uv 0.13.6, the
+  fleet's pair since ci-kit `da98f1a8`. CI only; the package is unchanged.
+
 ### Added
 
 - `inator_backend_kit.push` (the new `push` extra): Web Push for the fleet's
@@ -17,9 +20,6 @@ Releases before this file existed are described in their
   subscriptions the push service reports gone (404/410) pruned. Endpoints
   only at the known push services; logs carry hosts, never endpoints or keys.
   Additive: nothing changes for an application that does not import it.
-
-- CI runs Python 3.14.10 (CVE-2026-115557 in 3.14.8) and uv 0.13.6, the
-  fleet's pair since ci-kit `da98f1a8`. CI only; the package is unchanged.
 
 ## 1.6.0 — 2026-10-29
 

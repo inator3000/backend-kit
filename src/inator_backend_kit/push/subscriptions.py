@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from typing import Protocol
 from urllib.parse import urlsplit
 
+from cryptography.hazmat.primitives.asymmetric import ec
+
 from .vapid import b64url_decode
 
 # Host suffixes of the push services browsers subscribe at. A subscription
@@ -87,6 +89,10 @@ class PushSubscriptionInfo:
             return "the subscription keys must be base64url"
         if len(receiver) != 65 or receiver[0] != 0x04:
             return "keys.p256dh must be an uncompressed P-256 public key"
+        try:
+            ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), receiver)
+        except ValueError:
+            return "keys.p256dh is not a point on P-256"
         if len(secret) != 16:
             return "keys.auth must be 16 bytes"
         return None
