@@ -5,6 +5,21 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.9.0 — 2026-11-06
+
+A minor release on 1.x for fitnessinator3000's switch onto
+`inator_backend_kit.equipment`. Additive: a `test_connection` hook without
+the new keyword is called as before.
+
+### Added
+
+- `test_connection(config, *, equipment_id)`: a provider's test hook that
+  declares the keyword `equipment_id` is told which stored equipment it tests
+  (the id on `POST /equipment/{id}/test` and on a draft test naming
+  equipment of the same provider, None otherwise), so the application can
+  refuse to disturb a device its runtime is using (a treadmill a workout
+  holds).
+
 ## 1.8.0 — 2026-11-06
 
 A minor release on 1.x: the shared Equipment backend
