@@ -33,7 +33,13 @@ from .errors import (
     TestUnsupported,
 )
 from .manifest import DEFAULT_STALE_AFTER_SECONDS
-from .providers import ConnectionTestResult, EquipmentProvider, ProviderRegistry, can_test
+from .providers import (
+    ConnectionTestResult,
+    EquipmentProvider,
+    ProviderRegistry,
+    can_test,
+    tests_stored_equipment,
+)
 from .state import UNKNOWN_STATE, EquipmentState, EquipmentStateSource, Health
 
 LOGGER = logging.getLogger("inator_backend_kit.equipment")
@@ -484,7 +490,9 @@ class EquipmentService:
             raise ProviderUnavailable(record.provider_id)
         if not can_test(provider):
             raise TestUnsupported(record.provider_id)
-        result = await self._run_test(provider, record.full_config, await self.masked(record))
+        result = await self._run_test(
+            provider, record.full_config, await self.masked(record), record.id
+        )
         await self.state.record_test(record.id, result)
         return _test_json(result)
 
@@ -521,7 +529,12 @@ class EquipmentService:
             if reused and dict(public) != dict(previous.config):
                 raise SecretChangeForbidden()
         known = [*secrets.values(), *(await self.masked(previous) if previous else ())]
-        result = await self._run_test(provider, {**public, **secrets}, known)
+        result = await self._run_test(
+            provider,
+            {**public, **secrets},
+            known,
+            previous.id if previous is not None else None,
+        )
         return _test_json(result)
 
     def prepare(
@@ -573,11 +586,13 @@ class EquipmentService:
         provider: EquipmentProvider,
         config: Mapping[str, Any],
         secrets: Collection[str],
+        equipment_id: UUID | None = None,
     ) -> ConnectionTestResult:
         provider_id = provider.manifest.id
+        target = {"equipment_id": equipment_id} if tests_stored_equipment(provider) else {}
         try:
             result = await asyncio.wait_for(
-                provider.test_connection(MappingProxyType(dict(config))),  # type: ignore[attr-defined]
+                provider.test_connection(MappingProxyType(dict(config)), **target),  # type: ignore[attr-defined]
                 timeout=self.test_timeout_seconds,
             )
             if not isinstance(result, ConnectionTestResult):

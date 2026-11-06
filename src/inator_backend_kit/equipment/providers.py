@@ -11,7 +11,9 @@ found by name:
   them. The kit has already removed every ``secret`` field; this is for a
   provider whose ``extra_config`` carries something it must hide.
 - ``async test_connection(config)``: reach the device with these settings
-  and answer a :class:`ConnectionTestResult`. Without it the test routes
+  and answer a :class:`ConnectionTestResult`. A hook that also takes the
+  keyword ``equipment_id`` is told which stored equipment it tests (None for
+  settings not saved yet). Without the hook the test routes
   answer ``equipment.test_unsupported``.
 
 Everything else on the provider (a device runtime, transports, safety
@@ -20,6 +22,7 @@ limits) is the application's: the kit never calls it.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -74,6 +77,27 @@ class ConnectionTestResult:
 
 def can_test(provider: EquipmentProvider) -> bool:
     return callable(getattr(provider, "test_connection", None))
+
+
+def tests_stored_equipment(provider: EquipmentProvider) -> bool:
+    """Whether ``test_connection`` takes the keyword ``equipment_id``.
+
+    Such a hook is told which stored equipment it tests (None for new
+    settings), so the application can refuse to disturb a device its runtime
+    is using. A hook without the keyword is called with the settings alone.
+    """
+    hook = getattr(provider, "test_connection", None)
+    if not callable(hook):
+        return False
+    try:
+        parameters = inspect.signature(hook).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        (parameter.name == "equipment_id" and parameter.kind is not parameter.POSITIONAL_ONLY)
+        or parameter.kind is parameter.VAR_KEYWORD
+        for parameter in parameters
+    )
 
 
 def _manifest_of(provider: object, *, source: str) -> ProviderManifest:
@@ -143,4 +167,5 @@ __all__ = [
     "TestingProvider",
     "ValidatingProvider",
     "can_test",
+    "tests_stored_equipment",
 ]

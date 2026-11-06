@@ -119,7 +119,7 @@ Optional hooks, found by name:
 | --- | --- | --- |
 | `validate_config(config, *, previous)` | create, update, draft test | Gets the settings after the kit's checks, secrets included; `previous` is the stored configuration on an update. Returns the configuration to store. Raises `EquipmentConfigError(message, fields={key: message})`; a `ValueError`/`TypeError` becomes one without fields. |
 | `redact_config(config)` | every answer | Gets the non-secret settings (secret fields are already gone); returns what a client may see. For `extra_config` providers that carry something private. A hook that raises shows no settings (fail closed). |
-| `async test_connection(config)` | both test routes | Reaches the device and returns a `ConnectionTestResult(ok, message, state=None, details={})`. An exception is a failed test (`ok: false`), a timeout (`test_timeout_seconds`, 15 s) too. |
+| `async test_connection(config)` | both test routes | Reaches the device and returns a `ConnectionTestResult(ok, message, state=None, details={})`. An exception is a failed test (`ok: false`), a timeout (`test_timeout_seconds`, 15 s) too. Declared `test_connection(config, *, equipment_id)`, it is also told which stored equipment it tests: the id on `POST /{id}/test` and on a draft test naming equipment of the same provider, None otherwise (so the application can refuse to disturb a device its runtime is using). |
 
 Everything else on a provider (a device runtime, transports, motor safety
 limits) is the application's; the kit never calls it.

@@ -550,6 +550,64 @@ async def test_a_draft_test_of_saved_equipment_uses_the_stored_secret(harness: H
     assert harness.hub.current(UUID(created["id"])) is None
 
 
+class TargetedProvider:
+    """A test hook that asks which stored equipment it tests."""
+
+    manifest = ProviderManifest(
+        id="treadmill", label="Treadmill", kind="treadmill", fields=(ConfigField("address", "Address"),)
+    )
+
+    def __init__(self) -> None:
+        self.targets: list[UUID | None] = []
+
+    async def test_connection(
+        self, config: Mapping[str, Any], *, equipment_id: UUID | None = None
+    ) -> ConnectionTestResult:
+        self.targets.append(equipment_id)
+        return ConnectionTestResult(ok=True, message="Connected")
+
+
+@pytest.mark.asyncio
+async def test_a_test_hook_that_asks_is_told_which_stored_equipment_it_tests(
+    harness: Harness,
+) -> None:
+    targeted = TargetedProvider()
+    harness.registry.register(targeted)
+    async with harness.client() as client:
+        stored = (
+            await client.post(
+                "/api/equipment",
+                json={"provider_id": "treadmill", "name": "Walking pad", "config": {"address": "A"}},
+            )
+        ).json()
+        coffee_machine = (await client.post("/api/equipment", json=coffee())).json()
+        stored_test = await client.post(f"/api/equipment/{stored['id']}/test")
+        draft_of_stored = await client.post(
+            "/api/equipment/test",
+            json={"provider_id": "treadmill", "equipment_id": stored["id"], "config": {"address": "B"}},
+        )
+        new_draft = await client.post(
+            "/api/equipment/test", json={"provider_id": "treadmill", "config": {"address": "C"}}
+        )
+        # Equipment of another provider is not the equipment this draft tests.
+        other_provider = await client.post(
+            "/api/equipment/test",
+            json={
+                "provider_id": "treadmill",
+                "equipment_id": coffee_machine["id"],
+                "config": {"address": "D"},
+            },
+        )
+
+    assert [answer.json()["ok"] for answer in (stored_test, draft_of_stored, new_draft, other_provider)] == [
+        True,
+        True,
+        True,
+        True,
+    ]
+    assert targeted.targets == [UUID(stored["id"]), UUID(stored["id"]), None, None]
+
+
 @pytest.mark.asyncio
 async def test_without_secret_rights_a_secret_can_be_neither_set_nor_repointed() -> None:
     harness = Harness()
