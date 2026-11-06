@@ -13,8 +13,9 @@ the new keyword is called as before.
 
 ### Added
 
-- `test_connection(config, *, equipment_id)`: a provider's test hook that
-  declares the keyword `equipment_id` is told which stored equipment it tests
+- `test_connection(config, *, equipment_id=None)`: a provider's test hook that
+  declares the keyword `equipment_id` by name (a `**kwargs` wrapper does not
+  count; `TargetedTestingProvider` is its protocol) is told which stored equipment it tests
   (the id on `POST /equipment/{id}/test` and on a draft test naming
   equipment of the same provider, None otherwise), so the application can
   refuse to disturb a device its runtime is using (a treadmill a workout

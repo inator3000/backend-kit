@@ -35,6 +35,7 @@ from .providers import (
     EquipmentProvider,
     ProviderRegistry,
     RedactingProvider,
+    TargetedTestingProvider,
     TestingProvider,
     ValidatingProvider,
 )
@@ -111,6 +112,7 @@ __all__ = [
     "SecretChangeForbidden",
     "StatusSnapshot",
     "TestUnsupported",
+    "TargetedTestingProvider",
     "TestingProvider",
     "ValidatingProvider",
     "create_equipment_router",

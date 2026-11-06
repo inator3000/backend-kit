@@ -608,6 +608,35 @@ async def test_a_test_hook_that_asks_is_told_which_stored_equipment_it_tests(
     assert targeted.targets == [UUID(stored["id"]), UUID(stored["id"]), None, None]
 
 
+class WrappedProvider:
+    """A hook behind a ``**kwargs`` wrapper never declared ``equipment_id``."""
+
+    manifest = ProviderManifest(id="wrapped", label="Wrapped", kind="device")
+
+    def __init__(self) -> None:
+        async def hook(config: Mapping[str, Any]) -> ConnectionTestResult:
+            return ConnectionTestResult(ok=True, message="Connected")
+
+        async def wrapper(*args: Any, **kwargs: Any) -> ConnectionTestResult:
+            return await hook(*args, **kwargs)
+
+        self.test_connection = wrapper
+
+
+@pytest.mark.asyncio
+async def test_a_hook_that_does_not_name_equipment_id_is_called_with_the_settings_alone(
+    harness: Harness,
+) -> None:
+    harness.registry.register(WrappedProvider())
+    async with harness.client() as client:
+        stored = (
+            await client.post("/api/equipment", json={"provider_id": "wrapped", "name": "W"})
+        ).json()
+        tested = await client.post(f"/api/equipment/{stored['id']}/test")
+
+    assert (tested.json()["ok"], tested.json()["message"]) == (True, "Connected")
+
+
 @pytest.mark.asyncio
 async def test_without_secret_rights_a_secret_can_be_neither_set_nor_repointed() -> None:
     harness = Harness()

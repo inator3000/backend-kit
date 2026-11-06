@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from importlib.metadata import entry_points
 from typing import Any, Protocol, runtime_checkable
+from uuid import UUID
 
 from .errors import ProviderUnknown
 from .manifest import ProviderManifest
@@ -54,6 +55,15 @@ class RedactingProvider(EquipmentProvider, Protocol):
 @runtime_checkable
 class TestingProvider(EquipmentProvider, Protocol):
     async def test_connection(self, config: Mapping[str, Any]) -> ConnectionTestResult: ...
+
+
+@runtime_checkable
+class TargetedTestingProvider(EquipmentProvider, Protocol):
+    """A test hook told which stored equipment it tests (None for new settings)."""
+
+    async def test_connection(
+        self, config: Mapping[str, Any], *, equipment_id: UUID | None = None
+    ) -> ConnectionTestResult: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,9 +103,9 @@ def tests_stored_equipment(provider: EquipmentProvider) -> bool:
         parameters = inspect.signature(hook).parameters.values()
     except (TypeError, ValueError):
         return False
+    # Declared by name only: a ``**kwargs`` wrapper never asked for it.
     return any(
-        (parameter.name == "equipment_id" and parameter.kind is not parameter.POSITIONAL_ONLY)
-        or parameter.kind is parameter.VAR_KEYWORD
+        parameter.name == "equipment_id" and parameter.kind is not parameter.POSITIONAL_ONLY
         for parameter in parameters
     )
 
@@ -164,6 +174,7 @@ __all__ = [
     "EquipmentProvider",
     "ProviderRegistry",
     "RedactingProvider",
+    "TargetedTestingProvider",
     "TestingProvider",
     "ValidatingProvider",
     "can_test",
