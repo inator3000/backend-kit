@@ -5,6 +5,13 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.8.0 — 2026-11-06
+
+A minor release on 1.x: the shared Equipment backend
+(`inator_backend_kit.equipment`, PR #98), provisional until
+fitnessinator3000 runs on it. Additive: nothing changes until an
+application mounts the router. The browser half is `@inator/ui-kit` 1.25.0.
+
 ### Added
 
 - `inator_backend_kit.equipment`: the shared Equipment backend, generalised
