@@ -95,7 +95,10 @@ class SQLAlchemyEquipmentRepository:
     async def _row(self, equipment_id: UUID, *, for_update: bool = False) -> Any:
         query = select(self.model).where(self.model.id == equipment_id, *self._where())
         if for_update:
-            query = query.with_for_update()
+            # FOR NO KEY UPDATE: updates of the row wait for each other, but a
+            # row that references it (a state source remembering a retired
+            # secret, from its own connection) can still be inserted.
+            query = query.with_for_update(key_share=True)
         return (await self.session.execute(query)).scalar_one_or_none()
 
     @staticmethod

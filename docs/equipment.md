@@ -81,7 +81,8 @@ implementing `EquipmentRepository`) works the same.
 Each command owns one transaction: create, update and delete enter a fresh
 unit of work, write, build the answer, then commit; `on_change` runs after
 the commit. An answer that cannot be built rolls the write back. An update
-reads the row `for_update` (a row lock until its commit), so an update
+reads the row `for_update` (`FOR NO KEY UPDATE` until its commit: updates
+wait for each other, a row referencing it can still be inserted), so an update
 computed from that read cannot write over a concurrent one: a rename by a
 member without secret rights while the owner rotates the key keeps the new
 key. The repository flushes and never commits. A query (list, get,
