@@ -5,6 +5,12 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.7.0 — 2026-11-06
+
+A minor release on 1.x: Web Push for the fleet's PWAs (`inator_backend_kit.push`,
+the new `push` extra, PR #99). Additive: nothing changes for an application
+that does not import it. The browser half is `@inator/ui-kit` 1.24.0.
+
 - CI runs Python 3.14.10 (CVE-2026-115557 in 3.14.8) and uv 0.13.6, the
   fleet's pair since ci-kit `da98f1a8`. CI only; the package is unchanged.
 
