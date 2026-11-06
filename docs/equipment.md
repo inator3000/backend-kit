@@ -176,7 +176,9 @@ together in one answer.
   would mask it: right after the commit, and again when `on_change` has
   returned, failed or was cancelled, the kit calls the state source's
   `retire_secrets(id, values)`, which masks them in the state and events it
-  keeps (the hub does). A source that fails there loses that device's state
+  keeps and in what the runtime publishes for that device later, until it
+  is deleted (the hub does: a call that started on the old key may quote it
+  late). A source that fails there loses that device's state
   and events (`forget`): fail closed.
 - Update: a secret field left out, `null` or blank keeps the stored value;
   a new value replaces it; `clear_secrets: ["key"]` removes it (a required

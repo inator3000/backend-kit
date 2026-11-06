@@ -156,8 +156,9 @@ class EquipmentStateSource(Protocol):
 
     async def retire_secrets(self, equipment_id: UUID, secrets: Collection[str]) -> None:
         """An update replaced or removed these secret values: the state and
-        events kept for the device must not quote them any more (mask them
-        or drop what does). The routes only mask the secrets stored now."""
+        events kept for the device must not quote them any more, nor what
+        the runtime publishes for it later (mask them or drop what does).
+        The routes only mask the secrets stored now."""
         ...
 
 
@@ -178,6 +179,9 @@ class EquipmentStateHub:
         self._states: dict[UUID, EquipmentState] = {}
         self._events: dict[UUID, deque[tuple[int, DiagnosticEvent]]] = {}
         self._versions: dict[UUID, int] = {}
+        # Secret values an update replaced, per device until it is deleted:
+        # the runtime may still quote one late (a call that started on it).
+        self._retired: dict[UUID, set[str]] = {}
         self._version = 0
         self._signal = asyncio.Event()
 
@@ -192,6 +196,7 @@ class EquipmentStateHub:
 
         if state.updated_at is None:
             state = replace(state, updated_at=datetime.now(UTC))
+        state = _scrubbed_state(state, self._retired.get(equipment_id, ()))
         self._states[equipment_id] = state
         self._changed(equipment_id)
         return state
@@ -219,6 +224,7 @@ class EquipmentStateHub:
             data=dict(data) if data is not None else None,
             raw_hex=raw_hex,
         )
+        event = _scrubbed_event(event, self._retired.get(equipment_id, ()))
         feed = self._events.setdefault(equipment_id, deque(maxlen=self._max_events))
         feed.append((self._sequence, event))
         self._changed(equipment_id)
@@ -276,36 +282,49 @@ class EquipmentStateHub:
     async def forget(self, equipment_id: UUID) -> None:
         self._states.pop(equipment_id, None)
         self._events.pop(equipment_id, None)
+        self._retired.pop(equipment_id, None)
         self._changed(equipment_id)
 
     async def retire_secrets(self, equipment_id: UUID, secrets: Collection[str]) -> None:
-        secrets = [value for value in secrets if value]
-        if not secrets:
+        """Mask ``secrets`` in what is kept, and in whatever is published for
+        the device from now until it is deleted."""
+
+        values = {value for value in secrets if value}
+        if not values:
             return
+        retired = self._retired.setdefault(equipment_id, set())
+        retired |= values
         state = self._states.get(equipment_id)
         if state is not None:
-            self._states[equipment_id] = replace(
-                state,
-                status=scrub_secrets(state.status, secrets),
-                detail=scrub_secrets(state.detail, secrets),
-                metrics=scrub_secrets(dict(state.metrics), secrets),
-                facts=scrub_secrets(dict(state.facts), secrets),
-            )
+            self._states[equipment_id] = _scrubbed_state(state, retired)
         feed = self._events.get(equipment_id)
         if feed:
             for index, (sequence, event) in enumerate(feed):
-                feed[index] = (
-                    sequence,
-                    replace(
-                        event,
-                        kind=scrub_secrets(event.kind, secrets),
-                        summary=scrub_secrets(event.summary, secrets),
-                        data=scrub_secrets(dict(event.data), secrets)
-                        if event.data is not None
-                        else None,
-                        raw_hex=scrub_secrets(event.raw_hex, secrets),
-                    ),
-                )
+                feed[index] = (sequence, _scrubbed_event(event, retired))
+
+
+def _scrubbed_state(state: EquipmentState, secrets: Collection[str]) -> EquipmentState:
+    if not secrets:
+        return state
+    return replace(
+        state,
+        status=scrub_secrets(state.status, secrets),
+        detail=scrub_secrets(state.detail, secrets),
+        metrics=scrub_secrets(dict(state.metrics), secrets),
+        facts=scrub_secrets(dict(state.facts), secrets),
+    )
+
+
+def _scrubbed_event(event: DiagnosticEvent, secrets: Collection[str]) -> DiagnosticEvent:
+    if not secrets:
+        return event
+    return replace(
+        event,
+        kind=scrub_secrets(event.kind, secrets),
+        summary=scrub_secrets(event.summary, secrets),
+        data=scrub_secrets(dict(event.data), secrets) if event.data is not None else None,
+        raw_hex=scrub_secrets(event.raw_hex, secrets),
+    )
 
 
 __all__ = [
