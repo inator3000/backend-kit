@@ -1509,10 +1509,10 @@ DNS/IP policy, redirect handling and response-size limits.
 
 `inator_backend_kit.push` (the `push` extra: `inator-backend-kit[push]`) lets
 a PWA show, replace and withdraw notifications on its users' devices. The
-browser half is the UI kit: its service worker
-(`@inator/ui-kit/push-sw`, emitted by `inatorPushServiceWorker()` from
-`@inator/ui-kit/vite`) and `usePushNotifications` / `PushNotificationsRow`
-from `@inator/ui-kit/v2`.
+browser half is the UI kit (1.24.0+, its `docs/push.md`): the service worker
+`inatorPushServiceWorker()` from `@inator/ui-kit/vite` writes as `/sw.js`,
+and `registerPushServiceWorker`, `usePushNotifications` and
+`PushNotificationsRow` from `@inator/ui-kit/v2`.
 
 ### Keys
 
