@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 from uuid import UUID
@@ -202,9 +202,13 @@ class Harness:
         self.hub = EquipmentStateHub()
         self.changes: list[EquipmentChange] = []
         self.may_change_secrets = may_change_secrets
+        # The runtime's work on a change (reconnecting with a new key).
+        self.runtime: Callable[[EquipmentChange], Awaitable[None]] | None = None
 
         async def on_change(change: EquipmentChange) -> None:
             self.changes.append(change)
+            if self.runtime is not None:
+                await self.runtime(change)
 
         app = FastAPI()
         install_application_error_handler(app, catalog=EQUIPMENT_ERROR_CATALOG)
@@ -860,10 +864,21 @@ async def test_what_the_runtime_kept_quoting_a_replaced_key_reaches_no_later_rea
         created = (await client.post("/api/equipment", json=coffee())).json()
         equipment_id = UUID(created["id"])
         harness.hub.record_event(
-            equipment_id, kind="auth", summary=f"key {API_KEY} accepted", data={"key": API_KEY}
+            equipment_id,
+            kind=f"auth {API_KEY}",
+            summary=f"key {API_KEY} accepted",
+            data={"key": API_KEY},
+            raw_hex=f"00{API_KEY}",
         )
         harness.hub.publish(
-            equipment_id, EquipmentState(status="online", health=Health.OK, detail=f"auth {API_KEY}")
+            equipment_id,
+            EquipmentState(
+                status=f"online {API_KEY}",
+                health=Health.OK,
+                detail=f"auth {API_KEY}",
+                metrics={"session": API_KEY},
+                facts={"Key": API_KEY},
+            ),
         )
         if source == "cannot clean":
 
@@ -885,10 +900,58 @@ async def test_what_the_runtime_kept_quoting_a_replaced_key_reaches_no_later_rea
 
     assert_no_secret([diagnostics, listed, frames])
     if source == "cleans":
-        assert [event["summary"] for event in diagnostics["events"]] == ["key •••••• accepted"]
-        assert diagnostics["state"]["detail"] == "auth ••••••"
+        (event,) = diagnostics["events"]
+        assert (event["kind"], event["summary"], event["data"], event["raw_hex"]) == (
+            "auth ••••••", "key •••••• accepted", {"key": "••••••"}, "00••••••"
+        )
+        state = diagnostics["state"]
+        assert (state["status"], state["detail"], state["metrics"], state["facts"]) == (
+            "online ••••••", "auth ••••••", {"session": "••••••"}, {"Key": "••••••"}
+        )
     else:
         assert diagnostics["events"] == [] and diagnostics["state"]["status"] == "unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runtime", ["switches", "is abandoned"])
+async def test_a_replaced_key_is_masked_while_the_runtime_switches_and_after(
+    harness: Harness, runtime: str
+) -> None:
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        equipment_id = UUID(created["id"])
+        harness.hub.record_event(equipment_id, kind="auth", summary=f"key {API_KEY} accepted")
+        switching, release = asyncio.Event(), asyncio.Event()
+
+        async def reconnect(change: EquipmentChange) -> None:
+            switching.set()
+            try:
+                await release.wait()
+            finally:
+                # Quoted with the old key while the runtime switched, or as
+                # it was torn down.
+                harness.hub.record_event(equipment_id, kind="auth", summary=f"closing {API_KEY}")
+
+        harness.runtime = reconnect
+        put = asyncio.create_task(
+            client.put(
+                f"/api/equipment/{equipment_id}",
+                json={"name": "Eletta", "config": coffee(api_key=NEW_KEY)["config"]},
+            )
+        )
+        await asyncio.wait_for(switching.wait(), timeout=5)
+        during = (await client.get(f"/api/equipment/{equipment_id}/diagnostics")).json()
+        if runtime == "switches":
+            release.set()
+            assert (await put).status_code == 200
+        else:
+            put.cancel()
+            await asyncio.gather(put, return_exceptions=True)
+        after = (await client.get(f"/api/equipment/{equipment_id}/diagnostics")).json()
+
+    assert [event["summary"] for event in during["events"]] == ["key •••••• accepted"]
+    assert [event["summary"] for event in after["events"]] == ["closing ••••••", "key •••••• accepted"]
+    assert_no_secret([during, after])
 
 
 @pytest.mark.asyncio

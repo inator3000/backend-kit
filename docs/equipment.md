@@ -173,7 +173,8 @@ together in one answer.
 - Log lines carry equipment ids, provider ids and exception type names,
   never a message or a configuration.
 - A secret an update replaces or removes is no longer stored, so nothing
-  would mask it: after `on_change` returns, the kit calls the state source's
+  would mask it: right after the commit, and again when `on_change` has
+  returned, failed or was cancelled, the kit calls the state source's
   `retire_secrets(id, values)`, which masks them in the state and events it
   keeps (the hub does). A source that fails there loses that device's state
   and events (`forget`): fail closed.

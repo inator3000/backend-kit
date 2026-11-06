@@ -418,12 +418,18 @@ class EquipmentService:
             answer = await self.view(stored)
             await uow.commit()
         LOGGER.info("Equipment %s updated (provider %s)", stored.id, stored.provider_id)
-        await self._notify(EquipmentChange(ChangeKind.UPDATED, stored.id, stored))
-        # After the runtime has the new secrets: what it kept quoting the old
-        # ones is masked by nothing else once they are no longer stored.
+        # Secrets no longer stored are masked by nothing else, so what the
+        # source keeps quoting them is masked there: once now, and again
+        # when the runtime has switched (or the change was abandoned), for
+        # what it quoted while switching.
         retired = set(record.secrets.values()) - set(stored.secrets.values())
         if retired:
             await self._retire(stored.id, retired)
+        try:
+            await self._notify(EquipmentChange(ChangeKind.UPDATED, stored.id, stored))
+        finally:
+            if retired:
+                await self._retire(stored.id, retired)
         return answer
 
     async def _retire(self, equipment_id: UUID, secrets: Collection[str]) -> None:
