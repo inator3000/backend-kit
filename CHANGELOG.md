@@ -23,10 +23,11 @@ Releases before this file existed are described in their
   from. Secret settings are stored apart, never answered or logged, kept
   when an update leaves them blank, removed only by `clear_secrets`, and
   masked wherever a provider quotes them, in stream frames too after a key
-  changes while the stream is open, and in the state and events kept from
-  before a key was replaced (`EquipmentStateSource.retire_secrets`). Provisional until fitnessinator3000
-  runs on it (docs/equipment.md § Status). Additive: nothing changes until
-  an application mounts the router.
+  changes while the stream is open, and after an update replaced one
+  (the state source remembers retired values: `retire_secrets`,
+  `retired_secrets`). Provisional until fitnessinator3000 runs on it
+  (docs/equipment.md § Status). Additive: nothing changes until an
+  application mounts the router.
 
 ## 1.7.0 — 2026-11-06
 

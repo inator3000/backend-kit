@@ -24,7 +24,6 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from uuid import UUID
 
-from .config import scrub_secrets
 
 if TYPE_CHECKING:
     from .providers import ConnectionTestResult
@@ -154,15 +153,14 @@ class EquipmentStateSource(Protocol):
         """The equipment was deleted."""
         ...
 
-    async def retire_secrets(
-        self, equipment_id: UUID, secrets: Collection[str], *, current: Collection[str]
-    ) -> None:
-        """An update replaced or removed these secret values: the state and
-        events kept for the device must not quote them any more, nor what
-        the runtime publishes for it later (mask them or drop what does).
-        The routes only mask the secrets stored now, ``current``: mask both
-        in one :func:`scrub_secrets` call, or a new key that contains the
-        old one would be masked only in part."""
+    async def retire_secrets(self, equipment_id: UUID, secrets: Collection[str]) -> None:
+        """An update replaced or removed these secret values. Remember them
+        until ``forget``: every answer masks them, with the secrets stored
+        at the time, in one pass (the runtime may quote an old key late)."""
+        ...
+
+    async def retired_secrets(self, equipment_id: UUID) -> Collection[str]:
+        """The values ``retire_secrets`` was given for the device."""
         ...
 
 
@@ -184,10 +182,8 @@ class EquipmentStateHub:
         self._events: dict[UUID, deque[tuple[int, DiagnosticEvent]]] = {}
         self._versions: dict[UUID, int] = {}
         # Per device until it is deleted, the secret values an update
-        # replaced (the runtime may still quote one late: a call that started
-        # on it) together with the current ones, masked in one pass.
+        # replaced: the routes mask them with the stored ones.
         self._retired: dict[UUID, set[str]] = {}
-        self._masks: dict[UUID, frozenset[str]] = {}
         self._version = 0
         self._signal = asyncio.Event()
 
@@ -202,7 +198,6 @@ class EquipmentStateHub:
 
         if state.updated_at is None:
             state = replace(state, updated_at=datetime.now(UTC))
-        state = _scrubbed_state(state, self._masks.get(equipment_id, ()))
         self._states[equipment_id] = state
         self._changed(equipment_id)
         return state
@@ -230,7 +225,6 @@ class EquipmentStateHub:
             data=dict(data) if data is not None else None,
             raw_hex=raw_hex,
         )
-        event = _scrubbed_event(event, self._masks.get(equipment_id, ()))
         feed = self._events.setdefault(equipment_id, deque(maxlen=self._max_events))
         feed.append((self._sequence, event))
         self._changed(equipment_id)
@@ -289,53 +283,13 @@ class EquipmentStateHub:
         self._states.pop(equipment_id, None)
         self._events.pop(equipment_id, None)
         self._retired.pop(equipment_id, None)
-        self._masks.pop(equipment_id, None)
         self._changed(equipment_id)
 
-    async def retire_secrets(
-        self, equipment_id: UUID, secrets: Collection[str], *, current: Collection[str]
-    ) -> None:
-        """Mask ``secrets`` in what is kept, and in whatever is published for
-        the device from now until it is deleted, in one pass with ``current``."""
+    async def retire_secrets(self, equipment_id: UUID, secrets: Collection[str]) -> None:
+        self._retired.setdefault(equipment_id, set()).update(value for value in secrets if value)
 
-        values = {value for value in secrets if value}
-        if not values:
-            return
-        retired = self._retired.setdefault(equipment_id, set())
-        retired |= values
-        masks = frozenset(retired | {value for value in current if value})
-        self._masks[equipment_id] = masks
-        state = self._states.get(equipment_id)
-        if state is not None:
-            self._states[equipment_id] = _scrubbed_state(state, masks)
-        feed = self._events.get(equipment_id)
-        if feed:
-            for index, (sequence, event) in enumerate(feed):
-                feed[index] = (sequence, _scrubbed_event(event, masks))
-
-
-def _scrubbed_state(state: EquipmentState, secrets: Collection[str]) -> EquipmentState:
-    if not secrets:
-        return state
-    return replace(
-        state,
-        status=scrub_secrets(state.status, secrets),
-        detail=scrub_secrets(state.detail, secrets),
-        metrics=scrub_secrets(dict(state.metrics), secrets),
-        facts=scrub_secrets(dict(state.facts), secrets),
-    )
-
-
-def _scrubbed_event(event: DiagnosticEvent, secrets: Collection[str]) -> DiagnosticEvent:
-    if not secrets:
-        return event
-    return replace(
-        event,
-        kind=scrub_secrets(event.kind, secrets),
-        summary=scrub_secrets(event.summary, secrets),
-        data=scrub_secrets(dict(event.data), secrets) if event.data is not None else None,
-        raw_hex=scrub_secrets(event.raw_hex, secrets),
-    )
+    async def retired_secrets(self, equipment_id: UUID) -> Collection[str]:
+        return frozenset(self._retired.get(equipment_id, ()))
 
 
 __all__ = [

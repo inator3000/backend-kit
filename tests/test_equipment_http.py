@@ -961,6 +961,47 @@ async def test_a_new_key_that_contains_the_old_one_is_masked_whole(harness: Harn
 
 
 @pytest.mark.asyncio
+async def test_overlapping_rotations_keep_the_newest_key_masked_whole(harness: Harness) -> None:
+    first, second = f"{API_KEY}-2027", f"{API_KEY}-2027-b"
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        equipment_id = UUID(created["id"])
+        switching, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_first_switch(change: EquipmentChange) -> None:
+            if not switching.is_set():
+                switching.set()
+                await release.wait()
+
+        harness.runtime = slow_first_switch
+
+        def rotate(key: str) -> Awaitable[httpx.Response]:
+            return client.put(
+                f"/api/equipment/{equipment_id}",
+                json={"name": "Eletta", "config": coffee(api_key=key)["config"]},
+            )
+
+        earlier = asyncio.create_task(rotate(first))
+        await asyncio.wait_for(switching.wait(), timeout=5)
+        assert (await rotate(second)).status_code == 200
+        release.set()
+        assert (await earlier).status_code == 200
+        harness.hub.record_event(equipment_id, kind="auth", summary=f"late {API_KEY} rejected")
+        harness.hub.record_event(equipment_id, kind="auth", summary=f"key {second} ok")
+        harness.hub.publish(
+            equipment_id, EquipmentState(status="online", health=Health.OK, detail=f"using {second}")
+        )
+        diagnostics = (await client.get(f"/api/equipment/{equipment_id}/diagnostics")).json()
+        one = (await client.get(f"/api/equipment/{equipment_id}")).json()
+
+    assert [event["summary"] for event in diagnostics["events"]] == [
+        "key •••••• ok",
+        "late •••••• rejected",
+    ]
+    assert diagnostics["state"]["detail"] == one["state"]["detail"] == "using ••••••"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("runtime", ["switches", "is abandoned"])
 async def test_a_replaced_key_is_masked_while_the_runtime_switches_and_after(
     harness: Harness, runtime: str

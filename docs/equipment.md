@@ -172,16 +172,15 @@ together in one answer.
   `••••••` in its place.
 - Log lines carry equipment ids, provider ids and exception type names,
   never a message or a configuration.
-- A secret an update replaces or removes is no longer stored, so nothing
-  would mask it: right after the commit, and again when `on_change` has
-  returned, failed or was cancelled, the kit calls the state source's
-  `retire_secrets(id, values, current=...)`, which masks them (with the
-  current ones, in one pass, so a new key containing the old one is masked
-  whole) in the state and events it
-  keeps and in what the runtime publishes for that device later, until it
-  is deleted (the hub does: a call that started on the old key may quote it
-  late). A source that fails there loses that device's state
-  and events (`forget`): fail closed.
+- A secret an update replaces or removes is no longer stored, so the
+  stored secrets alone would not mask it, yet the runtime may quote it while
+  it switches keys or later (a call that started on the old key). Right
+  after the commit, before `on_change`, the kit hands it to the state
+  source's `retire_secrets(id, values)`, which remembers it until `forget`
+  (`retired_secrets(id)`). Every answer masks the secrets read at that
+  moment together with the retired ones in one pass, so a new key that
+  contains an old one is masked whole. A source that fails to remember
+  loses that device's state and events (`forget`): fail closed.
 - Update: a secret field left out, `null` or blank keeps the stored value;
   a new value replaces it; `clear_secrets: ["key"]` removes it (a required
   secret cannot be removed; a value and a removal of the same key together
@@ -290,7 +289,7 @@ Each frame re-reads the equipment (one scoped read per frame, after the
 state it carries) and is scrubbed with its secrets as they are then, plus
 every secret the stream has read before: a key changed while a page is open
 is masked in the next frame, and the key it replaced stays masked (for a
-reader that opens later, `retire_secrets` has masked it at the source).
+reader that opens later, through `retired_secrets`).
 
 ## Live state: `EquipmentStateHub`
 
@@ -307,5 +306,5 @@ It keeps the last state and the newest `max_events` (200) events per
 device, in memory; event ids carry the hub's start, so a client resuming
 with an id from before a restart gets the whole feed. An application that
 keeps evidence in its database implements `EquipmentStateSource` (`state`,
-`events`, `wait_for_change`, `record_test`, `forget`, `retire_secrets`)
-instead.
+`events`, `wait_for_change`, `record_test`, `forget`, `retire_secrets`,
+`retired_secrets`) instead; it keeps text as published, the routes mask it.

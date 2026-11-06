@@ -204,7 +204,7 @@ class EquipmentService:
 
         provider = self.registry.find(record.provider_id)
         manifest = provider.manifest if provider is not None else None
-        secrets = record.secrets.values()
+        secrets = await self.masked(record)
         return {
             "id": record.id,
             "provider_id": record.provider_id,
@@ -250,6 +250,13 @@ class EquipmentService:
                 type(error).__name__,
             )
             return {}
+
+    async def masked(self, record: EquipmentRecord) -> list[str]:
+        """What every answer about ``record`` masks, in one pass: its secrets
+        as read now and those an update replaced (the state source keeps
+        them: the runtime may quote one late)."""
+
+        return [*record.secrets.values(), *await self.state.retired_secrets(record.id)]
 
     async def state_json(
         self, record: EquipmentRecord, provider: EquipmentProvider | None = None
@@ -324,7 +331,7 @@ class EquipmentService:
             "events": [event.as_json() for event in events],
             "latest_event_id": events[0].id if events else after,
         }
-        return scrub_secrets(result, _remember(seen, record.secrets.values()))
+        return scrub_secrets(result, _remember(seen, await self.masked(record)))
 
     async def status_snapshot(
         self,
@@ -342,7 +349,7 @@ class EquipmentService:
             previous = await self.records()
         states = {record.id: await self.state.state(record.id) for record in previous}
         records = await self.records()
-        secrets = _remember(seen, (value for record in records for value in record.secrets.values()))
+        secrets = _remember(seen, [value for record in records for value in await self.masked(record)])
         items = [
             {
                 "id": str(record.id),
@@ -418,26 +425,18 @@ class EquipmentService:
             answer = await self.view(stored)
             await uow.commit()
         LOGGER.info("Equipment %s updated (provider %s)", stored.id, stored.provider_id)
-        # Secrets no longer stored are masked by nothing else, so what the
-        # source keeps quoting them is masked there: once now, and again
-        # when the runtime has switched (or the change was abandoned), for
-        # what it quoted while switching.
+        # Secrets no longer stored are masked only if the state source
+        # remembers them (``masked``): before the runtime hears of the
+        # change, so whatever it quotes while switching or later is masked.
         retired = set(record.secrets.values()) - set(stored.secrets.values())
         if retired:
-            await self._retire(stored, retired)
-        try:
-            await self._notify(EquipmentChange(ChangeKind.UPDATED, stored.id, stored))
-        finally:
-            if retired:
-                await self._retire(stored, retired)
+            await self._retire(stored.id, retired)
+        await self._notify(EquipmentChange(ChangeKind.UPDATED, stored.id, stored))
         return answer
 
-    async def _retire(self, stored: EquipmentRecord, secrets: Collection[str]) -> None:
-        equipment_id = stored.id
+    async def _retire(self, equipment_id: UUID, secrets: Collection[str]) -> None:
         try:
-            await self.state.retire_secrets(
-                equipment_id, secrets, current=list(stored.secrets.values())
-            )
+            await self.state.retire_secrets(equipment_id, secrets)
         except Exception as error:
             # Fail closed: what cannot be cleaned is dropped.
             LOGGER.warning(
@@ -483,7 +482,7 @@ class EquipmentService:
             raise ProviderUnavailable(record.provider_id)
         if not can_test(provider):
             raise TestUnsupported(record.provider_id)
-        result = await self._run_test(provider, record.full_config, record.secrets.values())
+        result = await self._run_test(provider, record.full_config, await self.masked(record))
         await self.state.record_test(record.id, result)
         return _test_json(result)
 
@@ -519,7 +518,7 @@ class EquipmentService:
             reused = any(previous.secrets.get(key) == value for key, value in secrets.items())
             if reused and dict(public) != dict(previous.config):
                 raise SecretChangeForbidden()
-        known = [*secrets.values(), *(previous.secrets.values() if previous else ())]
+        known = [*secrets.values(), *(await self.masked(previous) if previous else ())]
         result = await self._run_test(provider, {**public, **secrets}, known)
         return _test_json(result)
 
