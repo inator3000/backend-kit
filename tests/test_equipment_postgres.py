@@ -1,5 +1,5 @@
-"""Equipment updates on PostgreSQL: two updates of one device at once.
-Skipped without ``INATOR_TEST_POSTGRES_URL``; CI's PostgreSQL job runs it."""
+"""Equipment updates on PostgreSQL: concurrent updates of one device, and a
+referencing insert during an update. Skipped without ``INATOR_TEST_POSTGRES_URL``; CI's PostgreSQL job runs it."""
 
 from __future__ import annotations
 
