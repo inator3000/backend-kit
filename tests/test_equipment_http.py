@@ -852,6 +852,46 @@ async def test_a_secret_changed_while_a_stream_is_open_is_masked_in_it(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["cleans", "cannot clean"])
+async def test_what_the_runtime_kept_quoting_a_replaced_key_reaches_no_later_reader(
+    harness: Harness, source: str
+) -> None:
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        equipment_id = UUID(created["id"])
+        harness.hub.record_event(
+            equipment_id, kind="auth", summary=f"key {API_KEY} accepted", data={"key": API_KEY}
+        )
+        harness.hub.publish(
+            equipment_id, EquipmentState(status="online", health=Health.OK, detail=f"auth {API_KEY}")
+        )
+        if source == "cannot clean":
+
+            async def broken(*_: object) -> None:
+                raise RuntimeError("source down")
+
+            harness.hub.retire_secrets = broken  # type: ignore[method-assign]
+
+        rotated = await client.put(
+            f"/api/equipment/{equipment_id}",
+            json={"name": "Eletta", "config": coffee(api_key=NEW_KEY)["config"]},
+        )
+        assert rotated.status_code == 200
+        diagnostics = (await client.get(f"/api/equipment/{equipment_id}/diagnostics")).json()
+        listed = (await client.get("/api/equipment")).json()
+        _, frames = await _stream_frames(
+            harness.app, f"/api/equipment/{equipment_id}/diagnostics/events", 1
+        )
+
+    assert_no_secret([diagnostics, listed, frames])
+    if source == "cleans":
+        assert [event["summary"] for event in diagnostics["events"]] == ["key •••••• accepted"]
+        assert diagnostics["state"]["detail"] == "auth ••••••"
+    else:
+        assert diagnostics["events"] == [] and diagnostics["state"]["status"] == "unknown"
+
+
+@pytest.mark.asyncio
 async def test_the_diagnostics_stream_ends_when_its_equipment_is_deleted(harness: Harness) -> None:
     async with harness.client() as client:
         created = (await client.post("/api/equipment", json=coffee())).json()

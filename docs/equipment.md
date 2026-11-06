@@ -172,6 +172,11 @@ together in one answer.
   `••••••` in its place.
 - Log lines carry equipment ids, provider ids and exception type names,
   never a message or a configuration.
+- A secret an update replaces or removes is no longer stored, so nothing
+  would mask it: after `on_change` returns, the kit calls the state source's
+  `retire_secrets(id, values)`, which masks them in the state and events it
+  keeps (the hub does). A source that fails there loses that device's state
+  and events (`forget`): fail closed.
 - Update: a secret field left out, `null` or blank keeps the stored value;
   a new value replaces it; `clear_secrets: ["key"]` removes it (a required
   secret cannot be removed; a value and a removal of the same key together
@@ -279,7 +284,8 @@ so the client reopens through the dependencies.
 Each frame re-reads the equipment (one scoped read per frame, after the
 state it carries) and is scrubbed with its secrets as they are then, plus
 every secret the stream has read before: a key changed while a page is open
-is masked in the next frame, and the key it replaced stays masked.
+is masked in the next frame, and the key it replaced stays masked (for a
+reader that opens later, `retire_secrets` has masked it at the source).
 
 ## Live state: `EquipmentStateHub`
 
@@ -296,4 +302,5 @@ It keeps the last state and the newest `max_events` (200) events per
 device, in memory; event ids carry the hub's start, so a client resuming
 with an id from before a restart gets the whole feed. An application that
 keeps evidence in its database implements `EquipmentStateSource` (`state`,
-`events`, `wait_for_change`, `record_test`, `forget`) instead.
+`events`, `wait_for_change`, `record_test`, `forget`, `retire_secrets`)
+instead.

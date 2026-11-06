@@ -16,13 +16,15 @@ import asyncio
 import math
 import secrets as _random
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from uuid import UUID
+
+from .config import scrub_secrets
 
 if TYPE_CHECKING:
     from .providers import ConnectionTestResult
@@ -152,6 +154,12 @@ class EquipmentStateSource(Protocol):
         """The equipment was deleted."""
         ...
 
+    async def retire_secrets(self, equipment_id: UUID, secrets: Collection[str]) -> None:
+        """An update replaced or removed these secret values: the state and
+        events kept for the device must not quote them any more (mask them
+        or drop what does). The routes only mask the secrets stored now."""
+        ...
+
 
 class EquipmentStateHub:
     """An in-memory :class:`EquipmentStateSource` the runtime publishes to.
@@ -269,6 +277,35 @@ class EquipmentStateHub:
         self._states.pop(equipment_id, None)
         self._events.pop(equipment_id, None)
         self._changed(equipment_id)
+
+    async def retire_secrets(self, equipment_id: UUID, secrets: Collection[str]) -> None:
+        secrets = [value for value in secrets if value]
+        if not secrets:
+            return
+        state = self._states.get(equipment_id)
+        if state is not None:
+            self._states[equipment_id] = replace(
+                state,
+                status=scrub_secrets(state.status, secrets),
+                detail=scrub_secrets(state.detail, secrets),
+                metrics=scrub_secrets(dict(state.metrics), secrets),
+                facts=scrub_secrets(dict(state.facts), secrets),
+            )
+        feed = self._events.get(equipment_id)
+        if feed:
+            for index, (sequence, event) in enumerate(feed):
+                feed[index] = (
+                    sequence,
+                    replace(
+                        event,
+                        kind=scrub_secrets(event.kind, secrets),
+                        summary=scrub_secrets(event.summary, secrets),
+                        data=scrub_secrets(dict(event.data), secrets)
+                        if event.data is not None
+                        else None,
+                        raw_hex=scrub_secrets(event.raw_hex, secrets),
+                    ),
+                )
 
 
 __all__ = [
