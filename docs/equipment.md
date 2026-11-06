@@ -174,10 +174,15 @@ together in one answer.
   never a message or a configuration.
 - A secret an update replaces or removes is no longer stored, so the
   stored secrets alone would not mask it, yet the runtime may quote it while
-  it switches keys or later (a call that started on the old key). Right
-  after the commit, before `on_change`, the kit hands it to the state
-  source's `retire_secrets(id, values)`, which remembers it until `forget`
-  (`retired_secrets(id)`). Every answer masks the secrets read at that
+  it switches keys or later (a call that started on the old key). So,
+  inside the update's transaction, before its answer is built and before
+  the commit, the kit hands it to the state source's
+  `retire_secrets(id, values)`, which remembers it until `forget`
+  (`retired_secrets(id)`). Retired values are secrets too (a removed key
+  is not necessarily revoked): a source that persists them stores them like
+  the stored ones, encrypted at rest (`EncryptedText`), scoped to the
+  equipment, deleted on `forget`, never logged; the hub keeps them in
+  memory. Every answer masks the secrets read at that
   moment together with the retired ones in one pass, so a new key that
   contains an old one is masked whole. A source that fails to remember
   loses that device's state and events (`forget`): fail closed.

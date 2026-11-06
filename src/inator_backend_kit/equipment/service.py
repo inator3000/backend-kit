@@ -416,6 +416,14 @@ class EquipmentService:
             )
             if not may_change_secrets:
                 self._refuse_secret_change(provider, config, clear_secrets, record, public)
+            # A secret this update replaces is masked only while the state
+            # source remembers it (``masked``): from before the commit, so no
+            # answer (this one, a concurrent read, whatever the runtime
+            # quotes while switching or later) has a moment without it. If
+            # the commit fails, the key is still stored and masked anyway.
+            retired = set(record.secrets.values()) - set(secrets.values())
+            if retired:
+                await self._retire(equipment_id, retired)
             stored = await uow.equipment.replace_equipment(
                 equipment_id,
                 EquipmentContent(record.provider_id, name, notes, public, secrets),
@@ -425,12 +433,6 @@ class EquipmentService:
             answer = await self.view(stored)
             await uow.commit()
         LOGGER.info("Equipment %s updated (provider %s)", stored.id, stored.provider_id)
-        # Secrets no longer stored are masked only if the state source
-        # remembers them (``masked``): before the runtime hears of the
-        # change, so whatever it quotes while switching or later is masked.
-        retired = set(record.secrets.values()) - set(stored.secrets.values())
-        if retired:
-            await self._retire(stored.id, retired)
         await self._notify(EquipmentChange(ChangeKind.UPDATED, stored.id, stored))
         return answer
 

@@ -156,7 +156,12 @@ class EquipmentStateSource(Protocol):
     async def retire_secrets(self, equipment_id: UUID, secrets: Collection[str]) -> None:
         """An update replaced or removed these secret values. Remember them
         until ``forget``: every answer masks them, with the secrets stored
-        at the time, in one pass (the runtime may quote an old key late)."""
+        at the time, in one pass (the runtime may quote an old key late).
+
+        They are secrets (a removed key is not necessarily revoked): a source
+        that persists them stores them like the stored ones (encrypted at
+        rest, ``EncryptedText``, scoped to the equipment, deleted on
+        ``forget``) and never logs them. The hub keeps them in memory."""
         ...
 
     async def retired_secrets(self, equipment_id: UUID) -> Collection[str]:

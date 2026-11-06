@@ -961,6 +961,40 @@ async def test_a_new_key_that_contains_the_old_one_is_masked_whole(harness: Harn
 
 
 @pytest.mark.asyncio
+async def test_no_answer_during_a_rotation_carries_the_old_key(harness: Harness) -> None:
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        equipment_id = UUID(created["id"])
+        harness.hub.publish(
+            equipment_id, EquipmentState(status="online", health=Health.OK, detail=f"auth {API_KEY}")
+        )
+        # A database-backed source takes a while to remember a retired key.
+        remembering, release = asyncio.Event(), asyncio.Event()
+        remember = harness.hub.retire_secrets
+
+        async def slow_retire(*args: Any) -> None:
+            remembering.set()
+            await release.wait()
+            await remember(*args)
+
+        harness.hub.retire_secrets = slow_retire  # type: ignore[method-assign]
+        put = asyncio.create_task(
+            client.put(
+                f"/api/equipment/{equipment_id}",
+                json={"name": "Eletta", "config": coffee(api_key=NEW_KEY)["config"]},
+            )
+        )
+        await asyncio.wait_for(remembering.wait(), timeout=5)
+        meanwhile = (await client.get(f"/api/equipment/{equipment_id}")).json()
+        release.set()
+        rotated = await put
+
+    assert rotated.status_code == 200
+    assert rotated.json()["state"]["detail"] == meanwhile["state"]["detail"] == "auth ••••••"
+    assert_no_secret([rotated.json(), meanwhile])
+
+
+@pytest.mark.asyncio
 async def test_overlapping_rotations_keep_the_newest_key_masked_whole(harness: Harness) -> None:
     first, second = f"{API_KEY}-2027", f"{API_KEY}-2027-b"
     async with harness.client() as client:
