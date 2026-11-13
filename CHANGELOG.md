@@ -11,7 +11,7 @@ A minor release on 1.x: invite codes per application and stored as hashes,
 the first account from `BOOTSTRAP_CODE`, and an admin API. Additive: every
 piece is opt-in, and an application that changes nothing starts, registers
 and lists invites exactly as on 1.9.0. Thinginator adopts it first; the
-browser half is `@inator/ui-kit` 1.54.0.
+browser half is `@inator/ui-kit` 1.55.0.
 
 ### Added
 
