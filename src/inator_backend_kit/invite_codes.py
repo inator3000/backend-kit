@@ -75,7 +75,15 @@ def _kit_body(compact: str, prefixes: tuple[str, ...]) -> str | None:
         if not compact.startswith(prefix):
             continue
         body = compact[len(prefix) :]
-        if len(body) in (INVITE_CODE_BODY_LENGTH, _LEGACY_BODY_LENGTH) and _ALPHABET.issuperset(body):
+        # The old six letters only ever followed WI. Under another prefix
+        # they would claim a prefixless twelve-letter body that begins with
+        # it (ABCDEF234567 under ABCDEF), which is a different code.
+        lengths = (
+            (INVITE_CODE_BODY_LENGTH, _LEGACY_BODY_LENGTH)
+            if prefix in (LEGACY_INVITE_CODE_PREFIX, "")
+            else (INVITE_CODE_BODY_LENGTH,)
+        )
+        if len(body) in lengths and _ALPHABET.issuperset(body):
             return body
     return None
 
@@ -84,9 +92,9 @@ def invite_code_key(typed: str, prefix: str = DEFAULT_INVITE_CODE_PREFIX) -> str
     """The one spelling of the code a person meant.
 
     A code with the kit's shape — this application's prefix, the legacy
-    ``WI`` prefix or none, then 12 (or the old 6) letters of the alphabet,
-    in any case and with any dashes and spaces — reduces to its letters in
-    capitals. Anything else (the bootstrap invite of older kits, a code an
+    ``WI`` prefix or none, then 12 letters of the alphabet, or the old 6
+    after ``WI`` or none, in any case and with any dashes and spaces —
+    reduces to its letters in capitals. Anything else (the bootstrap invite of older kits, a code an
     application inserted itself) is case-sensitive and only loses its
     surrounding whitespace; it is marked so it can never equal a kit key.
     """

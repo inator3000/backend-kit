@@ -3419,7 +3419,9 @@ characters of an alphabet without `0`/`O`/`1`/`I`, 60 bits. A typed code is
 matched in any case, with or without its dashes, with spaces, and with or
 without the prefix: `7hx9 as3k m2qd` is the same code. Codes from older kits
 (`WI-7HX9-AS3K-M2QD`, and `WI-7HX9-AS`, 30 bits) still redeem until they
-expire. The bootstrap invite stays a `secrets.token_urlsafe(16)` string; any
+expire. The six-character body is read after `WI` or no prefix only, never
+after the application's own: under the prefix `ABCDEF`, `ABCDEF234567` is
+the prefixless twelve characters of `ABCDEF-ABCD-EF23-4567`. The bootstrap invite stays a `secrets.token_urlsafe(16)` string; any
 code without the kit's shape (that one, codes an app inserts) only loses its
 surrounding whitespace and must match its case exactly.
 

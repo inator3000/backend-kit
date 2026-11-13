@@ -57,6 +57,30 @@ def test_every_spelling_of_a_code_has_the_same_hash(typed: str) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "ABCDEF-ABCD-EF23-4567",
+        "ABCDEF234567",
+        "abcd-ef23-4567",
+        "abcdefabcdef234567",
+    ],
+)
+def test_a_six_letter_prefix_does_not_eat_a_body_that_begins_with_it(
+    typed: str,
+) -> None:
+    # The old six-letter body belongs to WI codes only; read under any
+    # prefix, the prefixless spelling of this code lost half its letters.
+    assert hash_invite_code(typed, "ABCDEF") == hash_invite_code(
+        "ABCDEF-ABCD-EF23-4567", "ABCDEF"
+    )
+
+
+def test_an_old_six_letter_code_still_reads_with_and_without_wi() -> None:
+    assert invite_code_key("WI-7HX9-AS", "THING") == invite_code_key("7hx9as", "THING")
+    assert invite_code_key("THING-7HX9-AS", "THING").startswith("raw:")
+
+
 def test_a_code_outside_the_kit_shape_stays_case_sensitive() -> None:
     assert invite_code_key("Mixed-Case_Bootstrap", "THING") != invite_code_key(
         "mixed-case_bootstrap", "THING"
