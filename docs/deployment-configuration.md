@@ -128,6 +128,10 @@ sends `BOOTSTRAP_CODE` as its invite code and becomes the instance's admin.
 
 - `BOOTSTRAP_CODE` is a secret the operator picks (`openssl rand -hex 16`).
   The kit never generates one, prints it, logs it or prints a setup link;
+- it is at most 64 characters, as the register request's `invite_code`; a
+  longer value stops the application at startup with
+  `BootstrapCodeInvalid: BOOTSTRAP_CODE is longer than 64 characters`
+  (without the value) instead of starting an install nobody can register in;
 - with no user and the variable unset or blank, the application refuses to
   start: `BootstrapCodeRequired: ... no users yet: set BOOTSTRAP_CODE`;
 - once a user exists the variable is ignored, and while it is still set the
