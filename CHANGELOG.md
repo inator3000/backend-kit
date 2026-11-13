@@ -19,7 +19,8 @@ browser half is `@inator/ui-kit` 1.55.0.
   `AuthConfig`): codes read `THING-XXXX-XXXX-XXXX`, 12 letters without
   0/O/1/I (60 bits). A typed code is matched in any case, with or without
   dashes, spaces and the prefix; `WI-` codes and the old `WI-XXXX-XX` keep
-  redeeming. `generate_invite_code`, `invite_code_key`, `hash_invite_code`.
+  redeeming (six letters only after `WI` or no prefix, so a six-letter app
+  prefix never shortens a prefixless twelve-letter code). `generate_invite_code`, `invite_code_key`, `hash_invite_code`.
 - `InviteCodeHintMixin` (`code_hint` column): the table keeps the SHA-256 of
   each code and its last four characters, never the code. Only the POST
   that creates an invite answers the code; lists answer `HashedInviteOut`
@@ -37,6 +38,8 @@ browser half is `@inator/ui-kit` 1.55.0.
   with no user and no code (`BootstrapCodeRequired`: "no users yet: set
   BOOTSTRAP_CODE") and logs one warning, without the value, when users
   exist and the code is still set. Nothing generates, prints or logs a code.
+  A code longer than the 64 characters `invite_code` carries raises
+  `BootstrapCodeInvalid` (without the value) at `bootstrap_from_env()`.
 - `setting_model=` (`KitSettingMixin`, table `kit_settings`): instance
   settings in the database — `registration.mode` (`invite`, `open`,
   `closed`; 403 `registration_closed`), `invites.creators` (`all`,
@@ -56,7 +59,11 @@ browser half is `@inator/ui-kit` 1.55.0.
   enabled admin cannot be demoted, disabled or deleted, by themselves
   either (409 `last_admin`), under concurrency too: the admin rows are
   locked. Needs `AdminUserFieldsMixin` on the user (`disabled_at`,
-  `password_reset_hash`, `password_reset_expires_at`).
+  `password_reset_hash`, `password_reset_expires_at`). The routes are
+  one-call adapters over `AdminService`, whose commands own their
+  transaction (`AdminUnitOfWork`) and raise `AdminError` refusals;
+  `setup_inator_app` renders those with `ADMIN_ERROR_CATALOG`
+  (`install_admin_error_handler`). Request bodies refuse unknown fields.
 - Every dependency that admits a user (access JWT, API token, refresh)
   refuses one with `disabled_at` set.
 

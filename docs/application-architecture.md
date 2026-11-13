@@ -572,7 +572,7 @@ contract and tests, not merely similar-looking code.
 ### Shared feature modules
 
 A few kit packages are whole features several applications serve the same
-way: `workspaces` and `equipment` (docs/equipment.md). They own what the
+way: `workspaces`, `equipment` (docs/equipment.md) and `admin`. They own what the
 list above gives to applications (error codes and catalog, a reference
 repository and model mixin, provider ports), because the point is one
 contract and one client for all of them. They follow the rest of this

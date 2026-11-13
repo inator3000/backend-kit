@@ -251,9 +251,14 @@ if TYPE_CHECKING:
         uuid7_milliseconds,
     )
     from .admin import (
+        ADMIN_ERROR_CATALOG,
         AdminConfig,
+        AdminError,
+        AdminService,
+        AdminUnitOfWork,
         UserDeletionRefused,
         create_admin_router,
+        install_admin_error_handler,
     )
     from .bootstrap import (
         BOOTSTRAP_CODE_ENV,
@@ -988,9 +993,14 @@ __all__ = [
     "run_secret_storage_command",
     "transform_secret_rows",
     "verify_keyring_sample",
+    "ADMIN_ERROR_CATALOG",
     "AdminConfig",
+    "AdminError",
+    "AdminService",
+    "AdminUnitOfWork",
     "UserDeletionRefused",
     "create_admin_router",
+    "install_admin_error_handler",
     "BOOTSTRAP_CODE_ENV",
     "BOOTSTRAP_CODE_MAX_LENGTH",
     "Bootstrap",
@@ -1169,9 +1179,14 @@ _MODULE_EXPORTS = {
         "cleanup_browser_sessions",
     ),
     "admin": (
+        "ADMIN_ERROR_CATALOG",
         "AdminConfig",
+        "AdminError",
+        "AdminService",
+        "AdminUnitOfWork",
         "UserDeletionRefused",
         "create_admin_router",
+        "install_admin_error_handler",
     ),
     "bootstrap": (
         "BOOTSTRAP_CODE_ENV",

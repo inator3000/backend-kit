@@ -1,0 +1,98 @@
+"""The instance admin's API: accounts and instance settings.
+
+``create_admin_router(AdminConfig)`` (mounted under ``/api`` by
+``setup_inator_app`` when the auth bundle has one) exposes, to admins only
+(everyone else gets 403, ``admin_required``):
+
+  GET    /admin/users                      — every account
+  POST   /admin/users/{id}/disable         — sign out everywhere, end tokens, block sign-in
+  POST   /admin/users/{id}/enable
+  POST   /admin/users/{id}/password-reset  — a one-time reset code, answered once
+  PATCH  /admin/users/{id}                 — ``{"is_admin": bool}``
+  DELETE /admin/users/{id}                 — only through ``delete_user_fn``
+  GET    /admin/settings                   — registration and invite settings
+  PATCH  /admin/settings
+
+The routes are transport (``http``) over :class:`AdminService` (``service``),
+whose commands own their transaction through :class:`AdminUnitOfWork`
+(``sql``); an application may call the service itself. Refusals are
+:class:`AdminError` (``errors``), rendered by the handler
+``setup_inator_app`` installs with the router.
+
+The user model needs ``AdminUserFieldsMixin``; the settings live in the
+``KitSettingMixin`` table (see ``kit_settings``).
+
+Provisional until Thinginator runs on it: it may change in a minor release
+until then.
+
+The instance keeps at least one admin who can sign in: revoking, disabling
+or deleting the last enabled admin answers 409 ``last_admin``, the admin's
+own request included. The admin rows are locked first, so two admins
+demoting each other at once leave one. An admin cannot disable or delete
+their own account (409 ``own_account``).
+
+A reset code is never logged or stored: the user row keeps its SHA-256 and
+the response carries the code once, for the admin to hand over. The user
+sets a new password with it at ``POST /auth/password-reset``; that ends
+their browser sessions.
+
+Deleting an account is an application decision. Without ``delete_user_fn``
+the route answers 409 ``user_deletion_unavailable``. The hook receives the
+user and the session inside the deleting transaction, deletes or reassigns
+the application's data and may raise :class:`UserDeletionRefused` with a
+reason the admin sees (409 ``user_deletion_refused``); the kit then deletes
+the user's sessions, tokens and the user row.
+"""
+
+from __future__ import annotations
+
+from .config import (
+    DEFAULT_PASSWORD_RESET_TTL,
+    AdminConfig,
+    AdminSettingsOut,
+    AdminSettingsPatch,
+    AdminUserOut,
+    AdminUserPatch,
+    PasswordResetOut,
+    UserDeletionRefused,
+)
+from .errors import (
+    ADMIN_ERROR_CATALOG,
+    ADMIN_REQUIRED,
+    LAST_ADMIN,
+    OWN_ACCOUNT,
+    SETTING_INVALID,
+    USER_DELETION_REFUSED,
+    USER_DELETION_UNAVAILABLE,
+    USER_NOT_FOUND,
+    AdminError,
+    install_admin_error_handler,
+)
+from .http import create_admin_router
+from .service import AdminService
+from .sql import AdminUnitOfWork, SQLAdminAccounts
+
+__all__ = [
+    "ADMIN_ERROR_CATALOG",
+    "ADMIN_REQUIRED",
+    "AdminConfig",
+    "AdminError",
+    "AdminService",
+    "AdminSettingsOut",
+    "AdminSettingsPatch",
+    "AdminUnitOfWork",
+    "AdminUserOut",
+    "AdminUserPatch",
+    "DEFAULT_PASSWORD_RESET_TTL",
+    "LAST_ADMIN",
+    "OWN_ACCOUNT",
+    "PasswordResetOut",
+    "SETTING_INVALID",
+    "SQLAdminAccounts",
+    "USER_DELETION_REFUSED",
+    "USER_DELETION_UNAVAILABLE",
+    "USER_NOT_FOUND",
+    "UserDeletionRefused",
+    "create_admin_router",
+    "install_admin_error_handler",
+]

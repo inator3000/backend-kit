@@ -25,6 +25,7 @@ from starlette.routing import Match, Route
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .admin import install_admin_error_handler
 from .api_models import StrictResponseModel
 from .delivery import DeliveryConfig, install_delivery_hardening
 from .dependency_error_responses import install_dependency_error_responses
@@ -453,6 +454,7 @@ def setup_inator_app(
     admin_router = getattr(auth, "admin_router", None)
     if admin_router is not None:
         app.include_router(admin_router, prefix=api_prefix)
+        install_admin_error_handler(app)
 
     _configured_bootstrap_expiry(bootstrap_invite_expires_in)
     bootstrap_check = getattr(auth, "bootstrap_check", None)

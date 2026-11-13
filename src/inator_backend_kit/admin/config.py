@@ -1,0 +1,96 @@
+"""What an application gives the admin feature, and what it answers."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Annotated, Any, Literal, Optional
+
+from pydantic import StrictBool
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..api_models import StrictResponseModel
+from ..invites import DEFAULT_INVITE_EXPIRES_IN, DEFAULT_INVITE_MAX_EXPIRES_IN
+from ..validation import StrictRequestModel, bounded_string
+
+DEFAULT_PASSWORD_RESET_TTL = timedelta(hours=24)
+
+
+class UserDeletionRefused(Exception):
+    """Raised by ``delete_user_fn``: this account must not be deleted now."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass
+class AdminConfig:
+    """Glue for the admin router and :class:`AdminService`.
+
+    user_model:      the User class, with ``AdminUserFieldsMixin``.
+    setting_model:   the ``KitSettingMixin`` class.
+    get_db:          FastAPI dependency yielding an AsyncSession.
+    get_current_user: the JWT user dependency (API tokens do not administer).
+    session_model:   the browser-session class: disabling revokes the
+                     sessions, and "last seen" is their latest activity.
+    token_model:     the API-token class: disabling deletes the tokens, and
+                     their last use counts as seen.
+    delete_user_fn:  ``async (user, db) -> None``; see the package docs.
+    invite_default_expires_in / invite_max_expires_in:
+                     the invites router's configured lifetimes; an admin's
+                     default must fit within the maximum.
+    password_reset_ttl: how long a reset code lasts (24 hours).
+
+    ``get_db`` and ``get_current_user`` are the router's; the service reads
+    only the models, the hook and the lifetimes.
+    """
+
+    user_model: type
+    setting_model: type
+    get_db: Callable[..., Any]
+    get_current_user: Callable[..., Any]
+    session_model: type | None = None
+    token_model: type | None = None
+    delete_user_fn: Optional[Callable[[Any, AsyncSession], Awaitable[None]]] = None
+    invite_default_expires_in: str = DEFAULT_INVITE_EXPIRES_IN
+    invite_max_expires_in: str | None = DEFAULT_INVITE_MAX_EXPIRES_IN
+    invite_has_expiry: bool = True
+    password_reset_ttl: timedelta = DEFAULT_PASSWORD_RESET_TTL
+
+
+class AdminUserOut(StrictResponseModel):
+    id: str
+    username: str
+    created: str | None
+    last_seen: str | None
+    is_admin: bool
+    disabled: bool
+
+
+class PasswordResetOut(StrictResponseModel):
+    """The reset code, shown to the admin once; it is stored only hashed."""
+
+    code: str
+    expires: str
+
+
+class AdminSettingsOut(StrictResponseModel):
+    registration_mode: Literal["invite", "open", "closed"]
+    invite_creators: Literal["admins", "all"]
+    invite_default_expires_in: str
+    invite_max_expires_in: str | None
+
+
+class AdminUserPatch(StrictRequestModel):
+    is_admin: StrictBool
+
+
+class AdminSettingsPatch(StrictRequestModel):
+    registration_mode: Optional[Literal["invite", "open", "closed"]] = None
+    invite_creators: Optional[Literal["admins", "all"]] = None
+    # "7d", "1y", "never": checked against the configured maximum.
+    invite_default_expires_in: Optional[
+        Annotated[str, bounded_string(max_length=16, strip_whitespace=True)]
+    ] = None
