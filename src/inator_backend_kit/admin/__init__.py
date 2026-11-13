@@ -22,8 +22,9 @@ whose commands own their transaction through :class:`AdminUnitOfWork`
 The user model needs ``AdminUserFieldsMixin``; the settings live in the
 ``KitSettingMixin`` table (see ``kit_settings``).
 
-Provisional until Thinginator runs on it: it may change in a minor release
-until then.
+Provisional, kit-first: written for Thinginator, its first application,
+whose browser half is ``@inator/ui-kit`` 1.55.0. It may change in a minor
+release until Thinginator runs on it.
 
 The instance keeps at least one admin who can sign in: revoking, disabling
 or deleting the last enabled admin answers 409 ``last_admin``, the admin's
