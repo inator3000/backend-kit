@@ -67,6 +67,14 @@ browser half is `@inator/ui-kit` 1.55.0.
 - Every dependency that admits a user (access JWT, API token, refresh)
   refuses one with `disabled_at` set.
 
+### Changed
+
+- docs/application-architecture.md § Shared feature modules: a shared
+  module still comes from an application's working code, unless the kit
+  ships it first; then its doc names the first application and the client
+  release it pairs with, and it stays provisional until that application
+  runs it. `admin` is the first (Thinginator, `@inator/ui-kit` 1.55.0).
+
 ### Deprecated
 
 - `ensure_first_invite` and the startup seed of a bootstrap invite, with

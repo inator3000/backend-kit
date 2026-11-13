@@ -584,12 +584,11 @@ that reaches the outside world.
 
 A new shared feature module is provisional until a first application runs
 on it with its own tests passing: it says so in its doc and may change in a
-minor release until then. Its source should be an application's working
-code, not a design for one. A module the kit ships first, because the
-application would otherwise build it twice (once locally, once to move),
-names that first application and the client release it pairs with in its
-doc, and stays provisional until the application runs it (`admin`:
-Thinginator with `@inator/ui-kit` 1.55.0).
+minor release until then. Its source must be an application's working
+code, not a design for one, unless the kit ships it first: then its doc
+names that first application and the client release it pairs with, and it
+stays provisional until the application runs it (`admin`: Thinginator with
+`@inator/ui-kit` 1.55.0).
 
 ## Legacy migration
 
