@@ -23,7 +23,7 @@ The user model needs ``AdminUserFieldsMixin``; the settings live in the
 ``KitSettingMixin`` table (see ``kit_settings``).
 
 Provisional, kit-first: written for Thinginator, its first application,
-whose browser half is ``@inator/ui-kit`` 1.55.0. It may change in a minor
+whose browser half is ``@inator/ui-kit`` 1.58.0. It may change in a minor
 release until Thinginator runs on it.
 
 The instance keeps at least one admin who can sign in: revoking, disabling

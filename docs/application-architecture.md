@@ -588,7 +588,7 @@ minor release until then. Its source must be an application's working
 code, not a design for one, unless the kit ships it first: then its doc
 names that first application and the client release it pairs with, and it
 stays provisional until the application runs it (`admin`: Thinginator with
-`@inator/ui-kit` 1.55.0).
+`@inator/ui-kit` 1.58.0).
 
 ## Legacy migration
 

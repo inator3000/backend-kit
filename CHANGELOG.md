@@ -5,13 +5,20 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.10.1 — 2026-11-13
+
+Documentation only: `admin`'s browser half is `@inator/ui-kit` **1.58.0**.
+The 1.10.0 notes, docs/application-architecture.md and the `admin`
+module's docstring named 1.55.0, which shipped something else (a menu
+glyph fix); 1.56.0 was skipped. No code changes.
+
 ## 1.10.0 — 2026-11-13
 
 A minor release on 1.x: invite codes per application and stored as hashes,
 the first account from `BOOTSTRAP_CODE`, and an admin API. Additive: every
 piece is opt-in, and an application that changes nothing starts, registers
 and lists invites exactly as on 1.9.0. Thinginator adopts it first; the
-browser half is `@inator/ui-kit` 1.55.0.
+browser half is `@inator/ui-kit` 1.58.0.
 
 ### Added
 
@@ -73,7 +80,7 @@ browser half is `@inator/ui-kit` 1.55.0.
   module still comes from an application's working code, unless the kit
   ships it first; then its doc names the first application and the client
   release it pairs with, and it stays provisional until that application
-  runs it. `admin` is the first (Thinginator, `@inator/ui-kit` 1.55.0).
+  runs it. `admin` is the first (Thinginator, `@inator/ui-kit` 1.58.0).
 
 ### Deprecated
 
