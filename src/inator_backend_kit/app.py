@@ -39,7 +39,7 @@ from .pagination import CursorError
 from .invites import (
     DEFAULT_BOOTSTRAP_INVITE_EXPIRES_IN,
     _configured_bootstrap_expiry,
-    ensure_first_invite,
+    _ensure_first_invite,
 )
 from .readiness import NotReady, ReadinessCheck
 from .request_body_limits import RequestBodyLimits, install_request_body_limits
@@ -321,7 +321,14 @@ def setup_inator_app(
 ) -> None:
     """Install shared middleware, system/auth routes, invite seed and SPA.
 
-    At startup :func:`ensure_first_invite` seeds the bootstrap invite while
+    An auth bundle built with ``bootstrap=bootstrap_from_env()`` is checked
+    at startup instead of seeded: with no user and no ``BOOTSTRAP_CODE`` the
+    application refuses to start (``BootstrapCodeRequired``), and with users
+    and the code still set it logs one warning, never the value; see
+    ``bootstrap``. The admin router of the bundle is mounted too.
+
+    Otherwise, at startup the deprecated :func:`ensure_first_invite` seeds
+    the bootstrap invite while
     nobody can get in; it expires after ``bootstrap_invite_expires_in``
     (7 days; "never" keeps it until used). Its code is not logged: the log
     line names ``<the app's interpreter> -m inator_backend_kit.bootstrap_invite``,
@@ -443,17 +450,24 @@ def setup_inator_app(
     app.include_router(auth.auth_router, prefix=api_prefix)
     app.include_router(auth.tokens_router, prefix=api_prefix)
     app.include_router(auth.invites_router, prefix=api_prefix)
+    admin_router = getattr(auth, "admin_router", None)
+    if admin_router is not None:
+        app.include_router(admin_router, prefix=api_prefix)
 
     _configured_bootstrap_expiry(bootstrap_invite_expires_in)
+    bootstrap_check = getattr(auth, "bootstrap_check", None)
 
     async def seed_first_invite() -> None:
         async for db in get_db():
-            await ensure_first_invite(
-                db,
-                invite_model,
-                log_prefix=log_prefix,
-                expires_in=bootstrap_invite_expires_in,
-            )
+            if bootstrap_check is not None:
+                await bootstrap_check(db, log_prefix)
+            else:
+                await _ensure_first_invite(
+                    db,
+                    invite_model,
+                    log_prefix=log_prefix,
+                    expires_in=bootstrap_invite_expires_in,
+                )
             break
 
     # Starlette does not run ``on_startup`` handlers when an application

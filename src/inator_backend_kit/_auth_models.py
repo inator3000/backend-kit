@@ -144,6 +144,23 @@ class _PasswordChangeIn(BaseModel):
     revoke_api_tokens: StrictBool = False
 
 
+class _PasswordResetIn(BaseModel):
+    code: Annotated[str, Field(min_length=1, max_length=128)]
+    # Checked against the registration policy in the route, as above.
+    new_password: str
+
+
+class RegistrationOut(BaseModel):
+    """``GET /auth/registration``: what the sign-up page must ask for.
+
+    ``mode`` is ``invite``, ``open``, ``closed``, or ``bootstrap`` while no
+    account exists (the form asks for the bootstrap code).
+    """
+
+    mode: Literal["invite", "open", "closed", "bootstrap"]
+    invite_code_prefix: str
+
+
 _REGISTER_PASSWORD_POLICY: TypeAdapter[str] = TypeAdapter(_RegisterPassword)
 
 
@@ -199,7 +216,7 @@ def _normalize_username(value: str, *, require_path_safe: bool = False) -> str:
 
 
 def _build_register_schema(
-    extra_fields: list[str], invite_required: bool
+    extra_fields: list[str], invite_required: bool, *, invite_optional: bool = False
 ) -> type[BaseModel]:
     """Synthesize the project-specific registration request model."""
 
@@ -213,6 +230,13 @@ def _build_register_schema(
         field_map["invite_code"] = (
             Annotated[str, storable_text()],
             Field(..., min_length=1, max_length=INVITE_CODE_MAX_LENGTH),
+        )
+    elif invite_optional:
+        # Open registration needs no code; the first account sends
+        # BOOTSTRAP_CODE here, and invite mode still demands one.
+        field_map["invite_code"] = (
+            Optional[Annotated[str, storable_text()]],
+            Field(default=None, max_length=INVITE_CODE_MAX_LENGTH),
         )
     for name in extra_fields:
         max_length = AUTH_PROFILE_FIELD_MAX_LENGTHS.get(name)

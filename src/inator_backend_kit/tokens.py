@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ._auth_models import _LoginPassword
 from ._lifetimes import expires_at_after, parse_expires_in
+from ._account_state import is_account_disabled
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .datetimes import as_utc, is_expired
 from .dependency_error_responses import (
@@ -569,6 +570,8 @@ def make_api_token_auth(
         ).scalar_one_or_none()
         if not user:
             raise HTTPException(401, "User not found")
+        if is_account_disabled(user):
+            raise HTTPException(401, "Account disabled")
         set_request_auth_context(
             request,
             kind="api_token",
@@ -644,6 +647,8 @@ def make_jwt_or_token_auth(
         ).scalar_one_or_none()
         if not user:
             raise HTTPException(401, "User not found")
+        if is_account_disabled(user):
+            raise HTTPException(401, "Account disabled")
         set_request_auth_context(
             request,
             kind="api_token",

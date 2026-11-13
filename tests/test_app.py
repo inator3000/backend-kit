@@ -100,7 +100,7 @@ async def test_invite_seed_is_composed_with_a_custom_lifespan(
         assert log_prefix == "[test]"
         events.append("invite-seeded")
 
-    monkeypatch.setattr(app_module, "ensure_first_invite", seed)
+    monkeypatch.setattr(app_module, "_ensure_first_invite", seed)
     app = FastAPI(lifespan=custom_lifespan)
     empty_router = APIRouter()
     setup_inator_app(

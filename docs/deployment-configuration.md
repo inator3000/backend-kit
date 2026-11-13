@@ -120,6 +120,29 @@ Reads, liveness and startup do not depend on free space.
   it lists rows whose file is missing (restore those files) and files no row
   names (`--delete` removes them).
 
+## The first account: `BOOTSTRAP_CODE`
+
+An application built with `bootstrap=bootstrap_from_env()` has no seeded
+invite. While its database has no user, the first `POST /auth/register`
+sends `BOOTSTRAP_CODE` as its invite code and becomes the instance's admin.
+
+- `BOOTSTRAP_CODE` is a secret the operator picks (`openssl rand -hex 16`).
+  The kit never generates one, prints it, logs it or prints a setup link;
+- with no user and the variable unset or blank, the application refuses to
+  start: `BootstrapCodeRequired: ... no users yet: set BOOTSTRAP_CODE`;
+- once a user exists the variable is ignored, and while it is still set the
+  application logs one warning at startup (without the value): remove it;
+- a deployment that already has users needs nothing. A fresh database (a new
+  install, a CI database the application starts against before anyone
+  registers) needs the variable;
+- `.env.example` lists it empty with a comment; it is not a Gitea secret
+  that every deploy carries.
+
+Everything else about registration — invite-only, open or closed, who may
+create invites, their default lifetime — is an instance setting an admin
+changes in the application (table `kit_settings`), not an environment
+variable.
+
 ## Summary for a new application
 
 - `config.py` reads `DATABASE_URL` and `BROWSER_SESSION_PUBLIC_ORIGIN` (plus any

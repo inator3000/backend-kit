@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any, ClassVar, Optional
 from uuid import UUID
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Uuid, func
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Uuid, func
 from sqlalchemy.orm import Mapped, MappedColumn, declared_attr, mapped_column
 
 from .ids import uuid7
@@ -319,6 +319,41 @@ class UUIDv7AuthUserMixin(UUIDv7PrimaryKeyMixin, CreatedAtMixin, _AuthUserFields
     """Auth user schema for new UUIDv7 applications."""
 
 
+class AdminUserFieldsMixin:
+    """The columns the admin router needs on the user, next to an auth mixin.
+
+    ``disabled_at`` set: the account cannot sign in, refresh or use a token.
+    ``password_reset_hash`` is the SHA-256 of the one reset code an admin
+    issued last, valid until ``password_reset_expires_at``; signing in with
+    the reset clears both.
+    """
+
+    disabled_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    password_reset_hash: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True, unique=True
+    )
+    password_reset_expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class KitSettingMixin:
+    """One instance-wide setting the kit keeps in the database, by key.
+
+    Registration mode, who may create invites, the default invite lifetime,
+    and the bootstrap claim (see ``kit_settings``). Environment variables
+    stay for infrastructure and secrets.
+    """
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSON, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 class _BrowserSessionFieldsMixin(
     UUIDv7PrimaryKeyMixin,
     CreatedAtMixin,
@@ -389,6 +424,16 @@ class _InviteCodeFieldsMixin:
     revoked_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+
+class InviteCodeHintMixin:
+    """Store invite codes as hashes, next to an invite mixin.
+
+    With this column ``code`` holds the SHA-256 of the code and
+    ``code_hint`` its last four characters (see ``invite_codes``).
+    """
+
+    code_hint: Mapped[Optional[str]] = mapped_column(String(8), nullable=True)
 
 
 class InviteCodeMixin(IntegerPrimaryKeyMixin, CreatedAtMixin, _InviteCodeFieldsMixin):

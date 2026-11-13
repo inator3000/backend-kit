@@ -53,6 +53,33 @@ class InviteOut(StrictResponseModel):
     redeemed_as: str | None
 
 
+class HashedInviteOut(StrictResponseModel):
+    """An invite of a table that keeps only hashes (``code_hint`` column).
+
+    ``code`` is the plaintext only in the answer that created the invite,
+    the one time it can be shown; a list carries None and ``hint``, the
+    code's last four characters. ``id`` names the invite to revoke it.
+    """
+
+    id: str
+    code: str | None
+    hint: str | None
+    note: str
+    status: Literal["unused", "redeemed", "expired", "revoked"]
+    created: str | None
+    expires: str | None
+    redeemed_at: str | None
+    redeemed_as: str | None
+
+
+class InviteSettingsOut(StrictResponseModel):
+    """``GET /invites/settings``: what the caller's invite form may do."""
+
+    can_create: bool
+    default_expires_in: str
+    max_expires_in: str | None
+
+
 class ApiTokenOut(ExtensibleResponseModel):
     id: str
     name: str

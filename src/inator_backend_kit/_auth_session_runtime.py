@@ -20,6 +20,7 @@ from fastapi import HTTPException, Request, Response
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ._account_state import is_account_disabled
 from ._auth_browser import BrowserSessionConfig, _normalize_browser_origin
 from .audit import INCLUDE_ALL_WORKSPACES_OPTION
 from .api_models import AuthAccessTokenOut
@@ -361,6 +362,9 @@ class _BrowserAuthRuntime:
         if user is None:
             await db.rollback()
             raise HTTPException(401, "User not found")
+        if is_account_disabled(user):
+            await db.rollback()
+            raise HTTPException(401, "Account disabled")
         await db.commit()
         next_refresh_token = make_refresh_token(
             self.security,

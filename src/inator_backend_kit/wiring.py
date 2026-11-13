@@ -29,6 +29,9 @@ from .ids import EntityIdParser, entity_id_parser_for_model, parse_entity_id
 from .security import PasswordWorkLimiter, SecurityConfig, security_config_from_env
 from .rate_limit import ClientKeyResolver, SlidingWindowRateLimiter, request_client_host
 from .release_canary import ReleaseCanary
+from .admin import AdminConfig, create_admin_router
+from .bootstrap import Bootstrap, check_bootstrap_at_startup
+from .invite_codes import DEFAULT_INVITE_CODE_PREFIX
 from .tokens import (
     TokensConfig,
     create_tokens_router,
@@ -179,6 +182,11 @@ class AuthBundle:
     # Creates the release canary account as registration would
     # (``python -m inator_backend_kit.release_canary <module>:<bundle>``).
     release_canary: ReleaseCanary | None = None
+    # ``/admin``, built when the bundle has a ``setting_model``.
+    admin_router: Any = None
+    # ``async (db, log_prefix)``: the startup check ``setup_inator_app`` runs
+    # instead of seeding an invite, when the bundle has ``bootstrap``.
+    bootstrap_check: Any = None
 
 
 def _apply_profile_update(
@@ -249,6 +257,15 @@ def _create_me_response_model(
     )
 
 
+def _bootstrap_check(user_model: type, bootstrap: Bootstrap) -> Any:
+    async def check(db: Any, log_prefix: str) -> None:
+        await check_bootstrap_at_startup(
+            db, user_model, bootstrap, log_prefix=log_prefix
+        )
+
+    return check
+
+
 def create_auth_bundle(
     *,
     user_model: type,
@@ -282,6 +299,10 @@ def create_auth_bundle(
     token_revoked_on_password_change: bool = False,
     token_revoked_on_revoke_all: bool = False,
     token_scopes: Iterable[str] = (),
+    invite_code_prefix: str = DEFAULT_INVITE_CODE_PREFIX,
+    setting_model: type | None = None,
+    bootstrap: Bootstrap | None = None,
+    delete_user_fn: Callable[[Any, Any], Awaitable[None]] | None = None,
 ) -> AuthBundle:
     """Create auth, API-token and invite routers with standard profile CRUD.
 
@@ -315,7 +336,20 @@ def create_auth_bundle(
     ``token_scopes`` (e.g. ``("measurements",)``) becomes
     ``TokensConfig.scopes``: tokens can be minted narrower than ``all``, and
     routes enforce that with ``require_api_token_scope``.
+
+    ``invite_code_prefix`` (e.g. ``"THING"``) starts every invite code the
+    application makes; an invite model with ``code_hint`` keeps only hashes
+    (see ``invite_codes``). ``setting_model`` (a ``KitSettingMixin`` class)
+    turns on the database settings — registration mode, who may create
+    invites, their default lifetime — and builds ``admin_router`` (``/admin``,
+    which needs ``AdminUserFieldsMixin`` on the user); ``delete_user_fn`` is
+    its deletion policy (see ``admin``). ``bootstrap=bootstrap_from_env()``
+    registers the first account with ``BOOTSTRAP_CODE`` and makes it the
+    admin; ``setup_inator_app`` then refuses to start an install with no
+    user and no code (see ``bootstrap``).
     """
+    if delete_user_fn is not None and setting_model is None:
+        raise ValueError("delete_user_fn needs setting_model, which builds the admin router")
     fields = tuple(profile_fields)
     nullable = frozenset(
         {"avatar_url", "email"}.intersection(fields)
@@ -421,6 +455,9 @@ def create_auth_bundle(
                 token_model=token_model,
                 token_revoked_on_password_change=token_revoked_on_password_change,
                 token_revoked_on_revoke_all=token_revoked_on_revoke_all,
+                invite_code_prefix=invite_code_prefix,
+                setting_model=setting_model,
+                bootstrap=bootstrap,
             ),
             prefix="/auth",
         ),
@@ -450,7 +487,30 @@ def create_auth_bundle(
                 default_expires_in=invite_default_expires_in,
                 max_expires_in=invite_max_expires_in,
                 max_unused_per_user=invite_max_unused_per_user,
+                invite_code_prefix=invite_code_prefix,
+                setting_model=setting_model,
             )
+        ),
+        admin_router=(
+            create_admin_router(
+                AdminConfig(
+                    user_model=user_model,
+                    setting_model=setting_model,
+                    get_db=deps.get_db,
+                    get_current_user=deps.get_jwt_user,
+                    session_model=session_model,
+                    token_model=token_model,
+                    delete_user_fn=delete_user_fn,
+                    invite_default_expires_in=invite_default_expires_in,
+                    invite_max_expires_in=invite_max_expires_in,
+                    invite_has_expiry=hasattr(invite_model, "expires_at"),
+                )
+            )
+            if setting_model is not None
+            else None
+        ),
+        bootstrap_check=(
+            _bootstrap_check(user_model, bootstrap) if bootstrap is not None else None
         ),
         password_work_limiter=resolved_password_work_limiter,
         release_canary=(

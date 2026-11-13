@@ -5,6 +5,13 @@
   GET    /invites           — list (with status derived from used_at / revoked_at / expires_at)
   POST   /invites           — generate a new invite (optional note + expiresIn)
   DELETE /invites/{code}    — revoke (soft, sets revoked_at)
+  DELETE /invites/by-id/{id} — revoke by id (for a table that keeps hashes)
+  GET    /invites/settings  — whether the caller may create one, and lifetimes
+                              (with a ``setting_model``)
+
+An invite model with ``code_hint`` (``InviteCodeHintMixin``) stores hashes:
+see ``invite_codes``. A list then names each invite by ``id`` and ``hint``,
+and only the POST that creates one answers its code.
 
 The project's `InviteCode` model must expose:
   code, created_at, used_at, used_by_user_id, created_by_user_id
@@ -18,6 +25,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import warnings
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Callable, Optional
@@ -39,7 +47,21 @@ from .dependency_error_responses import (
     DependencyErrorResponse,
     declare_dependency_error_responses,
 )
-from .api_models import InviteOut, OperationOkOut
+from .api_models import HashedInviteOut, InviteOut, InviteSettingsOut, OperationOkOut
+from .ids import InvalidEntityId, entity_id_parser_for_model
+from .invite_codes import (
+    DEFAULT_INVITE_CODE_PREFIX,
+    INVITE_CODE_ALPHABET as INVITE_CODE_ALPHABET,
+    INVITE_CODE_GROUP_LENGTH as INVITE_CODE_GROUP_LENGTH,
+    INVITE_CODE_GROUPS as INVITE_CODE_GROUPS,
+    generate_invite_code,
+    hash_invite_code,
+    invite_code_hint,
+    plaintext_invite_code_candidates,
+    stores_invite_hash,
+    validated_invite_code_prefix,
+)
+from .kit_settings import InstanceSettings, read_instance_settings
 from .validation import bounded_string, validate_storable_text
 
 
@@ -73,7 +95,37 @@ async def ensure_first_invite(
     the database (:data:`BOOTSTRAP_INVITE_COMMAND`, run by the interpreter
     that runs the app). Returns the code, or None when
     nothing was inserted.
+
+    Deprecated: an application that passes ``bootstrap=bootstrap_from_env()``
+    to ``create_auth_bundle`` registers its first account with
+    ``BOOTSTRAP_CODE`` instead, and ``setup_inator_app`` no longer seeds an
+    invite for it. A table that keeps hashes cannot hold this invite.
     """
+    warnings.warn(
+        "ensure_first_invite is deprecated: pass bootstrap=bootstrap_from_env() "
+        "to create_auth_bundle and set BOOTSTRAP_CODE for the first account",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return await _ensure_first_invite(
+        db, invite_model, log_prefix=log_prefix, expires_in=expires_in
+    )
+
+
+async def _ensure_first_invite(
+    db: AsyncSession,
+    invite_model: type,
+    *,
+    log_prefix: str,
+    expires_in: str,
+) -> str | None:
+    """``ensure_first_invite`` without its deprecation warning, for the
+    applications ``setup_inator_app`` still seeds an invite for."""
+    if stores_invite_hash(invite_model):
+        raise ValueError(
+            f"{invite_model.__name__} keeps invite hashes, so the bootstrap "
+            "invite could not be printed: use bootstrap=bootstrap_from_env()"
+        )
     ttl = _configured_bootstrap_expiry(expires_in)
     redeemed = await db.execute(
         select(invite_model.used_at).where(invite_model.used_at.is_not(None)).limit(1)
@@ -156,6 +208,13 @@ class InvitesConfig:
                       expired) one creator may hold; the next POST gets 409
                       until one of them is redeemed, revoked or expires.
                       Defaults to 5, for admins too; None removes the cap.
+    invite_code_prefix:
+                      the application's short name that starts each code
+                      (``THING-XXXX-XXXX-XXXX``). ``"WI"`` by default.
+    setting_model:    the ``KitSettingMixin`` model. With it
+                      ``invites.creators`` decides who may POST (403 for the
+                      others) and ``invites.default_expires_in`` replaces
+                      ``default_expires_in`` when an admin set one.
     """
     invite_model: type
     user_model: type
@@ -166,6 +225,8 @@ class InvitesConfig:
     default_expires_in: str = DEFAULT_INVITE_EXPIRES_IN
     max_expires_in: str | None = DEFAULT_INVITE_MAX_EXPIRES_IN
     max_unused_per_user: int | None = DEFAULT_INVITE_MAX_UNUSED_PER_USER
+    invite_code_prefix: str = DEFAULT_INVITE_CODE_PREFIX
+    setting_model: type | None = None
 
 
 def _configured_expiry(name: str, value: object) -> Optional[timedelta]:
@@ -199,27 +260,26 @@ _INVITE_NOT_FOUND = DependencyErrorResponse(404, "The user has no such invite")
 _INVITE_ALREADY_CLOSED = DependencyErrorResponse(
     400, "The invite was already redeemed or revoked"
 )
+_INVITE_CREATION_FORBIDDEN = DependencyErrorResponse(
+    403, "Only admins may create invites on this instance"
+)
 
-INVITE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
-INVITE_CODE_GROUPS = 3
-INVITE_CODE_GROUP_LENGTH = 4
 
-
-def _generate_code() -> str:
+def _generate_code(prefix: str = DEFAULT_INVITE_CODE_PREFIX) -> str:
     """``WI-7HX9-AS3K-M2QD``: 12 characters of a 32-letter alphabet, 60 bits.
 
     Grouped by four for reading aloud and typing. Codes from older kits
-    (``WI-7HX9-AS``, 30 bits) still redeem: redemption compares the stored
-    code, never its shape.
+    (``WI-7HX9-AS``, 30 bits) still redeem.
     """
-    groups = (
-        "".join(
-            secrets.choice(INVITE_CODE_ALPHABET)
-            for _ in range(INVITE_CODE_GROUP_LENGTH)
-        )
-        for _ in range(INVITE_CODE_GROUPS)
-    )
-    return "WI-" + "-".join(groups)
+    return generate_invite_code(prefix)
+
+
+def _invite_code_condition(invite_model: type, typed: str, prefix: str) -> Any:
+    """The WHERE clause that finds the invite a person typed, in either table."""
+
+    if stores_invite_hash(invite_model):
+        return invite_model.code == hash_invite_code(typed, prefix)
+    return invite_model.code.in_(plaintext_invite_code_candidates(typed, prefix))
 
 
 # A code this kit generated, in any case: WI-XXXX-XX (older kits) or
@@ -266,7 +326,10 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
     router = APIRouter(prefix=prefix, tags=["invites"])
     Invite = cfg.invite_model
     User = cfg.user_model
-    response_model = cfg.response_model or InviteOut
+    hashed = stores_invite_hash(Invite)
+    response_model = cfg.response_model or (HashedInviteOut if hashed else InviteOut)
+    prefix = validated_invite_code_prefix(cfg.invite_code_prefix)
+    Setting = cfg.setting_model
     default_ttl = _configured_expiry("default_expires_in", cfg.default_expires_in)
     max_ttl: Optional[timedelta] = None
     too_long = ""
@@ -328,6 +391,18 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
             u = (await db.execute(select(User).where(User.id == inv.used_by_user_id))).scalar_one_or_none()
             if u is not None:
                 redeemed_as = u.username
+        if hashed:
+            return {
+                "id":          str(inv.id),
+                "code":        None,
+                "hint":        inv.code_hint,
+                "note":        getattr(inv, "note", None) or "",
+                "status":      _status(inv),
+                "created":     inv.created_at.isoformat() if inv.created_at else None,
+                "expires":     inv.expires_at.isoformat() if getattr(inv, "expires_at", None) else None,
+                "redeemed_at": inv.used_at.isoformat() if inv.used_at else None,
+                "redeemed_as": redeemed_as,
+            }
         return {
             "code":         inv.code,
             "note":         getattr(inv, "note", None) or "",
@@ -349,14 +424,40 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
         rows = (await db.execute(q)).scalars().all()
         return [await _to_dict(db, r) for r in rows]
 
+    async def _settings(db: AsyncSession) -> InstanceSettings:
+        return await read_instance_settings(db, Setting)
+
+    def _may_create(settings: InstanceSettings, user: Any) -> bool:
+        return settings.invite_creators == "all" or bool(getattr(user, "is_admin", False))
+
+    def _default_lifetime(settings: InstanceSettings) -> tuple[str, Optional[timedelta]]:
+        """The admin's default lifetime when it fits this router, else the config's."""
+
+        chosen = settings.invite_default_expires_in
+        if chosen:
+            try:
+                ttl = lifetime_duration(chosen)
+            except ValueError:
+                return cfg.default_expires_in, default_ttl
+            if ttl is None:
+                fits = max_ttl is None
+            else:
+                fits = hasattr(Invite, "expires_at") and (max_ttl is None or ttl <= max_ttl)
+            if fits:
+                return chosen, ttl
+        return cfg.default_expires_in, default_ttl
+
     @router.post("", response_model=response_model)
     async def create_invite(
         payload: _GenerateInviteIn,
         user: Any = Depends(cfg.get_current_user),
         db: AsyncSession = Depends(cfg.get_db),
     ) -> dict:
+        settings = await _settings(db)
+        if not _may_create(settings, user):
+            raise HTTPException(403, "Only admins may create invites on this instance")
         if payload.expires_in in (None, ""):
-            ttl = default_ttl
+            ttl = _default_lifetime(settings)[1]
         else:
             ttl = parse_expires_in(payload.expires_in)
         if max_ttl is not None and (ttl is None or ttl > max_ttl):
@@ -390,10 +491,13 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
                     f"You already have {unused} unused {noun} (limit {cap}). "
                     "Revoke one or wait for one to expire.",
                 )
+        code = _generate_code(prefix)
         kwargs: dict[str, Any] = {
-            "code": _generate_code(),
+            "code": hash_invite_code(code, prefix) if hashed else code,
             "created_by_user_id": user.id,
         }
+        if hashed:
+            kwargs["code_hint"] = invite_code_hint(code, prefix)
         if hasattr(Invite, "note") and payload.note:
             kwargs["note"] = payload.note.strip()
         if expires_at is not None:
@@ -402,26 +506,35 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
         db.add(inv)
         await db.commit()
         await db.refresh(inv)
-        return await _to_dict(db, inv)
+        created = await _to_dict(db, inv)
+        if hashed:
+            # The one answer that carries the code: the table keeps none.
+            created["code"] = code
+        return created
 
     declare_dependency_error_responses(
         create_invite,
         _LIFETIME_REFUSED,
         *((_UNUSED_INVITE_CAP_REACHED,) if cap is not None else ()),
+        *((_INVITE_CREATION_FORBIDDEN,) if Setting is not None else ()),
     )
 
-    @router.delete("/{code}", response_model=OperationOkOut)
-    async def revoke_invite(
-        code: str,
-        user: Any = Depends(cfg.get_current_user),
-        db: AsyncSession = Depends(cfg.get_db),
-    ) -> dict:
-        try:
-            validate_storable_text(code)
-        except ValueError:
-            # No code holds a NUL; PostgreSQL would refuse the lookup (500).
-            raise HTTPException(404, "Invite not found") from None
-        conditions = [Invite.code == code, Invite.used_at.is_(None)]
+    if Setting is not None:
+
+        @router.get("/settings", response_model=InviteSettingsOut)
+        async def invite_settings(
+            user: Any = Depends(cfg.get_current_user),
+            db: AsyncSession = Depends(cfg.get_db),
+        ) -> dict:
+            settings = await _settings(db)
+            return {
+                "can_create": _may_create(settings, user),
+                "default_expires_in": _default_lifetime(settings)[0],
+                "max_expires_in": cfg.max_expires_in,
+            }
+
+    async def _revoke(db: AsyncSession, user: Any, match: Any) -> dict:
+        conditions = [match, Invite.used_at.is_(None)]
         is_admin = cfg.admin_sees_all and bool(getattr(user, "is_admin", False))
         if not is_admin:
             conditions.append(Invite.created_by_user_id == user.id)
@@ -439,9 +552,7 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
 
         revoked_id = (await db.execute(statement)).scalar_one_or_none()
         if revoked_id is None:
-            row = (
-                await db.execute(select(Invite).where(Invite.code == code))
-            ).scalar_one_or_none()
+            row = (await db.execute(select(Invite).where(match))).scalar_one_or_none()
             # Another user's code answers exactly as a missing one: a 403
             # would confirm that a guessed code exists.
             if row is None or (row.created_by_user_id != user.id and not is_admin):
@@ -452,7 +563,37 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
         await db.commit()
         return {"ok": True}
 
+    parse_invite_id = entity_id_parser_for_model(Invite)
+
+    @router.delete("/by-id/{invite_id}", response_model=OperationOkOut)
+    async def revoke_invite_by_id(
+        invite_id: str,
+        user: Any = Depends(cfg.get_current_user),
+        db: AsyncSession = Depends(cfg.get_db),
+    ) -> dict:
+        try:
+            parsed = parse_invite_id(invite_id)
+        except (InvalidEntityId, ValueError, TypeError):
+            raise HTTPException(404, "Invite not found") from None
+        return await _revoke(db, user, Invite.id == parsed)
+
+    @router.delete("/{code}", response_model=OperationOkOut)
+    async def revoke_invite(
+        code: str,
+        user: Any = Depends(cfg.get_current_user),
+        db: AsyncSession = Depends(cfg.get_db),
+    ) -> dict:
+        try:
+            validate_storable_text(code)
+        except ValueError:
+            # No code holds a NUL; PostgreSQL would refuse the lookup (500).
+            raise HTTPException(404, "Invite not found") from None
+        return await _revoke(db, user, _invite_code_condition(Invite, code, prefix))
+
     declare_dependency_error_responses(
         revoke_invite, _INVITE_NOT_FOUND, _INVITE_ALREADY_CLOSED
+    )
+    declare_dependency_error_responses(
+        revoke_invite_by_id, _INVITE_NOT_FOUND, _INVITE_ALREADY_CLOSED
     )
     return router

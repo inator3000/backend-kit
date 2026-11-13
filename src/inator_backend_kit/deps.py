@@ -25,6 +25,7 @@ from .dependency_error_responses import (
 )
 from .security import SecurityConfig, decode_token
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
+from ._account_state import is_account_disabled
 from .request_auth import set_request_auth_context
 
 U = TypeVar("U")
@@ -143,6 +144,8 @@ def _access_token_user_loader(
             ).scalar_one_or_none()
             if not user:
                 raise _unauthorized("User not found")
+            if is_account_disabled(user):
+                raise _unauthorized("Account disabled")
             return user
 
         if "sid" not in payload:
@@ -166,6 +169,8 @@ def _access_token_user_loader(
         ).scalar_one_or_none()
         if not user:
             raise _unauthorized("Browser session expired or revoked")
+        if is_account_disabled(user):
+            raise _unauthorized("Account disabled")
         return user
 
     return load

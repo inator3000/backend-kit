@@ -108,7 +108,11 @@ async def _seed_invite():
         await ensure_first_invite(s, InviteCode)
 ```
 
-The bootstrap invite expires after 7 days (`expires_in=`, or
+The bootstrap invite is deprecated: a new application passes
+`bootstrap=bootstrap_from_env()` and registers its first account with
+`BOOTSTRAP_CODE` (see [First account, instance settings and the admin
+API](#first-account-instance-settings-and-the-admin-api)). For the others:
+the bootstrap invite expires after 7 days (`expires_in=`, or
 `setup_inator_app(..., bootstrap_invite_expires_in=)`; `"never"` keeps it
 until used) and its code is not printed or logged. The operator prints it
 from the database, in the app container, with the interpreter that runs the
@@ -588,7 +592,9 @@ return stored_file_response(
 | `BrowserSessionConfig`  | opt-in stateful HttpOnly refresh-cookie mode for browsers     |
 | `make_version_router`   | minimal `{"version": "…"}` endpoint                          |
 | `get_app_version`       | immutable runtime version resolver                           |
-| `ensure_first_invite`   | bootstrap invite (7 days) seeded at startup; code never logged |
+| `ensure_first_invite`   | deprecated: bootstrap invite (7 days) seeded at startup; code never logged |
+| `bootstrap_from_env`    | first account registers with `BOOTSTRAP_CODE` and is the admin |
+| `create_admin_router`   | `/admin`: accounts (disable, reset, admin flag, delete hook) and instance settings |
 | `create_tokens_router`  | `/tokens` GET/POST/DELETE for long-lived API tokens          |
 | `make_api_token_auth`   | dep that resolves `X-API-Token` header → User                |
 | `make_jwt_or_token_auth`| dep accepting EITHER Bearer JWT OR `X-API-Token`             |
@@ -1444,6 +1450,82 @@ form or of the other registration fields (`email`, `invite_code`, ...) still
 gets FastAPI's validation list on either route, and a refused `Origin` a
 plain 403. Only `invalid_credentials` means "wrong
 username or password"; a UI that says so for a 429 or a 5xx misleads.
+
+### First account, instance settings and the admin API
+
+Opt-in, all three; an application that passes none of them behaves as
+before.
+
+```python
+auth = create_auth_bundle(
+    ...,
+    invite_code_prefix="THING",
+    setting_model=KitSetting,          # class KitSetting(KitSettingMixin, Base)
+    bootstrap=bootstrap_from_env(),    # BOOTSTRAP_CODE
+    delete_user_fn=delete_user_data,   # optional deletion policy
+)
+```
+
+**`BOOTSTRAP_CODE`.** While the database has no user, `POST /auth/register`
+takes this variable's value in `invite_code` (compared in constant time),
+needs no invite, and makes the account `is_admin`. Once any user exists the
+variable is ignored. `setup_inator_app` checks it at startup: no user and no
+(or a blank) code refuses to start with `BootstrapCodeRequired: no users
+yet: set BOOTSTRAP_CODE`; users and a code still set log one warning that
+it can be removed. No message carries the value, and the kit never
+generates, prints or logs a code or a setup link: container logs are kept,
+shipped and shared, which is why `ensure_first_invite` stopped printing its
+invite. The operator picks the value (`openssl rand -hex 16`), sets it like
+any secret, registers, and removes it. Two first registrations at once make
+one admin: each inserts the `bootstrap.claim` row of `kit_settings` in its
+registering transaction, and its primary key admits one (the other answers
+409 `bootstrap_already_claimed`). An application that already has users
+starts unchanged; one with an empty database (a fresh CI database) needs the
+variable to start.
+
+**Instance settings** live in the `kit_settings` table (`KitSettingMixin`:
+`key` `String(64)` primary key, `value` JSON, `updated_at`), not in the
+environment, which stays for infrastructure and secrets. A key without a
+row has the old behaviour as its default:
+
+| Setting | Values | Default | Effect |
+|---|---|---|---|
+| `registration_mode` | `invite`, `open`, `closed` | `invite` | `open` registers without a code; `closed` answers 403 `registration_closed` |
+| `invite_creators` | `all`, `admins` | `all` | `admins`: `POST /invites` answers 403 to the others |
+| `invite_default_expires_in` | a lifetime | `invite_default_expires_in` | within `invite_max_expires_in` |
+
+`GET /auth/registration` (public) answers `{mode, invite_code_prefix}`, with
+`mode: bootstrap` while no account exists, for the sign-up page;
+`GET /invites/settings` answers `{can_create, default_expires_in,
+max_expires_in}` for the invite panel.
+
+**The admin API** (`/admin`, admins only; anyone else 403 `admin_required`)
+needs `AdminUserFieldsMixin` on the user: `disabled_at`,
+`password_reset_hash` (unique `String(64)`), `password_reset_expires_at`.
+
+- `GET /admin/users`: username, created, last seen (the latest browser
+  session activity or API-token use), admin and disabled flags.
+- `POST /admin/users/{id}/disable` revokes every browser session (so every
+  access token too), deletes the API tokens and blocks sign-in (403
+  `account_disabled`, said only after the right password); `/enable` undoes
+  the block.
+- `POST /admin/users/{id}/password-reset` answers `{code, expires}` once
+  (24 hours); the user row keeps only its SHA-256, nothing logs it. The user
+  sets a password with `POST /auth/password-reset {code, new_password}`,
+  which spends the code and ends their browser sessions.
+- `PATCH /admin/users/{id} {"is_admin": bool}`.
+- `DELETE /admin/users/{id}` runs `delete_user_fn(user, db)` in the
+  deleting transaction; it deletes or reassigns the application's data, or
+  raises `UserDeletionRefused(reason)` (409 `user_deletion_refused` with the
+  reason). Without the hook the route answers 409
+  `user_deletion_unavailable`.
+- `GET`/`PATCH /admin/settings`.
+
+The last enabled admin cannot be demoted, disabled or deleted — by
+themselves either (409 `last_admin`) — and an admin cannot disable or
+delete their own account (409 `own_account`). The admin rows are locked
+before the count (`SELECT … FOR UPDATE` on PostgreSQL), so two admins
+demoting each other at once leave one.
 
 ### Strict request primitives
 
@@ -3331,15 +3413,35 @@ options to `AuthConfig`.
 
 ### Invite codes and the failed-redemption budget
 
-Generated invite codes look like `WI-7HX9-AS3K-M2QD`: twelve characters of an
-alphabet without `0`/`O`/`1`/`I`, 60 bits. Codes from older kits
-(`WI-7HX9-AS`, 30 bits) still redeem until they expire; redemption compares the
-stored code, not its shape. The bootstrap invite stays a
-`secrets.token_urlsafe(16)` string. Registration strips whitespace around the
-typed code and upper-cases it when it has the shape of a kit-generated code,
-so a pasted trailing space or a code retyped in lower case is not a wrong
-code; any other code (the bootstrap one, codes an app inserts) must match its
-case exactly.
+Generated invite codes look like `THING-7HX9-AS3K-M2QD`: the application's
+`invite_code_prefix` (2–8 capitals, `WI` unless it names one) and twelve
+characters of an alphabet without `0`/`O`/`1`/`I`, 60 bits. A typed code is
+matched in any case, with or without its dashes, with spaces, and with or
+without the prefix: `7hx9 as3k m2qd` is the same code. Codes from older kits
+(`WI-7HX9-AS3K-M2QD`, and `WI-7HX9-AS`, 30 bits) still redeem until they
+expire. The bootstrap invite stays a `secrets.token_urlsafe(16)` string; any
+code without the kit's shape (that one, codes an app inserts) only loses its
+surrounding whitespace and must match its case exactly.
+
+An invite model with `InviteCodeHintMixin` (a nullable `code_hint`
+`String(8)` column) keeps no code: `code` holds the SHA-256 of the
+normalised code (64 hex characters; the column is `String(64)` already) and
+`code_hint` its last four characters. Plain SHA-256, as API tokens: the kit
+has no application secret that survives a JWT-secret rotation, and a code is
+short-lived and only admits a registration. Only the `POST /invites` answer
+carries the code, so the UI shows it once; `GET /invites` answers
+`HashedInviteOut` (`id`, `hint`, `code: null`), and `DELETE
+/invites/by-id/{id}` revokes. Convert an existing table in the migration
+that adds the column; every row (redeemed and revoked ones too) gets its
+hash, and unused codes keep redeeming however they are typed:
+
+```python
+from inator_backend_kit import hash_plaintext_invite_codes
+
+def upgrade() -> None:
+    op.add_column("invite_codes", sa.Column("code_hint", sa.String(8), nullable=True))
+    hash_plaintext_invite_codes(op.get_bind(), prefix="THING")
+```
 
 The per-client register limit cannot stop a guesser with many addresses (a
 proxy pool, an IPv6 range). A second, global budget counts failed invite

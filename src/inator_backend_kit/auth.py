@@ -60,7 +60,23 @@ from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for
 from .database_errors import is_unique_violation
 from .persistence import commit_or_409
 from .request_auth import get_request_auth_context
-from .invites import _normalize_invite_code
+from ._account_state import (
+    ACCOUNT_DISABLED,
+    hash_reset_code,
+    is_account_disabled,
+    revoke_user_sessions,
+)
+from .bootstrap import Bootstrap, has_users
+from .invite_codes import (
+    DEFAULT_INVITE_CODE_PREFIX,
+    validated_invite_code_prefix,
+)
+from .invites import _invite_code_condition
+from .kit_settings import (
+    InstanceSettings,
+    read_instance_settings,
+    stage_bootstrap_claim,
+)
 from .rate_limit import (
     ClientKeyResolver,
     SlidingWindowRateLimiter,
@@ -88,7 +104,9 @@ from ._auth_models import (
     _normalize_username,
     _registration_username,
     _PasswordChangeIn,
+    _PasswordResetIn,
     _RefreshIn,
+    RegistrationOut,
 )
 
 
@@ -111,6 +129,10 @@ USERNAME_OR_EMAIL_TAKEN = "username_or_email_taken"
 USERNAME_INVALID = "username_invalid"
 INVITE_CODE_INVALID = "invite_code_invalid"
 INVITE_FAILURES_EXHAUSTED_CODE = "invite_failures_exhausted"
+BOOTSTRAP_CODE_INVALID = "bootstrap_code_invalid"
+BOOTSTRAP_ALREADY_CLAIMED = "bootstrap_already_claimed"
+REGISTRATION_CLOSED = "registration_closed"
+PASSWORD_RESET_INVALID = "password_reset_invalid"
 REGISTRATION_RATE_LIMITED = "registration_rate_limited"
 INVALID_CREDENTIALS = "invalid_credentials"
 LOGIN_RATE_LIMITED = "login_rate_limited"
@@ -208,6 +230,27 @@ _REGISTRATION_CONFLICT = DependencyErrorResponse(
     409,
     "The username or email was registered by a concurrent request",
     codes=(USERNAME_OR_EMAIL_TAKEN,),
+)
+_BOOTSTRAP_CODE_REFUSED = DependencyErrorResponse(
+    400,
+    "No account exists yet and the bootstrap code is wrong or missing",
+    codes=(BOOTSTRAP_CODE_INVALID,),
+)
+_BOOTSTRAP_CLAIMED = DependencyErrorResponse(
+    409,
+    "A concurrent first registration set the instance up",
+    codes=(BOOTSTRAP_ALREADY_CLAIMED,),
+)
+_REGISTRATION_CLOSED = DependencyErrorResponse(
+    403, "Registration is closed on this instance", codes=(REGISTRATION_CLOSED,)
+)
+_ACCOUNT_DISABLED = DependencyErrorResponse(
+    403, "The account is disabled", codes=(ACCOUNT_DISABLED,)
+)
+_PASSWORD_RESET_REFUSED = DependencyErrorResponse(
+    400,
+    "The reset code is wrong, used or expired",
+    codes=(PASSWORD_RESET_INVALID,),
 )
 _REGISTRATION_RATE_LIMITED = DependencyErrorResponse(
     429,
@@ -346,6 +389,17 @@ class AuthConfig:
                        of the user, in the transaction that revokes the
                        sessions. Off by default. Needs ``browser_session``
                        and ``token_model``.
+    invite_code_prefix:
+                       the application's short name that starts its invite
+                       codes (``THING-XXXX-XXXX-XXXX``); typed codes may omit
+                       it. ``"WI"`` by default.
+    setting_model:     the application's ``KitSettingMixin`` model. With it
+                       ``registration.mode`` applies (invite, open, closed;
+                       see ``kit_settings``) and ``GET /auth/registration``
+                       says which is in force.
+    bootstrap:         ``bootstrap_from_env()``: while no user exists,
+                       registration takes ``BOOTSTRAP_CODE`` instead of an
+                       invite and makes the admin. Needs ``setting_model``.
     """
 
     user_model: type
@@ -378,6 +432,9 @@ class AuthConfig:
     token_model: type | None = None
     token_revoked_on_password_change: bool = False
     token_revoked_on_revoke_all: bool = False
+    invite_code_prefix: str = DEFAULT_INVITE_CODE_PREFIX
+    setting_model: type | None = None
+    bootstrap: Bootstrap | None = None
 
 
 _AccessTokenOut = AuthAccessTokenOut
@@ -519,11 +576,25 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         if invite_failure_limit and cfg.invite_model is not None
         else None
     )
+    invite_prefix = validated_invite_code_prefix(cfg.invite_code_prefix)
+    Setting = cfg.setting_model
+    bootstrap = cfg.bootstrap
+    if bootstrap is not None and Setting is None:
+        raise ValueError(
+            "bootstrap needs setting_model: the first registration claims the "
+            "instance with a row there, so two at once make one admin"
+        )
     RegisterIn = _build_register_schema(
-        cfg.extra_register_fields, invite_required=cfg.invite_model is not None
+        cfg.extra_register_fields,
+        invite_required=(
+            cfg.invite_model is not None and Setting is None and bootstrap is None
+        ),
+        invite_optional=Setting is not None or bootstrap is not None,
     )
     U = cfg.user_model
     Invite = cfg.invite_model
+    resettable = hasattr(U, "password_reset_hash")
+    default_mode = "invite" if Invite is not None else "open"
     parse_user_id = entity_id_parser_for_model(U, cfg.id_parser)
     browser_session = cfg.browser_session
     BrowserSession = (
@@ -711,6 +782,8 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         user = (await db.execute(select(U).where(U.id == user_id))).scalar_one_or_none()
         if not user:
             raise HTTPException(401, "User not found")
+        if is_account_disabled(user):
+            raise HTTPException(401, "Account disabled")
         return user
 
     async def _rotate_browser_session(
@@ -792,11 +865,47 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             )
         invite = None
         invite_conditions = None
-        if Invite is not None:
+        typed_code = getattr(payload, "invite_code", None)
+        claims_bootstrap = False
+        mode = default_mode
+        if bootstrap is not None and not await has_users(db, U):
+            # The first account: BOOTSTRAP_CODE instead of an invite, whatever
+            # the registration mode. The failure budget counts wrong codes.
+            await db.rollback()
             if invite_failures is not None:
                 invite_failures.check()
+            if not bootstrap.matches(typed_code):
+                if invite_failures is not None:
+                    invite_failures.record_failure()
+                raise _coded_http_error(
+                    400,
+                    BOOTSTRAP_CODE_INVALID,
+                    "This instance has no account yet: register with its "
+                    "bootstrap code",
+                )
+            claims_bootstrap = True
+            mode = "bootstrap"
+        elif Setting is not None:
+            settings = await read_instance_settings(
+                db, Setting, InstanceSettings(registration_mode=default_mode)
+            )
+            await db.rollback()
+            mode = settings.registration_mode
+            if mode == "invite" and Invite is None:
+                mode = "closed"
+        if mode == "closed":
+            raise _coded_http_error(
+                403, REGISTRATION_CLOSED, "Registration is closed on this instance"
+            )
+        if mode == "invite":
+            if invite_failures is not None:
+                invite_failures.check()
+            if not typed_code or not typed_code.strip():
+                if invite_failures is not None:
+                    invite_failures.record_failure()
+                raise _invite_code_invalid()
             invite_conditions = [
-                Invite.code == _normalize_invite_code(payload.invite_code),
+                _invite_code_condition(Invite, typed_code, invite_prefix),
                 Invite.used_at.is_(None),
             ]
             if hasattr(Invite, "revoked_at"):
@@ -826,7 +935,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             payload.password,
         )
 
-        if Invite is not None:
+        if invite_conditions is not None:
             invite = (
                 await db.execute(
                     update(Invite)
@@ -851,6 +960,8 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             "username": username,
             "password_hash": password_hash,
         }
+        if claims_bootstrap:
+            user_kwargs["is_admin"] = True
         for fname in cfg.extra_register_fields:
             v = getattr(payload, fname, None)
             if v is not None:
@@ -861,6 +972,20 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         try:
             db.add(user)
             await db.flush()
+            if claims_bootstrap:
+                stage_bootstrap_claim(db, Setting, user.id)
+                try:
+                    await db.flush()
+                except IntegrityError:
+                    # Another first registration claimed the instance while
+                    # this one hashed its password; it is the admin.
+                    await db.rollback()
+                    raise _coded_http_error(
+                        409,
+                        BOOTSTRAP_ALREADY_CLAIMED,
+                        "This instance was just set up by another account: "
+                        "ask its admin for an invite",
+                    ) from None
 
             if cfg.after_register_fn is not None:
                 await cfg.after_register_fn(user, db)
@@ -921,7 +1046,11 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             .scalars()
             .all()
         )
-        credentials = (users[0].id, users[0].password_hash) if len(users) == 1 else None
+        credentials = (
+            (users[0].id, users[0].password_hash, is_account_disabled(users[0]))
+            if len(users) == 1
+            else None
+        )
         # SQLAlchemy autobegins a read transaction for the lookup. Copy the
         # immutable credentials and release the connection before bcrypt so a
         # login burst cannot occupy the application pool with CPU-bound work.
@@ -940,6 +1069,11 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         )
         if not password_valid:
             raise _invalid_credentials()
+        if credentials[2]:
+            # Said only to the holder of the right password.
+            raise _coded_http_error(
+                403, ACCOUNT_DISABLED, "This account is disabled; ask an admin"
+            )
         user_id = credentials[0]
         if browser_session is None:
             return _issue_legacy_auth_response(user_id)
@@ -1216,7 +1350,11 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     login_limited = (_LOGIN_RATE_LIMITED,) if login_limiter is not None else ()
     refresh_limited = (_REFRESH_RATE_LIMITED,) if refresh_limiter is not None else ()
     declare_dependency_error_responses(
-        login, _LOGIN_REFUSED, *origin, *login_limited
+        login,
+        _LOGIN_REFUSED,
+        *origin,
+        *login_limited,
+        *((_ACCOUNT_DISABLED,) if hasattr(U, "disabled_at") else ()),
     )
     declare_dependency_error_responses(
         register,
@@ -1230,6 +1368,8 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             if Invite is not None and invite_failures is not None
             else ()
         ),
+        *((_REGISTRATION_CLOSED,) if Setting is not None else ()),
+        *((_BOOTSTRAP_CODE_REFUSED, _BOOTSTRAP_CLAIMED) if bootstrap is not None else ()),
     )
     declare_dependency_error_responses(
         update_me,
@@ -1268,6 +1408,90 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
                 else ()
             ),
         )
+    if Setting is not None or bootstrap is not None:
+
+        @router.get("/registration", response_model=RegistrationOut)
+        async def registration(db: AsyncSession = Depends(cfg.get_db)) -> dict:
+            if bootstrap is not None and not await has_users(db, U):
+                mode = "bootstrap"
+            else:
+                mode = (
+                    await read_instance_settings(
+                        db, Setting, InstanceSettings(registration_mode=default_mode)
+                    )
+                ).registration_mode
+                if mode == "invite" and Invite is None:
+                    mode = "closed"
+            await db.rollback()
+            return {"mode": mode, "invite_code_prefix": invite_prefix}
+
+    if resettable:
+
+        async def reset_password(
+            payload: _PasswordResetIn,
+            request: Request,
+            db: AsyncSession = Depends(cfg.get_db),
+        ) -> Response:
+            _validate_browser_request(request)
+            if login_limiter is not None:
+                _check_limit(
+                    login_limiter, request, LOGIN_RATE_LIMITED, "Too many login attempts"
+                )
+            if not _meets_password_policy(payload.new_password):
+                raise _password_policy_violation("The new password")
+            refused = _coded_http_error(
+                400, PASSWORD_RESET_INVALID, "The reset code is wrong, used or expired"
+            )
+            code_hash = hash_reset_code(payload.code)
+            target = (
+                await db.execute(
+                    select(U.id).where(
+                        U.password_reset_hash == code_hash,
+                        U.password_reset_expires_at > func.now(),
+                        *((U.disabled_at.is_(None),) if hasattr(U, "disabled_at") else ()),
+                    )
+                )
+            ).scalar_one_or_none()
+            await db.rollback()
+            if target is None:
+                raise refused
+            new_hash = await password_work_limiter.run(
+                hash_password, payload.new_password
+            )
+            # Claim the code: the UPDATE matches only while it is unused, so
+            # two requests with one code change the password once.
+            claimed = await db.execute(
+                update(U)
+                .where(U.id == target, U.password_reset_hash == code_hash)
+                .values(
+                    password_hash=new_hash,
+                    password_reset_hash=None,
+                    password_reset_expires_at=None,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if claimed.rowcount != 1:
+                await db.rollback()
+                raise refused
+            await revoke_user_sessions(db, BrowserSession, target)
+            await db.commit()
+            return Response(status_code=204)
+
+        router.add_api_route(
+            "/password-reset",
+            reset_password,
+            methods=["POST"],
+            status_code=204,
+            response_class=Response,
+        )
+        declare_dependency_error_responses(
+            reset_password,
+            _PASSWORD_RESET_REFUSED,
+            _NEW_PASSWORD_REFUSED,
+            *origin,
+            *((_PASSWORD_CHANGE_RATE_LIMITED,) if login_limiter is not None else ()),
+        )
+
     router.add_api_route(
         "/register",
         register,

@@ -24,6 +24,8 @@ if TYPE_CHECKING:
         credential_state,
     )
     from .api_models import (
+        HashedInviteOut,
+        InviteSettingsOut,
         ApiTokenCreatedOut,
         ApiTokenOut,
         AuthAccessTokenOut,
@@ -248,6 +250,28 @@ if TYPE_CHECKING:
         uuid7,
         uuid7_milliseconds,
     )
+    from .admin import (
+        AdminConfig,
+        UserDeletionRefused,
+        create_admin_router,
+    )
+    from .bootstrap import (
+        BOOTSTRAP_CODE_ENV,
+        Bootstrap,
+        BootstrapCodeRequired,
+        bootstrap_from_env,
+    )
+    from .invite_codes import (
+        generate_invite_code,
+        hash_invite_code,
+        hash_plaintext_invite_codes,
+        invite_code_key,
+    )
+    from .kit_settings import (
+        InstanceSettings,
+        read_instance_settings,
+        write_instance_settings,
+    )
     from .invites import (
         InvitesConfig,
         create_invites_router,
@@ -267,6 +291,9 @@ if TYPE_CHECKING:
         run_migration_entrypoint,
     )
     from .models import (
+        AdminUserFieldsMixin,
+        InviteCodeHintMixin,
+        KitSettingMixin,
         ApiTokenMixin,
         ApiTokenScopesMixin,
         AuthUserMixin,
@@ -959,6 +986,25 @@ __all__ = [
     "run_secret_storage_command",
     "transform_secret_rows",
     "verify_keyring_sample",
+    "AdminConfig",
+    "UserDeletionRefused",
+    "create_admin_router",
+    "BOOTSTRAP_CODE_ENV",
+    "Bootstrap",
+    "BootstrapCodeRequired",
+    "bootstrap_from_env",
+    "generate_invite_code",
+    "hash_invite_code",
+    "hash_plaintext_invite_codes",
+    "invite_code_key",
+    "InstanceSettings",
+    "read_instance_settings",
+    "write_instance_settings",
+    "AdminUserFieldsMixin",
+    "InviteCodeHintMixin",
+    "KitSettingMixin",
+    "HashedInviteOut",
+    "InviteSettingsOut",
 ]
 
 _MODULE_EXPORTS = {
@@ -978,6 +1024,8 @@ _MODULE_EXPORTS = {
         "decode_token",
     ),
     "api_models": (
+        "HashedInviteOut",
+        "InviteSettingsOut",
         "ExtensibleResponseModel",
         "AuthAccessTokenOut",
         "AuthMeCoreOut",
@@ -1116,6 +1164,28 @@ _MODULE_EXPORTS = {
         "browser_session_config_from_env",
         "cleanup_browser_sessions",
     ),
+    "admin": (
+        "AdminConfig",
+        "UserDeletionRefused",
+        "create_admin_router",
+    ),
+    "bootstrap": (
+        "BOOTSTRAP_CODE_ENV",
+        "Bootstrap",
+        "BootstrapCodeRequired",
+        "bootstrap_from_env",
+    ),
+    "invite_codes": (
+        "generate_invite_code",
+        "hash_invite_code",
+        "hash_plaintext_invite_codes",
+        "invite_code_key",
+    ),
+    "kit_settings": (
+        "InstanceSettings",
+        "read_instance_settings",
+        "write_instance_settings",
+    ),
     "invites": (
         "ensure_first_invite",
         "create_invites_router",
@@ -1136,6 +1206,9 @@ _MODULE_EXPORTS = {
         "parse_expires_in",
     ),
     "models": (
+        "AdminUserFieldsMixin",
+        "InviteCodeHintMixin",
+        "KitSettingMixin",
         "AuthUserMixin",
         "InviteCodeMixin",
         "ApiTokenMixin",

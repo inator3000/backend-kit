@@ -5,6 +5,69 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.10.0 — 2026-11-13
+
+A minor release on 1.x: invite codes per application and stored as hashes,
+the first account from `BOOTSTRAP_CODE`, and an admin API. Additive: every
+piece is opt-in, and an application that changes nothing starts, registers
+and lists invites exactly as on 1.9.0. Thinginator adopts it first; the
+browser half is `@inator/ui-kit` 1.54.0.
+
+### Added
+
+- `invite_code_prefix` on `create_auth_bundle` (and `InvitesConfig`,
+  `AuthConfig`): codes read `THING-XXXX-XXXX-XXXX`, 12 letters without
+  0/O/1/I (60 bits). A typed code is matched in any case, with or without
+  dashes, spaces and the prefix; `WI-` codes and the old `WI-XXXX-XX` keep
+  redeeming. `generate_invite_code`, `invite_code_key`, `hash_invite_code`.
+- `InviteCodeHintMixin` (`code_hint` column): the table keeps the SHA-256 of
+  each code and its last four characters, never the code. Only the POST
+  that creates an invite answers the code; lists answer `HashedInviteOut`
+  (`id`, `hint`, `code: null`). `DELETE /invites/by-id/{id}` revokes by id;
+  `DELETE /invites/{code}` still works with the code.
+  `hash_plaintext_invite_codes(op.get_bind(), prefix=...)` converts an
+  existing table in the application's migration; codes already handed out
+  keep redeeming.
+- `bootstrap=bootstrap_from_env()`: while the database has no user,
+  `POST /auth/register` takes `BOOTSTRAP_CODE` in `invite_code` (constant
+  time) and the account is the admin; a `kit_settings` row claimed in the
+  same transaction lets one of two simultaneous first registrations
+  through (the other gets 409 `bootstrap_already_claimed`). Once a user
+  exists the variable is ignored. `setup_inator_app` then refuses to start
+  with no user and no code (`BootstrapCodeRequired`: "no users yet: set
+  BOOTSTRAP_CODE") and logs one warning, without the value, when users
+  exist and the code is still set. Nothing generates, prints or logs a code.
+- `setting_model=` (`KitSettingMixin`, table `kit_settings`): instance
+  settings in the database — `registration.mode` (`invite`, `open`,
+  `closed`; 403 `registration_closed`), `invites.creators` (`all`,
+  `admins`; 403 on `POST /invites` for the others) and
+  `invites.default_expires_in`. `GET /auth/registration` tells the sign-up
+  page which mode is in force (`bootstrap` while no account exists);
+  `GET /invites/settings` tells the invite panel whether the caller may
+  create one.
+- The admin router (`create_admin_router`, `AuthBundle.admin_router`, built
+  with `setting_model`, mounted by `setup_inator_app`), admins only (403
+  `admin_required`): list accounts with last seen, disable (revokes browser
+  sessions, deletes API tokens, blocks sign-in with 403 `account_disabled`)
+  and enable, a one-time password-reset code shown once (stored as a hash;
+  redeemed at `POST /auth/password-reset`, which ends the sessions), grant
+  and revoke admin, delete through the application's `delete_user_fn`
+  (`UserDeletionRefused` → 409), and `GET`/`PATCH /admin/settings`. The last
+  enabled admin cannot be demoted, disabled or deleted, by themselves
+  either (409 `last_admin`), under concurrency too: the admin rows are
+  locked. Needs `AdminUserFieldsMixin` on the user (`disabled_at`,
+  `password_reset_hash`, `password_reset_expires_at`).
+- Every dependency that admits a user (access JWT, API token, refresh)
+  refuses one with `disabled_at` set.
+
+### Deprecated
+
+- `ensure_first_invite` and the startup seed of a bootstrap invite, with
+  `python -m inator_backend_kit.bootstrap_invite`: pass
+  `bootstrap=bootstrap_from_env()` instead. `setup_inator_app` keeps seeding
+  for an application that does not, without a warning; calling
+  `ensure_first_invite` yourself warns. A table that keeps hashes refuses it.
+
 ## 1.9.0 — 2026-11-06
 
 A minor release on 1.x for fitnessinator3000's switch onto
