@@ -26,13 +26,22 @@ from dataclasses import dataclass, field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ._auth_models import INVITE_CODE_MAX_LENGTH
+
 BOOTSTRAP_CODE_ENV = "BOOTSTRAP_CODE"
+# The code arrives in the register request's ``invite_code``, which carries
+# at most this many characters.
+BOOTSTRAP_CODE_MAX_LENGTH = INVITE_CODE_MAX_LENGTH
 
 logger = logging.getLogger("inator_backend_kit.bootstrap")
 
 
 class BootstrapCodeRequired(RuntimeError):
     """The database has no user and ``BOOTSTRAP_CODE`` is not set."""
+
+
+class BootstrapCodeInvalid(ValueError):
+    """``BOOTSTRAP_CODE`` is a value no registration can carry."""
 
 
 @dataclass(frozen=True)
@@ -45,6 +54,14 @@ class Bootstrap:
         # A blank code is no code: it must not open the install.
         if self.code is not None and not self.code.strip():
             object.__setattr__(self, "code", None)
+        # Longer than a register request accepts, the code would let the
+        # install start and then refuse every first registration. The
+        # message names the bound, never the value.
+        if self.code is not None and len(self.code) > BOOTSTRAP_CODE_MAX_LENGTH:
+            raise BootstrapCodeInvalid(
+                f"{BOOTSTRAP_CODE_ENV} is longer than {BOOTSTRAP_CODE_MAX_LENGTH} "
+                "characters, more than a registration accepts; pick a shorter one"
+            )
 
     def matches(self, typed: str | None) -> bool:
         """Whether ``typed`` is the code, compared in constant time."""
@@ -55,7 +72,11 @@ class Bootstrap:
 
 
 def bootstrap_from_env(environ: Mapping[str, str] | None = None) -> Bootstrap:
-    """``Bootstrap`` from ``BOOTSTRAP_CODE``; unset, empty or blank is no code."""
+    """``Bootstrap`` from ``BOOTSTRAP_CODE``; unset, empty or blank is no code.
+
+    A code longer than :data:`BOOTSTRAP_CODE_MAX_LENGTH` (64) characters
+    raises :class:`BootstrapCodeInvalid`.
+    """
 
     value = (os.environ if environ is None else environ).get(BOOTSTRAP_CODE_ENV, "")
     value = value.strip()

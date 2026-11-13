@@ -9,7 +9,11 @@ from pathlib import Path
 import pytest
 from sqlalchemy import func, select
 
-from inator_backend_kit import BootstrapCodeRequired, bootstrap_from_env
+from inator_backend_kit import (
+    BootstrapCodeInvalid,
+    BootstrapCodeRequired,
+    bootstrap_from_env,
+)
 
 from _admin_deploy import (
     BOOTSTRAP_CODE,
@@ -29,6 +33,37 @@ def test_an_unset_or_blank_variable_is_no_code() -> None:
     assert bootstrap_from_env({"BOOTSTRAP_CODE": "  "}).code is None
     assert bootstrap_from_env({"BOOTSTRAP_CODE": " abc "}).code == "abc"
     assert "abc" not in repr(bootstrap_from_env({"BOOTSTRAP_CODE": "abc"}))
+
+
+@pytest.mark.asyncio
+async def test_a_code_of_the_longest_accepted_length_registers_the_first_account(
+    tmp_path: Path,
+) -> None:
+    longest = "k" * 64
+    deployment = await deploy(
+        sqlite_url(tmp_path),
+        bootstrap_code=bootstrap_from_env({"BOOTSTRAP_CODE": longest}).code,
+    )
+    try:
+        async with running(deployment), client(deployment.app) as http:
+            response = await register(http, "misaka", longest)
+    finally:
+        await deployment.engine.dispose()
+
+    assert response.status_code == 200, response.text
+
+
+def test_a_code_registration_cannot_carry_is_refused_without_echoing_it() -> None:
+    # One character beyond what the register request accepts: no first
+    # account could ever be made with it, so the install must not start.
+    too_long = "k" * 64 + "z"
+
+    with pytest.raises(BootstrapCodeInvalid) as refused:
+        bootstrap_from_env({"BOOTSTRAP_CODE": too_long})
+
+    assert "64" in str(refused.value)
+    assert too_long not in str(refused.value)
+    assert "kkkk" not in str(refused.value)
 
 
 @pytest.mark.asyncio

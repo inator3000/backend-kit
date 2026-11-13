@@ -257,7 +257,9 @@ if TYPE_CHECKING:
     )
     from .bootstrap import (
         BOOTSTRAP_CODE_ENV,
+        BOOTSTRAP_CODE_MAX_LENGTH,
         Bootstrap,
+        BootstrapCodeInvalid,
         BootstrapCodeRequired,
         bootstrap_from_env,
     )
@@ -990,7 +992,9 @@ __all__ = [
     "UserDeletionRefused",
     "create_admin_router",
     "BOOTSTRAP_CODE_ENV",
+    "BOOTSTRAP_CODE_MAX_LENGTH",
     "Bootstrap",
+    "BootstrapCodeInvalid",
     "BootstrapCodeRequired",
     "bootstrap_from_env",
     "generate_invite_code",
@@ -1171,7 +1175,9 @@ _MODULE_EXPORTS = {
     ),
     "bootstrap": (
         "BOOTSTRAP_CODE_ENV",
+        "BOOTSTRAP_CODE_MAX_LENGTH",
         "Bootstrap",
+        "BootstrapCodeInvalid",
         "BootstrapCodeRequired",
         "bootstrap_from_env",
     ),
