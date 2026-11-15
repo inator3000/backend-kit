@@ -1170,16 +1170,30 @@ async def test_the_diagnostics_stream_ends_when_its_equipment_is_deleted(harness
         created = (await client.post("/api/equipment", json=coffee())).json()
         equipment_id = UUID(created["id"])
 
+        # Deleted once the stream is open: a delete on a timer can win on a
+        # slow runner, and the stream then answers 404 with no frame at all.
+        opened = asyncio.Event()
+
+        def first_frame(frames: Frames) -> bool:
+            opened.set()
+            return False
+
         async def delete() -> None:
-            await asyncio.sleep(0.1)
+            await opened.wait()
             assert (await client.delete(f"/api/equipment/{equipment_id}")).status_code == 204
 
         task = asyncio.create_task(delete())
         ended: list[bool] = []
         _, frames = await _stream_frames(
-            harness.app, f"/api/equipment/{equipment_id}/diagnostics/events", 1000, ended=ended
+            harness.app,
+            f"/api/equipment/{equipment_id}/diagnostics/events",
+            1000,
+            until=first_frame,
+            ended=ended,
         )
-        await task
+        if not opened.is_set():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=not opened.is_set())
 
     assert frames and all(event == "diagnostics" for event, _ in frames)
     assert ended == [True]
