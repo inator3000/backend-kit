@@ -27,10 +27,17 @@ whose browser half is ``@inator/ui-kit`` 1.58.0. It may change in a minor
 release until Thinginator runs on it.
 
 The instance keeps at least one admin who can sign in: revoking, disabling
-or deleting the last enabled admin answers 409 ``last_admin``, the admin's
-own request included. The admin rows are locked first, so two admins
-demoting each other at once leave one. An admin cannot disable or delete
-their own account (409 ``own_account``).
+or deleting the last enabled admin answers 409 ``last_admin``. The admin
+rows are locked first, so two admins demoting each other at once leave one.
+An admin cannot disable or delete their own account, nor take their own
+admin role (409 ``own_account``): another admin does.
+
+Every account the routes answer (the list, disable, enable, the role) is an
+:class:`AdminUserRowOut`: with ``can_disable``, ``can_delete``,
+``can_change_admin``, ``can_reset_password`` and, for each one off, its
+reason, so the page offers only what the server allows (``rows``). The
+application adds its own with ``AdminConfig.user_row_fn``
+(``create_auth_bundle(admin_user_row_fn=...)``).
 
 A reset code is never logged or stored: the user row keeps its SHA-256 and
 the response carries the code once, for the admin to hand over. The user
@@ -54,6 +61,8 @@ from .config import (
     AdminSettingsPatch,
     AdminUserOut,
     AdminUserPatch,
+    AdminUserReasonsOut,
+    AdminUserRowOut,
     PasswordResetOut,
     UserDeletionRefused,
 )
@@ -70,6 +79,14 @@ from .errors import (
     install_admin_error_handler,
 )
 from .http import create_admin_router
+from .rows import (
+    DISABLED_REASON,
+    LAST_ADMIN_REASON,
+    NO_DELETION_REASON,
+    OWN_ACCOUNT_REASON,
+    admin_user_row,
+    admin_user_rows,
+)
 from .service import AdminService
 from .sql import AdminUnitOfWork, SQLAdminAccounts
 
@@ -84,9 +101,15 @@ __all__ = [
     "AdminUnitOfWork",
     "AdminUserOut",
     "AdminUserPatch",
+    "AdminUserReasonsOut",
+    "AdminUserRowOut",
     "DEFAULT_PASSWORD_RESET_TTL",
+    "DISABLED_REASON",
     "LAST_ADMIN",
+    "LAST_ADMIN_REASON",
+    "NO_DELETION_REASON",
     "OWN_ACCOUNT",
+    "OWN_ACCOUNT_REASON",
     "PasswordResetOut",
     "SETTING_INVALID",
     "SQLAdminAccounts",
@@ -94,6 +117,8 @@ __all__ = [
     "USER_DELETION_UNAVAILABLE",
     "USER_NOT_FOUND",
     "UserDeletionRefused",
+    "admin_user_row",
+    "admin_user_rows",
     "create_admin_router",
     "install_admin_error_handler",
 ]

@@ -98,19 +98,20 @@ async def test_the_last_admin_cannot_be_removed_by_anyone(deployment: Deployment
         promoted = await http.patch(
             f"/api/admin/users/{rei_id}", json={"is_admin": True}, headers=misaka
         )
-        # Two admins: one may step down, and then the other is the last.
-        stepped_down = await http.patch(
-            f"/api/admin/users/{misaka_id}", json={"is_admin": False}, headers=misaka
-        )
+        # Two admins: one takes the other's role, and then is the last.
         async with client(deployment.app, "203.0.113.50") as rei_client:
             rei = bearer(await login(rei_client, "rei"))
+            stepped_down = await rei_client.patch(
+                f"/api/admin/users/{misaka_id}", json={"is_admin": False}, headers=rei
+            )
             last = await rei_client.patch(
                 f"/api/admin/users/{rei_id}", json={"is_admin": False}, headers=rei
             )
         users = (await http.get("/api/admin/users", headers=rei)).json()
 
+    # The only admin's own role: refused as their own, before it would be the last.
     assert self_demotion.status_code == 409
-    assert self_demotion.json()["detail"]["code"] == "last_admin"
+    assert self_demotion.json()["detail"]["code"] == "own_account"
     assert promoted.status_code == 200 and promoted.json()["is_admin"] is True
     assert stepped_down.status_code == 200, stepped_down.text
     assert last.status_code == 409

@@ -1504,7 +1504,8 @@ needs `AdminUserFieldsMixin` on the user: `disabled_at`,
 `password_reset_hash` (unique `String(64)`), `password_reset_expires_at`.
 
 - `GET /admin/users`: username, created, last seen (the latest browser
-  session activity or API-token use), admin and disabled flags.
+  session activity or API-token use), admin and disabled flags, and what
+  the admin may do to each account (below).
 - `POST /admin/users/{id}/disable` revokes every browser session (so every
   access token too), deletes the API tokens and blocks sign-in (403
   `account_disabled`, said only after the right password); `/enable` undoes
@@ -1513,7 +1514,8 @@ needs `AdminUserFieldsMixin` on the user: `disabled_at`,
   (24 hours); the user row keeps only its SHA-256, nothing logs it. The user
   sets a password with `POST /auth/password-reset {code, new_password}`,
   which spends the code and ends their browser sessions.
-- `PATCH /admin/users/{id} {"is_admin": bool}`.
+- `PATCH /admin/users/{id} {"is_admin": bool}`; not one's own role (409
+  `own_account`): another admin takes it.
 - `DELETE /admin/users/{id}` runs `delete_user_fn(user, db)` in the
   deleting transaction; it deletes or reassigns the application's data, or
   raises `UserDeletionRefused(reason)` (409 `user_deletion_refused` with the
@@ -1521,11 +1523,36 @@ needs `AdminUserFieldsMixin` on the user: `disabled_at`,
   `user_deletion_unavailable`.
 - `GET`/`PATCH /admin/settings`.
 
-The last enabled admin cannot be demoted, disabled or deleted — by
-themselves either (409 `last_admin`) — and an admin cannot disable or
-delete their own account (409 `own_account`). The admin rows are locked
+The last enabled admin cannot be demoted, disabled or deleted (409
+`last_admin`), and an admin cannot disable or delete their own account nor
+take their own admin role (409 `own_account`). The admin rows are locked
 before the count (`SELECT … FOR UPDATE` on PostgreSQL), so two admins
 demoting each other at once leave one.
+
+Every account the routes answer (the list, disable, enable, the role) is an
+`AdminUserRowOut`: the account with `can_disable` (Enable too, for a
+disabled one), `can_delete`, `can_change_admin`, `can_reset_password` and
+`reasons` (`{disable, delete, change_admin, reset_password}`, null where the
+action is on), so the page offers only what the server allows
+(`@inator/ui-kit` `SettingsUsersPage`). The kit's own flags are its rules
+above: one's own account ("That’s you: another admin can do this"), the last
+enabled admin, no `delete_user_fn` ("This application doesn’t delete
+accounts: disable it instead"), a disabled account's reset code ("Enable the
+account first"). `admin_user_row_fn=(row, admin_id) -> row` has the
+application's word on each row after them:
+
+```python
+def thing_rows(row: AdminUserRowOut, admin_id: str) -> AdminUserRowOut:
+    return row.model_copy(update={"reasons": row.reasons.model_copy(
+        update={"delete": "Thinginator doesn’t delete accounts: disable it instead"})})
+
+auth = create_auth_bundle(..., setting_model=KitSetting, admin_user_row_fn=thing_rows)
+```
+
+The hook turns things off and words them; turning on what the kit refuses
+does not make it allowed (the route still answers 409).
+`admin_user_rows(users, actor_id=, deletes=)` builds the same rows for an
+application's own route.
 
 ### Strict request primitives
 

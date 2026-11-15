@@ -5,6 +5,44 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.11.0 — 2026-11-15
+
+A minor release: the admin API says on each account row what the admin may
+do to it, and an admin cannot take their own admin role. `admin` is still
+provisional (kit-first, Thinginator its first application); Thinginator
+drops its own copy of both in the same round. The browser half is
+`@inator/ui-kit` 1.64's `SettingsUsersPage`, which reads the flags.
+
+### Added
+
+- The account routes (`GET /admin/users`, `POST …/disable`, `POST …/enable`,
+  `PATCH /admin/users/{id}`) answer `AdminUserRowOut`: the account with
+  `can_disable`, `can_delete`, `can_change_admin`, `can_reset_password` and
+  `reasons` (`AdminUserReasonsOut`), from the kit's own rules: one's own
+  account, the last enabled admin, no `delete_user_fn`, a disabled
+  account's reset code. Fields are added, none removed.
+- `create_auth_bundle(admin_user_row_fn=...)` (`AdminConfig.user_row_fn`):
+  `(row, admin_id) -> row`, the application's word on each row after the
+  kit's (needs `setting_model`, which builds the admin router).
+- `admin_user_row`, `admin_user_rows` and the reason texts
+  (`OWN_ACCOUNT_REASON`, `LAST_ADMIN_REASON`, `NO_DELETION_REASON`,
+  `DISABLED_REASON`) for an application's own route.
+
+### Changed
+
+- `PATCH /admin/users/{id} {"is_admin": false}` on one's own account
+  answers 409 `own_account` ("You cannot remove your own admin role;
+  another admin can"), whether or not another admin exists; the only
+  admin's own request said `last_admin` before. `AdminService.update_user`
+  takes `actor_id` for it (the routes pass it; a caller without it, a CLI,
+  keeps only the last-admin rule).
+
+### Upgrading
+
+- An application that replaced the kit's account routes to add these flags
+  (Thinginator) can drop them and pass its own wording through
+  `admin_user_row_fn`.
+
 ## 1.10.1 — 2026-11-13
 
 Documentation only: `admin`'s browser half is `@inator/ui-kit` **1.58.0**.

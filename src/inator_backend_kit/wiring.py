@@ -303,6 +303,7 @@ def create_auth_bundle(
     setting_model: type | None = None,
     bootstrap: Bootstrap | None = None,
     delete_user_fn: Callable[[Any, Any], Awaitable[None]] | None = None,
+    admin_user_row_fn: Callable[[Any, str], Any] | None = None,
 ) -> AuthBundle:
     """Create auth, API-token and invite routers with standard profile CRUD.
 
@@ -343,13 +344,17 @@ def create_auth_bundle(
     turns on the database settings — registration mode, who may create
     invites, their default lifetime — and builds ``admin_router`` (``/admin``,
     which needs ``AdminUserFieldsMixin`` on the user); ``delete_user_fn`` is
-    its deletion policy (see ``admin``). ``bootstrap=bootstrap_from_env()``
+    its deletion policy and ``admin_user_row_fn`` (``(row, admin_id) -> row``)
+    the application's own word on each account row's ``can_*`` flags and
+    reasons (see ``admin``). ``bootstrap=bootstrap_from_env()``
     registers the first account with ``BOOTSTRAP_CODE`` and makes it the
     admin; ``setup_inator_app`` then refuses to start an install with no
     user and no code (see ``bootstrap``).
     """
     if delete_user_fn is not None and setting_model is None:
         raise ValueError("delete_user_fn needs setting_model, which builds the admin router")
+    if admin_user_row_fn is not None and setting_model is None:
+        raise ValueError("admin_user_row_fn needs setting_model, which builds the admin router")
     fields = tuple(profile_fields)
     nullable = frozenset(
         {"avatar_url", "email"}.intersection(fields)
@@ -504,6 +509,7 @@ def create_auth_bundle(
                     invite_default_expires_in=invite_default_expires_in,
                     invite_max_expires_in=invite_max_expires_in,
                     invite_has_expiry=hasattr(invite_model, "expires_at"),
+                    user_row_fn=admin_user_row_fn,
                 )
             )
             if setting_model is not None

@@ -42,6 +42,15 @@ class AdminConfig:
                      the invites router's configured lifetimes; an admin's
                      default must fit within the maximum.
     password_reset_ttl: how long a reset code lasts (24 hours).
+    user_row_fn:     ``(row, admin_id) -> row``: the application's own word
+                     on an account row before it is answered. ``row`` is an
+                     :class:`AdminUserRowOut` with the kit's flags (see
+                     ``rows``), ``admin_id`` the acting admin's id (a
+                     string, as ``row.id``); the hook returns
+                     the row with what else is off and why
+                     (``row.model_copy(update=...)``). Turning on what the
+                     kit refuses does not make it allowed: the route still
+                     answers 409.
 
     ``get_db`` and ``get_current_user`` are the router's; the service reads
     only the models, the hook and the lifetimes.
@@ -58,6 +67,7 @@ class AdminConfig:
     invite_max_expires_in: str | None = DEFAULT_INVITE_MAX_EXPIRES_IN
     invite_has_expiry: bool = True
     password_reset_ttl: timedelta = DEFAULT_PASSWORD_RESET_TTL
+    user_row_fn: Optional[Callable[["AdminUserRowOut", str], "AdminUserRowOut"]] = None
 
 
 class AdminUserOut(StrictResponseModel):
@@ -67,6 +77,28 @@ class AdminUserOut(StrictResponseModel):
     last_seen: str | None
     is_admin: bool
     disabled: bool
+
+
+class AdminUserReasonsOut(StrictResponseModel):
+    """Why an action is off for the row, by action; null where it is on."""
+
+    disable: str | None = None
+    delete: str | None = None
+    change_admin: str | None = None
+    reset_password: str | None = None
+
+
+class AdminUserRowOut(AdminUserOut):
+    """An account as the admin routes answer it: with what the acting admin
+    may do to it, so the page offers only that and says why the rest is off."""
+
+    # Disable, and Enable for a disabled account.
+    can_disable: bool
+    can_delete: bool
+    # Make admin / Remove admin.
+    can_change_admin: bool
+    can_reset_password: bool
+    reasons: AdminUserReasonsOut
 
 
 class PasswordResetOut(StrictResponseModel):

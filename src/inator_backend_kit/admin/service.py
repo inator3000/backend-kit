@@ -150,9 +150,20 @@ class AdminService:
             await uow.commit()
             return response
 
-    async def update_user(self, user_id: str, *, is_admin: bool) -> AdminUserOut:
+    async def update_user(
+        self, user_id: str, *, is_admin: bool, actor_id: Any = None
+    ) -> AdminUserOut:
+        """Make an account an admin or take the role.
+
+        With ``actor_id`` (the routes always pass it) an admin cannot take
+        their own role (409 ``own_account``): another admin does. The last
+        enabled admin keeps it whoever asks (409 ``last_admin``).
+        """
+
         async with self._unit_of_work() as uow:
             target = await self._target(uow, user_id)
+            if not is_admin and actor_id is not None and str(target.id) == str(actor_id):
+                raise OwnAccount("You cannot remove your own admin role; another admin can")
             if not is_admin:
                 await self._keep_an_admin(uow, target)
             target = await self._target(uow, user_id, for_update=True)
