@@ -50,8 +50,11 @@ the password. The browser half is
   in the body (`@inator/ui-kit` ≤ 1.67 with `requireCurrentPassword`) is
   ignored. The route's 400 `current_password_invalid`, 429
   `token_create_rate_limited` and 401 responses leave its OpenAPI document,
-  and minting no longer spends the login budget. Drop the options and the
-  prop when you next touch the app; they are removed in 2.0.
+  and minting no longer spends the login budget. Drop the options when you
+  next touch the app; they are removed in 2.0. The browser half is
+  `@inator/ui-kit` 1.68.0 (#254), whose token dialog asks for no password;
+  with an older ui-kit set `:require-current-password="false"` instead of
+  dropping the prop (its `SettingsTokensPage` defaults it to `true`).
   `POST /auth/password` still needs the current password.
 
 ## 1.11.0 — 2026-11-15

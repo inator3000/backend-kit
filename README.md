@@ -289,7 +289,7 @@ when browser sessions are on, the `current_password_invalid`,
 `password_policy_violation` and `password_change_requires_browser_session`
 codes of `POST /auth/password`, 400 / 404 / 409 on the token and invite
 routes, and every 429 (sign-in, registration, invite guesses, refresh,
-password and token attempts, profile updates) with its `Retry-After` header.
+password attempts, profile updates) with its `Retry-After` header.
 A limit that is switched off is not listed. A 422 with a code stands next to
 FastAPI's validation error under `anyOf`.
 
@@ -3016,6 +3016,12 @@ token_requires_password=...)` and `TokensConfig(require_current_password=...,
 password_work_limiter=..., password_attempt_limiter=...)` are still accepted
 and ignored, and so is a `currentPassword` an older UI kit (`requireCurrentPassword`)
 still sends. All of them go in 2.0; drop them when you next touch the app.
+
+The browser half is `@inator/ui-kit` 1.68.0 (ui-kit #254): its token
+dialog asks for no password and ignores `requireCurrentPassword`. With an
+older ui-kit, whose `SettingsTokensPage` defaults the prop to `true`, set
+`:require-current-password="false"` until you upgrade; dropping the prop
+there keeps the password field, which an OIDC account cannot fill.
 `POST /auth/password` still needs the current password.
 
 ### Token scopes (opt-in)
