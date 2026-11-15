@@ -69,6 +69,28 @@ class SQLAdminAccounts:
             .all()
         )
 
+    async def enabled_admins(self) -> list[Any]:
+        """The ids of every enabled admin, in id order, read without a lock.
+
+        For an answer, not a rule: a command that keeps an admin locks
+        them first (:meth:`lock_enabled_admins`), so its own read is exact;
+        locking them here, after the command's target, would take the
+        locks in the other order and deadlock against it.
+        """
+
+        U = self._user
+        return list(
+            (
+                await self._db.execute(
+                    select(U.id)
+                    .where(U.is_admin.is_(True), U.disabled_at.is_(None))
+                    .order_by(U.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
     async def last_seen(self) -> dict[Any, datetime]:
         """Per user, the latest browser-session activity or API-token use."""
 

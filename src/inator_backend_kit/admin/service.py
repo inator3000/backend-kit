@@ -263,8 +263,9 @@ class AdminService:
 
         await uow.accounts.reload(user)
         out = self._user_out(user, await uow.accounts.last_seen())
-        # The admins as this command leaves them (its own change flushed).
-        admins = await uow.accounts.lock_enabled_admins()
+        # The admins as this command leaves them (its own change flushed),
+        # read without a lock: it only words the row (see enabled_admins).
+        admins = await uow.accounts.enabled_admins()
         return admin_user_row(
             out,
             actor_id=actor_id,

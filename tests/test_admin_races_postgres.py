@@ -1,11 +1,12 @@
-"""The two races of the admin model, on PostgreSQL where they can happen.
+"""The races of the admin model, on PostgreSQL where they can happen.
 
-Two first registrations at once must make one admin, and two admins
-demoting each other at once must leave one. SQLite serialises writers, so
-only PostgreSQL shows whether the database guards hold. Skipped unless
-INATOR_BACKEND_KIT_TEST_POSTGRES_URL names a postgresql+asyncpg URL whose
-user may create databases; the ``postgres-release-gate`` job sets it and
-fails if the module is skipped.
+Two first registrations at once must make one admin, two admins demoting
+each other at once must leave one, and one admin promoting or enabling an
+account while another disables it must not deadlock. SQLite serialises
+writers, so only PostgreSQL shows whether the database guards hold.
+Skipped unless INATOR_BACKEND_KIT_TEST_POSTGRES_URL names a
+postgresql+asyncpg URL whose user may create databases; the
+``postgres-release-gate`` job sets it and fails if the module is skipped.
 """
 
 from __future__ import annotations
@@ -169,3 +170,46 @@ async def test_two_admins_demoting_each_other_at_once_leave_one() -> None:
         r.text for r in responses
     ]
     assert admins == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["promote", "enable"])
+async def test_a_promotion_or_an_enable_beside_a_disable_does_not_deadlock(change: str) -> None:
+    async with scratch_database() as url:
+        deployment = await deploy(url)
+        try:
+            async with running(deployment), client(deployment.app) as http:
+                misaka = await first_admin(http)
+                await invited_user(deployment, misaka, "rei")
+                await invited_user(deployment, misaka, "asuka")
+                users = (await http.get("/api/admin/users", headers=misaka)).json()
+                ids = {user["username"]: user["id"] for user in users}
+                await http.patch(
+                    f"/api/admin/users/{ids['rei']}",
+                    json={"is_admin": True},
+                    headers=misaka,
+                )
+                if change == "enable":
+                    await http.post(f"/api/admin/users/{ids['asuka']}/disable", headers=misaka)
+                async with client(deployment.app, "203.0.113.91") as rei_client:
+                    rei = bearer(await login(rei_client, "rei"))
+                    await slow_user_writes(deployment)
+                    responses = await asyncio.gather(
+                        http.patch(
+                            f"/api/admin/users/{ids['asuka']}",
+                            json={"is_admin": True},
+                            headers=misaka,
+                        )
+                        if change == "promote"
+                        else http.post(
+                            f"/api/admin/users/{ids['asuka']}/enable", headers=misaka
+                        ),
+                        rei_client.post(
+                            f"/api/admin/users/{ids['asuka']}/disable", headers=rei
+                        ),
+                    )
+        finally:
+            await deployment.engine.dispose()
+
+    # Both answer, in whichever order the database ran them.
+    assert [r.status_code for r in responses] == [200, 200], [r.text for r in responses]
