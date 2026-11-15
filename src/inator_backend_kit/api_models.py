@@ -7,6 +7,7 @@ shape without changing that runtime representation.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -98,6 +99,20 @@ class ApiTokenOut(ExtensibleResponseModel):
 class ApiTokenCreatedOut(ApiTokenOut):
     plaintext: str
 
+
+
+class TokenWhoamiOut(StrictResponseModel):
+    """``GET /tokens/whoami``: the account a credential acts as.
+
+    ``via`` says which credential answered; for an API token its name, expiry
+    and workspace (None for a session, or a token of no workspace).
+    """
+
+    username: str
+    via: Literal["api_token", "jwt"]
+    token_name: str | None = None
+    token_expires_at: datetime | None = None
+    workspace_id: str | None = None
 
 class OperationOkOut(StrictResponseModel):
     ok: bool

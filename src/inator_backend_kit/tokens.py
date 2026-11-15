@@ -51,7 +51,7 @@ from .dependency_error_responses import (
 )
 from .deps import _access_token_user_loader, _register_access_token_dependency
 from .request_auth import get_request_auth_context, set_request_auth_context
-from .api_models import ApiTokenCreatedOut, ApiTokenOut, OperationOkOut
+from .api_models import ApiTokenCreatedOut, ApiTokenOut, OperationOkOut, TokenWhoamiOut
 from .validation import bounded_string
 from .auth import CURRENT_PASSWORD_INVALID
 from .rate_limit import SlidingWindowRateLimiter
@@ -167,15 +167,6 @@ class TokensConfig:
     scopes: tuple[str, ...] = ()
     get_token_user: Optional[Callable[..., Any]] = None
 
-
-class TokenWhoamiOut(BaseModel):
-    """``GET /tokens/whoami``: the account a credential acts as."""
-
-    username: str
-    via: Literal["api_token", "jwt"]
-    token_name: Optional[str] = None
-    token_expires_at: Optional[datetime] = None
-    workspace_id: Optional[str] = None
 
 
 def api_token_scopes(token: Any) -> frozenset[str]:

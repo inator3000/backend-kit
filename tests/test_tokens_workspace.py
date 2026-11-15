@@ -347,3 +347,30 @@ async def test_combined_auth_marks_jwt_and_jwt_wins_over_api_token() -> None:
     assert auth is not None
     assert auth.kind == "jwt"
     assert auth.api_token is None
+
+
+@pytest.mark.asyncio
+async def test_whoami_names_the_workspace_a_token_acts_in() -> None:
+    user = User(id=3, username="asuka")
+    workspace_id = uuid7()
+    token = token_row(user.id, workspace_id)
+    db = FakeSession(FakeResult(scalar=token), FakeResult(scalar=user))
+    dependency = make_api_token_auth(ApiToken, User, unused_dependency)
+    router = create_tokens_router(
+        TokensConfig(
+            token_model=ApiToken,
+            get_db=unused_dependency,
+            get_current_user=unused_dependency,
+            get_current_workspace=unused_dependency,
+            get_token_user=dependency,
+            prefix="health_",
+        )
+    )
+    whoami = route_endpoint(router, "/tokens/whoami", "GET")
+    request = make_request({"X-API-Token": "health_secret"})
+
+    answered = await whoami(request=request, user=await dependency(request, db=db))
+
+    assert answered["workspace_id"] == str(workspace_id)
+    assert answered["via"] == "api_token"
+    assert answered["token_name"] == "Fitness sync"

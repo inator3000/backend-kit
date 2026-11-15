@@ -276,6 +276,8 @@ async def each(ids, one) -> list[BulkResultOut]:
         try:
             outcome = await one(item_id)  # the single command: its own UoW, its rules
         except ApplicationError as error:
+            if error.kind is ErrorKind.INTERNAL:
+                raise  # not this item's: it ends the request, fail-closed
             results.append(BulkResultOut(id=item_id, outcome="failed", code=error.code, message=error.message))
         else:
             results.append(BulkResultOut(id=item_id, outcome=outcome))  # "done" | "unchanged"
@@ -287,8 +289,9 @@ async def each(ids, one) -> list[BulkResultOut]:
   do one row at a time. The request's own checks (role, the target the whole
   request names, a size cap on `ids`) run once, before any item, and refuse
   the whole request.
-- What one item breaks fails that item alone (an `ApplicationError` becomes its
-  `failed` result with the error's code and message); what went before stays
+- What one item breaks fails that item alone (a semantic `ApplicationError`,
+  not found, conflict, refused, becomes its `failed` result with the error's
+  code and message; an `INTERNAL` one is re-raised); what went before stays
   committed. An unexpected failure (the database gone) ends the request, with
   the items before it committed, as N single requests would have left them.
 - Answer `200` with counts (`done`, `unchanged`, `failed`) and one result per

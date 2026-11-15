@@ -8,9 +8,12 @@ signed-in browser gets its own account.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+
+from inator_backend_kit.datetimes import as_utc
 
 from test_password_change import PASSWORD, add_user, browser, sign_in
 from test_token_password import deploy, mint
@@ -25,7 +28,9 @@ async def test_a_new_token_alone_answers_whoami_with_its_owner_and_name(
         await add_user(deployment)
         async with browser(deployment.app) as tab:
             access = await sign_in(tab)
-            minted = (await mint(tab, access, current_password=PASSWORD)).json()
+            minted = (
+                await mint(tab, access, current_password=PASSWORD, expiresIn="30d")
+            ).json()
             by_token = await tab.get(
                 "/tokens/whoami", headers={"X-API-Token": minted["plaintext"]}
             )
@@ -39,6 +44,10 @@ async def test_a_new_token_alone_answers_whoami_with_its_owner_and_name(
         body = by_token.json()
         assert body["via"] == "api_token"
         assert body["token_name"] == "cli"
+        expires = as_utc(datetime.fromisoformat(body["token_expires_at"]))
+        left = expires - datetime.now(timezone.utc)
+        assert timedelta(days=29, hours=23) < left <= timedelta(days=30)
+        assert body["workspace_id"] is None, "a token of no workspace"
         assert body["username"] == by_session.json()["username"]
         assert by_session.status_code == 200
         assert by_session.json()["via"] == "jwt"

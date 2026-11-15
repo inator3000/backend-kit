@@ -595,7 +595,7 @@ return stored_file_response(
 | `ensure_first_invite`   | deprecated: bootstrap invite (7 days) seeded at startup; code never logged |
 | `bootstrap_from_env`    | first account registers with `BOOTSTRAP_CODE` and is the admin |
 | `create_admin_router`   | `/admin`: accounts (disable, reset, admin flag, delete hook) and instance settings |
-| `create_tokens_router`  | `/tokens` GET/POST/DELETE for long-lived API tokens          |
+| `create_tokens_router`  | `/tokens` GET/POST/DELETE for long-lived API tokens; `GET /tokens/whoami` (with `get_token_user`) answers who a token is |
 | `make_api_token_auth`   | dep that resolves `X-API-Token` header → User                |
 | `make_jwt_or_token_auth`| dep accepting EITHER Bearer JWT OR `X-API-Token`             |
 | `setup_inator_app`      | shared middleware, auth/system routes, DB readiness and SPA   |
@@ -2967,6 +2967,9 @@ app.include_router(
             get_current_user=get_jwt_user,
             get_current_workspace=get_jwt_workspace,
             prefix="mn_",
+            # GET /api/tokens/whoami, the ui-kit token quick start's request:
+            # answered by an X-API-Token alone (get_user_or_token: below).
+            get_token_user=get_user_or_token,
         ),
         prefix="/api/tokens",
     )

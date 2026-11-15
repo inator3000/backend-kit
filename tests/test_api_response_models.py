@@ -164,6 +164,16 @@ def test_shared_routes_publish_concrete_openapi_response_contracts() -> None:
         "revoked_at",
     }
 
+    whoami = resolve_schema(document, response_schema(document, "/tokens/whoami", "get"))
+    assert set(whoami["properties"]) == {
+        "username",
+        "via",
+        "token_name",
+        "token_expires_at",
+        "workspace_id",
+    }
+    assert whoami.get("additionalProperties") is False
+
     token_list = response_schema(document, "/tokens", "get")
     token = resolve_schema(document, token_list["items"])
     assert {
