@@ -5,6 +5,43 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.12.0 — 2026-11-15
+
+A minor release for a settings round: new personal
+workspaces are named after their owner, only admins create invites unless an
+admin chose otherwise, the invite list says when an invite was revoked, and a
+new API token has a real request to try. The browser half is
+`@inator/ui-kit` 1.68.0. No migration: no stored row changes.
+
+### Added
+
+- `GET /tokens/whoami` (`create_auth_bundle`; `TokensConfig.get_token_user`):
+  answered by an `X-API-Token` alone (or a signed-in session), it says the
+  account (`username`), `via` (`api_token` | `jwt`) and, for a token, its
+  `token_name`, `token_expires_at` and `workspace_id`. The ui-kit's token
+  quick start shows `curl -H "X-API-Token: …" <origin>/api/tokens/whoami`
+  instead of an example URL that did not exist.
+- The invite list (`GET /invites`, `InviteOut`, `HashedInviteOut`) carries
+  `revoked_at`, so a revoked invite (and an expired one deleted afterwards)
+  is told from an expired one. An application's own `response_model` without
+  the field is answered as before.
+- `default_personal_workspace_name(user)`: "<display name or username>'s
+  workspace", cut to the 128 characters of the name column.
+- docs/application-architecture.md, "One action over many rows": a bulk route
+  is N single commands, each in its own unit of work, each item's result
+  answered with counts.
+
+### Changed
+
+- `make_personal_workspace_provisioner` names a new personal workspace
+  `default_personal_workspace_name(user)` instead of "Personal" for everybody
+  (a switcher shared with others could not tell them apart). `name_fn` still
+  replaces it; an existing workspace keeps its name (no rename, no migration).
+- `invites.creators` defaults to `admins`: on an instance whose admin never
+  chose, only admins create invites. A stored `all` is kept; an application
+  without a settings table (no `setting_model`, nobody can choose) still lets
+  every user create them.
+
 ## 1.11.0 — 2026-11-15
 
 A minor release: the admin API says on each account row what the admin may

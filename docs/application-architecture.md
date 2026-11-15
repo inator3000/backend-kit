@@ -262,6 +262,44 @@ spans multiple aggregates in the same database, expose them from one app-owned
 UoW. Cross-system atomicity requires an idempotency/outbox/saga design, not a
 larger database transaction disguised as a service call.
 
+### One action over many rows
+
+A bulk route (`POST /things:bulk`: move, mark or delete what the user picked)
+is N single commands, not one big transaction. Each item goes through the
+single route's own command, in its own unit of work, and its outcome is that
+item's result:
+
+```python
+async def each(ids, one) -> list[BulkResultOut]:
+    results = []
+    for item_id in ids:
+        try:
+            outcome = await one(item_id)  # the single command: its own UoW, its rules
+        except ApplicationError as error:
+            results.append(BulkResultOut(id=item_id, outcome="failed", code=error.code, message=error.message))
+        else:
+            results.append(BulkResultOut(id=item_id, outcome=outcome))  # "done" | "unchanged"
+    return results
+```
+
+- The rules are the single route's, checked again for each item (inside the
+  lock its command takes), so a bulk action can do nothing a user could not
+  do one row at a time. The request's own checks (role, the target the whole
+  request names, a size cap on `ids`) run once, before any item, and refuse
+  the whole request.
+- What one item breaks fails that item alone (an `ApplicationError` becomes its
+  `failed` result with the error's code and message); what went before stays
+  committed. An unexpected failure (the database gone) ends the request, with
+  the items before it committed, as N single requests would have left them.
+- Answer `200` with counts (`done`, `unchanged`, `failed`) and one result per
+  item, so the client can say "Moved 7; 1 could not be moved: …" and keep the
+  failed ones selected. Do not answer an error status for a partial result.
+- Bound the request (`ids` at most a few hundred); a client with more sends
+  them in turns.
+- Do not wrap the loop in an outer transaction or nest UoWs (see above): one
+  failing item would roll back the others, and a lock taken for the whole list
+  holds every row the request names.
+
 ## Locks and external I/O
 
 Keep database locks short and deterministic:

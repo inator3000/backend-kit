@@ -785,3 +785,22 @@ async def test_auth_bundle_forwards_invite_limit_overrides(tmp_path: Path) -> No
         expires = expiry(defaulted.json()["expires"])
         assert expires is not None
         assert before + timedelta(days=1) <= expires <= after + timedelta(days=1)
+
+
+@pytest.mark.asyncio
+async def test_the_list_says_when_an_invite_was_revoked(tmp_path: Path) -> None:
+    # Misaka (item 27): a deleted invite showed in All as "expired today".
+    # The list carries revoked_at, so a revoked invite reads as revoked and an
+    # expired one deleted afterwards can be told from one revoked in time.
+    async with invite_api(tmp_path) as api:
+        asuka = await api.add_user("asuka")
+        live, gone = await api.fill(asuka, 2)
+        await api.revoke(asuka, gone)
+        listed = await api.client.get("/invites", headers={"X-Test-User": str(asuka)})
+
+        rows = {row["code"]: row for row in listed.json()}
+        assert rows[gone]["status"] == "revoked"
+        revoked_at = datetime.fromisoformat(rows[gone]["revoked_at"])
+        assert abs((as_utc(revoked_at) - datetime.now(timezone.utc)).total_seconds()) < 60
+        assert rows[live]["status"] == "unused"
+        assert rows[live]["revoked_at"] is None

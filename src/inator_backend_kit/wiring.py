@@ -479,6 +479,7 @@ def create_auth_bundle(
                 password_work_limiter=resolved_password_work_limiter,
                 password_attempt_limiter=shared_login_limiter,
                 scopes=tuple(token_scopes),
+                get_token_user=getattr(deps, "get_current_user", None),
             ),
             prefix="/tokens",
         ),

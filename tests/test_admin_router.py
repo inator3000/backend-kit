@@ -296,6 +296,9 @@ async def test_only_admins_create_invites_when_the_setting_says_so(
     async with client(deployment.app) as http:
         admin = await first_admin(http)
         rei = await invited_user(deployment, admin, "rei")
+        await http.patch(
+            "/api/admin/settings", json={"invite_creators": "all"}, headers=admin
+        )
         before = await http.post("/api/invites", json={}, headers=rei)
         await http.patch(
             "/api/admin/settings", json={"invite_creators": "admins"}, headers=admin
@@ -308,6 +311,36 @@ async def test_only_admins_create_invites_when_the_setting_says_so(
     assert after.status_code == 403
     assert rei_view["can_create"] is False
     assert admin_still.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_by_default_only_admins_create_invites_and_a_stored_all_stays(
+    deployment: Deployment,
+) -> None:
+    # Misaka (item 22): an instance whose admin never chose lets admins alone
+    # make invites; one that chose "Everyone" keeps that choice.
+    async with client(deployment.app) as http:
+        admin = await first_admin(http)
+        rei = await invited_user(deployment, admin, "rei")
+        shown = (await http.get("/api/admin/settings", headers=admin)).json()
+        refused = await http.post("/api/invites", json={}, headers=rei)
+        rei_view = (await http.get("/api/invites/settings", headers=rei)).json()
+        admin_may = await http.post("/api/invites", json={}, headers=admin)
+        await http.patch(
+            "/api/admin/settings", json={"invite_creators": "all"}, headers=admin
+        )
+        await http.patch(
+            "/api/admin/settings", json={"registration_mode": "invite"}, headers=admin
+        )
+        kept = (await http.get("/api/admin/settings", headers=admin)).json()
+        allowed = await http.post("/api/invites", json={}, headers=rei)
+
+    assert shown["invite_creators"] == "admins"
+    assert refused.status_code == 403
+    assert rei_view["can_create"] is False
+    assert admin_may.status_code == 200
+    assert kept["invite_creators"] == "all"
+    assert allowed.status_code == 200
 
 
 @pytest.mark.asyncio

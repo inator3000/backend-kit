@@ -7,8 +7,10 @@ application before it had the table.
 
 - ``registration.mode``: ``invite`` (an invite code is required), ``open``
   (anyone may register, no code) or ``closed`` (nobody may).
-- ``invites.creators``: ``all`` (every user may create invites) or
-  ``admins``.
+- ``invites.creators``: ``admins`` (the default: only admins create
+  invites) or ``all`` (every user may). An instance that stored ``all``
+  keeps it; an application without the table (nobody can choose) lets
+  every user create them, as before.
 - ``invites.default_expires_in``: the lifetime of an invite whose request
   names none, within the application's ``invite_max_expires_in``.
 - ``bootstrap.claim``: written once, in the transaction that registers the
@@ -39,7 +41,7 @@ BOOTSTRAP_CLAIM_KEY = "bootstrap.claim"
 @dataclass(frozen=True)
 class InstanceSettings:
     registration_mode: str = "invite"
-    invite_creators: str = "all"
+    invite_creators: str = "admins"
     # None: the application's InvitesConfig.default_expires_in.
     invite_default_expires_in: str | None = None
 

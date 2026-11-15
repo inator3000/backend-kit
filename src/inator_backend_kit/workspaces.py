@@ -481,15 +481,41 @@ def make_workspace_me_extra(workspace_model: type, membership_model: type):
     return me_extra
 
 
+PERSONAL_WORKSPACE_NAME_MAX = 128
+
+
+def default_personal_workspace_name(user: Any) -> str:
+    """``"<display name or username>'s workspace"``, within the name column.
+
+    The user's ``display_name`` when it has a non-blank one, else its
+    ``username``; "My workspace" for a user with neither. A long name is cut
+    so the whole fits the 128 characters of ``WorkspaceMixin.name``.
+    """
+
+    suffix = "'s workspace"
+    for field in ("display_name", "username"):
+        value = getattr(user, field, None)
+        if isinstance(value, str) and value.strip():
+            owner = value.strip()[: PERSONAL_WORKSPACE_NAME_MAX - len(suffix)]
+            return f"{owner}{suffix}"
+    return "My workspace"
+
+
 def make_personal_workspace_provisioner(
     workspace_model: type,
     membership_model: type,
     name_fn: Callable[[Any], str] | None = None,
 ):
-    """Build an idempotent after-registration personal workspace hook."""
+    """Build an idempotent after-registration personal workspace hook.
+
+    A new personal workspace is named by ``name_fn(user)``, by default
+    :func:`default_personal_workspace_name` ("asuka's workspace"), so a
+    workspace switcher shared with others tells them apart. An existing
+    workspace keeps its name: the hook never renames one.
+    """
 
     W, M = workspace_model, membership_model
-    resolve_name = name_fn or (lambda _user: "Personal")
+    resolve_name = name_fn or default_personal_workspace_name
 
     async def provision(user: Any, db: AsyncSession) -> Any:
         workspace = (

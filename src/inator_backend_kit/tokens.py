@@ -137,6 +137,12 @@ class TokensConfig:
     password_attempt_limiter:
                        the auth router's login limiter, so minting guesses the
                        password no faster than the sign-in form.
+    get_token_user:    dep accepting a Bearer JWT or an ``X-API-Token`` (the
+                       backend's ``get_current_user``). With it the router adds
+                       ``GET /tokens/whoami``: who the credential is and, for an
+                       API token, its name, expiry and workspace, the request a
+                       new token's quick start shows, answered by the token
+                       alone.
     scopes:            narrower scopes a token may be minted with besides
                        ``all`` (e.g. ``("measurements",)``). Non-empty means
                        ``POST /tokens`` takes ``scopes`` (default ``["all"]``),
@@ -159,6 +165,17 @@ class TokensConfig:
     password_work_limiter: PasswordWorkLimiter | None = None
     password_attempt_limiter: SlidingWindowRateLimiter | None = None
     scopes: tuple[str, ...] = ()
+    get_token_user: Optional[Callable[..., Any]] = None
+
+
+class TokenWhoamiOut(BaseModel):
+    """``GET /tokens/whoami``: the account a credential acts as."""
+
+    username: str
+    via: Literal["api_token", "jwt"]
+    token_name: Optional[str] = None
+    token_expires_at: Optional[datetime] = None
+    workspace_id: Optional[str] = None
 
 
 def api_token_scopes(token: Any) -> frozenset[str]:
@@ -414,6 +431,24 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
             raise HTTPException(401, "User not found")
         if current_hash != verified_hash:
             raise wrong_password
+
+    if cfg.get_token_user is not None:
+
+        @router.get("/whoami", response_model=TokenWhoamiOut)
+        async def whoami(
+            request: Request,
+            user: Any = Depends(cfg.get_token_user),
+        ) -> dict:
+            context = get_request_auth_context(request)
+            token = context.api_token if context is not None else None
+            workspace_id = getattr(token, "workspace_id", None) if token is not None else None
+            return {
+                "username": str(getattr(user, "username", "")),
+                "via": "api_token" if token is not None else "jwt",
+                "token_name": getattr(token, "name", None) if token is not None else None,
+                "token_expires_at": getattr(token, "expires_at", None) if token is not None else None,
+                "workspace_id": str(workspace_id) if workspace_id is not None else None,
+            }
 
     @router.get("", response_model=list[response_model])
     async def list_tokens(

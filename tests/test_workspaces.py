@@ -557,3 +557,47 @@ async def test_personal_workspace_provisioner_is_idempotent() -> None:
     assert existing_membership.role == "owner"
     assert user.default_workspace_id == workspace.id
     assert existing_db.added == []
+
+
+@pytest.mark.asyncio
+async def test_a_new_personal_workspace_is_named_after_its_owner() -> None:
+    # Misaka (item 20): every workspace was "Personal", so a switcher shared
+    # with others could not tell them apart.
+    user = User(id=8)
+    user.username = "asuka"
+    user.default_workspace_id = None
+    provision = make_personal_workspace_provisioner(Workspace, Membership)
+    workspace = await provision(user, FakeSession(FakeResult(scalar=None), FakeResult(scalar=None)))
+    assert workspace.name == "asuka's workspace"
+
+    named = User(id=9)
+    named.username = "rei"
+    named.display_name = "Rei Ayanami"
+    named.default_workspace_id = None
+    shown = await provision(named, FakeSession(FakeResult(scalar=None), FakeResult(scalar=None)))
+    assert shown.name == "Rei Ayanami's workspace"
+
+    long = User(id=10)
+    long.username = "x" * 200
+    long.default_workspace_id = None
+    cut = await provision(long, FakeSession(FakeResult(scalar=None), FakeResult(scalar=None)))
+    assert len(cut.name) == 128 and cut.name.endswith("'s workspace")
+
+    own = make_personal_workspace_provisioner(Workspace, Membership, name_fn=lambda _u: "Home")
+    other = User(id=11)
+    other.username = "misaka"
+    other.default_workspace_id = None
+    assert (await own(other, FakeSession(FakeResult(scalar=None), FakeResult(scalar=None)))).name == "Home"
+
+
+@pytest.mark.asyncio
+async def test_an_existing_personal_workspace_keeps_its_name() -> None:
+    user = User(id=12)
+    user.username = "asuka"
+    user.default_workspace_id = None
+    existing = Workspace(name="Personal", kind="personal", personal_owner_user_id=user.id)
+    membership = Membership(workspace_id=existing.id, user_id=user.id, role="owner")
+    provision = make_personal_workspace_provisioner(Workspace, Membership)
+    same = await provision(user, FakeSession(FakeResult(scalar=existing), FakeResult(scalar=membership)))
+    assert same is existing
+    assert same.name == "Personal"

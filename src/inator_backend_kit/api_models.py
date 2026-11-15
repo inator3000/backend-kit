@@ -51,6 +51,9 @@ class InviteOut(StrictResponseModel):
     expires: str | None
     redeemed_at: str | None
     redeemed_as: str | None
+    # When it was revoked, or deleted once expired: the list tells a revoked
+    # invite from an expired one by it.
+    revoked_at: str | None = None
 
 
 class HashedInviteOut(StrictResponseModel):
@@ -70,6 +73,7 @@ class HashedInviteOut(StrictResponseModel):
     expires: str | None
     redeemed_at: str | None
     redeemed_as: str | None
+    revoked_at: str | None = None
 
 
 class InviteSettingsOut(StrictResponseModel):

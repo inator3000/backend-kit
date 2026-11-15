@@ -161,6 +161,7 @@ def test_shared_routes_publish_concrete_openapi_response_contracts() -> None:
         "expires",
         "redeemed_at",
         "redeemed_as",
+        "revoked_at",
     }
 
     token_list = response_schema(document, "/tokens", "get")

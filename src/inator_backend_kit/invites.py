@@ -385,6 +385,17 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
             )
         return conditions
 
+    # When it was revoked (or deleted once expired), for the list to tell the
+    # two apart; only for a response model that names the field, so an
+    # application's own strict model keeps its contract.
+    shows_revoked = "revoked_at" in response_model.model_fields
+
+    def _revoked(inv: Any) -> dict:
+        if not shows_revoked:
+            return {}
+        at = getattr(inv, "revoked_at", None)
+        return {"revoked_at": at.isoformat() if at else None}
+
     async def _to_dict(db: AsyncSession, inv: Any) -> dict:
         redeemed_as: Optional[str] = None
         if inv.used_by_user_id is not None:
@@ -402,6 +413,7 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
                 "expires":     inv.expires_at.isoformat() if getattr(inv, "expires_at", None) else None,
                 "redeemed_at": inv.used_at.isoformat() if inv.used_at else None,
                 "redeemed_as": redeemed_as,
+                **_revoked(inv),
             }
         return {
             "code":         inv.code,
@@ -411,6 +423,7 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
             "expires":      inv.expires_at.isoformat() if getattr(inv, "expires_at", None) else None,
             "redeemed_at":  inv.used_at.isoformat() if inv.used_at else None,
             "redeemed_as":  redeemed_as,
+            **_revoked(inv),
         }
 
     @router.get("", response_model=list[response_model])
@@ -425,6 +438,10 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
         return [await _to_dict(db, r) for r in rows]
 
     async def _settings(db: AsyncSession) -> InstanceSettings:
+        if Setting is None:
+            # No settings table: no admin can choose, so every user keeps
+            # the invites they always could make.
+            return InstanceSettings(invite_creators="all")
         return await read_instance_settings(db, Setting)
 
     def _may_create(settings: InstanceSettings, user: Any) -> bool:
