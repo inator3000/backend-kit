@@ -9,8 +9,9 @@ Releases before this file existed are described in their
 
 A minor release for a settings round: new personal
 workspaces are named after their owner, only admins create invites unless an
-admin chose otherwise, the invite list says when an invite was revoked, and a
-new API token has a real request to try. The browser half is
+admin chose otherwise, the invite list says when an invite was revoked, a
+new API token has a real request to try, and minting one no longer asks for
+the password. The browser half is
 `@inator/ui-kit` 1.68.0. No migration: no stored row changes.
 
 ### Added
@@ -41,6 +42,17 @@ new API token has a real request to try. The browser half is
   chose, only admins create invites. A stored `all` is kept; an application
   without a settings table (no `setting_model`, nobody can choose) still lets
   every user create them.
+- `POST /tokens` no longer asks for the current password (an account
+  that signs in through OIDC has none). Nothing breaks on upgrade:
+  `create_auth_bundle(token_requires_password=...)` (default now `False`) and
+  `TokensConfig.require_current_password`, `password_work_limiter`,
+  `password_attempt_limiter` are accepted and ignored, and a `currentPassword`
+  in the body (`@inator/ui-kit` ≤ 1.67 with `requireCurrentPassword`) is
+  ignored. The route's 400 `current_password_invalid`, 429
+  `token_create_rate_limited` and 401 responses leave its OpenAPI document,
+  and minting no longer spends the login budget. Drop the options and the
+  prop when you next touch the app; they are removed in 2.0.
+  `POST /auth/password` still needs the current password.
 
 ## 1.11.0 — 2026-11-15
 

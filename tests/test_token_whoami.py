@@ -23,7 +23,7 @@ from test_token_password import deploy, mint
 async def test_a_new_token_alone_answers_whoami_with_its_owner_and_name(
     tmp_path: Path,
 ) -> None:
-    deployment = await deploy(tmp_path, token_requires_password=True)
+    deployment = await deploy(tmp_path)
     try:
         await add_user(deployment)
         async with browser(deployment.app) as tab:

@@ -73,14 +73,14 @@ REFUSED = [
     (
         "post",
         "/tokens",
-        {"name": "cli\x00", "currentPassword": PASSWORD},
+        {"name": "cli\x00"},
         ["body", "name"],
         "text_unstorable",
     ),
     (
         "post",
         "/tokens",
-        {"name": "cli\r\nnext", "currentPassword": PASSWORD},
+        {"name": "cli\r\nnext"},
         ["body", "name"],
         "text_not_single_line",
     ),
@@ -199,7 +199,7 @@ async def assert_single_line_text_is_stored(deployment: TextDeployment) -> None:
         )
         token = await tab.post(
             "/tokens",
-            json={"name": "Ноутбук — CLI", "currentPassword": PASSWORD},
+            json={"name": "Ноутбук — CLI"},
             headers=headers,
         )
         invite = await tab.post("/invites", json={"note": "Для Рей"}, headers=headers)

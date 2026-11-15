@@ -6,9 +6,7 @@ slowdown on a hot path; cf. GitHub PAT design).
 
 A project provides its own ``ApiToken`` SQLAlchemy model and gets:
 
-  POST   /tokens         — create, returns plaintext ONCE (with
-                           ``require_current_password``, only for the
-                           account's current password)
+  POST   /tokens         — create, returns plaintext ONCE
   GET    /tokens         — list (no plaintext)
   DELETE /tokens/{id}    — revoke
 
@@ -40,7 +38,6 @@ from pydantic import BaseModel, Field, create_model
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ._auth_models import _LoginPassword
 from ._lifetimes import expires_at_after, parse_expires_in
 from ._account_state import is_account_disabled
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
@@ -53,31 +50,18 @@ from .deps import _access_token_user_loader, _register_access_token_dependency
 from .request_auth import get_request_auth_context, set_request_auth_context
 from .api_models import ApiTokenCreatedOut, ApiTokenOut, OperationOkOut, TokenWhoamiOut
 from .validation import bounded_string
-from .auth import CURRENT_PASSWORD_INVALID
 from .rate_limit import SlidingWindowRateLimiter
-from .security import PasswordWorkLimiter, verify_password
+from .security import PasswordWorkLimiter
 
 
-# Stable ``detail.code`` of a ``POST /tokens`` attempt over the login budget
-# when it requires the current password. A wrong password answers with the
-# code and message of ``POST /auth/password`` (``CURRENT_PASSWORD_INVALID``).
+# ``detail.code`` of the 429 ``POST /tokens`` gave while minting needed the
+# current password. Nothing answers it since 1.12.0; kept so an import of it
+# still works. Removed in 2.0.
 TOKEN_CREATE_RATE_LIMITED = "token_create_rate_limited"
 
 # What the token routes answer when they refuse a request themselves.
 _LIFETIME_REFUSED = DependencyErrorResponse(
     400, "expires_in is not a lifetime the server accepts"
-)
-_CURRENT_PASSWORD_REFUSED = DependencyErrorResponse(
-    400, "The current password is incorrect", codes=(CURRENT_PASSWORD_INVALID,)
-)
-_TOKEN_CREATE_RATE_LIMITED = DependencyErrorResponse(
-    429,
-    "Too many password attempts from this client; retry after the Retry-After delay",
-    codes=(TOKEN_CREATE_RATE_LIMITED,),
-    headers={"Retry-After": "Seconds until the next attempt can be accepted"},
-)
-_ACCOUNT_GONE_MEANWHILE = DependencyErrorResponse(
-    401, "The account was deleted during the request"
 )
 _TOKEN_NOT_FOUND = DependencyErrorResponse(
     404, "The user has no such token in this scope"
@@ -124,19 +108,12 @@ class TokensConfig:
     response_model:    optional replacement for list item responses.
     create_response_model:
                        optional replacement for the create response.
-    require_current_password:
-                       creating a token needs ``current_password`` in the
-                       body, verified with bcrypt: a stolen access token or
-                       an unattended signed-in browser cannot turn its
-                       minutes into a long-lived credential. A wrong password
-                       answers 400 ``current_password_invalid``; every attempt
-                       spends one request of ``password_attempt_limiter``
-                       (429 ``token_create_rate_limited``).
-    password_work_limiter:
-                       bcrypt gate, shared with the auth router.
-    password_attempt_limiter:
-                       the auth router's login limiter, so minting guesses the
-                       password no faster than the sign-in form.
+    require_current_password, password_work_limiter, password_attempt_limiter:
+                       ignored since 1.12.0 and removed in 2.0. Creating a
+                       token no longer asks for the current password (an
+                       account signed in through OIDC has none); a
+                       ``currentPassword`` an older client still sends is
+                       ignored.
     get_token_user:    dep accepting a Bearer JWT or an ``X-API-Token`` (the
                        backend's ``get_current_user``). With it the router adds
                        ``GET /tokens/whoami``: who the credential is and, for an
@@ -166,7 +143,6 @@ class TokensConfig:
     password_attempt_limiter: SlidingWindowRateLimiter | None = None
     scopes: tuple[str, ...] = ()
     get_token_user: Optional[Callable[..., Any]] = None
-
 
 
 def api_token_scopes(token: Any) -> frozenset[str]:
@@ -266,11 +242,6 @@ class _CreateTokenIn(BaseModel):
     model_config = {"populate_by_name": True}
 
 
-class _CreateTokenWithPasswordIn(_CreateTokenIn):
-    # camelCase like ``expiresIn``: the UI kit's panel payload is sent as is.
-    current_password: _LoginPassword = Field(alias="currentPassword")
-
-
 def _token_error(
     status_code: int,
     code: str,
@@ -348,14 +319,10 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         if out_fields or cfg.response_model is not None
         else ApiTokenCreatedOut
     )
-    create_input_model: type[BaseModel] = (
-        _CreateTokenWithPasswordIn if cfg.require_current_password else _CreateTokenIn
-    )
+    create_input_model: type[BaseModel] = _CreateTokenIn
     if with_scopes:
         create_input_model = create_model(
-            "CreateScopedTokenIn"
-            if not cfg.require_current_password
-            else "CreateScopedTokenWithPasswordIn",
+            "CreateScopedTokenIn",
             __base__=create_input_model,
             scopes=(
                 list[ScopeName],
@@ -371,57 +338,6 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         return None
 
     get_workspace = cfg.get_current_workspace or no_workspace_context
-    password_work_limiter = cfg.password_work_limiter or PasswordWorkLimiter()
-    if cfg.require_current_password and cfg.password_attempt_limiter is None:
-        # Without a budget POST /tokens is an unthrottled password oracle for
-        # whoever holds the session; create_auth_bundle passes the login one.
-        raise ValueError(
-            "TokensConfig.require_current_password needs "
-            "password_attempt_limiter (the auth router's login limiter)"
-        )
-
-    async def verify_current_password(
-        request: Request | None,
-        payload: Any,
-        user: Any,
-        user_id: Any,
-        db: AsyncSession,
-    ) -> None:
-        """Refuse unless ``payload.current_password`` is the user's password.
-
-        Runs as ``POST /auth/password`` does: the attempt is counted first,
-        bcrypt runs after the request's read transaction is released, and a
-        password replaced meanwhile counts as wrong.
-        """
-
-        limiter = cfg.password_attempt_limiter
-        if limiter is not None and request is not None:  # None: direct call
-            try:
-                limiter.check(request)
-            except HTTPException as exc:
-                raise _token_error(
-                    429,
-                    TOKEN_CREATE_RATE_LIMITED,
-                    "Too many password attempts",
-                    headers=exc.headers,
-                ) from exc
-        verified_hash = user.password_hash
-        await db.rollback()
-        wrong_password = _token_error(
-            400, CURRENT_PASSWORD_INVALID, "The current password is incorrect"
-        )
-        if not await password_work_limiter.run(
-            verify_password, payload.current_password, verified_hash
-        ):
-            raise wrong_password
-        User = type(user)
-        current_hash = (
-            await db.execute(select(User.password_hash).where(User.id == user_id))
-        ).scalar_one_or_none()
-        if current_hash is None:
-            raise HTTPException(401, "User not found")
-        if current_hash != verified_hash:
-            raise wrong_password
 
     if cfg.get_token_user is not None:
 
@@ -432,12 +348,18 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         ) -> dict:
             context = get_request_auth_context(request)
             token = context.api_token if context is not None else None
-            workspace_id = getattr(token, "workspace_id", None) if token is not None else None
+            workspace_id = (
+                getattr(token, "workspace_id", None) if token is not None else None
+            )
             return {
                 "username": str(getattr(user, "username", "")),
                 "via": "api_token" if token is not None else "jwt",
-                "token_name": getattr(token, "name", None) if token is not None else None,
-                "token_expires_at": getattr(token, "expires_at", None) if token is not None else None,
+                "token_name": getattr(token, "name", None)
+                if token is not None
+                else None,
+                "token_expires_at": getattr(token, "expires_at", None)
+                if token is not None
+                else None,
                 "workspace_id": str(workspace_id) if workspace_id is not None else None,
             }
 
@@ -459,17 +381,12 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
 
     async def create_token(
         payload: _CreateTokenIn,
-        # FastAPI always passes the request; only a direct call has none.
-        request: Request = None,  # type: ignore[assignment]
         user: Any = Depends(cfg.get_current_user),
         workspace: Any = Depends(get_workspace),
         db: AsyncSession = Depends(cfg.get_db),
     ) -> dict:
-        # Read before verification releases the transaction and expires them.
         user_id = user.id
         workspace_id = workspace.id if token_is_workspace_scoped else None
-        if cfg.require_current_password:
-            await verify_current_password(request, payload, user, user_id, db)
         plaintext = generate_token(cfg.prefix)
         ttl = parse_expires_in(payload.expires_in)
         token_kwargs: dict[str, Any] = dict(
@@ -497,19 +414,7 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
 
     create_token.__annotations__["payload"] = create_input_model
     router.post("", response_model=create_response_model)(create_token)
-    declare_dependency_error_responses(
-        create_token,
-        _LIFETIME_REFUSED,
-        *(
-            (
-                _CURRENT_PASSWORD_REFUSED,
-                _TOKEN_CREATE_RATE_LIMITED,
-                _ACCOUNT_GONE_MEANWHILE,
-            )
-            if cfg.require_current_password
-            else ()
-        ),
-    )
+    declare_dependency_error_responses(create_token, _LIFETIME_REFUSED)
 
     @router.delete("/{token_id}", response_model=OperationOkOut)
     async def revoke_token(

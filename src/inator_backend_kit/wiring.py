@@ -293,7 +293,7 @@ def create_auth_bundle(
     invite_default_expires_in: str = DEFAULT_INVITE_EXPIRES_IN,
     invite_max_expires_in: str | None = DEFAULT_INVITE_MAX_EXPIRES_IN,
     invite_max_unused_per_user: int | None = DEFAULT_INVITE_MAX_UNUSED_PER_USER,
-    token_requires_password: bool = True,
+    token_requires_password: bool = False,
     invite_failure_limit: int | None = DEFAULT_INVITE_FAILURE_LIMIT,
     invite_failure_window_seconds: float = DEFAULT_INVITE_FAILURE_WINDOW_SECONDS,
     token_revoked_on_password_change: bool = False,
@@ -318,13 +318,10 @@ def create_auth_bundle(
     ``invite_failure_window_seconds`` cap failed invite redemptions from all
     clients together (``AuthConfig`` describes them and their trade-off).
 
-    ``token_requires_password`` (on by default since 0.25.0) makes
-    ``POST /tokens`` require the current password (``current_password`` in
-    the body), checked like ``POST /auth/password``: same 400 for a wrong
-    one, same login budget, so a stolen access token alone cannot mint a
-    long-lived API token. The UI kit's token panel must send it
-    (``requireCurrentPassword``). It needs a login limit
-    (``login_rate_limit_per_minute``); ``False`` restores the old behaviour.
+    ``token_requires_password`` is ignored since 1.12.0 and removed in 2.0:
+    ``POST /tokens`` no longer asks for the current password (an account
+    signed in through OIDC has none), and a ``currentPassword`` an older UI
+    kit still sends is ignored. ``POST /auth/password`` still needs it.
 
     ``token_revoked_on_password_change=True`` makes ``POST /auth/password``
     also delete every API token of the user; ``token_revoked_on_revoke_all
@@ -411,13 +408,7 @@ def create_auth_bundle(
     resolved_password_work_limiter = password_work_limiter or PasswordWorkLimiter()
     # Dependencies built by hand (or by an older caller) may not carry one.
     session_factory = getattr(deps, "session_factory", None)
-    if token_requires_password and not login_rate_limit_per_minute:
-        raise ValueError(
-            "token_requires_password needs login_rate_limit_per_minute: minting "
-            "spends the login budget, and without one it is an unthrottled "
-            "password check"
-        )
-    # One login budget for sign-in, password change and token minting.
+    # One login budget for sign-in and password change.
     shared_login_limiter = (
         SlidingWindowRateLimiter(
             limit=login_rate_limit_per_minute,
@@ -475,9 +466,6 @@ def create_auth_bundle(
                 prefix=token_prefix,
                 response_model=token_response_model,
                 create_response_model=token_create_response_model,
-                require_current_password=token_requires_password,
-                password_work_limiter=resolved_password_work_limiter,
-                password_attempt_limiter=shared_login_limiter,
                 scopes=tuple(token_scopes),
                 get_token_user=getattr(deps, "get_current_user", None),
             ),

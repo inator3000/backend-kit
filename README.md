@@ -3003,40 +3003,20 @@ from the verified JWT workspace context, and list/revoke queries filter both
 row on request-local state so `make_get_current_workspace` can enforce its
 scope without changing the route's current-user type.
 
-### Minting needs the current password (on by default)
+### Minting does not ask for the password
 
-An access token lives ten minutes; an API token can live forever. With
-`create_auth_bundle(..., token_requires_password=True)`, the default since
-0.25.0 (`False` opts out; it needs `login_rate_limit_per_minute`) (or
-`TokensConfig(require_current_password=True, password_work_limiter=...,
-password_attempt_limiter=...)`), `POST /tokens` also takes `currentPassword`
-(or `current_password`), so a stolen access token or a browser left signed in
-cannot turn its minutes into a long-lived credential. It is checked as
-`POST /auth/password` checks it:
+`POST /tokens` needs a signed-in session and nothing else: since 1.12.0 it
+does not ask for the current password, because an account that signs in
+through OIDC has none. The token itself is the control: it is shown once,
+listed with its last use, revocable, and expires after `90d` unless the user
+picks another lifetime.
 
-| Status | `detail.code` | When |
-| --- | --- | --- |
-| 400 | `current_password_invalid` (`CURRENT_PASSWORD_INVALID`) | the password is wrong, or it was changed while it was being checked; same message as the password change |
-| 429 | `token_create_rate_limited` (`TOKEN_CREATE_RATE_LIMITED`) | the client is over its login budget; `Retry-After` says for how long |
-| 422 | FastAPI's validation list | `currentPassword` is missing |
-
-Every attempt spends one request of the client's login budget
-(`login_rate_limit_per_minute`), the bucket sign-in and the password change
-draw on, and bcrypt runs through the bundle's `PasswordWorkLimiter` after the
-request's read transaction is released. The option needs that budget:
-`create_auth_bundle` refuses it with the login limit off, and a hand-wired
-`create_tokens_router` must get the auth router's limiter as
-`password_attempt_limiter` (and the same `AuthConfig.login_limiter`), or it
-raises. An account deleted while its password is checked gets 401. Existing
-tokens, their lifetimes (`90d` default, `never`) and revocation are
-unchanged; a password change does not revoke API tokens unless the
-application opts in (see "Revoking API tokens with the sessions" below).
-
-Turn it on together with the UI kit's token panel prop
-`requireCurrentPassword`: the backend option makes `currentPassword` a
-required field (a panel that does not send it gets 422), and the panel sends
-it only when the prop is set. Regenerate the OpenAPI contract and the
-frontend types in the same change.
+Compatibility for one release line: `create_auth_bundle(...,
+token_requires_password=...)` and `TokensConfig(require_current_password=...,
+password_work_limiter=..., password_attempt_limiter=...)` are still accepted
+and ignored, and so is a `currentPassword` an older UI kit (`requireCurrentPassword`)
+still sends. All of them go in 2.0; drop them when you next touch the app.
+`POST /auth/password` still needs the current password.
 
 ### Token scopes (opt-in)
 

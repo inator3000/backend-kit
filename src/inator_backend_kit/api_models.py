@@ -100,7 +100,6 @@ class ApiTokenCreatedOut(ApiTokenOut):
     plaintext: str
 
 
-
 class TokenWhoamiOut(StrictResponseModel):
     """``GET /tokens/whoami``: the account a credential acts as.
 
@@ -113,6 +112,7 @@ class TokenWhoamiOut(StrictResponseModel):
     token_name: str | None = None
     token_expires_at: datetime | None = None
     workspace_id: str | None = None
+
 
 class OperationOkOut(StrictResponseModel):
     ok: bool

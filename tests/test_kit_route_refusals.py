@@ -335,24 +335,6 @@ async def _change_password_and_revoke_tokens_the_server_has_none_of(
         )
 
 
-async def _mint_a_token_with_a_wrong_password(deployment: Deployment) -> Response:
-    async with _client(deployment) as tab:
-        return await tab.post(
-            "/api/tokens",
-            json={"name": "cli", "currentPassword": "a wrong guess"},
-            headers=await _sign_in(tab),
-        )
-
-
-async def _mint_a_token_after_the_budget(deployment: Deployment) -> Response:
-    async with _client(deployment) as tab:
-        return await tab.post(
-            "/api/tokens",
-            json={"name": "cli", "currentPassword": PASSWORD},
-            headers=await _sign_in(tab),
-        )
-
-
 async def _mint_a_token_with_a_lifetime_that_is_none(deployment: Deployment) -> Response:
     async with _client(deployment) as tab:
         return await tab.post(
@@ -540,28 +522,11 @@ _REFUSALS = {
         _update_the_profile_after_the_budget,
         deployment=_ONE_ATTEMPT,
     ),
-    "tokens: wrong current password": _Refusal(
-        "post",
-        "/api/tokens",
-        400,
-        _mint_a_token_with_a_wrong_password,
-        code="current_password_invalid",
-        deployment={"token_requires_password": True},
-    ),
-    "tokens: rate limit": _Refusal(
-        "post",
-        "/api/tokens",
-        429,
-        _mint_a_token_after_the_budget,
-        code="token_create_rate_limited",
-        deployment={"token_requires_password": True, **_ONE_ATTEMPT},
-    ),
     "tokens: lifetime that is none": _Refusal(
         "post",
         "/api/tokens",
         400,
         _mint_a_token_with_a_lifetime_that_is_none,
-        deployment={"token_requires_password": False},
     ),
     "tokens: unknown token": _Refusal(
         "delete", "/api/tokens/{token_id}", 404, _revoke_an_unknown_token
@@ -653,7 +618,6 @@ async def test_a_route_lists_no_refusal_its_configuration_rules_out(
         refresh_rate_limit_per_minute=None,
         registration_rate_limit_per_minute=None,
         invite_failure_limit=None,
-        token_requires_password=False,
     )
     try:
         async with _client(deployment) as client:
@@ -679,7 +643,6 @@ async def test_a_route_lists_no_refusal_its_configuration_rules_out(
         tmp_path / "browser",
         login_rate_limit_per_minute=None,
         invite_max_unused_per_user=None,
-        token_requires_password=False,
     )
     try:
         async with _client(deployment) as client:
@@ -692,6 +655,23 @@ async def test_a_route_lists_no_refusal_its_configuration_rules_out(
     assert "password_policy_violation" in str(password["422"])
     assert "api_token_revocation_unavailable" not in str(password["422"])
     assert "409" not in paths["/api/invites"]["post"]["responses"]
+
+
+@pytest.mark.asyncio
+async def test_minting_a_token_publishes_no_password_refusal(tmp_path: Path) -> None:
+    # The login limit is on, but POST /tokens no longer checks a password,
+    # so it has no 429 and no current_password_invalid to retry or show.
+    deployment = await _deploy(tmp_path, token_requires_password=True)
+    try:
+        async with _client(deployment) as client:
+            paths = (await client.get("/openapi.json")).json()["paths"]
+    finally:
+        await deployment.engine.dispose()
+
+    responses = paths["/api/tokens"]["post"]["responses"]
+    assert "429" not in responses
+    assert "current_password_invalid" not in str(responses)
+    assert "429" in paths["/api/auth/login"]["post"]["responses"]
 
 
 @pytest.mark.asyncio
