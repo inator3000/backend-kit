@@ -96,6 +96,24 @@ async def test_a_command_answers_a_finished_response_and_persists(
 
 
 @pytest.mark.asyncio
+async def test_a_command_without_an_actor_answers_the_last_admins_row_as_the_last(
+    deployment: Deployment,
+) -> None:
+    # A CLI is no account: the only enabled admin's row says it is the last,
+    # after the command, whoever's it is; rei's (not an admin) does not.
+    users = await ids(deployment)
+    async with deployment.sessions() as db:
+        service = AdminService.for_session(CONFIG, db)
+        misaka = await service.enable_user(users["misaka"])
+        rei = await service.enable_user(users["rei"])
+
+    last = "The instance’s last admin: make another account an admin first"
+    assert (misaka.can_change_admin, misaka.can_disable) == (False, False)
+    assert (misaka.reasons.change_admin, misaka.reasons.disable) == (last, last)
+    assert (rei.can_change_admin, rei.can_disable) == (True, True)
+
+
+@pytest.mark.asyncio
 async def test_a_refused_command_raises_a_semantic_error_and_changes_nothing(
     deployment: Deployment,
 ) -> None:

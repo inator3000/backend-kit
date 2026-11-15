@@ -14,11 +14,15 @@ request, so a page offers only what the server allows:
 - a disabled account gets no reset code until it is enabled again.
 
 The application's ``user_row_fn`` (``AdminConfig``, ``create_auth_bundle``'s
-``admin_user_row_fn``) then has its own word on each row.
+``admin_user_row_fn``) then has its own word on each row: the ``reasons``
+it returns word the kit's refusals and add its own. A refusal of the kit's
+stays one (a reason the hook clears is the kit's again), and every
+``can_<x>`` is ``reasons.<x> is None``, whatever the hook set: the row
+never offers what the server refuses, nor an action whose reason it says.
 
-The acting admin is an enabled admin, so the last enabled admin is only ever
-their own account: a row answered after a command needs no count of the
-admins (``last_admin`` stays false), and the list counts them from its rows.
+:class:`AdminService` builds the rows inside its unit of work, before a
+command commits, so a hook that fails, or answers what is no row, rolls the
+command back.
 """
 
 from __future__ import annotations
@@ -27,6 +31,8 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from .config import AdminUserOut, AdminUserReasonsOut, AdminUserRowOut
+
+_ACTIONS = ("disable", "delete", "change_admin", "reset_password")
 
 OWN_ACCOUNT_REASON = "That’s you: another admin can do this"
 LAST_ADMIN_REASON = "The instance’s last admin: make another account an admin first"
@@ -38,6 +44,14 @@ UserRowFn = Callable[[AdminUserRowOut, str], AdminUserRowOut]
 
 def _first(*reasons: str | None) -> str | None:
     return next((reason for reason in reasons if reason), None)
+
+
+def _row(user: AdminUserOut, reasons: AdminUserReasonsOut) -> AdminUserRowOut:
+    return AdminUserRowOut(
+        **user.model_dump(include=set(AdminUserOut.model_fields)),
+        **{f"can_{action}": getattr(reasons, action) is None for action in _ACTIONS},
+        reasons=reasons,
+    )
 
 
 def admin_user_row(
@@ -63,15 +77,19 @@ def admin_user_row(
         change_admin=_first(own, last),
         reset_password=DISABLED_REASON if user.disabled else None,
     )
-    row = AdminUserRowOut(
-        **user.model_dump(),
-        can_disable=reasons.disable is None,
-        can_delete=reasons.delete is None,
-        can_change_admin=reasons.change_admin is None,
-        can_reset_password=reasons.reset_password is None,
-        reasons=reasons,
+    row = _row(user, reasons)
+    if user_row_fn is None:
+        return row
+    answered = user_row_fn(row, actor_id)
+    if not isinstance(answered, AdminUserRowOut):
+        raise TypeError(f"user_row_fn answered {type(answered).__name__}, not an AdminUserRowOut")
+    # Only its reasons count, validated (model_copy does not): a reason it
+    # clears where the kit refused is the kit's again; the flags follow.
+    worded = AdminUserReasonsOut.model_validate(answered.reasons.model_dump())
+    merged = AdminUserReasonsOut(
+        **{action: _first(getattr(worded, action), getattr(reasons, action)) for action in _ACTIONS}
     )
-    return user_row_fn(row, actor_id) if user_row_fn is not None else row
+    return _row(user, merged)
 
 
 def admin_user_rows(

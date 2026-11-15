@@ -1549,8 +1549,12 @@ def thing_rows(row: AdminUserRowOut, admin_id: str) -> AdminUserRowOut:
 auth = create_auth_bundle(..., setting_model=KitSetting, admin_user_row_fn=thing_rows)
 ```
 
-The hook turns things off and words them; turning on what the kit refuses
-does not make it allowed (the route still answers 409).
+Only the hook's `reasons` count: it words the kit's refusals and adds its
+own; a refusal of the kit's stays one (a reason it clears is the kit's
+again), and every `can_<x>` is `reasons.<x> is None`, so a row never offers
+what the server refuses. `AdminService` builds the rows inside its unit of
+work, before a command commits: a hook that raises, or answers what is no
+row, rolls the command back (500, nothing changed).
 `admin_user_rows(users, actor_id=, deletes=)` builds the same rows for an
 application's own route.
 

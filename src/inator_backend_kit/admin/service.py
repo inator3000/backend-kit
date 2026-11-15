@@ -26,6 +26,7 @@ from .config import (
     AdminSettingsOut,
     AdminSettingsPatch,
     AdminUserOut,
+    AdminUserRowOut,
     PasswordResetOut,
     UserDeletionRefused,
 )
@@ -38,6 +39,7 @@ from .errors import (
     UserDeletionUnavailable,
     UserNotFound,
 )
+from .rows import admin_user_row, admin_user_rows
 from .sql import AdminUnitOfWork
 
 _REQUIRED_USER_FIELDS = (
@@ -71,7 +73,10 @@ class AdminService:
     """Accounts and instance settings, as the instance admin changes them.
 
     The caller has established that the actor is an admin; ``actor_id`` is
-    their user id, for the rules about one's own account.
+    their user id, for the rules about one's own account. An account is
+    answered as an :class:`AdminUserRowOut`, with what the actor may do to
+    it (``rows``, and the application's ``user_row_fn``), built before a
+    command commits.
     """
 
     def __init__(
@@ -95,11 +100,16 @@ class AdminService:
 
     # Queries
 
-    async def list_users(self) -> list[AdminUserOut]:
+    async def list_users(self, *, actor_id: Any = None) -> list[AdminUserRowOut]:
         async with self._unit_of_work() as uow:
             users = await uow.accounts.users()
             seen = await uow.accounts.last_seen()
-            return [self._user_out(user, seen) for user in users]
+            return admin_user_rows(
+                [self._user_out(user, seen) for user in users],
+                actor_id=actor_id,
+                deletes=self._cfg.delete_user_fn is not None,
+                user_row_fn=self._cfg.user_row_fn,
+            )
 
     async def read_settings(self) -> AdminSettingsOut:
         async with self._unit_of_work() as uow:
@@ -107,7 +117,7 @@ class AdminService:
 
     # Commands
 
-    async def disable_user(self, user_id: str, *, actor_id: Any) -> AdminUserOut:
+    async def disable_user(self, user_id: str, *, actor_id: Any) -> AdminUserRowOut:
         """Block sign-in, end every session and API token, drop a reset code."""
 
         async with self._unit_of_work() as uow:
@@ -122,15 +132,15 @@ class AdminService:
             target.password_reset_expires_at = None
             await uow.accounts.revoke_sessions(target.id)
             await uow.accounts.delete_tokens(target.id)
-            response = await self._reloaded_out(uow, target)
+            response = await self._reloaded_row(uow, target, actor_id)
             await uow.commit()
             return response
 
-    async def enable_user(self, user_id: str) -> AdminUserOut:
+    async def enable_user(self, user_id: str, *, actor_id: Any = None) -> AdminUserRowOut:
         async with self._unit_of_work() as uow:
             target = await self._target(uow, user_id, for_update=True)
             target.disabled_at = None
-            response = await self._reloaded_out(uow, target)
+            response = await self._reloaded_row(uow, target, actor_id)
             await uow.commit()
             return response
 
@@ -152,7 +162,7 @@ class AdminService:
 
     async def update_user(
         self, user_id: str, *, is_admin: bool, actor_id: Any = None
-    ) -> AdminUserOut:
+    ) -> AdminUserRowOut:
         """Make an account an admin or take the role.
 
         With ``actor_id`` (the routes always pass it) an admin cannot take
@@ -168,7 +178,7 @@ class AdminService:
                 await self._keep_an_admin(uow, target)
             target = await self._target(uow, user_id, for_update=True)
             target.is_admin = is_admin
-            response = await self._reloaded_out(uow, target)
+            response = await self._reloaded_row(uow, target, actor_id)
             await uow.commit()
             return response
 
@@ -246,9 +256,22 @@ class AdminService:
 
     # Answers
 
-    async def _reloaded_out(self, uow: AdminUnitOfWork, user: Any) -> AdminUserOut:
+    async def _reloaded_row(
+        self, uow: AdminUnitOfWork, user: Any, actor_id: Any
+    ) -> AdminUserRowOut:
+        """The changed account's row, before the commit: a hook that fails rolls it back."""
+
         await uow.accounts.reload(user)
-        return self._user_out(user, await uow.accounts.last_seen())
+        out = self._user_out(user, await uow.accounts.last_seen())
+        # The admins as this command leaves them (its own change flushed).
+        admins = await uow.accounts.lock_enabled_admins()
+        return admin_user_row(
+            out,
+            actor_id=actor_id,
+            deletes=self._cfg.delete_user_fn is not None,
+            last_admin=admins == [user.id],
+            user_row_fn=self._cfg.user_row_fn,
+        )
 
     @staticmethod
     def _user_out(user: Any, seen: dict[Any, datetime]) -> AdminUserOut:

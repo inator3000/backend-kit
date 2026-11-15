@@ -46,11 +46,12 @@ class AdminConfig:
                      on an account row before it is answered. ``row`` is an
                      :class:`AdminUserRowOut` with the kit's flags (see
                      ``rows``), ``admin_id`` the acting admin's id (a
-                     string, as ``row.id``); the hook returns
-                     the row with what else is off and why
-                     (``row.model_copy(update=...)``). Turning on what the
-                     kit refuses does not make it allowed: the route still
-                     answers 409.
+                     string, as ``row.id``); the hook returns the row with
+                     its ``reasons`` worded and what else is off
+                     (``row.model_copy(update=...)``). Only the reasons
+                     count: a refusal of the kit's stays one, and each
+                     ``can_<x>`` follows ``reasons.<x>``. It runs before a
+                     command commits; raising rolls the command back.
 
     ``get_db`` and ``get_current_user`` are the router's; the service reads
     only the models, the hook and the lifetimes.

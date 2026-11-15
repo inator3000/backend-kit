@@ -23,7 +23,12 @@ drops its own copy of both in the same round. The browser half is
   account's reset code. Fields are added, none removed.
 - `create_auth_bundle(admin_user_row_fn=...)` (`AdminConfig.user_row_fn`):
   `(row, admin_id) -> row`, the application's word on each row after the
-  kit's (needs `setting_model`, which builds the admin router).
+  kit's (needs `setting_model`, which builds the admin router). Only its
+  `reasons` count: the kit's refusals stay, the flags follow the reasons.
+  `AdminService` builds every row before its command commits, so a failing
+  hook rolls the command back. `AdminService.list_users`, `disable_user`,
+  `enable_user` and `update_user` take `actor_id` and answer
+  `AdminUserRowOut` (an `AdminUserOut` with the flags).
 - `admin_user_row`, `admin_user_rows` and the reason texts
   (`OWN_ACCOUNT_REASON`, `LAST_ADMIN_REASON`, `NO_DELETION_REASON`,
   `DISABLED_REASON`) for an application's own route.

@@ -219,7 +219,7 @@ def test_two_enabled_admins_are_not_the_last() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_applications_hook_has_the_last_word_on_every_row(tmp_path: Path) -> None:
+async def test_the_applications_hook_words_each_row(tmp_path: Path) -> None:
     seen: list[str] = []
 
     def thing_rows(row: AdminUserRowOut, admin_id: str) -> AdminUserRowOut:
@@ -253,6 +253,91 @@ async def test_the_applications_hook_has_the_last_word_on_every_row(tmp_path: Pa
     # The kit's own flags stay under the hook's word.
     assert listed["misaka"]["reasons"]["disable"] == OWN_ACCOUNT_REASON
     assert set(seen) == {listed["misaka"]["id"]}
+
+
+@pytest.mark.asyncio
+async def test_the_hook_cannot_offer_what_the_kit_refuses_and_flags_follow_reasons(
+    tmp_path: Path,
+) -> None:
+    async def delete(_user: Any, _db: Any) -> None:
+        return None
+
+    def everything_on(row: AdminUserRowOut, _admin_id: str) -> AdminUserRowOut:
+        # Clears every reason and sets every flag; refuses rei's deletion in words only.
+        reasons = AdminUserReasonsOut(delete="rei owns things" if row.username == "rei" else None)
+        return row.model_copy(
+            update={
+                "can_disable": True,
+                "can_delete": True,
+                "can_change_admin": True,
+                "can_reset_password": True,
+                "reasons": reasons,
+            }
+        )
+
+    deployed = await deploy(
+        sqlite_url(tmp_path), delete_user_fn=delete, admin_user_row_fn=everything_on
+    )
+    try:
+        async with running(deployed), client(deployed.app) as http:
+            misaka = await first_admin(http)
+            await invited_user(deployed, misaka, "rei")
+            listed = await rows(http, misaka)
+    finally:
+        await deployed.engine.dispose()
+
+    # The kit's refusals of one's own account stay, with its reasons.
+    assert flags(listed["misaka"]) == {
+        "can_disable": False,
+        "can_delete": False,
+        "can_change_admin": False,
+        "can_reset_password": True,
+        "reasons": {
+            "disable": OWN_ACCOUNT_REASON,
+            "delete": OWN_ACCOUNT_REASON,
+            "change_admin": OWN_ACCOUNT_REASON,
+            "reset_password": None,
+        },
+    }
+    # A reason the hook gives is a refusal: the flag says so too.
+    assert (listed["rei"]["can_delete"], listed["rei"]["reasons"]["delete"]) == (
+        False,
+        "rei owns things",
+    )
+    assert listed["rei"]["can_disable"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_hook_that_fails_rolls_the_command_back(tmp_path: Path) -> None:
+    def fails_on_disabled(row: AdminUserRowOut, _admin_id: str) -> AdminUserRowOut:
+        if row.disabled:
+            raise RuntimeError("the application's row hook broke")
+        return row
+
+    def answers_no_row(row: AdminUserRowOut, _admin_id: str) -> Any:
+        return {"reasons": None} if row.is_admin and row.username == "rei" else row
+
+    for hook, change in (
+        (fails_on_disabled, ("POST", "disable", None)),
+        (answers_no_row, ("PATCH", "", {"is_admin": True})),
+    ):
+        deployed = await deploy(sqlite_url(tmp_path), admin_user_row_fn=hook)
+        try:
+            async with running(deployed), client(deployed.app) as http:
+                misaka = await first_admin(http)
+                rei = await invited_user(deployed, misaka, "rei")
+                rei_id = (await rows(http, misaka))["rei"]["id"]
+                method, action, body = change
+                path = f"/api/admin/users/{rei_id}" + (f"/{action}" if action else "")
+                with pytest.raises((RuntimeError, TypeError)):
+                    await http.request(method, path, json=body, headers=misaka)
+                after = (await rows(http, misaka))["rei"]
+                still_signed_in = await http.get("/api/auth/me", headers=rei)
+        finally:
+            await deployed.engine.dispose()
+
+        assert (after["disabled"], after["is_admin"]) == (False, False), hook.__name__
+        assert still_signed_in.status_code == 200, hook.__name__
 
 
 @pytest.mark.asyncio
