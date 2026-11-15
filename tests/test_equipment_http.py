@@ -731,10 +731,15 @@ async def _stream_frames(
     *,
     until: Callable[[Frames], bool] | None = None,
     ended: list[bool] | None = None,
+    opened: asyncio.Event | None = None,
 ) -> tuple[dict[str, str], Frames]:
     """The first ``count`` events of an event stream at ``path``, or those
     up to the one ``until`` accepts, or all of them if the stream ends
     (then ``ended`` gets True when it ended cleanly).
+
+    ``opened`` is set with the first frame. A change the opening frame must
+    not hold waits for it, not for a timer: the first frame is built before
+    the response starts, and on a slow runner a timer can fire before that.
 
     httpx's ASGI transport reads a whole body before it answers, so the
     stream is read from the ASGI messages and the request then cancelled.
@@ -766,6 +771,8 @@ async def _stream_frames(
                     data = json.loads(line.removeprefix("data: "))
             if data is not None and len(frames) < count and not enough.is_set():
                 frames.append((event, data))
+                if opened is not None:
+                    opened.set()
                 if until is not None and until(frames):
                     enough.set()
         if len(frames) >= count:
@@ -800,6 +807,15 @@ async def _stream_frames(
     return headers, frames
 
 
+async def _joined(task: asyncio.Task[None], opened: asyncio.Event) -> None:
+    """Await a change that waits for ``opened``; if the stream never opened,
+    the change is cancelled, so the test fails on its frames, not by hanging."""
+
+    if not opened.is_set():
+        task.cancel()
+    await asyncio.gather(task, return_exceptions=not opened.is_set())
+
+
 @pytest.mark.asyncio
 async def test_the_diagnostics_stream_sends_new_events_as_the_runtime_records_them(
     harness: Harness,
@@ -810,8 +826,10 @@ async def test_the_diagnostics_stream_sends_new_events_as_the_runtime_records_th
         first = harness.hub.record_event(equipment_id, kind="state", summary="Standby")
         harness.hub.publish(equipment_id, EquipmentState(status="standby", health=Health.WARNING))
 
+        opened = asyncio.Event()
+
         async def runtime() -> None:
-            await asyncio.sleep(0.1)
+            await opened.wait()
             harness.hub.record_event(
                 equipment_id,
                 kind="frame",
@@ -825,9 +843,9 @@ async def test_the_diagnostics_stream_sends_new_events_as_the_runtime_records_th
 
         task = asyncio.create_task(runtime())
         headers, frames = await _stream_frames(
-            harness.app, f"/api/equipment/{equipment_id}/diagnostics/events", 4
+            harness.app, f"/api/equipment/{equipment_id}/diagnostics/events", 4, opened=opened
         )
-        await task
+        await _joined(task, opened)
 
     assert headers[":status"] == "200"
     assert headers["content-type"].startswith("text/event-stream")
@@ -877,15 +895,18 @@ async def test_the_status_stream_follows_every_device_of_the_caller(harness: Har
         first = (await client.post("/api/equipment", json=coffee())).json()
         second = (await client.post("/api/equipment", json={**coffee(), "name": "Second"})).json()
         stranger = uuid7()
+        opened = asyncio.Event()
 
         async def runtime() -> None:
-            await asyncio.sleep(0.1)
+            await opened.wait()
             harness.hub.publish(stranger, EquipmentState(status="elsewhere"))
             harness.hub.publish(UUID(second["id"]), EquipmentState(status="ready", health=Health.OK))
 
         task = asyncio.create_task(runtime())
-        _, frames = await _stream_frames(harness.app, "/api/equipment/status/events", 2)
-        await task
+        _, frames = await _stream_frames(
+            harness.app, "/api/equipment/status/events", 2, opened=opened
+        )
+        await _joined(task, opened)
 
     assert [event for event, _ in frames] == ["status", "status"]
     opening = {item["id"]: item["state"]["status"] for item in frames[0][1]["items"]}
@@ -1170,13 +1191,7 @@ async def test_the_diagnostics_stream_ends_when_its_equipment_is_deleted(harness
         created = (await client.post("/api/equipment", json=coffee())).json()
         equipment_id = UUID(created["id"])
 
-        # Deleted once the stream is open: a delete on a timer can win on a
-        # slow runner, and the stream then answers 404 with no frame at all.
         opened = asyncio.Event()
-
-        def first_frame(frames: Frames) -> bool:
-            opened.set()
-            return False
 
         async def delete() -> None:
             await opened.wait()
@@ -1188,12 +1203,10 @@ async def test_the_diagnostics_stream_ends_when_its_equipment_is_deleted(harness
             harness.app,
             f"/api/equipment/{equipment_id}/diagnostics/events",
             1000,
-            until=first_frame,
             ended=ended,
+            opened=opened,
         )
-        if not opened.is_set():
-            task.cancel()
-        await asyncio.gather(task, return_exceptions=not opened.is_set())
+        await _joined(task, opened)
 
     assert frames and all(event == "diagnostics" for event, _ in frames)
     assert ended == [True]
@@ -1204,9 +1217,10 @@ async def test_the_status_stream_shows_equipment_added_while_it_is_open(harness:
     async with harness.client() as client:
         first = (await client.post("/api/equipment", json=coffee())).json()
         added: dict[str, Any] = {}
+        opened = asyncio.Event()
 
         async def add() -> None:
-            await asyncio.sleep(0.1)
+            await opened.wait()
             added.update((await client.post("/api/equipment", json={**coffee(), "name": "Second"})).json())
             harness.hub.publish(UUID(added["id"]), EquipmentState(status="ready", health=Health.OK))
 
@@ -1217,8 +1231,9 @@ async def test_the_status_stream_shows_equipment_added_while_it_is_open(harness:
             50,
             until=lambda frames: len(frames[-1][1]["items"]) == 2
             and frames[-1][1]["items"][1]["state"]["status"] == "ready",
+            opened=opened,
         )
-        await task
+        await _joined(task, opened)
 
     assert [item["id"] for item in frames[0][1]["items"]] == [first["id"]]
     assert [item["id"] for item in frames[-1][1]["items"]] == [first["id"], added["id"]]
