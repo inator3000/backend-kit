@@ -324,7 +324,8 @@ def create_auth_bundle(
     kit still sends is ignored. ``POST /auth/password`` still needs it.
 
     ``token_revoked_on_password_change=True`` makes ``POST /auth/password``
-    also delete every API token of the user; ``token_revoked_on_revoke_all
+    and ``POST /auth/password-reset`` also delete every API token of the
+    user; ``token_revoked_on_revoke_all
     =True`` does the same for ``POST /auth/revoke-all`` ("sign out
     everywhere"). Both are off by default, so tokens survive either, and both
     need ``browser_session``. Tell the user in the matching UI copy. With both

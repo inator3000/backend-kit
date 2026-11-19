@@ -377,7 +377,8 @@ class AuthConfig:
     token_model:       the application's API-token model, needed by the two
                        options below; its rows must carry ``user_id``.
     token_revoked_on_password_change:
-                       ``POST /auth/password`` also deletes every API token
+                       ``POST /auth/password`` and ``POST
+                       /auth/password-reset`` also delete every API token
                        of the user, in the transaction that stores the new
                        hash. Off by default: API tokens survive a password
                        change unless the request sends
@@ -1474,6 +1475,10 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
                 await db.rollback()
                 raise refused
             await revoke_user_sessions(db, BrowserSession, target)
+            # A reset is how a taken-over account is recovered: where a new
+            # password ends the API tokens, this one does too.
+            if browser_runtime is not None and browser_runtime.revoke_tokens_on_password_change:
+                await browser_runtime._revoke_api_tokens(target, db)
             await db.commit()
             return Response(status_code=204)
 

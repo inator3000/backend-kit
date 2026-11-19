@@ -3715,7 +3715,7 @@ account's API tokens, whatever the request says:
 
 | Option | Effect |
 | --- | --- |
-| `token_revoked_on_password_change=True` | a successful `POST /auth/password` deletes every API token of the user, in the transaction that stores the new hash |
+| `token_revoked_on_password_change=True` | a successful `POST /auth/password` or `POST /auth/password-reset` (an admin's reset code) deletes every API token of the user, in the transaction that stores the new hash |
 | `token_revoked_on_revoke_all=True` | `POST /auth/revoke-all` ("sign out everywhere") deletes every API token of the user, in the transaction that revokes the sessions |
 
 Both default to `False`, so an application that upgrades without setting them
