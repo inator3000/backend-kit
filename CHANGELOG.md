@@ -5,6 +5,65 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.13.0 — 2026-11-19
+
+A minor release of fixes from the 2026-11-19 review of the kit:
+equipment settings no longer come back masked and saved as the mask, a
+damaged photo is a refusal instead of a 500, a disabled or signed-out
+account's devices and invites stop working, and the reconcile tool will not
+empty a store a wrong database knows nothing of. No migration: no stored
+row changes shape. Applications that mount equipment (cookinator,
+fitnessinator) should take it for the equipment fix.
+
+### Added
+
+- `create_auth_bundle(push_subscription_model=...)` (also
+  `AuthConfig.push_subscription_model`, `AdminConfig.push_subscription_model`):
+  disabling an account, `POST /auth/revoke-all` and `POST
+  /auth/password-reset` forget the account's Web Push subscriptions in their
+  own transaction. A password change and a plain sign-out keep them. Without
+  the option nothing changes.
+- `AdminConfig.invite_model` (passed by `create_auth_bundle`).
+- `reconcile_cli --database-names-no-file` (below).
+
+### Fixed
+
+- Equipment: saving the edit form no longer stores the mask. A device whose
+  user name equals its password (or whose host contains it) is answered
+  with `••••••` in that setting, as before; an update (and a draft test of
+  saved equipment) now gives every setting sent back exactly as answered its
+  stored value, and a secret sent back as `••••••` keeps the stored secret,
+  like a blank one.
+- Equipment: secrets are masked field by field, in the settings and in what
+  a provider or the runtime wrote (status, detail, metrics, facts, event
+  kind, summary, data, raw bytes, test messages and details, keys inside
+  those included), never in the answer's own keys, ids, times, enum
+  literals or the equipment's name. A secret spelling `unknown` made
+  `POST /equipment` answer 500 after committing and every later list 500;
+  `event` broke the diagnostics; a two-digit PIN masked event ids, and a
+  client resuming after one got the whole feed again.
+- `PhotoDecoder`: a damaged EXIF block (orientation other than 1) or a
+  damaged AVIF is `refuse()`, not a `TypeError`/`struct.error`/
+  `RuntimeError` out of `decode`/`portrait`/`open` (a 500). `decode` turns
+  the image upright from the orientation alone, so a photo with damaged
+  EXIF but sound pixels is taken. A refusal made of one of those exception
+  types logs a warning with the type name (`inator_backend_kit.photos`).
+- `POST /auth/password-reset` deletes the account's API tokens when
+  `token_revoked_on_password_change=True`, as `POST /auth/password` does.
+- Disabling an account revokes the invites it made that registered nobody
+  yet; so does taking the admin role while only admins may invite. Before,
+  a disabled account's own code could register a new account.
+- `reconcile_cli --delete` against rows that name no file while the store
+  holds unreferenced files deletes nothing and exits 2 (a database not
+  restored yet, or the wrong `DATABASE_URL`, emptied the store and said "in
+  agreement"). `--database-names-no-file` says the empty database is right.
+
+### Not changed
+
+- Sign-in is still throttled per client address only; a per-account
+  failure budget is left for a decision (any default lets a stranger lock
+  the owner out for the window).
+
 ## 1.12.0 — 2026-11-15
 
 A minor release for a settings round: new personal
