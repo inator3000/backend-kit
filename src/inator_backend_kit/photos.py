@@ -40,7 +40,9 @@ portrait) and thinginator3000 / cookinator3000's ``media.py``.
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
+import struct
 import threading
 import unicodedata
 import warnings
@@ -49,9 +51,11 @@ from dataclasses import dataclass
 from io import BytesIO
 from typing import Generic, TypeVar
 
-from PIL import ExifTags, Image, ImageOps, UnidentifiedImageError
+from PIL import ExifTags, Image, UnidentifiedImageError
 
 T = TypeVar("T")
+
+LOGGER = logging.getLogger("inator_backend_kit.photos")
 
 # Pillow format name -> the media type the file is served with. HEIC is not
 # here: Pillow (13 included) has no HEIF decoder (phones convert to JPEG on
@@ -84,7 +88,25 @@ EXTENSIONS: Mapping[str, str] = {
 }
 
 _DECODE_SLOT = threading.BoundedSemaphore(1)
-_DECODE_ERRORS = (OSError, ValueError, SyntaxError, Image.DecompressionBombError)
+# What Pillow raises for bytes it cannot read: a damaged EXIF block raises
+# TypeError or struct.error, a damaged AVIF RuntimeError, a cut file EOFError.
+# Those are also what a bug raises (an application's ``read_exif`` included),
+# so a refusal made of one is logged with its type.
+_UNEXPECTED_DECODE_ERRORS = (
+    TypeError,
+    RuntimeError,
+    EOFError,
+    IndexError,
+    KeyError,
+    struct.error,
+)
+_DECODE_ERRORS = (
+    OSError,
+    ValueError,
+    SyntaxError,
+    *_UNEXPECTED_DECODE_ERRORS,
+    Image.DecompressionBombError,
+)
 _STANDALONE_MARKERS = {0x01, *range(0xD0, 0xD9)}  # TEM, RSTn, SOI: no length
 _FRAME_MARKERS = set(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}  # SOFn (not DHT, JPG, DAC)
 # Baseline, extended and progressive frames (Huffman or arithmetic).
@@ -279,13 +301,10 @@ class PhotoDecoder:
                 image = Image.open(BytesIO(data), formats=list(PHOTO_FORMATS))
             except (
                 UnidentifiedImageError,
-                Image.DecompressionBombError,
                 Image.DecompressionBombWarning,
-                OSError,
-                ValueError,
-                SyntaxError,
+                *_DECODE_ERRORS,
             ) as error:
-                raise self.refuse() from error
+                raise self._refusal(error) from error
         image_format = "JPEG" if image.format == "MPO" else (image.format or "")
         if image_format not in PHOTO_FORMATS:
             image.close()
@@ -294,6 +313,12 @@ class PhotoDecoder:
             image.close()
             raise self.refuse()
         return image, image_format
+
+    def _refusal(self, error: BaseException) -> Exception:
+        if isinstance(error, _UNEXPECTED_DECODE_ERRORS):
+            # The type only: the message may quote the file.
+            LOGGER.warning("Photo refused after %s while decoding", type(error).__name__)
+        return self.refuse()
 
     def photo_type(self, data: bytes) -> str | None:
         """The served type when ``data`` opens as a photo this decoder takes,
@@ -357,11 +382,16 @@ class PhotoDecoder:
                 image.draft("RGB", (draft_edge, draft_edge))
                 if image.width * image.height > limit:
                     raise self.refuse()
-                if _orientation(image) in {5, 6, 7, 8}:
+                orientation = _orientation(image)
+                if orientation in {5, 6, 7, 8}:
                     width, height = height, width
                 exif = read_exif(image.getexif()) if read_exif is not None else None
                 image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
-                upright = ImageOps.exif_transpose(image)
+                # Turned by the orientation alone, as ``portrait`` does:
+                # ``ImageOps.exif_transpose`` writes the whole EXIF block
+                # back and fails on a damaged one the photo itself survives.
+                method = _TRANSPOSE.get(orientation)
+                upright = image.transpose(method) if method is not None else image
                 preview = None
                 if self.preview_edge is not None:
                     preview = _webp(upright, self.preview_quality)
@@ -371,7 +401,7 @@ class PhotoDecoder:
                     )
                 thumbnail = _webp(upright, self.thumbnail_quality)
             except _DECODE_ERRORS as error:
-                raise self.refuse() from error
+                raise self._refusal(error) from error
             finally:
                 image.close()
         return DecodedPhoto(
@@ -446,7 +476,7 @@ class PhotoDecoder:
                 )
                 return _webp(square, self.portrait_quality)
             except _DECODE_ERRORS as error:
-                raise self.refuse() from error
+                raise self._refusal(error) from error
             finally:
                 image.close()
 

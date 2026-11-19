@@ -434,3 +434,78 @@ def test_plain_text_is_utf8_without_nul_or_markup(data: bytes, text: bool) -> No
 def test_pdf_and_sha256() -> None:
     assert photos.is_pdf(b"%PDF-1.7 ...") and not photos.is_pdf(b" %PDF-")
     assert photos.sha256(b"") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+
+def _orientated_with_gps(fmt: str, orientation: int, mode: str = "RGB") -> bytes:
+    image = Image.new(mode, (64, 48))
+    pixels = image.load()
+    for x in range(64):
+        for y in range(48):
+            value = (x * 4 % 256, y * 5 % 256, (x + y) % 256, 255)
+            pixels[x, y] = value[: len(mode)]
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    exif[0x010F] = "cam"
+    exif[0x8825] = {1: "N", 2: (1.0, 2.0, 3.0)}
+    out = BytesIO()
+    image.save(out, fmt, exif=exif.tobytes())
+    return out.getvalue()
+
+
+def _patched(data: bytes, offset: int, value: int) -> bytes:
+    damaged = bytearray(data)
+    damaged[offset] = value
+    return bytes(damaged)
+
+
+# One wrong byte in the EXIF block (the GPS directory's entry count) of a
+# photo that has to be turned upright; one in an AVIF's
+# item table. Each is the application's refusal or a photo, never a 500.
+DAMAGED = {
+    "jpeg-gps-count": (_orientated_with_gps("JPEG", 6), 81, 0xDC),
+    "cmyk-jpeg-exif": (_orientated_with_gps("JPEG", 8, mode="CMYK"), 39, 0x45),
+    "avif-item": (_orientated_with_gps("AVIF", 7), 316, 0xEC),
+}
+
+
+@pytest.mark.parametrize("name", sorted(DAMAGED))
+def test_a_damaged_photo_is_refused_or_taken_never_an_error(name: str) -> None:
+    data, offset, value = DAMAGED[name]
+    damaged = _patched(data, offset, value)
+    decoder = _decoder(preview_edge=1600)
+
+    for call in (
+        lambda: decoder.decode(damaged),
+        lambda: decoder.portrait(damaged, Crop(0.1, 0.1, 0.5, 0.5)),
+    ):
+        try:
+            call()
+        except Refused:
+            pass
+
+
+def test_a_photo_with_damaged_exif_is_still_turned_upright() -> None:
+    data, offset, value = DAMAGED["jpeg-gps-count"]
+
+    decoded = _decoder().decode(_patched(data, offset, value))
+
+    # Stored 64 x 48 with orientation 6: upright it is taller than wide.
+    assert (decoded.width, decoded.height) == (48, 64)
+    with Image.open(BytesIO(decoded.thumbnail)) as thumbnail:
+        assert thumbnail.height > thumbnail.width
+
+
+def test_a_refusal_made_of_an_unexpected_error_is_logged_with_its_type(caplog) -> None:
+    data, offset, value = DAMAGED["avif-item"]
+
+    with caplog.at_level("WARNING", logger="inator_backend_kit.photos"):
+        with pytest.raises(Refused):
+            _decoder().decode(_patched(data, offset, value))
+        with pytest.raises(Refused):
+            _decoder().decode(b"not a photo at all")
+
+    # The damaged AVIF's RuntimeError is named; bytes that are no image are
+    # an ordinary refusal and log nothing.
+    assert [record.getMessage() for record in caplog.records] == [
+        "Photo refused after RuntimeError while decoding"
+    ]
