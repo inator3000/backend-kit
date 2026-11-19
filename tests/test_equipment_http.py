@@ -685,6 +685,57 @@ async def test_without_secret_rights_a_secret_can_be_neither_set_nor_repointed()
 
 
 @pytest.mark.asyncio
+async def test_a_setting_that_contains_the_secret_is_masked_and_kept_when_saved_back(
+    harness: Harness,
+) -> None:
+    # A camera whose password is its user name, or part of its address.
+    async with harness.client() as client:
+        created = await client.post(
+            "/api/equipment", json=coffee(host="admin-cam.local", api_key="admin")
+        )
+        loaded = (await client.get(f"/api/equipment/{created.json()['id']}")).json()
+        # The edit form: every answered setting sent back, the secret as shown.
+        saved = await client.put(
+            f"/api/equipment/{loaded['id']}",
+            json={"name": "Garage", "config": {**loaded["config"], "api_key": "••••••"}},
+        )
+        tested = await client.post(
+            "/api/equipment/test",
+            json={
+                "provider_id": "delonghi.ecam",
+                "equipment_id": loaded["id"],
+                "config": loaded["config"],
+            },
+        )
+
+    # No answer carries the secret, not even inside another setting.
+    assert loaded["config"]["host"] == "••••••-cam.local"
+    assert_no_secret(saved.text, "admin")
+    assert saved.status_code == 200, saved.text
+    assert tested.status_code == 200, tested.text
+    assert harness.provider.tested_with[-1]["host"] == "admin-cam.local"
+    stored = harness.store.rows[UUID(loaded["id"])]
+    assert stored.config["host"] == "admin-cam.local"
+    assert stored.secrets == {"api_key": "admin"}
+    assert stored.name == "Garage"
+
+
+@pytest.mark.asyncio
+async def test_the_mask_sent_back_is_not_a_secret_change() -> None:
+    harness = Harness()
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee())).json()
+        harness.may_change_secrets = False
+        renamed = await client.put(
+            f"/api/equipment/{created['id']}",
+            json={"name": "Renamed", "config": {**created["config"], "api_key": "••••••"}},
+        )
+
+    assert renamed.status_code == 200, renamed.text
+    assert harness.store.rows[UUID(created["id"])].secrets == {"api_key": API_KEY}
+
+
+@pytest.mark.asyncio
 async def test_deleted_equipment_is_gone_with_its_state(harness: Harness) -> None:
     async with harness.client() as client:
         created = (await client.post("/api/equipment", json=coffee())).json()

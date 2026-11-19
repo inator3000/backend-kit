@@ -167,10 +167,17 @@ together in one answer.
 - No route answers a secret value: not in `config`, not in an error, a test
   result, a state, a diagnostic event or a stream frame. Answers list
   `stored_secrets` (keys that have a stored value).
-- Every text the kit answers passes `scrub_secrets` with the equipment's
-  stored secrets (and, while validating or testing, the submitted ones): a
-  provider that quotes its configuration in a message is answered with
-  `••••••` in its place.
+- Secret settings are left out of `config` by key. Every other setting and
+  every text a provider or the runtime wrote passes `scrub_secrets` with the
+  equipment's stored secrets (and, while validating or testing, the
+  submitted ones): a camera URL with its password in it, or a provider that
+  quotes its configuration in a message, is answered with `••••••` in its
+  place.
+- The edit form is filled from `config` and a PUT replaces the settings, so
+  an update (and a draft test of saved equipment) puts back the stored value
+  of every setting sent exactly as it was answered with a mask in it: saving
+  the form of a camera whose user name equals its password keeps the user
+  name. A setting edited around the mask is stored as sent.
 - Log lines carry equipment ids, provider ids and exception type names,
   never a message or a configuration.
 - A secret an update replaces or removes is no longer stored, so the
@@ -187,7 +194,8 @@ together in one answer.
   moment together with the retired ones in one pass, so a new key that
   contains an old one is masked whole. A source that fails to remember
   loses that device's state and events (`forget`): fail closed.
-- Update: a secret field left out, `null` or blank keeps the stored value;
+- Update: a secret field left out, `null`, blank or sent back as `••••••`
+  keeps the stored value;
   a new value replaces it; `clear_secrets: ["key"]` removes it (a required
   secret cannot be removed; a value and a removal of the same key together
   are refused).

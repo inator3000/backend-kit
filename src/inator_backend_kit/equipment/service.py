@@ -1,9 +1,12 @@
 """Equipment commands and queries over an application's unit of work.
 
 :class:`EquipmentService` is what the routes call; an application may call
-it too (a CLI, a background job). Every answer it builds is JSON-ready and
-has passed through :func:`scrub_secrets` with the equipment's stored
-secrets: no secret value leaves it, whoever put one in a message.
+it too (a CLI, a background job). Every answer it builds is JSON-ready.
+Secret settings are left out by key; the other settings and every text a
+provider or the runtime wrote have passed through :func:`scrub_secrets`
+with the equipment's stored secrets: no secret value leaves it, whoever put
+one in a setting or a message. A setting sent back as it was answered keeps
+its stored value.
 
 Each command owns one transaction (``EquipmentUnitOfWork``): it reads what
 it changes under a row lock, writes, builds its answer, then commits. A
@@ -24,7 +27,12 @@ from typing import Any, Protocol, runtime_checkable
 from uuid import UUID
 
 from ..uow import UnitOfWork
-from .config import merge_submitted_config, scrub_secrets, split_config
+from .config import (
+    merge_submitted_config,
+    scrub_secrets,
+    secret_left_unchanged,
+    split_config,
+)
 from .errors import (
     EquipmentConfigError,
     EquipmentNotFound,
@@ -157,8 +165,8 @@ class EquipmentChange:
 OnEquipmentChange = Callable[[EquipmentChange], Awaitable[None]]
 
 
-def _not_blank(value: object) -> bool:
-    return not (value is None or (isinstance(value, str) and not value.strip()))
+def _sets_secret(value: object) -> bool:
+    return not secret_left_unchanged(value)
 
 
 class EquipmentService:
@@ -219,6 +227,9 @@ class EquipmentService:
             "kind": manifest.kind if manifest else None,
             "name": record.name,
             "notes": record.notes,
+            # Secret settings are taken out by key; a secret quoted in another
+            # one (a camera URL with its password) is masked. A form saving
+            # this back gets the stored value (``_unmasked``).
             "config": scrub_secrets(self._redacted(provider, record), secrets),
             "stored_secrets": sorted(record.secrets),
             "capabilities": sorted(manifest.capabilities) if manifest else [],
@@ -256,6 +267,27 @@ class EquipmentService:
                 type(error).__name__,
             )
             return {}
+
+    async def _unmasked(
+        self, record: EquipmentRecord, submitted: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """``submitted`` with each setting sent back exactly as an answer
+        showed it (a secret in it masked) put back to its stored value.
+
+        An edit form is filled from the answer and a PUT replaces the
+        settings: without this, saving a form unchanged would store the mask
+        in place of the user name that equals the password.
+        """
+
+        secrets = await self.masked(record)
+        result = dict(submitted)
+        for key, stored in record.config.items():
+            if key in record.secrets or key not in result:
+                continue
+            shown = scrub_secrets(stored, secrets)
+            if shown != stored and result[key] == shown:
+                result[key] = stored
+        return result
 
     async def masked(self, record: EquipmentRecord) -> list[str]:
         """What every answer about ``record`` masks, in one pass: its secrets
@@ -383,7 +415,7 @@ class EquipmentService:
     ) -> dict[str, Any]:
         provider = self.registry.get(provider_id)
         if not may_change_secrets and any(
-            _not_blank(config.get(key)) for key in provider.manifest.secret_keys
+            _sets_secret(config.get(key)) for key in provider.manifest.secret_keys
         ):
             raise SecretChangeForbidden()
         public, secrets = self.prepare(provider, config, previous=None)
@@ -417,6 +449,7 @@ class EquipmentService:
             provider = self.registry.find(record.provider_id)
             if provider is None:
                 raise ProviderUnavailable(record.provider_id)
+            config = await self._unmasked(record, config)
             public, secrets = self.prepare(
                 provider, config, previous=record, clear_secrets=clear_secrets
             )
@@ -466,7 +499,7 @@ class EquipmentService:
         # A stored secret belongs to the settings it was stored with: whoever
         # may not change it may not point it at another device either.
         if clear_secrets or any(
-            _not_blank(config.get(key)) for key in provider.manifest.secret_keys
+            _sets_secret(config.get(key)) for key in provider.manifest.secret_keys
         ):
             raise SecretChangeForbidden()
         if record.secrets and dict(public) != dict(record.config):
@@ -521,6 +554,8 @@ class EquipmentService:
             previous = await self.record(equipment_id)
             if previous.provider_id != provider_id:
                 previous = None
+            else:
+                config = await self._unmasked(previous, config)
         public, secrets = self.prepare(
             provider, config, previous=previous, clear_secrets=clear_secrets
         )

@@ -33,6 +33,13 @@ def _blank(value: object) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
 
 
+def secret_left_unchanged(value: object) -> bool:
+    """True when a submitted secret asks to keep the stored one: left out,
+    blank, or the mask an answer showed in its place (a form sent back)."""
+
+    return _blank(value) or (isinstance(value, str) and value.strip() == SECRET_MASK)
+
+
 def coerce_field_value(field: ConfigField, value: object) -> FieldValue:
     """``value`` as ``field`` stores it; ``ValueError`` says what is wrong."""
 
@@ -99,8 +106,9 @@ def merge_submitted_config(
     """The full configuration ``submitted`` asks for, secrets included.
 
     A non-secret setting left out takes its default (a PUT replaces the
-    settings); a secret one left out or blank keeps its value in
-    ``stored_secrets`` unless ``clear_secrets`` names it. Raises
+    settings); a secret one left out, blank or sent back as
+    :data:`SECRET_MASK` keeps its value in ``stored_secrets`` unless
+    ``clear_secrets`` names it. Raises
     :class:`EquipmentConfigError` with every refused field.
     """
 
@@ -120,13 +128,15 @@ def merge_submitted_config(
         field = manifest.field(key)
         if field is None or not field.secret:
             errors[key] = NOT_A_SECRET
-        elif not _blank(submitted.get(key)):
+        elif not secret_left_unchanged(submitted.get(key)):
             errors[key] = SET_OR_REMOVE
 
     for field in manifest.fields:
         if field.key in errors:
             continue
         raw = submitted.get(field.key)
+        if field.secret and secret_left_unchanged(raw):
+            raw = None
         if not _blank(raw):
             try:
                 values[field.key] = coerce_field_value(field, raw)
