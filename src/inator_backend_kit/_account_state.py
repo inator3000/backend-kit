@@ -46,3 +46,20 @@ async def delete_user_api_tokens(db: Any, token_model: type | None, user_id: Any
     if token_model is None:
         return
     await db.execute(delete(token_model).where(token_model.user_id == user_id))
+
+
+async def delete_user_push_subscriptions(
+    db: Any, subscription_model: type | None, user_id: Any
+) -> None:
+    """Forget every Web Push subscription of the user (no commit).
+
+    Nothing more is sent to the account's devices; a browser the user signs
+    in on again subscribes again (the UI kit re-registers a subscription the
+    browser still holds on every signed-in load).
+    """
+
+    if subscription_model is None:
+        return
+    await db.execute(
+        delete(subscription_model).where(subscription_model.user_id == user_id)
+    )

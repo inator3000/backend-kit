@@ -118,7 +118,8 @@ class AdminService:
     # Commands
 
     async def disable_user(self, user_id: str, *, actor_id: Any) -> AdminUserRowOut:
-        """Block sign-in, end every session and API token, drop a reset code."""
+        """Block sign-in, end every session and API token, drop a reset code,
+        forget the account's push subscriptions."""
 
         async with self._unit_of_work() as uow:
             target = await self._target(uow, user_id)
@@ -132,6 +133,7 @@ class AdminService:
             target.password_reset_expires_at = None
             await uow.accounts.revoke_sessions(target.id)
             await uow.accounts.delete_tokens(target.id)
+            await uow.accounts.delete_push_subscriptions(target.id)
             response = await self._reloaded_row(uow, target, actor_id)
             await uow.commit()
             return response

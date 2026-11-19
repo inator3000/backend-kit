@@ -1699,6 +1699,18 @@ recently saved. An application with its own persistence implements
 `PushSubscriptionStore` (`save`, `remove`, `for_user`, `prune`; each its own
 transaction) instead.
 
+When a session ends: pass the model to `create_auth_bundle(...,
+push_subscription_model=PushSubscription)` (or `AuthConfig` and
+`AdminConfig`). Then disabling an account, "sign out everywhere"
+(`POST /auth/revoke-all`) and a password reset forget every subscription of
+the account in their own transaction, so a disabled or signed-out device is
+sent nothing. A password change keeps them (the browser it is made in stays
+signed in), and so does a plain sign-out: nothing tells which subscription is
+that browser's, so the page unsubscribes before it signs out if it should
+stop. A browser that signs in again is subscribed again by the UI kit's
+`usePushNotifications` on its next load. Without the option every
+subscription outlives these actions.
+
 ### Sending
 
 ```python

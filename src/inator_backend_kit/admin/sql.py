@@ -14,7 +14,11 @@ from typing import Any
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .._account_state import delete_user_api_tokens, revoke_user_sessions
+from .._account_state import (
+    delete_user_api_tokens,
+    delete_user_push_subscriptions,
+    revoke_user_sessions,
+)
 from ..kit_settings import (
     InstanceSettings,
     read_instance_settings,
@@ -33,6 +37,7 @@ class SQLAdminAccounts:
         self._setting = cfg.setting_model
         self._session = cfg.session_model
         self._token = cfg.token_model
+        self._push = cfg.push_subscription_model
 
     async def users(self) -> Sequence[Any]:
         U = self._user
@@ -129,6 +134,9 @@ class SQLAdminAccounts:
 
     async def delete_tokens(self, user_id: Any) -> None:
         await delete_user_api_tokens(self._db, self._token, user_id)
+
+    async def delete_push_subscriptions(self, user_id: Any) -> None:
+        await delete_user_push_subscriptions(self._db, self._push, user_id)
 
     async def delete_user(self, user: Any) -> None:
         """The user row with its browser sessions and API tokens."""

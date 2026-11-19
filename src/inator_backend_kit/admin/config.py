@@ -37,6 +37,10 @@ class AdminConfig:
                      sessions, and "last seen" is their latest activity.
     token_model:     the API-token class: disabling deletes the tokens, and
                      their last use counts as seen.
+    push_subscription_model:
+                     the Web Push subscription class (rows with
+                     ``user_id``): disabling forgets the account's
+                     subscriptions, so its devices are sent nothing.
     delete_user_fn:  ``async (user, db) -> None``; see the package docs.
     invite_default_expires_in / invite_max_expires_in:
                      the invites router's configured lifetimes; an admin's
@@ -63,6 +67,7 @@ class AdminConfig:
     get_current_user: Callable[..., Any]
     session_model: type | None = None
     token_model: type | None = None
+    push_subscription_model: type | None = None
     delete_user_fn: Optional[Callable[[Any, AsyncSession], Awaitable[None]]] = None
     invite_default_expires_in: str = DEFAULT_INVITE_EXPIRES_IN
     invite_max_expires_in: str | None = DEFAULT_INVITE_MAX_EXPIRES_IN

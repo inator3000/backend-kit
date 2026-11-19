@@ -304,6 +304,7 @@ def create_auth_bundle(
     bootstrap: Bootstrap | None = None,
     delete_user_fn: Callable[[Any, Any], Awaitable[None]] | None = None,
     admin_user_row_fn: Callable[[Any, str], Any] | None = None,
+    push_subscription_model: type | None = None,
 ) -> AuthBundle:
     """Create auth, API-token and invite routers with standard profile CRUD.
 
@@ -331,6 +332,11 @@ def create_auth_bundle(
     need ``browser_session``. Tell the user in the matching UI copy. With both
     off, the user may still end the tokens on one password change by sending
     ``"revoke_api_tokens": true`` (the UI kit's checkbox).
+
+    ``push_subscription_model`` (the application's Web Push subscription
+    model): disabling an account, ``POST /auth/revoke-all`` and ``POST
+    /auth/password-reset`` forget the account's push subscriptions in their
+    own transaction, so a disabled or signed-out device is sent nothing.
 
     ``token_scopes`` (e.g. ``("measurements",)``) becomes
     ``TokensConfig.scopes``: tokens can be minted narrower than ``all``, and
@@ -455,6 +461,7 @@ def create_auth_bundle(
                 invite_code_prefix=invite_code_prefix,
                 setting_model=setting_model,
                 bootstrap=bootstrap,
+                push_subscription_model=push_subscription_model,
             ),
             prefix="/auth",
         ),
@@ -495,6 +502,7 @@ def create_auth_bundle(
                     get_current_user=deps.get_jwt_user,
                     session_model=session_model,
                     token_model=token_model,
+                    push_subscription_model=push_subscription_model,
                     delete_user_fn=delete_user_fn,
                     invite_default_expires_in=invite_default_expires_in,
                     invite_max_expires_in=invite_max_expires_in,

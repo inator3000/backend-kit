@@ -20,7 +20,7 @@ from fastapi import HTTPException, Request, Response
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ._account_state import is_account_disabled
+from ._account_state import delete_user_push_subscriptions, is_account_disabled
 from ._auth_browser import BrowserSessionConfig, _normalize_browser_origin
 from .audit import INCLUDE_ALL_WORKSPACES_OPTION
 from .api_models import AuthAccessTokenOut
@@ -51,6 +51,8 @@ class _BrowserAuthRuntime:
     token_model: type | None = None
     revoke_tokens_on_password_change: bool = False
     revoke_tokens_on_revoke_all: bool = False
+    # Web Push subscriptions forgotten when every session ends.
+    push_subscription_model: type | None = None
 
     async def _revoke_api_tokens(self, user_id: EntityId, db: AsyncSession) -> None:
         """Delete every API token of the user, in the caller's transaction.
@@ -500,4 +502,5 @@ class _BrowserAuthRuntime:
         )
         if self.revoke_tokens_on_revoke_all:
             await self._revoke_api_tokens(user_id, db)
+        await delete_user_push_subscriptions(db, self.push_subscription_model, user_id)
         await db.commit()

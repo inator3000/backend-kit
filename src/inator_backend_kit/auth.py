@@ -63,6 +63,7 @@ from .request_auth import get_request_auth_context
 from ._account_state import (
     ACCOUNT_DISABLED,
     hash_reset_code,
+    delete_user_push_subscriptions,
     is_account_disabled,
     revoke_user_sessions,
 )
@@ -401,6 +402,15 @@ class AuthConfig:
     bootstrap:         ``bootstrap_from_env()``: while no user exists,
                        registration takes ``BOOTSTRAP_CODE`` instead of an
                        invite and makes the admin. Needs ``setting_model``.
+    push_subscription_model:
+                       the application's push-subscription model (rows with
+                       ``user_id``). ``POST /auth/revoke-all`` and ``POST
+                       /auth/password-reset`` end every session, and with it
+                       forget every Web Push subscription of the user in the
+                       same transaction: a signed-out device is sent nothing.
+                       ``POST /auth/password`` keeps them (it keeps the
+                       calling session, and nothing tells which subscription
+                       is that browser's).
     """
 
     user_model: type
@@ -436,6 +446,7 @@ class AuthConfig:
     invite_code_prefix: str = DEFAULT_INVITE_CODE_PREFIX
     setting_model: type | None = None
     bootstrap: Bootstrap | None = None
+    push_subscription_model: type | None = None
 
 
 _AccessTokenOut = AuthAccessTokenOut
@@ -680,6 +691,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             token_model=cfg.token_model,
             revoke_tokens_on_password_change=cfg.token_revoked_on_password_change,
             revoke_tokens_on_revoke_all=cfg.token_revoked_on_revoke_all,
+            push_subscription_model=cfg.push_subscription_model,
         )
         if browser_session is not None
         and BrowserSession is not None
@@ -1479,6 +1491,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             # password ends the API tokens, this one does too.
             if browser_runtime is not None and browser_runtime.revoke_tokens_on_password_change:
                 await browser_runtime._revoke_api_tokens(target, db)
+            await delete_user_push_subscriptions(db, cfg.push_subscription_model, target)
             await db.commit()
             return Response(status_code=204)
 
