@@ -201,10 +201,11 @@ async def test_an_upload_committed_while_the_rows_are_read_is_not_missing(tmp_pa
 async def test_the_cli_is_a_dry_run_unless_asked_and_says_what_is_left(tmp_path) -> None:
     store = _store(tmp_path)
     workspace_id = uuid4()
+    kept = _stored(store, workspace_id, variants=(Variant.ORIGINAL,))
     orphan = _stored(store, workspace_id)
 
     async def rows():
-        return []
+        return [StoredFileRef.of(workspace_id, kept, [Variant.ORIGINAL])]
 
     targets = [ReconcileTarget("photos", store.root, Variant, rows)]
     out = io.StringIO()
@@ -216,6 +217,7 @@ async def test_the_cli_is_a_dry_run_unless_asked_and_says_what_is_left(tmp_path)
     assert await reconcile_cli(["--delete"], targets, out=out) == 0
     assert "deleted: 2" in out.getvalue()
     assert not store.path(workspace_id, orphan, Variant.ORIGINAL).exists()
+    assert store.path(workspace_id, kept, Variant.ORIGINAL).exists()
 
     out = io.StringIO()
     assert await reconcile_cli([], targets, out=out) == 0
@@ -253,10 +255,11 @@ async def test_deleting_young_files_needs_the_application_stopped(tmp_path, caps
 
     store = _store(tmp_path)
     workspace_id = uuid4()
+    kept = _stored(store, workspace_id, variants=(Variant.ORIGINAL,))
     young = _stored(store, workspace_id, variants=(Variant.ORIGINAL,), hours=0.1)
 
     async def rows():
-        return []
+        return [StoredFileRef.of(workspace_id, kept, [Variant.ORIGINAL])]
 
     targets = [ReconcileTarget("photos", store.root, Variant, rows)]
     with pytest.raises(SystemExit):
@@ -271,3 +274,35 @@ async def test_deleting_young_files_needs_the_application_stopped(tmp_path, caps
     )
     assert status == 0
     assert not store.path(workspace_id, young, Variant.ORIGINAL).exists()
+
+
+@pytest.mark.asyncio
+async def test_delete_against_rows_that_name_no_file_deletes_nothing(tmp_path) -> None:
+    """A database not restored yet, or the wrong DATABASE_URL, names no file:
+    every upload would look unreferenced, and the originals have no other
+    copy."""
+
+    store = _store(tmp_path)
+    workspace_id = uuid4()
+    photos = [_stored(store, workspace_id) for _ in range(3)]
+
+    async def rows_of_an_empty_database():
+        return []
+
+    targets = [ReconcileTarget("photos", store.root, Variant, rows_of_an_empty_database)]
+    out = io.StringIO()
+    status = await reconcile_cli(["--delete"], targets, out=out)
+
+    assert status == 2
+    assert "refused to delete" in out.getvalue()
+    assert "--database-names-no-file" in out.getvalue()
+    assert "in agreement" not in out.getvalue()
+    for photo in photos:
+        assert store.path(workspace_id, photo, Variant.ORIGINAL).exists()
+
+    # The operator says the empty database is right: the store is emptied.
+    out = io.StringIO()
+    status = await reconcile_cli(["--delete", "--database-names-no-file"], targets, out=out)
+    assert status == 0
+    assert "deleted: 6" in out.getvalue()
+    assert not any(store.path(workspace_id, photo, Variant.ORIGINAL).exists() for photo in photos)

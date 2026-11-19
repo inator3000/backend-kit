@@ -295,7 +295,13 @@ async def reconcile_cli(
 ) -> int:
     """The operator command: report every target, ``--delete`` removes what
     ``delete_orphans`` may. Exit status 0 when every store agrees with its
-    rows (after deleting, if asked), 1 when something is left to look at."""
+    rows (after deleting, if asked), 1 when something is left to look at.
+
+    ``--delete`` against rows that name no file while the store holds some
+    deletes nothing and exits 2: that is a database not restored yet or the
+    wrong ``DATABASE_URL`` far more often than a store to empty, and the
+    originals have no other copy. ``--database-names-no-file`` says the
+    empty database is right."""
 
     parser = argparse.ArgumentParser(
         description="Compare stored files with the database rows that name them.",
@@ -320,6 +326,14 @@ async def reconcile_cli(
         action="store_true",
         help="the application is stopped, so no upload is between its write and its commit",
     )
+    parser.add_argument(
+        "--database-names-no-file",
+        action="store_true",
+        help=(
+            "with --delete: the rows naming no file is right, so a non-empty store "
+            "may be emptied (without it such a run deletes nothing)"
+        ),
+    )
     parser.add_argument("--limit", type=int, default=50, help="paths listed per category")
     args = parser.parse_args(argv)
     if args.grace_hours < 0:
@@ -337,7 +351,13 @@ async def reconcile_cli(
         report = await reconcile_file_store(
             target.root, target.variants, target.references, grace=grace, skip=target.skip
         )
-        if args.delete:
+        refused = (
+            args.delete
+            and report.referenced_rows == 0
+            and bool(report.unreferenced)
+            and not args.database_names_no_file
+        )
+        if args.delete and not refused:
             report = delete_orphans(report, grace=grace)
         print(
             f"{target.name} ({report.root}): {report.referenced_rows} rows, "
@@ -353,12 +373,22 @@ async def reconcile_cli(
             args.limit,
         )
         _print_paths(out, "unrecognised entries (never deleted)", report.unrecognised, args.limit)
+        if refused:
+            print(
+                f"  refused to delete: the rows name no file but the store holds "
+                f"{len(report.unreferenced)}. Check DATABASE_URL and that the database "
+                "is restored; if it is right that no row names a file, run again "
+                "with --database-names-no-file. Nothing was deleted.",
+                file=out,
+            )
+            status = 2
+            continue
         if args.delete:
             print(f"  deleted: {len(report.deleted)}", file=out)
         removable = {*report.unreferenced, *report.stale_temporaries}
         left = removable - set(report.deleted) if args.delete else removable
         if left or report.missing or report.unrecognised:
-            status = 1
+            status = max(status, 1)
         else:
             print("  in agreement", file=out)
     return status

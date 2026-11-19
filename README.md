@@ -575,7 +575,11 @@ return stored_file_response(
   is the operator command (dry run, `--delete`, `--grace-hours`, exit 1 when
   something is left; `--delete` with a grace under 1 h also needs
   `--application-stopped`, because a running application has uploads between
-  their write and their commit); an application wraps it in a script that
+  their write and their commit; `--delete` against rows that name no file
+  while the store holds some deletes nothing and exits 2, since that is
+  usually a database not restored yet or the wrong `DATABASE_URL`, unless
+  `--database-names-no-file` says the empty database is right); an
+  application wraps it in a script that
   reads its rows, and documents it next to its backups. Run it by hand after a restore
   or when the disk fills, never on a schedule in production.
 
