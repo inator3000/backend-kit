@@ -195,9 +195,15 @@ def find_port_type_violations(
 ) -> tuple[ArchitectureViolation, ...]:
     root = _source_root(package)
     violations: list[ArchitectureViolation] = []
+    checked = 0
     for module in _modules(package):
         for protocol in _protocols(module):
+            checked += 1
             violations.extend(
                 _protocol_violations(protocol, root=root, check_parameters=check_parameters)
             )
+    if not checked:
+        # A renamed ports package, or ports that stopped being Protocols,
+        # would otherwise pass while checking nothing.
+        raise ValueError(f"port type package {package!r} defines no Protocol")
     return tuple(sorted(set(violations)))

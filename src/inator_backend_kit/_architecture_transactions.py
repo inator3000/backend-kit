@@ -15,7 +15,7 @@ from pathlib import Path, PurePath
 from .architecture_testing import (
     ArchitectureViolation,
     TransactionBoundary,
-    _iter_python_files,
+    _python_files_to_check,
     _parse_file,
 )
 from ._architecture_scopes import (
@@ -800,7 +800,7 @@ def _scan_transaction_boundaries(
     boundaries: list[TransactionBoundary] = []
     indirect_violations: list[ArchitectureViolation] = []
     parse_violations: list[ArchitectureViolation] = []
-    for path in _iter_python_files(root_path):
+    for path in _python_files_to_check(root_path, rule="transaction boundary"):
         relative = (
             Path(path.name) if root_path.is_file() else path.relative_to(root_path)
         )

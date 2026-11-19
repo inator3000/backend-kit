@@ -372,6 +372,25 @@ def _iter_python_files(root: Path) -> tuple[Path, ...]:
     return tuple(sorted(path for path in root.rglob("*.py") if path.is_file()))
 
 
+def _python_files_to_check(root: Path, *, rule: str) -> tuple[Path, ...]:
+    """The files a rule reads, or ``ValueError`` when there are none.
+
+    A rule pointed at a directory that was renamed, mistyped or emptied would
+    otherwise find nothing to object to and pass while checking nothing.
+    """
+
+    if not isinstance(root, Path):
+        root = Path(root)
+    if not root.is_dir() and not (root.is_file() and root.suffix == ".py"):
+        raise ValueError(
+            f"{rule} root {str(root)!r} is neither a directory nor a Python file"
+        )
+    files = _iter_python_files(root)
+    if not files:
+        raise ValueError(f"{rule} root {str(root)!r} holds no Python file")
+    return files
+
+
 def _module_name(path: Path, *, root: Path, package: str) -> tuple[str, bool]:
     relative = path.relative_to(root) if root.is_dir() else Path(path.name)
     parts = list(relative.with_suffix("").parts)
@@ -706,7 +725,7 @@ def find_import_boundary_violations(
     root_path = Path(root)
     violations: list[ArchitectureViolation] = []
     app_root = policy.package.split(".", maxsplit=1)[0]
-    for path in _iter_python_files(root_path):
+    for path in _python_files_to_check(root_path, rule="import boundary"):
         display_path = (
             path.name if root_path.is_file() else path.relative_to(root_path).as_posix()
         )
@@ -842,7 +861,7 @@ def find_import_cycle_violations(
 
     module_paths: dict[str, Path] = {}
     module_is_package: dict[str, bool] = {}
-    for path in _iter_python_files(root_path):
+    for path in _python_files_to_check(root_path, rule="import cycle"):
         module, is_package = _module_name(
             path,
             root=root_path,
@@ -920,7 +939,7 @@ def find_route_adapter_violations(
 
     root_path = Path(root)
     violations: list[ArchitectureViolation] = []
-    for path in _iter_python_files(root_path):
+    for path in _python_files_to_check(root_path, rule="route adapter"):
         display_path = (
             path.name if root_path.is_file() else path.relative_to(root_path).as_posix()
         )

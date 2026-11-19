@@ -534,6 +534,11 @@ fail-closed around indirect or reflective access to `begin`, `commit` and
 `rollback`; it protects ownership, not the exact number, line or spelling of
 private calls.
 
+Each rule raises `ValueError` when its root is not there or holds no Python
+file, and the ports rule when the package defines no Protocol: after a rename
+or a typo a rule with nothing to read would otherwise pass while checking
+nothing.
+
 `find_port_type_violations("app.ports")` is the typed-ports rule, and
 it is opt-in. Every public method and property of a Protocol under `ports/`
 declares its return type, and neither that type nor a Protocol attribute
