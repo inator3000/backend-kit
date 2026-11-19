@@ -37,6 +37,10 @@ class AdminConfig:
                      sessions, and "last seen" is their latest activity.
     token_model:     the API-token class: disabling deletes the tokens, and
                      their last use counts as seen.
+    invite_model:    the invite class (with ``created_by_user_id``):
+                     disabling an account revokes the unused invites it
+                     made, and so does taking its admin role while only
+                     admins may invite (``invite_creators``).
     push_subscription_model:
                      the Web Push subscription class (rows with
                      ``user_id``): disabling forgets the account's
@@ -67,6 +71,7 @@ class AdminConfig:
     get_current_user: Callable[..., Any]
     session_model: type | None = None
     token_model: type | None = None
+    invite_model: type | None = None
     push_subscription_model: type | None = None
     delete_user_fn: Optional[Callable[[Any, AsyncSession], Awaitable[None]]] = None
     invite_default_expires_in: str = DEFAULT_INVITE_EXPIRES_IN

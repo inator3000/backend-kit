@@ -119,7 +119,7 @@ class AdminService:
 
     async def disable_user(self, user_id: str, *, actor_id: Any) -> AdminUserRowOut:
         """Block sign-in, end every session and API token, drop a reset code,
-        forget the account's push subscriptions."""
+        revoke the unused invites it made, forget its push subscriptions."""
 
         async with self._unit_of_work() as uow:
             target = await self._target(uow, user_id)
@@ -134,6 +134,7 @@ class AdminService:
             await uow.accounts.revoke_sessions(target.id)
             await uow.accounts.delete_tokens(target.id)
             await uow.accounts.delete_push_subscriptions(target.id)
+            await uow.accounts.revoke_invites(target.id)
             response = await self._reloaded_row(uow, target, actor_id)
             await uow.commit()
             return response
@@ -169,7 +170,9 @@ class AdminService:
 
         With ``actor_id`` (the routes always pass it) an admin cannot take
         their own role (409 ``own_account``): another admin does. The last
-        enabled admin keeps it whoever asks (409 ``last_admin``).
+        enabled admin keeps it whoever asks (409 ``last_admin``). Taking
+        the role while only admins may invite revokes the unused invites the
+        account made.
         """
 
         async with self._unit_of_work() as uow:
@@ -179,6 +182,11 @@ class AdminService:
             if not is_admin:
                 await self._keep_an_admin(uow, target)
             target = await self._target(uow, user_id, for_update=True)
+            if target.is_admin and not is_admin:
+                # An invite made as an admin is not one a member may make.
+                settings = await uow.accounts.settings()
+                if settings.invite_creators == "admins":
+                    await uow.accounts.revoke_invites(target.id)
             target.is_admin = is_admin
             response = await self._reloaded_row(uow, target, actor_id)
             await uow.commit()

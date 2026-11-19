@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .._account_state import (
     delete_user_api_tokens,
     delete_user_push_subscriptions,
+    revoke_unused_invites,
     revoke_user_sessions,
 )
 from ..kit_settings import (
@@ -38,6 +39,7 @@ class SQLAdminAccounts:
         self._session = cfg.session_model
         self._token = cfg.token_model
         self._push = cfg.push_subscription_model
+        self._invite = cfg.invite_model
 
     async def users(self) -> Sequence[Any]:
         U = self._user
@@ -134,6 +136,9 @@ class SQLAdminAccounts:
 
     async def delete_tokens(self, user_id: Any) -> None:
         await delete_user_api_tokens(self._db, self._token, user_id)
+
+    async def revoke_invites(self, user_id: Any) -> None:
+        await revoke_unused_invites(self._db, self._invite, user_id)
 
     async def delete_push_subscriptions(self, user_id: Any) -> None:
         await delete_user_push_subscriptions(self._db, self._push, user_id)

@@ -1507,15 +1507,20 @@ needs `AdminUserFieldsMixin` on the user: `disabled_at`,
   session activity or API-token use), admin and disabled flags, and what
   the admin may do to each account (below).
 - `POST /admin/users/{id}/disable` revokes every browser session (so every
-  access token too), deletes the API tokens and blocks sign-in (403
-  `account_disabled`, said only after the right password); `/enable` undoes
-  the block.
+  access token too), deletes the API tokens, revokes the invites the account
+  made that registered nobody yet, forgets its push subscriptions (with
+  `push_subscription_model`) and blocks sign-in (403 `account_disabled`,
+  said only after the right password); `/enable` undoes the block, not the
+  rest.
 - `POST /admin/users/{id}/password-reset` answers `{code, expires}` once
   (24 hours); the user row keeps only its SHA-256, nothing logs it. The user
   sets a password with `POST /auth/password-reset {code, new_password}`,
-  which spends the code and ends their browser sessions.
+  which spends the code and ends their browser sessions (and their API
+  tokens with `token_revoked_on_password_change=True`).
 - `PATCH /admin/users/{id} {"is_admin": bool}`; not one's own role (409
-  `own_account`): another admin takes it.
+  `own_account`): another admin takes it. Taking the role while only admins
+  may invite (`invite_creators: "admins"`) revokes the unused invites the
+  account made.
 - `DELETE /admin/users/{id}` runs `delete_user_fn(user, db)` in the
   deleting transaction; it deletes or reassigns the application's data, or
   raises `UserDeletionRefused(reason)` (409 `user_deletion_refused` with the

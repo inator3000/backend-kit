@@ -502,6 +502,7 @@ def create_auth_bundle(
                     get_current_user=deps.get_jwt_user,
                     session_model=session_model,
                     token_model=token_model,
+                    invite_model=invite_model,
                     push_subscription_model=push_subscription_model,
                     delete_user_fn=delete_user_fn,
                     invite_default_expires_in=invite_default_expires_in,

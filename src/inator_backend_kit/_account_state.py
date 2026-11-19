@@ -6,7 +6,7 @@ import hashlib
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import delete, update
+from sqlalchemy import delete, func, update
 
 ACCOUNT_DISABLED = "account_disabled"
 
@@ -46,6 +46,37 @@ async def delete_user_api_tokens(db: Any, token_model: type | None, user_id: Any
     if token_model is None:
         return
     await db.execute(delete(token_model).where(token_model.user_id == user_id))
+
+
+async def revoke_unused_invites(db: Any, invite_model: type | None, user_id: Any) -> None:
+    """Revoke every invite the user made that has not registered anyone yet
+    (no commit): an invite speaks for the account that made it.
+
+    Soft (``revoked_at``) where the model has it, so the invite list says
+    so; deleted otherwise. An invite model without ``created_by_user_id``
+    names no maker and is left alone.
+    """
+
+    if invite_model is None or not hasattr(invite_model, "created_by_user_id"):
+        return
+    conditions = [
+        invite_model.created_by_user_id == user_id,
+        invite_model.used_at.is_(None),
+    ]
+    if hasattr(invite_model, "revoked_at"):
+        conditions.append(invite_model.revoked_at.is_(None))
+        await db.execute(
+            update(invite_model)
+            .where(*conditions)
+            .values(revoked_at=func.now())
+            .execution_options(synchronize_session=False)
+        )
+    else:
+        await db.execute(
+            delete(invite_model)
+            .where(*conditions)
+            .execution_options(synchronize_session=False)
+        )
 
 
 async def delete_user_push_subscriptions(
