@@ -721,6 +721,63 @@ async def test_a_setting_that_contains_the_secret_is_masked_and_kept_when_saved_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["unknown", "event", "events", "Eletta", "host"])
+async def test_a_secret_that_spells_a_word_of_the_answer_leaves_the_answer_whole(
+    harness: Harness, key: str
+) -> None:
+    # "unknown" is a new device's status and health; "event" and "events"
+    # spell keys of the answer; "Eletta" is the name the user gave the device;
+    # "host" is a setting's key.
+    async with harness.client() as client:
+        created = await client.post("/api/equipment", json=coffee(api_key=key))
+        listed = await client.get("/api/equipment")
+        equipment_id = created.json()["id"]
+        harness.hub.record_event(
+            UUID(equipment_id), kind="frame", summary=f"sent {key}", data={"key": key, key: 1}
+        )
+        diagnostics = await client.get(f"/api/equipment/{equipment_id}/diagnostics")
+        tested = await client.post(f"/api/equipment/{equipment_id}/test")
+
+    assert created.status_code == 201, created.text
+    assert created.json()["state"]["health"] == "unknown"
+    assert sorted(created.json()["config"]) == ["auto_off", "cup", "host", "port"]
+    assert listed.status_code == 200 and [item["id"] for item in listed.json()] == [equipment_id]
+    assert diagnostics.status_code == 200, diagnostics.text
+    body = diagnostics.json()
+    assert body["name"] == "Eletta"
+    (event,) = body["events"]
+    assert (event["level"], event["direction"]) == ("info", "internal")
+    # Inside what the provider wrote a key is masked too.
+    assert event["summary"] == "sent ••••••" and event["data"] == {"key": "••••••", "••••••": 1}
+    assert tested.status_code == 200 and tested.json()["state"]["health"] == "ok"
+    assert tested.json()["state"]["metrics"] == {"cups": 12}
+
+
+@pytest.mark.asyncio
+async def test_the_diagnostics_resume_after_an_event_whose_id_contains_the_secret(
+    harness: Harness,
+) -> None:
+    # A two-digit PIN is the sequence number of the device's 12th event.
+    async with harness.client() as client:
+        created = (await client.post("/api/equipment", json=coffee(api_key="12"))).json()
+        equipment_id = UUID(created["id"])
+        events = [
+            harness.hub.record_event(equipment_id, kind="tick", summary=str(n)) for n in range(12)
+        ]
+        newest = (
+            await client.get(f"/api/equipment/{equipment_id}/diagnostics", params={"limit": 1})
+        ).json()
+        resumed = await client.get(
+            f"/api/equipment/{equipment_id}/diagnostics",
+            params={"after": newest["latest_event_id"]},
+        )
+
+    assert newest["latest_event_id"] == events[-1].id
+    assert [event["id"] for event in newest["events"]] == [events[-1].id]
+    assert resumed.json()["events"] == []
+
+
+@pytest.mark.asyncio
 async def test_the_mask_sent_back_is_not_a_secret_change() -> None:
     harness = Harness()
     async with harness.client() as client:

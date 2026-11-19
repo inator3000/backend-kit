@@ -172,7 +172,8 @@ together in one answer.
   equipment's stored secrets (and, while validating or testing, the
   submitted ones): a camera URL with its password in it, or a provider that
   quotes its configuration in a message, is answered with `••••••` in its
-  place.
+  place. Keys are masked only inside what a provider wrote (metrics, facts,
+  event data, test details), never the answer's own.
 - The edit form is filled from `config` and a PUT replaces the settings, so
   an update (and a draft test of saved equipment) puts back the stored value
   of every setting sent exactly as it was answered with a mask in it: saving

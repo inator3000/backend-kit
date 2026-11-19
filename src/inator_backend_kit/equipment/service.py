@@ -228,13 +228,17 @@ class EquipmentService:
             "name": record.name,
             "notes": record.notes,
             # Secret settings are taken out by key; a secret quoted in another
-            # one (a camera URL with its password) is masked. A form saving
-            # this back gets the stored value (``_unmasked``).
-            "config": scrub_secrets(self._redacted(provider, record), secrets),
+            # one (a camera URL with its password) is masked, in the values:
+            # the keys are the manifest's. A form saving this back gets the
+            # stored value (``_unmasked``).
+            "config": {
+                key: scrub_secrets(value, secrets)
+                for key, value in self._redacted(provider, record).items()
+            },
             "stored_secrets": sorted(record.secrets),
             "capabilities": sorted(manifest.capabilities) if manifest else [],
             "can_test": provider is not None and can_test(provider),
-            "state": scrub_secrets(await self.state_json(record, provider), secrets),
+            "state": _scrubbed_state(await self.state_json(record, provider), secrets),
             "created_at": record.created_at,
             "updated_at": record.updated_at,
         }
@@ -349,6 +353,7 @@ class EquipmentService:
         record = await self.record(equipment_id)
         provider = self.registry.find(record.provider_id)
         manifest = provider.manifest if provider is not None else None
+        secrets = _remember(seen, await self.masked(record))
         age = _age_seconds(state.updated_at if state else None)
         stale_after = (
             manifest.stale_after_seconds if manifest else DEFAULT_STALE_AFTER_SECONDS
@@ -359,17 +364,17 @@ class EquipmentService:
             "name": record.name,
             "provider_id": record.provider_id,
             "provider_label": manifest.label if manifest else None,
-            "state": self._state_json(record, provider, state),
+            "state": _scrubbed_state(self._state_json(record, provider, state), secrets),
             "freshness": {
                 "state": freshness,
                 "last_update_at": state.updated_at if state else None,
                 "age_seconds": age,
                 "stale_after_seconds": stale_after,
             },
-            "events": [event.as_json() for event in events],
+            "events": [_scrubbed_event(event.as_json(), secrets) for event in events],
             "latest_event_id": events[0].id if events else after,
         }
-        return scrub_secrets(result, _remember(seen, await self.masked(record)))
+        return result
 
     async def status_snapshot(
         self,
@@ -391,7 +396,7 @@ class EquipmentService:
         items = [
             {
                 "id": str(record.id),
-                "state": scrub_secrets(
+                "state": _scrubbed_state(
                     self._state_json(record, None, states[record.id]), secrets
                 ),
             }
@@ -605,7 +610,10 @@ class EquipmentService:
             except EquipmentConfigError as error:
                 raise EquipmentConfigError(
                     _message(scrub_secrets(error.message, known)),
-                    fields=scrub_secrets(dict(error.fields), known),
+                    # Keyed by the manifest's fields: only the messages.
+                    fields={
+                        key: scrub_secrets(text, known) for key, text in error.fields.items()
+                    },
                 ) from None
             except (ValueError, TypeError) as error:
                 raise EquipmentConfigError(
@@ -702,6 +710,22 @@ def _scrubbed_result(
         state=state,
         checked_at=result.checked_at or datetime.now(UTC),
     )
+
+
+# What a provider or the runtime wrote, field by field. Keys, ids, times,
+# enum literals and the user's own name are the answer's structure: masking a
+# secret that happens to spell one ("unknown", "event", an event's sequence
+# number) would break the answer, not hide anything.
+_STATE_TEXT = ("status", "detail", "metrics", "facts")
+_EVENT_TEXT = ("kind", "summary", "data", "raw_hex")
+
+
+def _scrubbed_state(state: dict[str, Any], secrets: Collection[str]) -> dict[str, Any]:
+    return {**state, **{key: scrub_secrets(state[key], secrets) for key in _STATE_TEXT}}
+
+
+def _scrubbed_event(event: dict[str, Any], secrets: Collection[str]) -> dict[str, Any]:
+    return {**event, **{key: scrub_secrets(event[key], secrets) for key in _EVENT_TEXT}}
 
 
 def _test_json(result: ConnectionTestResult) -> dict[str, Any]:

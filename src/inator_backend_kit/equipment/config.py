@@ -185,7 +185,8 @@ def split_config(
 def scrub_secrets(value: Any, secrets: Iterable[str]) -> Any:
     """``value`` with every occurrence of a secret replaced by :data:`SECRET_MASK`.
 
-    Walks strings inside mappings, lists and tuples, keys included.
+    Walks strings inside mappings, lists and tuples, keys included: give it
+    what a provider wrote, not an answer whose own keys a client reads.
     """
 
     ordered = sorted({item for item in secrets if item}, key=len, reverse=True)
