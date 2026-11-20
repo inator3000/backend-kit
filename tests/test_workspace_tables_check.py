@@ -104,6 +104,38 @@ def test_declarations_need_a_reason_and_must_not_go_stale() -> None:
     )
 
 
+def test_a_table_that_reaches_a_workspace_under_another_column_name_is_reported() -> None:
+    class OtherBase(DeclarativeBase):
+        pass
+
+    class Space(WorkspaceMixin, OtherBase):
+        __tablename__ = "workspaces"
+
+    class Transfer(UUIDv7PrimaryKeyMixin, OtherBase):
+        __tablename__ = "transfers"
+        source_workspace_id: Mapped[UUID] = uuid7_foreign_key("workspaces.id")
+
+    class Share(UUIDv7PrimaryKeyMixin, OtherBase):
+        __tablename__ = "shares"
+        owner_workspace: Mapped[UUID] = uuid7_foreign_key("workspaces.id")
+
+    class Move(UUIDv7PrimaryKeyMixin, WorkspaceOwnedMixin, OtherBase):
+        """Scoped by its own workspace_id; the second reference is data."""
+
+        __tablename__ = "moves"
+        target_workspace_id: Mapped[UUID] = uuid7_foreign_key("workspaces.id")
+
+    problems = find_unscoped_workspace_tables(OtherBase)
+
+    by_table = {p.split(":")[0]: p for p in problems}
+    assert sorted(by_table) == ["shares", "transfers"]
+    assert "source_workspace_id" in by_table["transfers"]
+    assert "owner_workspace" in by_table["shares"]
+    assert find_unscoped_workspace_tables(
+        OtherBase, global_tables={"transfers": "an operator's ledger", "shares": "public links"}
+    ) == []
+
+
 def test_another_marker_class_and_field_name_are_honoured() -> None:
     class OtherBase(DeclarativeBase):
         pass

@@ -62,8 +62,12 @@ def find_unscoped_workspace_tables(
     ``global_tables`` with a non-empty reason (kit auth models such as
     workspace memberships and API tokens, deliberately global rows, infra
     tables). Core tables with no mapped model are reported too: the scope
-    never filters them. A declaration that names no such table, or a table
-    that is in fact scoped, is reported as stale. An empty list means clean.
+    never filters them. A table without the column that references the
+    workspace table (``owned_mixin.__workspace_table__``, ``workspaces``)
+    under another name (``source_workspace_id``, ``owner_workspace``) is
+    reported as well, since the scope filters ``workspace_field`` only. A
+    declaration that names no such table, or a table that is in fact scoped,
+    is reported as stale. An empty list means clean.
     """
 
     if owned_mixin is None:
@@ -112,6 +116,31 @@ def find_unscoped_workspace_tables(
                 "does not filter it; add the mixin or declare the table "
                 "global with a reason"
             )
+    workspace_table = getattr(owned_mixin, "__workspace_table__", "workspaces")
+    for table in mapper_registry.metadata.sorted_tables:
+        if workspace_field in table.c or table.name == workspace_table:
+            continue
+        references = sorted(
+            {
+                foreign_key.parent.name
+                for foreign_key in table.foreign_keys
+                if foreign_key.column.table.name == workspace_table
+            }
+        )
+        if not references:
+            continue
+        workspace_tables.add(table.name)
+        reason = declared.get(table.name)
+        if reason is not None:
+            if not reason.strip():
+                problems.append(f"{table.name}: declared global without a reason")
+            continue
+        problems.append(
+            f"{table.name}: references {workspace_table} through "
+            f"{', '.join(references)} but has no {workspace_field}, so the "
+            "statement scope never filters it; add the mixin or declare the "
+            "table global with a reason"
+        )
     for name in sorted(set(declared) - workspace_tables):
         problems.append(
             f"{name}: declared global but there is no table of that name "
