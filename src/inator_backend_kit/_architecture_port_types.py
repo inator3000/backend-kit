@@ -92,12 +92,16 @@ def _record_fields(annotation: type) -> dict[str, object] | None:
     """The fields of a class that is its fields, or None for any other class.
 
     A Pydantic model (a contract DTO), a dataclass, a TypedDict, a NamedTuple.
-    A model's fields come from ``model_fields``: its class annotations also
-    name Pydantic's own attributes, such as ``__pydantic_extra__``.
+    A model's annotations are resolved now, like the other records': a field
+    naming a model declared further down the module is still a forward
+    reference in ``model_fields`` until the model is first validated. Only
+    the names in ``model_fields`` are fields; the class annotations also name
+    Pydantic's own attributes, such as ``__pydantic_extra__``.
     """
 
     if issubclass(annotation, BaseModel):
-        return {name: field.annotation for name, field in annotation.model_fields.items()}
+        hints = get_type_hints(annotation)
+        return {name: hints[name] for name in annotation.model_fields if name in hints}
     if (
         dataclasses.is_dataclass(annotation)
         or typing.is_typeddict(annotation)

@@ -356,8 +356,17 @@ def test_an_erased_type_one_level_down_is_still_reported(ports_package: Writer) 
                 extra: "KeyDto | None" = None
 
 
+            class OuterDto(BaseModel):
+                inner: "LaterDto"
+
+
+            class LaterDto(BaseModel):
+                payload: Any
+
+
             class Rows(Protocol):
                 def dto(self, key: str) -> RowDto: ...
+                def outer(self) -> OuterDto: ...
                 def keys(self) -> list[KeyDto]: ...
                 def row(self, key: str) -> Row: ...
                 def page(self) -> Page: ...
@@ -381,6 +390,7 @@ def test_an_erased_type_one_level_down_is_still_reported(ports_package: Writer) 
         "Rows.dto() returns RowDto (RowDto.payload is Any)",
         "Rows.loose() returns Loose (Loose.data is Any)",
         "Rows.opaque() returns Opaque (Opaque is object)",
+        "Rows.outer() returns OuterDto (LaterDto.payload is Any)",
         "Rows.page() returns Page (Row.payload is Any)",
         "Rows.pair() returns Pair (Pair.right is object)",
         "Rows.row() returns Row (Row.payload is Any)",
