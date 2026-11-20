@@ -75,6 +75,15 @@ def _build(
         await asyncio.sleep(0.6)
         return {"bytes": len(await request.body())}
 
+    @app.post("/per-chunk")
+    async def per_chunk(request: Request) -> dict[str, int]:
+        # Server-side work for every chunk, at whatever size the client picks.
+        size = 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            await asyncio.sleep(0.005)
+        return {"bytes": size}
+
     @app.post("/json")
     async def parse_json(payload: list[int]) -> dict[str, int]:
         observed.handler_calls.append("json")
@@ -476,6 +485,30 @@ async def test_a_body_dripped_inside_the_idle_timeout_still_ends() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_body_dripped_at_the_pace_of_the_handlers_work_still_ends() -> None:
+    # The client sends one byte per chunk as fast as the handler asks, and
+    # the handler works 5 ms on each: the server never waits on the client,
+    # but the body still has to arrive at the minimum rate.
+    app, observed = _build(
+        RequestBodyLimits(default_max_bytes=CAP, idle_timeout_seconds=0.1)
+    )
+
+    async def drips() -> AsyncIterator[bytes]:
+        for _ in range(CAP):
+            yield b"x"
+
+    started = anyio.current_time()
+    with anyio.fail_after(30):
+        async with _client(app) as client:
+            response = await client.post("/per-chunk", content=drips())
+
+    assert response.status_code == 408, response.text
+    assert response.json()["detail"]["code"] == "request_body_timeout"
+    assert anyio.current_time() - started < 3
+    assert observed.received_bytes < CAP
+
+
+@pytest.mark.asyncio
 async def test_a_handler_that_works_before_reading_is_not_charged_for_it() -> None:
     # The body is all there; the handler takes 0.6 s before it reads it,
     # twice what the rate allows for waiting on the client.
@@ -493,8 +526,8 @@ async def test_a_handler_that_works_before_reading_is_not_charged_for_it() -> No
 
 @pytest.mark.asyncio
 async def test_a_body_that_arrived_before_the_total_timeout_is_read_after_it() -> None:
-    # The total timeout runs out while the handler works, but the body is
-    # already there when it reads.
+    # The total timeout runs out while the handler works, but the server has
+    # the whole body buffered when it reads.
     app, _observed = _build(
         RequestBodyLimits(
             default_max_bytes=CAP, total_timeout_seconds=0.3, min_bytes_per_second=None
@@ -502,11 +535,12 @@ async def test_a_body_that_arrived_before_the_total_timeout_is_read_after_it() -
     )
 
     with anyio.fail_after(5):
-        async with _client(app) as client:
-            response = await client.post("/slow-reader", content=b"x" * 10)
+        status, body = await _raw_request(
+            app, [(b"content-length", b"10")], path="/slow-reader", body=b"x" * 10
+        )
 
-    assert response.status_code == 200, response.text
-    assert response.json() == {"bytes": 10}
+    assert status == 200, body
+    assert json.loads(body) == {"bytes": 10}
 
 
 @pytest.mark.asyncio
@@ -550,12 +584,18 @@ async def test_timeouts_stop_once_the_body_is_complete() -> None:
 
 
 async def _raw_request(
-    app: CountingApp, headers: list[tuple[bytes, bytes]]
+    app: CountingApp,
+    headers: list[tuple[bytes, bytes]],
+    *,
+    path: str = "/echo",
+    body: bytes = b"{}",
 ) -> tuple[int, bytes]:
     messages: list[Message] = []
 
+    # The whole body in one message, as a server hands over a body it has
+    # buffered in full.
     async def receive() -> Message:
-        return {"type": "http.request", "body": b"{}", "more_body": False}
+        return {"type": "http.request", "body": body, "more_body": False}
 
     async def send(message: Message) -> None:
         messages.append(message)
@@ -566,8 +606,8 @@ async def _raw_request(
         "http_version": "1.1",
         "method": "POST",
         "scheme": "http",
-        "path": "/echo",
-        "raw_path": b"/echo",
+        "path": path,
+        "raw_path": path.encode(),
         "root_path": "",
         "query_string": b"",
         "headers": headers,

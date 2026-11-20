@@ -84,14 +84,14 @@ class RequestBodyLimits:
     body read, measured from the start of the request.  Once a bound is
     spent, one more receive is tried without waiting, so a body that arrived
     while the handler was busy is still read.
-    ``min_bytes_per_second`` bounds the time the server spends waiting on the
-    client for the body, by the size the body may have: the idle timeout
-    (30 s when it is disabled) plus that size at this rate (see
-    :meth:`body_wait_seconds`), so a body dripped just inside the idle
-    timeout cannot hold its connection without end, and a route that raises
-    its cap gets the time to receive it.  Only the waits for the client
-    count: a handler that does its own work before or between reads is not
-    charged for it.  The size is the declared ``Content-Length``, else the
+    ``min_bytes_per_second`` bounds the body read from the handler's first
+    read, by the size the body may have: the idle timeout (30 s when it is
+    disabled) plus that size at this rate (see :meth:`body_read_seconds`), so
+    a body dripped just inside the idle timeout, or at the pace of the
+    handler's own work per chunk, cannot hold its connection without end, and
+    a route that raises its cap gets the time to receive it.  A handler that
+    works before its first read is not charged for it; one that is slow per
+    chunk raises its cap or passes ``None``.  The size is the declared ``Content-Length``, else the
     route's cap.  Each bound can be ``None`` to disable it.  None applies
     once the body is complete, so slow handlers and streaming responses are
     unaffected.
@@ -108,9 +108,9 @@ class RequestBodyLimits:
         _validate_seconds(self.total_timeout_seconds, name="total_timeout_seconds")
         _validate_seconds(self.min_bytes_per_second, name="min_bytes_per_second")
 
-    def body_wait_seconds(self, body_bytes: int) -> float | None:
-        """How long the server may wait on the client, in all, for a body of
-        up to ``body_bytes``; ``None`` without ``min_bytes_per_second``."""
+    def body_read_seconds(self, body_bytes: int) -> float | None:
+        """How long reading a body of up to ``body_bytes`` may take, from
+        the handler's first read; ``None`` without ``min_bytes_per_second``."""
 
         if self.min_bytes_per_second is None:
             return None
@@ -217,8 +217,9 @@ class _LimitedReceive:
         self._limits = limits
         self._idle_timeout = limits.idle_timeout_seconds
         self._deadline = deadline
-        # Seconds the client may still keep the server waiting for the body.
-        self._wait_left: float | None = None
+        # The rate bound, set on the first read.
+        self._read_deadline: float | None = None
+        self._spent_receive_tried = False
         self._max_bytes: int | None = None
         self._received = 0
         self._body_complete = False
@@ -240,9 +241,11 @@ class _LimitedReceive:
             if self._declared_length is not None and self._declared_length > max_bytes:
                 self._body_complete = True
                 raise RequestBodyRejected(413, _too_large_detail(max_bytes))
-            self._wait_left = self._limits.body_wait_seconds(
+            allowed = self._limits.body_read_seconds(
                 max_bytes if self._declared_length is None else self._declared_length
             )
+            if allowed is not None:
+                self._read_deadline = anyio.current_time() + allowed
 
         message = await self._receive_within_timeout()
         if message["type"] != "http.request":
@@ -257,28 +260,28 @@ class _LimitedReceive:
         return message
 
     async def _receive_within_timeout(self) -> Message:
+        now = anyio.current_time()
         bounds = [
             bound
             for bound in (
                 self._idle_timeout,
-                None if self._deadline is None else self._deadline - anyio.current_time(),
-                self._wait_left,
+                None if self._deadline is None else self._deadline - now,
+                None if self._read_deadline is None else self._read_deadline - now,
             )
             if bound is not None
         ]
         if not bounds:
             return await self._receive()
-        # A spent budget still gets one receive that does not wait: a body
-        # that arrived while the handler was busy is read, not refused.
-        timeout = max(min(bounds), 0)
+        # A spent bound still gets one receive that does not wait: what the
+        # server already buffered while the handler was busy is read.  Only
+        # one, or a client dripping at the handler's pace would always have
+        # its next chunk ready.
+        timeout = min(bounds)
         message: Message | None = None
-        waiting_since = anyio.current_time()
-        try:
-            with anyio.move_on_after(timeout):
+        if timeout > 0 or not self._spent_receive_tried:
+            self._spent_receive_tried = timeout <= 0
+            with anyio.move_on_after(max(timeout, 0)):
                 message = await self._receive()
-        finally:
-            if self._wait_left is not None:
-                self._wait_left -= anyio.current_time() - waiting_since
         if message is None:
             self._body_complete = True
             raise RequestBodyRejected(

@@ -190,14 +190,16 @@ No Starlette or multipart internals are patched.
   whole body read by its size: the idle timeout plus the declared
   `Content-Length` (else the route's cap) at that rate, so a 1 MiB cap gets
   286 s and a route that raises its cap gets the time to receive it, while a
-  body dripped just inside the idle timeout still ends. Only the time spent
-  waiting on the client counts (`body_wait_seconds(size)`): a handler that
-  works before or between its reads is not charged.
+  body dripped just inside the idle timeout, or at the pace of the handler's
+  own work per chunk, still ends. It is measured from the handler's first
+  read (`body_read_seconds(size)`), so work before that read is not charged;
+  a route that is slow per chunk raises its cap or passes `None`.
   `total_timeout_seconds` (default off) is a fixed bound on top, measured
   from the start of the request. A spent bound still gets one receive that
   does not wait, so a body that arrived while the handler was busy is read.
-  A stalled or too slow body is refused with 408. None applies once the body is complete, so slow handlers and
-  streaming responses are unaffected. Pass `None` to disable one.
+  A stalled or too slow body is refused with 408. None applies once the body
+  is complete, so slow handlers and streaming responses are unaffected. Pass
+  `None` to disable one.
 - **Unread bodies.** Endpoints that never read the body are not affected.
 
 Refusals use the kit's error shape and close the connection
