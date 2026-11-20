@@ -46,7 +46,8 @@ PostgreSQL DDL as before.
   guard scopes its workspace column must be an ORM workspace column of a
   `WorkspaceOwnedMixin` model it selects (`WorkspaceAuditConfig.owned_mixin`
   for another marker, which the statement scope given that config filters
-  too; a scope `owned_mixin=` naming a different marker refuses to install)
+  too; a scope `owned_mixin=` naming any other marker than the config's,
+  `WorkspaceOwnedMixin` by default, refuses to install)
   or the session's workspace (`literal(B)`, and a subquery's, a
   CTE's, a union's or a Core table's column, are refused); a bulk `UPDATE`
   that sets the workspace column is refused in every session (in a bulk
@@ -91,10 +92,11 @@ An `insert().from_select()` that selects a Core table's columns
 statement scope filters. This is a fix, not a contract break: a Core column
 is never scoped, so the same statement without its own WHERE copied another
 workspace's rows. The one fleet caller is thinginator's
-`duplicate_thing` (`backend/app/application/things/duplicate.py`): replace
-`*model.__table__.columns` with `*(getattr(model, c.key) for c in
-model.__table__.columns)`; without it duplicating a thing with tags or
-classes is a 500.
+`duplicate_thing` (`backend/app/application/things/duplicate.py`), whose
+`_copy_rows` selects a filtered list of table columns: select
+`*(getattr(model, c.key) for c in columns)` instead of `*columns`. The guard
+refuses the statement before it runs, so without the change every duplicate
+is a 500, whether or not the thing has rows to copy.
 
 A listing whose int cursor key is a `Numeric` expression that can pass
 int64 (a total in cents) passes `int_bits=None` and bounds the value itself;
