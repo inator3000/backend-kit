@@ -429,6 +429,10 @@ class PhotoDecoder:
         still gives the crop that many pixels (within the same budget as
         :meth:`decode`)."""
 
+        # An infinite side made every coordinate infinite and round() raised
+        # OverflowError out of the call instead of the refusal.
+        if not all(math.isfinite(side) for side in (crop.x, crop.y, crop.w, crop.h)):
+            raise self.refuse()
         with _DECODE_SLOT:
             image, image_format = self.open(data)
             try:

@@ -340,6 +340,21 @@ def test_the_preview_is_decoded_at_its_own_scale() -> None:
     assert decoded(_decoder(**THING).decode(data).thumbnail).size == (480, 360)
 
 
+@pytest.mark.parametrize(
+    "crop",
+    [
+        Crop(0, 0, float("inf"), 1),
+        Crop(0, 0, 1, float("inf")),
+        Crop(float("-inf"), 0, 0.5, 0.5),
+        Crop(0, float("nan"), 0.5, 0.5),
+        Crop(0, 0, float("nan"), 0.5),
+    ],
+)
+def test_a_crop_that_is_not_a_finite_rectangle_is_refused(crop: Crop) -> None:
+    with pytest.raises(Refused):
+        _decoder().portrait(image_bytes(size=(400, 300)), crop)
+
+
 def test_a_portrait_is_held_to_the_budget_of_formats_that_cannot_scale() -> None:
     data = image_bytes(size=(2400, 1800))  # a 4.3 MP PNG decodes whole
     budget = dict(photos.MAX_DECODED_PIXELS, PNG=4_000_000)
