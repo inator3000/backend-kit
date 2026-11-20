@@ -1100,6 +1100,7 @@ def find_route_adapter_violations(
                 and isinstance(body[0].value.value, str)
             ):
                 body = body[1:]
+            body = _named_result_returned(body)
             if len(body) != 1 or not isinstance(body[0], ast.Return):
                 violations.append(
                     ArchitectureViolation(
@@ -1144,6 +1145,31 @@ def find_route_adapter_violations(
                     )
                 )
     return tuple(sorted(set(violations)))
+
+
+def _named_result_returned(body: list[ast.stmt]) -> list[ast.stmt]:
+    """``page = await call(...)`` then ``return page`` as the one return it is.
+
+    The rule asks for one returned, awaited call; naming the result first
+    changes no behaviour, so a rule that failed on it would fail a refactor.
+    """
+
+    if len(body) != 2 or not isinstance(body[1], ast.Return):
+        return body
+    assigned, returned = body
+    if isinstance(assigned, ast.Assign) and len(assigned.targets) == 1:
+        target, value = assigned.targets[0], assigned.value
+    elif isinstance(assigned, ast.AnnAssign) and assigned.value is not None:
+        target, value = assigned.target, assigned.value
+    else:
+        return body
+    if not (
+        isinstance(target, ast.Name)
+        and isinstance(returned.value, ast.Name)
+        and returned.value.id == target.id
+    ):
+        return body
+    return [ast.Return(value=value, lineno=assigned.lineno, col_offset=assigned.col_offset)]
 
 
 def find_http_endpoint_definitions(

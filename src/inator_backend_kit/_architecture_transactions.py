@@ -849,6 +849,71 @@ def find_transaction_boundaries(
     return boundaries
 
 
+def _stale_allowances(
+    root: str | Path,
+    *,
+    allowed: Sequence[str],
+    allowed_functions: Sequence[str],
+) -> list[ArchitectureViolation]:
+    """Allow-list entries that name no file or function under ``root``.
+
+    An entry outlives the code it was written for (a renamed module, a
+    removed helper) and keeps its door open for whatever takes the name next.
+    """
+
+    if not allowed and not allowed_functions:
+        return []
+    root_path = Path(root)
+    files: list[str] = []
+    callers: list[str] = []
+    # A file that does not parse is already a violation of its own; what it
+    # defines is unknown, so no entry naming it is called stale.
+    unparsed: list[str] = []
+    for path in _python_files_to_check(root_path, rule="transaction boundary"):
+        relative = Path(path.name) if root_path.is_file() else path.relative_to(root_path)
+        display_path = relative.as_posix()
+        files.append(display_path)
+        tree, _parse_violations = _parse_file(path, display_path=display_path)
+        if tree is None:
+            unparsed.append(display_path)
+            continue
+        callers.append(f"{display_path}:<module>")
+        stack: list[tuple[ast.AST, str]] = [(tree, "<module>")]
+        while stack:
+            node, qualified = stack.pop()
+            for child in ast.iter_child_nodes(node):
+                name = qualified
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    name = _transaction_qualified_name(qualified, child.name)
+                    callers.append(f"{display_path}:{name}")
+                stack.append((child, name))
+    stale: list[ArchitectureViolation] = []
+    for pattern in allowed:
+        if not any(PurePath(file).full_match(pattern) for file in files):
+            stale.append(
+                ArchitectureViolation(
+                    "<allowed_relative_globs>",
+                    0,
+                    "transaction-allowlist-stale",
+                    f"allowed module {pattern!r} matches no file",
+                )
+            )
+    for pattern in allowed_functions:
+        file_pattern = pattern.split(":", 1)[0]
+        if any(fnmatchcase(file, file_pattern) for file in unparsed):
+            continue
+        if not any(fnmatchcase(caller, pattern) for caller in callers):
+            stale.append(
+                ArchitectureViolation(
+                    "<allowed_function_globs>",
+                    0,
+                    "transaction-allowlist-stale",
+                    f"allowed function {pattern!r} matches no function",
+                )
+            )
+    return stale
+
+
 def find_transaction_boundary_violations(
     root: str | Path,
     *,
@@ -886,6 +951,9 @@ def find_transaction_boundary_violations(
         *parse_violations,
         *indirect_violations,
     ]
+    violations.extend(
+        _stale_allowances(root, allowed=allowed, allowed_functions=allowed_functions)
+    )
     for boundary in boundaries:
         if any(PurePath(boundary.path).full_match(pattern) for pattern in allowed):
             continue

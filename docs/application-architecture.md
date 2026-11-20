@@ -151,7 +151,8 @@ An HTTP endpoint performs only transport work:
 
 1. FastAPI parses the path/query/body and resolves authentication.
 2. Dependencies construct `OperationContext` and application-owned ports.
-3. The endpoint makes one awaited command/query call and returns its result.
+3. The endpoint makes one awaited command/query call and returns its result
+   (`return await ...`, or the result named first and returned).
 
 Canonical endpoint:
 
@@ -529,7 +530,9 @@ assert_no_architecture_violations(
 Keep allowlists tied to an architecture rule: dedicated UoW adapters own the
 low-level transaction implementation, while top-level mutation commands own
 application transaction boundaries. Do not use a broad allowlist merely to make
-a violation disappear. The transaction scanner is intentionally lexical and
+a violation disappear. An entry that matches no file or function under the
+root is a `transaction-allowlist-stale` violation, so a grant does not outlive
+the code it was written for. The transaction scanner is intentionally lexical and
 fail-closed around indirect or reflective access to `begin`, `commit` and
 `rollback`; it protects ownership, not the exact number, line or spelling of
 private calls.

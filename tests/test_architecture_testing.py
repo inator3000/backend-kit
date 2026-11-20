@@ -191,6 +191,71 @@ def test_route_adapter_accepts_one_awaited_application_call(tmp_path) -> None:
 
 
 @pytest.mark.parametrize(
+    "body",
+    (
+        "page = await queries.list_notes(context=context)\n    return page",
+        "page: list = await queries.list_notes(context=context)\n    return page",
+    ),
+)
+def test_naming_the_result_before_returning_it_is_still_one_call(tmp_path, body) -> None:
+    # The same route as `return await queries.list_notes(...)`: a rule that
+    # failed on this edit would fail on a refactor that changes no behaviour.
+    _write(
+        tmp_path / "notes.py",
+        "from fastapi import APIRouter\n"
+        "from app.application import notes as queries\n"
+        "router = APIRouter()\n"
+        "@router.get('')\n"
+        "async def list_notes(context):\n"
+        f"    {body}\n",
+    )
+
+    assert (
+        find_route_adapter_violations(
+            tmp_path,
+            policy=RouteAdapterPolicy(
+                package="app.transport.http",
+                delegate_prefixes=("app.application",),
+            ),
+        )
+        == ()
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    (
+        "page = await queries.list_notes(context=context)\n    return other",
+        "page = await queries.list_notes(context=context)\n"
+        "    page.sort()\n    return page",
+        "page = queries.list_notes(context=context)\n    return page",
+    ),
+)
+def test_a_named_result_that_is_not_just_returned_is_still_a_violation(
+    tmp_path, body
+) -> None:
+    _write(
+        tmp_path / "notes.py",
+        "from fastapi import APIRouter\n"
+        "from app.application import notes as queries\n"
+        "router = APIRouter()\n"
+        "@router.get('')\n"
+        "async def list_notes(context, other):\n"
+        f"    {body}\n",
+    )
+
+    violations = find_route_adapter_violations(
+        tmp_path,
+        policy=RouteAdapterPolicy(
+            package="app.transport.http",
+            delegate_prefixes=("app.application",),
+        ),
+    )
+
+    assert [violation.rule for violation in violations] == ["route-one-call"]
+
+
+@pytest.mark.parametrize(
     "source",
     (
         """
@@ -1770,6 +1835,38 @@ def test_transaction_direct_calls_are_configurable_and_receiver_scoped(
     ]
     assert [violation.path for violation in custom] == ["queries/notes.py"]
     assert scoped == ()
+
+
+def test_an_allow_list_entry_that_matches_nothing_is_reported(tmp_path) -> None:
+    _write(
+        tmp_path / "application" / "notes.py",
+        "class Notes:\n    async def save(self, uow):\n        await uow.commit()",
+    )
+
+    violations = find_transaction_boundary_violations(
+        tmp_path,
+        allowed_relative_globs=("application/**/*.py", "legacy/uow.py"),
+        allowed_function_globs=(
+            "application/notes.py:Notes.save",
+            "application/notes.py:Notes.purge",
+            "jobs/*.py:*",
+        ),
+    )
+
+    assert sorted((violation.rule, violation.message) for violation in violations) == [
+        (
+            "transaction-allowlist-stale",
+            "allowed function 'application/notes.py:Notes.purge' matches no function",
+        ),
+        (
+            "transaction-allowlist-stale",
+            "allowed function 'jobs/*.py:*' matches no function",
+        ),
+        (
+            "transaction-allowlist-stale",
+            "allowed module 'legacy/uow.py' matches no file",
+        ),
+    ]
 
 
 def test_transaction_inventory_is_lexical_and_keeps_actual_callers(tmp_path) -> None:
