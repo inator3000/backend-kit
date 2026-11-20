@@ -856,23 +856,20 @@ def make_workspace_statement_scope(
             "filter aliased entities"
         )
     # One marker for the scope and the bulk guard: what the scope filters is
-    # what the guard trusts a selected workspace column from.
-    if (
-        owned_mixin is not None
-        and config.owned_mixin is not None
-        and owned_mixin is not config.owned_mixin
-    ):
-        raise ValueError(
-            "owned_mixin= and WorkspaceAuditConfig.owned_mixin name different "
-            "markers; pass one of them"
-        )
-    if owned_mixin is None:
-        owned_mixin = config.owned_mixin
-    if owned_mixin is None:
-        # Imported here so that importing the audit module stays SQLAlchemy-only.
-        from .models import WorkspaceOwnedMixin
+    # what the guard given the same config trusts a selected workspace column
+    # from, so the kwarg may only repeat the marker the config resolves to.
+    # Imported here so that importing the audit module stays SQLAlchemy-only.
+    from .models import WorkspaceOwnedMixin
 
-        owned_mixin = WorkspaceOwnedMixin
+    guard_mixin = config.owned_mixin or WorkspaceOwnedMixin
+    if owned_mixin is not None and owned_mixin is not guard_mixin:
+        raise ValueError(
+            "owned_mixin= names a different marker from the one the bulk guard "
+            "trusts (WorkspaceAuditConfig.owned_mixin, WorkspaceOwnedMixin by "
+            "default); set WorkspaceAuditConfig(owned_mixin=...) and pass that "
+            "config to both installers"
+        )
+    owned_mixin = guard_mixin
     scoped_mixin = owned_mixin
 
     def do_orm_execute(state: ORMExecuteState) -> None:

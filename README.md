@@ -2298,7 +2298,9 @@ _workspace_statement_scope = install_workspace_statement_scope(models=Base)
 Every ORM SELECT, UPDATE and DELETE of a session with a bound workspace
 (`bind_audit_context`, or `WorkspaceAuditConfig.workspace_info_key`) then
 carries `<model>.workspace_id = <workspace>` for each mapped
-`WorkspaceOwnedMixin` model (`owned_mixin=` chooses another marker class):
+`WorkspaceOwnedMixin` model (`WorkspaceAuditConfig(owned_mixin=...)`, passed
+to both the scope and the audit guard, chooses another marker class; the
+scope's own `owned_mixin=` may only repeat that marker):
 `session.get`, joins, `aliased()` models, `selectinload`/`joinedload` and
 lazy relationship loads, and bulk `update()`/`delete()`. A bulk UPDATE by
 primary key (`session.execute(update(Model), [rows])`) takes no criterion;
@@ -2318,7 +2320,7 @@ select(Job).execution_options(**{INCLUDE_ALL_WORKSPACES_OPTION: True})
 
 The criterion is `workspace_id = <workspace>`, so rows with a `NULL`
 workspace (global rows) are hidden too; keep such models out of the scope
-with `owned_mixin`. Core statements on a connection are not ORM statements
+with the config's `owned_mixin`. Core statements on a connection are not ORM statements
 and are never scoped. The criteria are concrete expressions, not
 SQLAlchemy's lambda form, so the scope also works in a Nuitka-compiled
 backend.

@@ -213,11 +213,19 @@ def test_one_config_marks_what_the_scope_filters_and_the_guard_trusts(
         assert [(title, workspace == A) for title, workspace in rows] == [("a-tag", True)]
 
 
-def test_a_scope_marker_other_than_its_configs_is_refused() -> None:
-    with pytest.raises(ValueError, match="different markers"):
-        make_workspace_statement_scope(
-            Base, config=WorkspaceAuditConfig(owned_mixin=Tag), owned_mixin=WorkspaceOwnedMixin
-        )
+@pytest.mark.parametrize(
+    ("config", "owned_mixin"),
+    [
+        (WorkspaceAuditConfig(owned_mixin=Tag), WorkspaceOwnedMixin),
+        # The guard's default config trusts WorkspaceOwnedMixin models, which
+        # a scope filtering only Tag would leave unfiltered.
+        (WorkspaceAuditConfig(), Tag),
+    ],
+    ids=["config names another", "kwarg only"],
+)
+def test_a_scope_marker_other_than_the_guards_is_refused(config, owned_mixin) -> None:
+    with pytest.raises(ValueError, match="different marker"):
+        make_workspace_statement_scope(Base, config=config, owned_mixin=owned_mixin)
 
 
 @pytest.mark.parametrize("session_type", [GuardedSession, ScopedSession])

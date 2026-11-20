@@ -211,8 +211,8 @@ def test_models_outside_the_owned_mixin_are_not_scoped(
 
 
 def test_owned_mixin_and_config_choose_what_is_scoped(engine: Engine) -> None:
-    config = WorkspaceAuditConfig(workspace_info_key="tenant")
-    for session_type in _installed(models=Base.registry, config=config, owned_mixin=Tag):
+    config = WorkspaceAuditConfig(workspace_info_key="tenant", owned_mixin=Tag)
+    for session_type in _installed(models=Base.registry, config=config):
         with session_type(bind=engine) as session:
             session.info["tenant"] = WORKSPACE_B
             assert session.scalars(select(Tag.name)).all() == ["b"]
