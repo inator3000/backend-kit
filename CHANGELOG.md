@@ -5,6 +5,90 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.15.0 — 2026-11-20
+
+A minor release of the third round of fixes from the 2026-11-19 review:
+a short bootstrap code, a dripped request body and several
+spellings of one id no longer get through, and the architecture and test
+helpers report what they used to call clean. No migration.
+
+### Added
+
+- `RequestBodyLimits.min_bytes_per_second` (default 4096) and
+  `RequestBodyLimits.body_read_seconds(size)`.
+- `inator_backend_kit.bootstrap.BOOTSTRAP_CODE_MIN_LENGTH` (16).
+- `SweepReport.complete` and `--fail-on-not-swept` on
+  `python -m inator_backend_kit.workspace_filter_sweep`.
+
+### Changed (may fail a consumer's tests or start)
+
+- An install without users refuses to start with `BootstrapCodeInvalid`
+  when `BOOTSTRAP_CODE` is shorter than 16 characters, and such a code
+  matches no registration. An instance that has users only warns, as before.
+- Body admission bounds the body's rate: from the handler's first read, a
+  body must arrive within the idle timeout plus its declared length (else
+  the route's cap) at `min_bytes_per_second`, or the request is a 408. A
+  1 MiB route gets 286 s. `total_timeout_seconds` stays a fixed bound on top.
+- `parse_entity_id` reads one spelling per id: ASCII digits with an
+  optional minus sign for an integer (no `+`, padding or other scripts'
+  digits; leading zeros stay accepted), the hyphenated 36-character form
+  for a UUID (no braces, URN, bare hex or padding). Other spellings are
+  invalid ids.
+- `OutboundTargetPolicy` refuses `fec0::/10` unless `allowed_networks`
+  opens it, lists `192.0.0.192` in `METADATA_ADDRESSES`, and refuses a host
+  with a percent sign before resolving it.
+- `SupervisedWorkers.start()` raises `RuntimeError` while a worker that a
+  timed-out `stop()` gave up on is still running.
+- `POST /tokens` refuses a blank name (422 on `name`).
+- `validate_http_url` refuses a lone surrogate (`text_unstorable`).
+- `decode_or_422` answers the fixed `CURSOR_ERROR_MESSAGE` instead of the
+  refused cursor's namespace and sort.
+- `find_unscoped_workspace_tables` reports a table without `workspace_id`
+  that has any foreign key to the workspace table, unless it is declared
+  global with a reason.
+- `find_port_type_violations` also looks one level down and deeper: the
+  fields of the Pydantic models, dataclasses, TypedDicts and NamedTuples a
+  port names, the type a `NewType` stands for, a result typed by a type
+  variable nothing binds, and ports written as abstract base classes.
+- `find_transaction_boundary_violations` reports an allow-list entry that
+  matches no file or function as `transaction-allowlist-stale`.
+
+### Fixed
+
+- A route registered after `setup_inator_app` answers instead of the SPA's
+  `index.html`.
+- An asyncpg-only URL option (`ssl`, `timeout`, statement-cache settings,
+  `command_timeout`) no longer breaks every migration; an `ssl` or `timeout`
+  value libpq cannot take is refused by name.
+- `local_month_utc_bounds` / `local_year_utc_bounds` / `local_day_utc_bounds`
+  raise `ValueError`, not `OverflowError`, for year 1 east of UTC.
+- The `IanaTimezoneName` 422 no longer repeats the submitted value.
+- `portrait()` refuses a non-JPEG past the pixel budget before reading its
+  EXIF (which decodes a PNG), and refuses a crop with a non-finite side.
+- An upload cancelled mid-write leaves no files behind.
+- Disabling an account (or a password reset by code) leaves the account's
+  "last seen" where it was.
+- `postgres_migrated_database` puts each trigger back as the migrations
+  left it, and reloads seeded tables that reference each other.
+- `workspace_filter_sweep` reports `in`/`not in`, chained comparisons,
+  `table.c["workspace_id"]` and `.get(Model, {"workspace_id": ...})` as not
+  swept.
+- The route-adapter rule accepts `page = await queries.list(...)` followed
+  by `return page`.
+- The stateless refresh mode, `fastapi_contracts` and
+  `workspace_twin_testing` announce their removal for 2.0 instead of 0.26.0.
+
+### Upgrading
+
+Bump the pin and run the suite: what fails now was a real gap. Give a
+fresh install a `BOOTSTRAP_CODE` of 16 characters or more. A route that
+reads its body slowly per chunk raises its cap or passes
+`min_bytes_per_second=None`. Fix a port the typed-ports rule now reports
+(a DTO field typed `Any`), add `workspace_id` to a table that reaches a
+workspace under another column name or declare it global with a reason,
+and delete allow-list entries reported stale. Clients that build URLs from
+the ids the API returns are not affected by the stricter id parsing.
+
 ## 1.14.0 — 2026-11-20
 
 A minor release of the second round of fixes from the 2026-11-19 review:
