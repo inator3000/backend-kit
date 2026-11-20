@@ -74,7 +74,16 @@ def _profile_field_type(name: str, *, nullable: bool) -> Any:
         if validator is None
         else Annotated[str, storable_text(single_line=True), validator]
     )
-    return Optional[field_type] if nullable else field_type
+    if not nullable:
+        return field_type
+    # A blank nullable field is no value: a client that sends "" for an
+    # empty email stored "", and the next account doing so was refused as
+    # a taken username or email.
+    return Annotated[Optional[field_type], BeforeValidator(_blank_as_none)]
+
+
+def _blank_as_none(value: Any) -> Any:
+    return None if isinstance(value, str) and not value.strip() else value
 
 
 class _RefreshIn(BaseModel):

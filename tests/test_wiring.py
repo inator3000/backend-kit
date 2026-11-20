@@ -251,11 +251,13 @@ def test_profile_avatar_accepts_https_or_clearing(avatar_url: str | None) -> Non
         ("avatar_url", "locale", "email"), frozenset({"avatar_url", "email"})
     )
     register = _build_register_schema(["avatar_url"], invite_required=False)
+    # A blank avatar clears it: no avatar is null, not "".
+    stored = avatar_url or None
 
-    assert update(avatar_url=avatar_url).avatar_url == avatar_url
+    assert update(avatar_url=avatar_url).avatar_url == stored
     assert (
         register(
             username="misaka", password="secret-pw", avatar_url=avatar_url
         ).avatar_url
-        == avatar_url
+        == stored
     )
