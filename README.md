@@ -198,7 +198,9 @@ No Starlette or multipart internals are patched.
   from the start of the request, so it also counts the handler's own work.
   A spent bound still gets one receive that does not wait, which reads what
   the server has already buffered (up to its flow-control window, 64 KiB in
-  uvicorn); a larger body still in the socket is refused.
+  uvicorn); a larger body still in the socket is refused. An empty end of
+  the body sent as a message of its own (as `asgi_client` does) is read
+  as well, so tests see the answer a server gives.
   A stalled or too slow body is refused with 408. None applies once the body
   is complete, so slow handlers and streaming responses are unaffected. Pass
   `None` to disable one.

@@ -18,6 +18,7 @@ from inator_backend_kit.request_body_limits import (
     read_multipart_form,
     request_body_limit,
 )
+from inator_backend_kit.testing import asgi_client
 from starlette.types import Message, Receive, Scope, Send
 
 
@@ -544,6 +545,71 @@ async def test_a_body_that_arrived_before_the_total_timeout_is_read_after_it() -
 
 
 @pytest.mark.asyncio
+async def test_a_body_read_after_the_total_timeout_passes_through_the_test_client() -> (
+    None
+):
+    # The kit's in-process client hands the same buffered body over as two
+    # messages, the bytes and then an empty end; the answer is the one a
+    # server gives, not a 408 seen only in tests.
+    app, _observed = _build(
+        RequestBodyLimits(
+            default_max_bytes=CAP, total_timeout_seconds=0.3, min_bytes_per_second=None
+        )
+    )
+
+    with anyio.fail_after(5):
+        async with asgi_client(app) as client:
+            response = await client.post("/slow-reader", content=b"x" * 10)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"bytes": 10}
+
+
+@pytest.mark.asyncio
+async def test_a_body_still_arriving_after_the_total_timeout_is_refused() -> None:
+    # Bytes that come after the one receive a spent bound allows are
+    # refused, whatever message the end of the body arrives in.
+    app, _observed = _build(
+        RequestBodyLimits(
+            default_max_bytes=CAP, total_timeout_seconds=0.3, min_bytes_per_second=None
+        )
+    )
+
+    async def two_chunks() -> AsyncIterator[bytes]:
+        yield b"x" * 5
+        yield b"x" * 5
+
+    with anyio.fail_after(5):
+        async with asgi_client(app) as client:
+            response = await client.post("/slow-reader", content=two_chunks())
+
+    assert response.status_code == 408, response.text
+    assert response.json()["detail"]["code"] == "request_body_timeout"
+
+
+@pytest.mark.asyncio
+async def test_only_the_end_of_the_body_is_read_after_the_spent_receive() -> None:
+    # An empty message that does not end the body is refused: let through,
+    # the next receive would again be read without waiting, and so on.
+    app, _observed = _build(
+        RequestBodyLimits(
+            default_max_bytes=CAP, total_timeout_seconds=0.3, min_bytes_per_second=None
+        )
+    )
+    parts: list[Message] = [
+        {"type": "http.request", "body": b"x" * 10, "more_body": True},
+        {"type": "http.request", "body": b"", "more_body": True},
+        {"type": "http.request", "body": b"", "more_body": False},
+    ]
+
+    with anyio.fail_after(5):
+        status, body = await _raw_request(app, [], path="/slow-reader", parts=parts)
+
+    assert status == 408, body
+    assert json.loads(body)["detail"]["code"] == "request_body_timeout"
+
+
+@pytest.mark.asyncio
 async def test_the_minimum_rate_gives_a_larger_cap_the_time_to_arrive() -> None:
     # A route that raises its cap to eight times the default gets eight
     # times the time: its body, arriving faster than the minimum rate but
@@ -589,12 +655,16 @@ async def _raw_request(
     *,
     path: str = "/echo",
     body: bytes = b"{}",
+    parts: list[Message] | None = None,
 ) -> tuple[int, bytes]:
     messages: list[Message] = []
+    pending = None if parts is None else list(parts)
 
     # The whole body in one message, as a server hands over a body it has
-    # buffered in full.
+    # buffered in full; or the given messages, one per receive.
     async def receive() -> Message:
+        if pending is not None:
+            return pending.pop(0)
         return {"type": "http.request", "body": body, "more_body": False}
 
     async def send(message: Message) -> None:

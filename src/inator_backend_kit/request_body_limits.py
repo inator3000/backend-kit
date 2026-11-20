@@ -84,7 +84,8 @@ class RequestBodyLimits:
     body read, measured from the start of the request, so it also counts the
     handler's own work.  Once a bound is spent, one more receive is tried
     without waiting: it reads what the server has already buffered (up to
-    its flow-control window), not a larger body still in the socket.
+    its flow-control window), not a larger body still in the socket; an
+    empty end of the body that follows as its own message is read too.
     ``min_bytes_per_second`` bounds the body read from the handler's first
     read, by the size the body may have: the idle timeout (30 s when it is
     disabled) plus that size at this rate (see :meth:`body_read_seconds`), so
@@ -283,6 +284,19 @@ class _LimitedReceive:
             self._spent_receive_tried = timeout <= 0
             with anyio.move_on_after(max(timeout, 0)):
                 message = await self._receive()
+        else:
+            # The end of a buffered body can follow its bytes as a message
+            # of its own (httpx's in-process transport sends one).  It
+            # carries nothing, so it is read without waiting as well; any
+            # further bytes are refused.
+            with anyio.move_on_after(0):
+                message = await self._receive()
+            if message is not None and (
+                message["type"] != "http.request"
+                or message.get("body", b"")
+                or message.get("more_body", False)
+            ):
+                message = None
         if message is None:
             self._body_complete = True
             raise RequestBodyRejected(
