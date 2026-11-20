@@ -8,6 +8,7 @@ from sqlalchemy import Column, ForeignKey, String, Table, Uuid
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from inator_backend_kit.models import (
+    UUIDv7AuthUserMixin,
     UUIDv7PrimaryKeyMixin,
     UUIDv7WorkspaceMembershipMixin,
     WorkspaceMixin,
@@ -156,3 +157,60 @@ def test_another_marker_class_and_field_name_are_honoured() -> None:
     )
 
     assert [p.split(":")[0] for p in problems] == ["loose"]
+
+
+def test_the_kit_users_default_workspace_pointer_needs_no_declaration() -> None:
+    class OtherBase(DeclarativeBase):
+        pass
+
+    class Space(WorkspaceMixin, OtherBase):
+        __tablename__ = "workspaces"
+
+    class User(UUIDv7AuthUserMixin, OtherBase):
+        __tablename__ = "users"
+        default_workspace_id: Mapped[UUID | None] = mapped_column(
+            Uuid, ForeignKey("workspaces.id"), nullable=True
+        )
+
+    class Profile(UUIDv7PrimaryKeyMixin, OtherBase):
+        """Not the kit's auth user: the same column name is still reported."""
+
+        __tablename__ = "profiles"
+        default_workspace_id: Mapped[UUID] = uuid7_foreign_key("workspaces.id")
+
+    problems = find_unscoped_workspace_tables(OtherBase)
+    assert [p.split(":")[0] for p in problems] == ["profiles"]
+    assert "default_workspace_id" in problems[0]
+
+    stale = find_unscoped_workspace_tables(
+        OtherBase,
+        global_tables={"profiles": "an operator view", "users": "default pointer"},
+    )
+    assert stale == [
+        "users: declared global, but its only reference to workspaces is the "
+        "kit's default_workspace_id, which needs no declaration; drop the "
+        "declaration"
+    ]
+
+
+def test_another_workspace_reference_on_the_users_table_is_still_reported() -> None:
+    class OtherBase(DeclarativeBase):
+        pass
+
+    class Space(WorkspaceMixin, OtherBase):
+        __tablename__ = "workspaces"
+
+    class User(UUIDv7AuthUserMixin, OtherBase):
+        __tablename__ = "users"
+        default_workspace_id: Mapped[UUID | None] = mapped_column(
+            Uuid, ForeignKey("workspaces.id"), nullable=True
+        )
+        billing_workspace_id: Mapped[UUID | None] = mapped_column(
+            Uuid, ForeignKey("workspaces.id"), nullable=True
+        )
+
+    problems = find_unscoped_workspace_tables(OtherBase)
+    assert len(problems) == 1, problems
+    assert problems[0].startswith("users: references workspaces through ")
+    assert "billing_workspace_id" in problems[0]
+    assert "default_workspace_id" not in problems[0]

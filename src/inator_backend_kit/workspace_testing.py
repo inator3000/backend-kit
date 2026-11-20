@@ -44,6 +44,10 @@ __all__ = [
 ]
 
 _HTTP_METHODS = ("get", "put", "post", "delete", "patch")
+# The kit's own pointer on an auth user (``User.default_workspace_id``):
+# ``workspaces.py`` honours it only among the user's memberships, so it
+# reaches no workspace's data and needs no declaration.
+_DEFAULT_WORKSPACE_POINTER = "default_workspace_id"
 _DEFAULT_REFUSALS = frozenset({400, 403, 404, 422})
 
 
@@ -65,10 +69,13 @@ def find_unscoped_workspace_tables(
     never filters them. A table without the column that references the
     workspace table (``owned_mixin.__workspace_table__``, ``workspaces``)
     under another name (``source_workspace_id``, ``owner_workspace``) is
-    reported as well, since the scope filters ``workspace_field`` only. A
-    declaration that names no such table, or a table that is in fact scoped,
+    reported as well, since the scope filters ``workspace_field`` only,
+    except the kit's own ``default_workspace_id`` pointer on a model built on
+    the kit's auth user mixins. A declaration that names no such table, or a table that is in fact scoped,
     is reported as stale. An empty list means clean.
     """
+
+    from .models import _AuthUserFieldsMixin
 
     if owned_mixin is None:
         from .models import WorkspaceOwnedMixin
@@ -81,8 +88,15 @@ def find_unscoped_workspace_tables(
         for table in mapper.tables:
             mappers_by_table.setdefault(table, []).append(mapper)
 
+    kit_user_tables = {
+        table.name
+        for table, mappers in mappers_by_table.items()
+        if any(issubclass(mapper.class_, _AuthUserFieldsMixin) for mapper in mappers)
+    }
+
     problems: list[str] = []
     workspace_tables: set[str] = set()
+    pointer_only_tables: set[str] = set()
     for table in mapper_registry.metadata.sorted_tables:
         if workspace_field not in table.c:
             continue
@@ -127,6 +141,10 @@ def find_unscoped_workspace_tables(
                 if foreign_key.column.table.name == workspace_table
             }
         )
+        if table.name in kit_user_tables and _DEFAULT_WORKSPACE_POINTER in references:
+            references.remove(_DEFAULT_WORKSPACE_POINTER)
+            if not references:
+                pointer_only_tables.add(table.name)
         if not references:
             continue
         workspace_tables.add(table.name)
@@ -142,6 +160,13 @@ def find_unscoped_workspace_tables(
             "table global with a reason"
         )
     for name in sorted(set(declared) - workspace_tables):
+        if name in pointer_only_tables:
+            problems.append(
+                f"{name}: declared global, but its only reference to "
+                f"{workspace_table} is the kit's {_DEFAULT_WORKSPACE_POINTER}, "
+                "which needs no declaration; drop the declaration"
+            )
+            continue
         problems.append(
             f"{name}: declared global but there is no table of that name "
             f"with {workspace_field}; drop the declaration"
