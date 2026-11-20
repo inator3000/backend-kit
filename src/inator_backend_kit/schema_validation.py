@@ -16,6 +16,8 @@ from typing import Any, NamedTuple
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
+from .models import SQLITE_NOW_SQL
+
 
 _SQL_WHITESPACE = re.compile(r"\s+")
 _POSTGRES_CAST = re.compile(
@@ -23,6 +25,9 @@ _POSTGRES_CAST = re.compile(
     r"double precision|boolean|bigint|integer|numeric|text|uuid|jsonb?)(?:\([^)]*\))?",
     re.IGNORECASE,
 )
+# The kit's timestamp default on SQLite (``models.timestamp_now``) is ``now()``
+# like ``CURRENT_TIMESTAMP``, whichever of the two a database was made with.
+_SQLITE_NOW = _SQL_WHITESPACE.sub(" ", SQLITE_NOW_SQL).lower()
 
 
 def _normalize_sql(value: object | None) -> str | None:
@@ -44,7 +49,7 @@ def _normalize_sql(value: object | None) -> str | None:
         if not wraps_entire_expression or depth != 0:
             break
         normalized = normalized[1:-1].strip()
-    if normalized == "current_timestamp":
+    if normalized in ("current_timestamp", _SQLITE_NOW):
         return "now()"
     if len(normalized) >= 2 and normalized.startswith("'") and normalized.endswith("'"):
         return normalized[1:-1].replace("''", "'")

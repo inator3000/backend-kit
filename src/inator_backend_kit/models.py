@@ -15,9 +15,46 @@ from typing import Any, ClassVar, Optional
 from uuid import UUID
 
 from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Uuid, func
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Mapped, MappedColumn, declared_attr, mapped_column
+from sqlalchemy.sql.compiler import SQLCompiler
+from sqlalchemy.sql.functions import FunctionElement
 
 from .ids import uuid7
+
+SQLITE_NOW_SQL = "strftime('%Y-%m-%d %H:%M:%f000', 'now')"
+"""The current time on SQLite in the text format SQLAlchemy binds a datetime.
+
+SQLite's ``CURRENT_TIMESTAMP`` is ``2026-11-19 00:51:51``; SQLAlchemy binds
+``2026-11-19 00:51:51.000000``. The two compare as unequal text, the short one
+first, so a keyset cursor over a server-default timestamp never matched its
+own second: pages repeated for ever (descending) or rows were dropped
+(ascending) when several rows were created in one second.
+"""
+
+
+class timestamp_now(FunctionElement[datetime]):  # noqa: N801 - a SQL function
+    """``now()`` as a server default or ``onupdate`` that keyset paging can compare.
+
+    It is ``now()`` on PostgreSQL (the same DDL as ``func.now()``) and on
+    SQLite the current time with microseconds in SQLAlchemy's storage format.
+    """
+
+    type = DateTime(timezone=True)
+    inherit_cache = True
+    name = "now"
+
+
+@compiles(timestamp_now)
+def _compile_timestamp_now(element: timestamp_now, compiler: SQLCompiler, **kw: Any) -> str:
+    return compiler.process(func.now(), **kw)
+
+
+@compiles(timestamp_now, "sqlite")
+def _compile_timestamp_now_sqlite(
+    element: timestamp_now, compiler: SQLCompiler, **kw: Any
+) -> str:
+    return f"({SQLITE_NOW_SQL})"
 
 
 def integer_foreign_key(
@@ -88,7 +125,7 @@ class CreatedAtMixin:
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        server_default=func.now(),
+        server_default=timestamp_now(),
     )
 
 
@@ -96,8 +133,8 @@ class UpdatedAtMixin:
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        server_default=func.now(),
-        onupdate=func.now(),
+        server_default=timestamp_now(),
+        onupdate=timestamp_now(),
     )
 
 
@@ -174,7 +211,7 @@ class _WorkspaceMembershipMixin:
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        server_default=func.now(),
+        server_default=timestamp_now(),
     )
 
 
@@ -350,7 +387,7 @@ class KitSettingMixin:
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[Any] = mapped_column(JSON, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+        DateTime(timezone=True), server_default=timestamp_now(), onupdate=timestamp_now()
     )
 
 
