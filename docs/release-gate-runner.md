@@ -33,8 +33,17 @@ Every expectation fails closed:
   the fixture.
 - After an expected failure, the database must be exactly as it was before the
   attempt: the same Alembic revision and the same schema signature. The
-  signature covers columns, constraints, indexes, triggers, views, functions,
-  enums and sequences. A migration that commits part of its work outside the
+  signature covers every schema but the catalogs: schema and object
+  privileges, relations (persistence such as UNLOGGED, row-level security,
+  partition keys and bounds, storage options), columns (column privileges
+  too), constraints (domain CHECKs included, and whether each is validated),
+  indexes (and whether each is valid: a failed `CREATE INDEX CONCURRENTLY`
+  leaves one that enforces nothing), triggers (and whether each is enabled),
+  row-level security policies, view and materialized view queries,
+  functions, enums, domains, sequences and installed extensions. It does not
+  compare object ownership, comments, default privileges, column statistics
+  and storage settings, tablespaces, publications and subscriptions, event
+  triggers, roles themselves, or data (pass `state=` for data). A migration that commits part of its work outside the
   transaction fails the gate, and the error lists the leaked objects. Pass
   `state=` to compare application data as well. Use `revision_after=` only
   when a partial advance is the documented outcome (for example

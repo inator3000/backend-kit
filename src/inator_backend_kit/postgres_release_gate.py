@@ -729,12 +729,23 @@ class PostgresReleaseGate:
             )
 
     def schema_signature(self, database: str) -> SchemaSignature:
-        """Return the objects of the database's current schema, as sorted text rows.
+        """Return the database's schema objects, as sorted text rows.
 
-        Covers table and view columns (with position, type, nullability,
-        default, identity and generation), constraints, indexes, triggers,
-        views, functions, enum types and sequences; enough to tell two
-        migration paths apart.
+        Every schema but the catalogs, each with its privileges; relations
+        with their kind, persistence (UNLOGGED), row-level security,
+        partition key and bounds, privileges and storage options; columns
+        (position, type, nullability, default, identity, generation,
+        collation, column privileges) of tables, views and composite types;
+        constraints, domain CHECKs included, with whether they are validated;
+        indexes with whether they are valid and ready (a failed ``CREATE
+        INDEX CONCURRENTLY`` leaves one that enforces nothing); triggers with
+        whether they are enabled; row-level security policies; view and
+        materialized view queries; functions with their privileges; enum and
+        domain types; sequences; installed extensions and their versions.
+
+        Not compared: object ownership, comments, default privileges, column
+        statistics and storage settings, tablespaces, publications and
+        subscriptions, event triggers, roles themselves, and data.
         """
 
         rows: list[tuple[str, ...]] = []
@@ -1213,67 +1224,139 @@ def _close_quietly(cursor: _QueryCursor) -> None:
         pass
 
 
+# Every schema an application can create objects in: not the catalogs, the
+# information schema, TOAST or other sessions' temporary schemas.
+_USER_SCHEMA = "n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'"
+
+
+def _named(name: str, schema: str = "n.nspname") -> str:
+    # An object of the current schema keeps its bare name; one elsewhere
+    # is named schema.name.
+    return f"CASE WHEN {schema} = current_schema() THEN {name} ELSE {schema} || '.' || {name} END"
+
+
 _SCHEMA_QUERIES = (
-    """
-    SELECT 'column', c.relname, c.relkind::text, a.attnum::text, a.attname,
-           format_type(a.atttypid, a.atttypmod), a.attnotnull::text,
+    f"""
+    SELECT 'schema', n.nspname, coalesce(n.nspacl::text, '')
+    FROM pg_namespace n
+    WHERE {_USER_SCHEMA}
+    """,
+    f"""
+    SELECT 'relation', {_named("c.relname")}, c.relkind::text,
+           c.relpersistence::text, c.relrowsecurity::text,
+           c.relforcerowsecurity::text,
+           coalesce(pg_get_partkeydef(c.oid), ''),
+           coalesce(pg_get_expr(c.relpartbound, c.oid), ''),
+           coalesce(c.relacl::text, ''), coalesce(c.reloptions::text, '')
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE {_USER_SCHEMA}
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S', 'c')
+    """,
+    f"""
+    SELECT 'column', {_named("c.relname")}, c.relkind::text, a.attnum::text,
+           a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull::text,
            coalesce(pg_get_expr(d.adbin, d.adrelid), ''), a.attidentity::text,
-           a.attgenerated::text, coalesce(co.collname, '')
+           a.attgenerated::text, coalesce(co.collname, ''),
+           coalesce(a.attacl::text, '')
     FROM pg_attribute a
     JOIN pg_class c ON c.oid = a.attrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
     LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
     LEFT JOIN pg_collation co
       ON co.oid = a.attcollation AND a.attcollation <> 0
      AND a.attcollation <> (SELECT typcollation FROM pg_type WHERE oid = a.atttypid)
-    WHERE c.relnamespace = current_schema()::regnamespace
-      AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+    WHERE {_USER_SCHEMA}
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'c')
       AND a.attnum > 0
       AND NOT a.attisdropped
     """,
-    """
-    SELECT 'constraint', c.relname, con.conname, con.contype::text,
-           pg_get_constraintdef(con.oid, true)
+    f"""
+    SELECT 'constraint', {_named("coalesce(c.relname, t.typname, '')")},
+           con.conname, con.contype::text, pg_get_constraintdef(con.oid, true),
+           con.convalidated::text
     FROM pg_constraint con
-    JOIN pg_class c ON c.oid = con.conrelid
-    WHERE c.relnamespace = current_schema()::regnamespace
+    JOIN pg_namespace n ON n.oid = con.connamespace
+    LEFT JOIN pg_class c ON c.oid = con.conrelid
+    LEFT JOIN pg_type t ON t.oid = con.contypid
+    WHERE {_USER_SCHEMA}
     """,
-    """
-    SELECT 'index', tablename, indexname, indexdef
-    FROM pg_indexes
-    WHERE schemaname = current_schema()
+    f"""
+    SELECT 'index', {_named("t.relname")}, i.relname, pg_get_indexdef(i.oid),
+           x.indisvalid::text, x.indisready::text
+    FROM pg_index x
+    JOIN pg_class i ON i.oid = x.indexrelid
+    JOIN pg_class t ON t.oid = x.indrelid
+    JOIN pg_namespace n ON n.oid = i.relnamespace
+    WHERE {_USER_SCHEMA}
     """,
-    """
-    SELECT 'trigger', c.relname, t.tgname, pg_get_triggerdef(t.oid, true)
+    f"""
+    SELECT 'trigger', {_named("c.relname")}, t.tgname,
+           pg_get_triggerdef(t.oid, true), t.tgenabled::text
     FROM pg_trigger t
     JOIN pg_class c ON c.oid = t.tgrelid
-    WHERE c.relnamespace = current_schema()::regnamespace
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE {_USER_SCHEMA}
       AND NOT t.tgisinternal
     """,
-    """
-    SELECT 'view', viewname, definition
-    FROM pg_views
-    WHERE schemaname = current_schema()
+    f"""
+    SELECT 'policy', {_named("c.relname")}, p.polname, p.polcmd::text,
+           p.polpermissive::text,
+           coalesce((SELECT string_agg(
+               CASE WHEN r = 0 THEN 'public' ELSE pg_get_userbyid(r)::text END,
+               ',' ORDER BY 1) FROM unnest(p.polroles) AS r), ''),
+           coalesce(pg_get_expr(p.polqual, p.polrelid), ''),
+           coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '')
+    FROM pg_policy p
+    JOIN pg_class c ON c.oid = p.polrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE {_USER_SCHEMA}
     """,
-    """
-    SELECT 'function', p.proname, pg_get_function_identity_arguments(p.oid),
-           pg_get_functiondef(p.oid)
+    f"""
+    SELECT 'view', {_named("c.relname")}, c.relkind::text, pg_get_viewdef(c.oid)
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE {_USER_SCHEMA}
+      AND c.relkind IN ('v', 'm')
+    """,
+    f"""
+    SELECT 'function', {_named("p.proname")},
+           pg_get_function_identity_arguments(p.oid), pg_get_functiondef(p.oid),
+           coalesce(p.proacl::text, '')
     FROM pg_proc p
-    WHERE p.pronamespace = current_schema()::regnamespace
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE {_USER_SCHEMA}
       AND p.prokind IN ('f', 'p')
     """,
-    """
-    SELECT 'enum', t.typname,
+    f"""
+    SELECT 'enum', {_named("t.typname")},
            string_agg(e.enumlabel, ',' ORDER BY e.enumsortorder)
     FROM pg_type t
+    JOIN pg_namespace n ON n.oid = t.typnamespace
     JOIN pg_enum e ON e.enumtypid = t.oid
-    WHERE t.typnamespace = current_schema()::regnamespace
-    GROUP BY t.typname
+    WHERE {_USER_SCHEMA}
+    GROUP BY n.nspname, t.typname
+    """,
+    f"""
+    SELECT 'domain', {_named("t.typname")}, format_type(t.typbasetype, t.typtypmod),
+           t.typnotnull::text, coalesce(t.typdefault, '')
+    FROM pg_type t
+    JOIN pg_namespace n ON n.oid = t.typnamespace
+    WHERE {_USER_SCHEMA}
+      AND t.typtype = 'd'
+    """,
+    f"""
+    SELECT 'sequence', {_named("s.sequencename")}, s.data_type::text,
+           s.start_value::text, s.increment_by::text, s.min_value::text,
+           s.max_value::text, s.cycle::text
+    FROM pg_sequences s
+    JOIN pg_namespace n ON n.nspname = s.schemaname
+    WHERE {_USER_SCHEMA}
     """,
     """
-    SELECT 'sequence', sequencename, data_type::text, start_value::text,
-           increment_by::text, min_value::text, max_value::text, cycle::text
-    FROM pg_sequences
-    WHERE schemaname = current_schema()
+    SELECT 'extension', e.extname, e.extversion, n.nspname
+    FROM pg_extension e
+    JOIN pg_namespace n ON n.oid = e.extnamespace
     """,
 )
 
