@@ -350,6 +350,91 @@ async def test_a_refresh_cookie_without_a_token_id_is_refused(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tossed_first", [False, True], ids=["tossed-last", "tossed-first"])
+async def test_a_refresh_with_two_refresh_cookies_signs_in_as_neither(
+    deployment: Deployment,
+    tossed_first: bool,
+) -> None:
+    # A sibling host of the parent domain can add a second cookie with the
+    # refresh cookie's name; the browser then sends both.
+    victim_id = await add_user(deployment, "asuka")
+    attacker_id = await add_user(deployment, "mallory")
+    async with browser(deployment) as victim, browser(deployment) as attacker:
+        await sign_in(victim, "asuka")
+        await sign_in(attacker, "mallory")
+        victim_session = await session_of(deployment, victim_id)
+        attacker_session = await session_of(deployment, attacker_id)
+        own = f"{REFRESH_COOKIE}={victim.cookies.get(REFRESH_COOKIE)}"
+        tossed = f"{REFRESH_COOKIE}={attacker.cookies.get(REFRESH_COOKIE)}"
+        pair = [tossed, own] if tossed_first else [own, tossed]
+
+        refused = await victim.post(
+            "/auth/refresh", headers={"Cookie": "; ".join(pair)}
+        )
+        assert refused.status_code == 401
+
+        # What the browser holds after applying the refusal's Set-Cookie: a
+        # host-only clear would drop only its own cookie and leave the tossed
+        # one, which must not then refresh into the attacker's session.
+        cleared = f'{REFRESH_COOKIE}=""' in refused.headers.get("set-cookie", "")
+        surviving = [tossed] if cleared else pair
+        again = await victim.post(
+            "/auth/refresh", headers={"Cookie": "; ".join(surviving)}
+        )
+        assert again.status_code == 401, again.json()
+        assert refused.json()["detail"]["code"] == "refresh_cookie_ambiguous"
+        assert refused.headers["cache-control"] == "no-store"
+
+        # Neither family rotated: each one's own cookie still refreshes.
+        assert await session_of(deployment, victim_id) == victim_session
+        assert await session_of(deployment, attacker_id) == attacker_session
+        alone = await victim.post("/auth/refresh", headers={"Cookie": own})
+        assert alone.status_code == 200
+        me = await victim.get(
+            "/auth/me",
+            headers={"Authorization": f"Bearer {alone.json()['access_token']}"},
+        )
+        assert me.json()["username"] == "asuka"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tossed_first", [False, True], ids=["tossed-last", "tossed-first"])
+@pytest.mark.parametrize("route", ["/auth/logout", "/auth/revoke-all"])
+async def test_a_logout_with_two_refresh_cookies_leaves_neither_alive(
+    deployment: Deployment,
+    tossed_first: bool,
+    route: str,
+) -> None:
+    # Logout clears only this host's cookies. If it revoked only one of two
+    # refresh cookies, the tossed one could survive alone in the jar and the
+    # next refresh would sign the victim in to the attacker's account.
+    await add_user(deployment, "asuka")
+    await add_user(deployment, "mallory")
+    async with browser(deployment) as victim, browser(deployment) as attacker:
+        access = await sign_in(victim, "asuka")
+        await sign_in(attacker, "mallory")
+        own = f"{REFRESH_COOKIE}={victim.cookies.get(REFRESH_COOKIE)}"
+        tossed = f"{REFRESH_COOKIE}={attacker.cookies.get(REFRESH_COOKIE)}"
+        hint = f"{REFRESH_COOKIE}_family={victim.cookies.get(f'{REFRESH_COOKIE}_family')}"
+        pair = [tossed, own] if tossed_first else [own, tossed]
+
+        logged_out = await victim.post(
+            route,
+            headers={
+                "Cookie": "; ".join([*pair, hint]),
+                "Authorization": f"Bearer {access}",
+            },
+        )
+        assert logged_out.status_code == 200
+
+        cleared = f'{REFRESH_COOKIE}=""' in logged_out.headers.get("set-cookie", "")
+        surviving = [tossed] if cleared else pair
+        for cookie in surviving:
+            refreshed = await victim.post("/auth/refresh", headers={"Cookie": cookie})
+            assert refreshed.status_code == 401, refreshed.json()
+
+
+@pytest.mark.asyncio
 async def test_expired_browser_session_ends_its_access_token(
     deployment: Deployment,
 ) -> None:

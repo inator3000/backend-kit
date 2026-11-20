@@ -34,6 +34,7 @@ from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security
 from fastapi.security import APIKeyCookie, HTTPAuthorizationCredentials, HTTPBearer
+from starlette.requests import cookie_parser
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select, update
 from sqlalchemy import inspect as sa_inspect
@@ -137,6 +138,10 @@ PASSWORD_RESET_INVALID = "password_reset_invalid"
 REGISTRATION_RATE_LIMITED = "registration_rate_limited"
 INVALID_CREDENTIALS = "invalid_credentials"
 LOGIN_RATE_LIMITED = "login_rate_limited"
+# ``POST /auth/refresh`` in browser mode: the Cookie header carries the
+# refresh cookie's name more than once (another host of the parent domain set
+# one). The answer clears nothing, so every later refresh is refused too.
+REFRESH_COOKIE_AMBIGUOUS = "refresh_cookie_ambiguous"
 
 
 def _coded_http_error(
@@ -513,6 +518,22 @@ class _InviteFailureBudget:
         with self._lock:
             self._prune(now)
             self._failures.append(now)
+
+
+def _cookie_values(request: Request, name: str) -> list[str]:
+    """Every value of the cookies called ``name`` in the raw ``Cookie`` header(s).
+
+    ``request.cookies`` keeps one value per name (the last), so a second
+    cookie of the same name (set by a sibling host for the parent domain) is
+    invisible there. Each pair is parsed by Starlette's own cookie parser.
+    """
+    values: list[str] = []
+    for header in request.headers.getlist("cookie"):
+        for chunk in header.split(";"):
+            parsed = cookie_parser(chunk)
+            if name in parsed:
+                values.append(parsed[name])
+    return values
 
 
 def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
@@ -1144,6 +1165,19 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             _validate_browser_request(request)
             if refresh_limiter is not None:
                 refresh_limiter.check(request)
+            # Two refresh cookies mean another host of the parent domain set
+            # one; either may be the attacker's, so neither is used. Clearing
+            # would delete only this host's own cookie (the other one's
+            # Domain and Path are unknown) and let the next refresh use the
+            # tossed one alone, so the answer clears nothing.
+            if len(_cookie_values(request, browser_session.cookie_name)) > 1:
+                raise _coded_http_error(
+                    401,
+                    REFRESH_COOKIE_AMBIGUOUS,
+                    "More than one refresh cookie was sent; clear this "
+                    "site's cookies and sign in again",
+                    headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+                )
             try:
                 if not refresh_cookie:
                     raise HTTPException(401, "Missing refresh token")
@@ -1167,6 +1201,30 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
                 response,
             )
 
+        async def _revoke_presented_browser_sessions(
+            request: Request,
+            refresh_cookie: str | None,
+            db: AsyncSession,
+        ) -> None:
+            """Revoke the family of every refresh cookie and hint the request carries.
+
+            Every occurrence, not only the last: the clear that follows reaches
+            only this host's cookies, so with a tossed cookie in the header,
+            revoking one family could leave the other live and alone for the
+            next refresh.
+            """
+            family_references = dict.fromkeys(
+                reference
+                for reference in (
+                    *_cookie_values(request, browser_session.cookie_name),
+                    refresh_cookie,
+                    *_cookie_values(request, browser_session.family_cookie_name),
+                )
+                if reference
+            )
+            for family_reference in family_references:
+                await _revoke_browser_session(family_reference, db)
+
         @router.post("/logout", response_model=_LogoutOut)
         async def logout_browser_session(
             request: Request,
@@ -1175,12 +1233,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             db: AsyncSession = Depends(cfg.get_db),
         ) -> _LogoutOut:
             _validate_browser_request(request)
-            family_hint = request.cookies.get(browser_session.family_cookie_name)
-            family_references = dict.fromkeys(
-                reference for reference in (refresh_cookie, family_hint) if reference
-            )
-            for family_reference in family_references:
-                await _revoke_browser_session(family_reference, db)
+            await _revoke_presented_browser_sessions(request, refresh_cookie, db)
             if browser_runtime is None:
                 raise RuntimeError("Browser session persistence is not configured")
             browser_runtime.set_private_response_headers(response)
@@ -1196,6 +1249,8 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         ) -> _LogoutOut:
             _validate_browser_request(request)
             await _revoke_all_browser_sessions(user.id, db)
+            # Another user's tossed cookie is not among this user's sessions.
+            await _revoke_presented_browser_sessions(request, None, db)
             if browser_runtime is None:
                 raise RuntimeError("Browser session persistence is not configured")
             browser_runtime.set_private_response_headers(response)

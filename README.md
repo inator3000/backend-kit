@@ -3648,7 +3648,17 @@ In this mode:
   only a new access token. OpenAPI documents it as an `APIKeyCookie`. It takes
   no request body: without the cookie it answers 401 `Missing refresh token`,
   even when the body carries a validly signed refresh token, so no token
-  issued before a logout, revoke-all or password change can start a session;
+  issued before a logout, revoke-all or password change can start a session.
+  A `Cookie` header that carries the refresh cookie's name more than once
+  (another host of the parent domain set one: cookie tossing) gets 401
+  `refresh_cookie_ambiguous` (`REFRESH_COOKIE_AMBIGUOUS`) and clears nothing:
+  clearing could delete only this host's own cookie and leave the tossed one
+  for the next refresh, so every refresh is refused until the user clears the
+  site's cookies, and no session is swapped. This holds only while the
+  browser has its own refresh cookie: a signed-out browser that carries just
+  a tossed one is still refreshed into that session. The `__Host-` rename
+  planned for 2.0 closes that; until then, no untrusted host may share the
+  parent domain;
 - the server also sets a signed, credential-free HttpOnly family-hint cookie.
   Its default name is `<cookie_name>_family`; it outlives the refresh cookie by
   `family_cookie_grace` (five minutes by default) so logout can still identify
@@ -3656,10 +3666,14 @@ In this mode:
   delayed rotation response has not landed yet. Override
   `family_cookie_name` only when namespacing requires it;
 - `POST /auth/logout` revokes the presented refresh family (falling back to
-  the family hint) and expires both cookies with matching path attributes;
+  the family hint) and expires both cookies with matching path attributes.
+  With more than one refresh cookie or hint in the `Cookie` header it revokes
+  the family of each, so a tossed cookie the host-only clear cannot reach is
+  dead too;
 - authenticated `POST /auth/revoke-all` revokes every browser-session family
-  for the bearer user and expires both cookies on the current browser (and,
-  opt-in, deletes the user's API tokens: see below);
+  for the bearer user, and the family of every refresh cookie and hint the
+  request carries (as logout does), and expires both cookies on the current
+  browser (and, opt-in, deletes the user's API tokens: see below);
 - every access token names the browser session it was issued for (`sid`).
   Dependencies built with `browser_session_model` (`create_backend_dependencies`,
   `make_get_current_user`, `make_jwt_or_token_auth`) accept it only while that
