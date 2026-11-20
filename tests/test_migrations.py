@@ -295,8 +295,18 @@ def test_runtime_config_reads_strict_environment_tuning() -> None:
     assert config.connect_attempts == 7
     assert config.connect_interval_seconds == 0.5
     assert config.advisory_lock_timeout_seconds == 45
-    # Unset keeps the advisory-lock timeout for every statement.
-    assert config.statement_lock_timeout_seconds is None
+    # Unset gives each statement the ten-second default; "off" lets every
+    # statement inherit the advisory-lock timeout.
+    assert config.statement_lock_timeout_seconds == 10
+    assert (
+        MigrationRuntimeConfig.from_env(
+            app_namespace="app",
+            database_url="sqlite://",
+            alembic_ini_path="alembic.ini",
+            environ={"MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS": "off"},
+        ).statement_lock_timeout_seconds
+        is None
+    )
     assert (
         MigrationRuntimeConfig.from_env(
             app_namespace="app",
@@ -600,8 +610,10 @@ def test_postgresql_lock_and_preflight_are_transaction_scoped() -> None:
     runtime._acquire_migration_lock(connection)  # type: ignore[arg-type]
     runtime._make_transaction_read_only(connection)  # type: ignore[arg-type]
 
+    # The default statement limit is transaction-scoped too.
     assert connection.driver_sql == [
         "SET LOCAL lock_timeout = '45s'",
+        "SET LOCAL lock_timeout = '10s'",
         "SET TRANSACTION READ ONLY",
     ]
     assert connection.executions == [

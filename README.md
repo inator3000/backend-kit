@@ -1201,15 +1201,19 @@ loggers; extra keyword arguments go to `context.configure`.
 retries are controlled by `MIGRATION_CONNECT_ATTEMPTS` and
 `MIGRATION_CONNECT_INTERVAL_SECONDS`; migration or validator failures are
 never retried. `MIGRATION_LOCK_TIMEOUT_SECONDS` (default 300) bounds PostgreSQL
-advisory-lock waiting, and every migration statement after it inherits the
-same `lock_timeout`. An `ALTER TABLE` that waits for a table lock queues every
-later query on that table, and a deploy has stopped the writer while it
-migrates, so the wait is downtime. `MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS`
-(`statement_lock_timeout_seconds=`, unset by default) gives the statements a
-shorter limit while a second migrator still waits the full advisory-lock
-time: a statement over it fails with SQLSTATE 55P03, the migration is rolled
-back and not retried, and the deploy restores the previous release. All four
-settings are parsed strictly.
+advisory-lock waiting. An `ALTER TABLE` that waits for a table lock queues
+every later query on that table, and a deploy has stopped the writer while it
+migrates, so the wait is downtime. Once the advisory lock is held, each
+migration statement therefore waits at most
+`MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS` (`statement_lock_timeout_seconds=`,
+default 10) for a table lock, while a second migrator still waits the full
+advisory-lock time: a statement over it fails with SQLSTATE 55P03, the
+migration is rolled back and not retried, and the deploy restores the previous
+release. A deploy behind a long transaction (a report, a backup, a forgotten
+`psql` session) fails fast and needs a retry once it ends.
+`MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS=off` (`None`) lets every statement
+inherit the advisory-lock timeout instead, as before 1.16.0. All four settings
+are parsed strictly.
 
 `runtime.schema_at_head_readiness_check()` is a `readiness_checks=` entry for
 `setup_inator_app`: `/api/ready` answers 503 with `schema_not_at_head` while

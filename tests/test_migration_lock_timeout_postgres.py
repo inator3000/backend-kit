@@ -169,3 +169,50 @@ def test_a_second_migrator_still_waits_for_the_first(
         releaser.join()
         holder.close()
     assert time.monotonic() - started >= 2.5
+
+
+def _upgrade_behind_a_table_lock(runtime: AlembicMigrationRuntime, url: sa.URL):
+    holder = sa.create_engine(url).connect()
+    try:
+        holder.begin()
+        holder.execute(sa.text("LOCK TABLE gadgets IN ACCESS SHARE MODE"))
+        started = time.monotonic()
+        with pytest.raises(OperationalError) as raised:
+            runtime.upgrade()
+        return raised.value, time.monotonic() - started
+    finally:
+        holder.rollback()
+        holder.close()
+
+
+def test_a_migration_statement_gives_up_after_ten_seconds_by_default(
+    database_url: sa.URL, tmp_path: Path
+) -> None:
+    # No statement limit configured: the deploy fails within the default
+    # instead of queueing the table's queries for the five-minute lock wait.
+    runtime = _runtime(database_url, tmp_path, advisory_lock_timeout_seconds=60)
+
+    error, waited = _upgrade_behind_a_table_lock(runtime, database_url)
+
+    assert getattr(error.orig, "pgcode", None) == "55P03"
+    assert 9 <= waited < 30
+
+
+def test_a_statement_limit_turned_off_waits_the_advisory_lock_timeout(
+    database_url: sa.URL, tmp_path: Path
+) -> None:
+    config = MigrationRuntimeConfig.from_env(
+        app_namespace="locktestinator3000",
+        database_url=database_url,
+        alembic_ini_path=_alembic_project(tmp_path),
+        environ={
+            "MIGRATION_LOCK_TIMEOUT_SECONDS": "2",
+            "MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS": "off",
+        },
+    )
+    runtime = AlembicMigrationRuntime(config)
+
+    error, waited = _upgrade_behind_a_table_lock(runtime, database_url)
+
+    assert getattr(error.orig, "pgcode", None) == "55P03"
+    assert 1.5 <= waited < 9

@@ -36,6 +36,10 @@ from .readiness import NotReady, ReadinessCheck
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
+# How long one migration statement waits for a table lock once the advisory
+# lock is held. A deploy behind a long transaction fails fast and is retried
+# instead of queueing that table's queries for the advisory-lock timeout.
+DEFAULT_STATEMENT_LOCK_TIMEOUT_SECONDS = 10
 
 
 HeadSchemaValidator = Callable[[Connection, str], None]
@@ -63,7 +67,10 @@ class MigrationRuntimeConfig:
     connect_attempts: int = 30
     connect_interval_seconds: float = 2.0
     advisory_lock_timeout_seconds: int = 300
-    statement_lock_timeout_seconds: int | None = None
+    # None: every statement inherits the advisory-lock timeout.
+    statement_lock_timeout_seconds: int | None = (
+        DEFAULT_STATEMENT_LOCK_TIMEOUT_SECONDS
+    )
 
     def __post_init__(self) -> None:
         _validated_app_namespace(self.app_namespace)
@@ -126,13 +133,7 @@ class MigrationRuntimeConfig:
                 "MIGRATION_LOCK_TIMEOUT_SECONDS",
                 300,
             ),
-            statement_lock_timeout_seconds=(
-                _positive_int_setting(
-                    source, "MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS", 1
-                )
-                if source.get("MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS")
-                else None
-            ),
+            statement_lock_timeout_seconds=_statement_lock_timeout_setting(source),
         )
 
 
@@ -285,6 +286,22 @@ def _validated_app_namespace(app_namespace: str) -> str:
     if any(ord(character) < 32 or ord(character) == 127 for character in app_namespace):
         raise ValueError("app_namespace must not contain control characters")
     return app_namespace
+
+
+def _statement_lock_timeout_setting(environ: Mapping[str, str]) -> int | None:
+    name = "MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS"
+    raw = environ.get(name, "")
+    if not raw:
+        return DEFAULT_STATEMENT_LOCK_TIMEOUT_SECONDS
+    if raw == "off":
+        return None
+    try:
+        value = int(raw)
+    except ValueError as error:
+        raise RuntimeError(f"{name} must be a positive integer or off") from error
+    if value < 1:
+        raise RuntimeError(f"{name} must be a positive integer or off")
+    return value
 
 
 def _positive_int_setting(
@@ -578,9 +595,9 @@ class AlembicMigrationRuntime:
             sa.text("SELECT pg_advisory_xact_lock(:lock_id)"),
             {"lock_id": self.advisory_lock_id},
         )
-        # Every migration statement after the advisory lock inherits its
-        # timeout unless the app asks for a shorter one: an ALTER TABLE that
-        # waits for a table lock queues every later query on that table.
+        # A statement after the advisory lock gets its own, shorter timeout
+        # (inheriting the advisory one only when turned off): an ALTER TABLE
+        # that waits for a table lock queues every later query on that table.
         statement_timeout = self.config.statement_lock_timeout_seconds
         if statement_timeout is not None:
             connection.exec_driver_sql(
