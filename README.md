@@ -195,8 +195,10 @@ No Starlette or multipart internals are patched.
   read (`body_read_seconds(size)`), so work before that read is not charged;
   a route that is slow per chunk raises its cap or passes `None`.
   `total_timeout_seconds` (default off) is a fixed bound on top, measured
-  from the start of the request. A spent bound still gets one receive that
-  does not wait, so a body that arrived while the handler was busy is read.
+  from the start of the request, so it also counts the handler's own work.
+  A spent bound still gets one receive that does not wait, which reads what
+  the server has already buffered (up to its flow-control window, 64 KiB in
+  uvicorn); a larger body still in the socket is refused.
   A stalled or too slow body is refused with 408. None applies once the body
   is complete, so slow handlers and streaming responses are unaffected. Pass
   `None` to disable one.

@@ -81,9 +81,10 @@ class RequestBodyLimits:
     ``default_max_bytes`` applies to every route without a
     :func:`request_body_limit` marker.  ``idle_timeout_seconds`` bounds each
     wait for the next body chunk; ``total_timeout_seconds`` bounds the whole
-    body read, measured from the start of the request.  Once a bound is
-    spent, one more receive is tried without waiting, so a body that arrived
-    while the handler was busy is still read.
+    body read, measured from the start of the request, so it also counts the
+    handler's own work.  Once a bound is spent, one more receive is tried
+    without waiting: it reads what the server has already buffered (up to
+    its flow-control window), not a larger body still in the socket.
     ``min_bytes_per_second`` bounds the body read from the handler's first
     read, by the size the body may have: the idle timeout (30 s when it is
     disabled) plus that size at this rate (see :meth:`body_read_seconds`), so
