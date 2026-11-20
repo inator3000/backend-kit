@@ -348,18 +348,7 @@ class AlembicMigrationRuntime:
     def _create_engine(self) -> sa.Engine:
         engine = sa.create_engine(self.sync_database_url, poolclass=sa.pool.NullPool)
         if getattr(getattr(engine, "dialect", None), "name", None) == "sqlite":
-
-            @sa.event.listens_for(engine, "connect")
-            def _enable_sqlite_foreign_keys(
-                dbapi_connection: object,
-                _connection_record: object,
-            ) -> None:
-                cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
-                try:
-                    cursor.execute("PRAGMA foreign_keys=ON")
-                finally:
-                    cursor.close()
-
+            _sqlite_migration_engine(engine, foreign_keys=True)
         return engine
 
     def wait_for_database(
@@ -604,6 +593,32 @@ def run_migration_entrypoint(
     return MigrationOperation.START_APPLICATION
 
 
+def _sqlite_migration_engine(engine: sa.Engine, *, foreign_keys: bool) -> None:
+    """Make a pysqlite engine run DDL inside the migration's transaction.
+
+    pysqlite opens a transaction only before the first DML statement, so a
+    revision's ``CREATE TABLE`` ran outside it: a revision that failed after
+    its first ``INSERT`` rolled back the data and ``alembic_version`` but
+    kept the tables, and every retry died on "table already exists". This is
+    SQLAlchemy's documented recipe: the driver leaves transactions alone and
+    SQLAlchemy emits ``BEGIN`` itself.
+    """
+
+    @sa.event.listens_for(engine, "connect")
+    def _connect(dbapi_connection: Any, _record: Any) -> None:
+        dbapi_connection.isolation_level = None
+        if foreign_keys:
+            cursor = dbapi_connection.cursor()
+            try:
+                cursor.execute("PRAGMA foreign_keys=ON")
+            finally:
+                cursor.close()
+
+    @sa.event.listens_for(engine, "begin")
+    def _begin(connection: Connection) -> None:
+        connection.exec_driver_sql("BEGIN")
+
+
 def run_alembic_env(
     target_metadata: sa.MetaData | Sequence[sa.MetaData] | None,
     *,
@@ -629,7 +644,9 @@ def run_alembic_env(
     ``database_url`` (an async URL is turned into its sync driver) or the ini
     file's ``sqlalchemy.url``. A SQLite connection it opens enforces foreign
     keys, as the application's engine does, so a migration's data step meets
-    the same constraints in tests as on PostgreSQL. Offline (``--sql``), it
+    the same constraints in tests as on PostgreSQL, and runs every pending
+    revision, DDL included, in one transaction: a failed revision leaves
+    nothing behind, as on PostgreSQL. Offline (``--sql``), it
     renders literal SQL. ``configure_logging`` applies the ini file's logging
     sections, when it has them, without disabling loggers created earlier (pytest's ``caplog``
     keeps working). ``configure_options`` go to ``context.configure``, e.g.
@@ -686,13 +703,12 @@ def run_alembic_env(
         prefix="sqlalchemy.",
         poolclass=sa.pool.NullPool,
     )
-    if sqlite_foreign_keys and engine.dialect.name == "sqlite":
-
-        @sa.event.listens_for(engine, "connect")
-        def _enable_sqlite_foreign_keys(dbapi_connection: Any, _record: Any) -> None:
-            cursor = dbapi_connection.cursor()
-            cursor.execute("PRAGMA foreign_keys=ON")
-            cursor.close()
+    if engine.dialect.name == "sqlite":
+        _sqlite_migration_engine(engine, foreign_keys=sqlite_foreign_keys)
+        # Alembic treats SQLite DDL as non-transactional and commits after
+        # each revision; with DDL inside the transaction now, run them all
+        # in one, as on PostgreSQL.
+        configure_options.setdefault("transactional_ddl", True)
 
     try:
         with engine.connect() as connection:
