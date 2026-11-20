@@ -2785,7 +2785,9 @@ is base64 JSON a user can edit. `decode` refuses a value no database binds
 with `CursorShapeMismatch` (an int outside int64, text with NUL or a lone
 surrogate, a datetime outside the kit's bounded range); pass `int_bits=32`
 when an int key is compared with an `Integer` column, whose int32 range
-PostgreSQL enforces. Namespace, sort and version mismatches have distinct
+PostgreSQL enforces, and `int_bits=None` when it is compared with a
+`Numeric` expression (a total in cents) that may pass int64: the listing then
+bounds the value itself. Namespace, sort and version mismatches have distinct
 error codes through `decode_or_422()`.
 
 A listing whose pages depend on the request (a day, a list, a search, the

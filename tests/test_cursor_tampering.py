@@ -203,3 +203,14 @@ def test_an_int32_codec_refuses_an_int_past_int32() -> None:
     with pytest.raises(CursorShapeMismatch):
         int32_codec().decode(BEYOND_INT32)
     assert int32_codec().decode(int32_codec().encode(2**31 - 1)) == (2**31 - 1,)
+
+
+def test_a_numeric_key_past_int64_pages_when_the_codec_is_unbounded() -> None:
+    # A total in cents compared with a Numeric expression passes int64; the
+    # codec's own next cursor must decode, while the default still refuses.
+    codec = CursorCodec(namespace="items", sort="total", key_types=(int,), int_bits=None)
+    for total in (2**63, 10**21, -(10**21)):
+        assert codec.decode(codec.encode(total)) == (total,)
+    default = CursorCodec(namespace="items", sort="total", key_types=(int,))
+    with pytest.raises(CursorShapeMismatch):
+        default.decode(default.encode(10**21))

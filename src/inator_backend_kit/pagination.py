@@ -139,7 +139,7 @@ def _encode_value(value: CursorValue) -> list[str]:
     raise TypeError(f"Unsupported cursor value: {type(value).__name__}")
 
 
-def _decode_value(encoded: Any, *, int_bits: int = 64) -> CursorValue:
+def _decode_value(encoded: Any, *, int_bits: int | None = 64) -> CursorValue:
     # An unsigned cursor is user-editable: a value of the right type but
     # outside what a database binds (an int past the column's range, NUL or
     # a lone surrogate, a datetime that overflows on conversion to UTC)
@@ -161,7 +161,9 @@ def _decode_value(encoded: Any, *, int_bits: int = 64) -> CursorValue:
             if not raw or raw.strip() != raw:
                 raise ValueError("invalid integer")
             number = int(raw, 10)
-            if not -(2 ** (int_bits - 1)) <= number < 2 ** (int_bits - 1):
+            if int_bits is not None and not (
+                -(2 ** (int_bits - 1)) <= number < 2 ** (int_bits - 1)
+            ):
                 raise ValueError("integer out of range")
             return number
         if tag == "uuid":
@@ -182,8 +184,9 @@ class CursorCodec:
     unsigned cursors remain safe SQL bind values but are user-modifiable.
     ``decode`` refuses (``CursorShapeMismatch``) a value no database binds:
     an int outside ``int_bits`` (64; pass 32 when an int key is compared
-    with an ``Integer`` column), text with NUL or a lone surrogate, and a
-    datetime outside the kit's bounded range.
+    with an ``Integer`` column, ``None`` when it is compared with a
+    ``Numeric`` expression and the listing bounds it itself), text with NUL
+    or a lone surrogate, and a datetime outside the kit's bounded range.
 
     ``query`` binds a cursor to the request it was issued for: the filters,
     day or scope its page belongs to, as a mapping of JSON-like values
@@ -200,7 +203,7 @@ class CursorCodec:
         key_types: Sequence[CursorValueType],
         version: int = 1,
         secret: str | bytes | None = None,
-        int_bits: Literal[32, 64] = 64,
+        int_bits: Literal[32, 64] | None = 64,
     ) -> None:
         if not namespace or len(namespace) > 128:
             raise ValueError("Cursor namespace must be 1..128 characters")
@@ -210,8 +213,8 @@ class CursorCodec:
             raise ValueError("Cursor version must be a positive integer")
         if not key_types:
             raise ValueError("Cursor must contain at least one key")
-        if int_bits not in (32, 64):
-            raise ValueError("Cursor int_bits must be 32 or 64")
+        if int_bits not in (32, 64, None):
+            raise ValueError("Cursor int_bits must be 32, 64 or None")
         self.int_bits = int_bits
         allowed = {datetime, date, int, str, UUID}
         if any(value_type not in allowed for value_type in key_types):
