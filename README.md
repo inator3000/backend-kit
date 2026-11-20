@@ -2760,6 +2760,7 @@ from inator_backend_kit import (
     apply_keyset,
     build_counted_cursor_page,
     build_cursor_page,
+    cursor_error_responses,
     make_page_size_dependency,
 )
 
@@ -2772,13 +2773,13 @@ panel_cursor = CursorCodec(
 get_page_size = make_page_size_dependency(default=50, maximum=100)
 
 
-@router.get("/panels")
+@router.get("/panels", responses=cursor_error_responses())
 async def list_panels(
     cursor: str | None = None,
     limit: int = Depends(get_page_size),
     db: AsyncSession = Depends(get_db),
 ):
-    values = panel_cursor.decode_or_422(cursor) if cursor else None
+    values = panel_cursor.decode(cursor) if cursor else None
     statement = apply_keyset(
         select(LabPanel),
         columns=(LabPanel.panel_date, LabPanel.id),
@@ -2806,7 +2807,7 @@ PostgreSQL enforces, and `int_bits=None` when it is compared with a
 bounds the value itself. `encode` raises `ValueError` for an int its own
 `decode` would refuse, so such a listing fails when it mints the cursor,
 not with a 400 on the next page. Namespace, sort and version mismatches have distinct
-error codes through `decode_or_422()`.
+error codes (below).
 
 A listing whose pages depend on the request (a day, a list, a search, the
 workspace) binds each cursor to it: pass the same `query=` mapping to

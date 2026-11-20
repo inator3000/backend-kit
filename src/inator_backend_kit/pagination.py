@@ -317,7 +317,13 @@ class CursorCodec:
     def decode_or_422(
         self, cursor: str, *, query: CursorQuery | None = None
     ) -> tuple[CursorValue, ...]:
-        """Decode a cursor or raise a FastAPI-friendly HTTP 422 response."""
+        """Decode a cursor or raise a FastAPI-friendly HTTP 422 response.
+
+        A compatibility API: new routes call :meth:`decode` and let the
+        installed cursor handler answer 400. Like that handler, the message
+        never echoes the cursor (a foreign namespace or sort is the
+        client's text, and the expected ones are the server's).
+        """
         try:
             return self.decode(cursor, query=query)
         except CursorError as exc:
@@ -325,7 +331,7 @@ class CursorCodec:
 
             raise HTTPException(
                 status_code=422,
-                detail={"code": exc.code, "message": str(exc)},
+                detail={"code": exc.code, "message": CURSOR_ERROR_MESSAGE},
             ) from exc
 
     def _split(self, cursor: str) -> tuple[str, str]:

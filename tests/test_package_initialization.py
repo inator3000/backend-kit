@@ -429,7 +429,7 @@ except Exception as exc:
     assert exc.status_code == 422
     assert exc.detail == {{
         "code": "invalid_cursor",
-        "message": "Cursor payload is not valid JSON",
+        "message": "The page cursor is invalid or belongs to another listing",
     }}
 else:
     raise AssertionError("invalid cursor did not raise")

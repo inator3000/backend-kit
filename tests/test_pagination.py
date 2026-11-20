@@ -12,6 +12,7 @@ from sqlalchemy import Integer, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from inator_backend_kit.pagination import (
+    CURSOR_ERROR_MESSAGE,
     CountedCursorPage,
     CursorCodec,
     CursorError,
@@ -438,3 +439,21 @@ def test_an_aware_query_datetime_matches_in_any_zone() -> None:
     cursor = TIMELINE.encode(date(2026, 10, 16), UUID(int=1), query={"at": at})
 
     assert TIMELINE.decode(cursor, query={"at": kyiv})[1] == UUID(int=1)
+
+
+def test_decode_or_422_never_echoes_the_cursor_or_names_the_listing() -> None:
+    hostile = CursorCodec(
+        namespace="<img src=x onerror=alert(1)>", sort="created_desc", key_types=(int,)
+    )
+    target = CursorCodec(
+        namespace="labs.panels", sort="panel_date_desc", key_types=(int,)
+    )
+
+    with pytest.raises(HTTPException) as refused:
+        target.decode_or_422(hostile.encode(10))
+
+    assert refused.value.status_code == 422
+    assert refused.value.detail == {
+        "code": "cursor_namespace_mismatch",
+        "message": CURSOR_ERROR_MESSAGE,
+    }
