@@ -199,10 +199,62 @@ def resolve_sync_database_url(database_url: str | URL) -> URL:
     url = make_url(database_url)
     backend = url.get_backend_name()
     if backend == "postgresql":
+        if url.get_driver_name() == "asyncpg":
+            url = _libpq_query(url)
         return url.set(drivername="postgresql+psycopg2")
     if backend == "sqlite":
         return url.set(drivername="sqlite+pysqlite")
     raise RuntimeError(f"Unsupported database backend: {backend}")
+
+
+# asyncpg connect options with no libpq meaning: they tune the app engine's
+# statement cache and command timeout, which a migration does not need.
+_ASYNCPG_ONLY_OPTIONS = frozenset(
+    {
+        "prepared_statement_cache_size",
+        "statement_cache_size",
+        "max_cached_statement_lifetime",
+        "max_cacheable_statement_size",
+        "command_timeout",
+    }
+)
+_LIBPQ_SSL_MODES = frozenset(
+    {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
+)
+
+
+def _libpq_query(url: URL) -> URL:
+    """The asyncpg URL's options as libpq (psycopg2) spells them.
+
+    ``?ssl=require`` and ``?prepared_statement_cache_size=0`` (the PgBouncer
+    setting) work for the app engine; psycopg2 refused both with ``invalid
+    dsn`` and every migration failed. ``ssl`` is libpq's ``sslmode``,
+    ``timeout`` its ``connect_timeout``, and the options only asyncpg knows
+    are dropped.
+    """
+
+    query = dict(url.query)
+    for name in _ASYNCPG_ONLY_OPTIONS:
+        query.pop(name, None)
+    timeout = query.pop("timeout", None)
+    if timeout is not None:
+        query.setdefault("connect_timeout", timeout)
+    ssl = query.pop("ssl", None)
+    if ssl is not None:
+        mode = ssl.lower() if isinstance(ssl, str) else ssl
+        mode = {
+            "true": "require",
+            "1": "require",
+            "false": "disable",
+            "0": "disable",
+        }.get(mode, mode)
+        if mode not in _LIBPQ_SSL_MODES:
+            raise RuntimeError(
+                "DATABASE_URL option ssl must be one of "
+                f"{', '.join(sorted(_LIBPQ_SSL_MODES))}, true or false for migrations"
+            )
+        query.setdefault("sslmode", mode)
+    return url.set(query=query)
 
 
 def migration_advisory_lock_id(app_namespace: str) -> int:

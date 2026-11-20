@@ -162,6 +162,40 @@ def test_sync_url_resolution_uses_explicit_synchronous_drivers() -> None:
         resolve_sync_database_url("mysql+aiomysql://database/app")
 
 
+def _psycopg2_connection_options(url: sa.engine.URL) -> dict[str, str]:
+    """What libpq makes of the URL, without a server: the DSN psycopg2 would
+    hand to it, parsed by libpq itself, which refuses an unknown option."""
+
+    psycopg2_extensions = pytest.importorskip("psycopg2.extensions")
+    _args, options = sa.create_engine(url).dialect.create_connect_args(url)
+    return psycopg2_extensions.parse_dsn(psycopg2_extensions.make_dsn(**options))
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ("ssl=require", {"sslmode": "require"}),
+        ("ssl=true", {"sslmode": "require"}),
+        ("ssl=disable&prepared_statement_cache_size=0", {"sslmode": "disable"}),
+        ("prepared_statement_cache_size=0&command_timeout=30", {}),
+        ("timeout=7&application_name=api", {"connect_timeout": "7", "application_name": "api"}),
+    ],
+)
+def test_an_asyncpg_url_option_reaches_the_migration_as_libpq_spells_it(
+    options: str, expected: dict[str, str]
+) -> None:
+    url = resolve_sync_database_url(f"postgresql+asyncpg://user:secret@database/app?{options}")
+
+    parsed = _psycopg2_connection_options(url)
+
+    assert {key: parsed[key] for key in parsed if key not in {"host", "dbname", "user", "password"}} == expected
+
+
+def test_an_ssl_option_libpq_has_no_mode_for_is_refused_by_name() -> None:
+    with pytest.raises(RuntimeError, match="option ssl must be one of"):
+        resolve_sync_database_url("postgresql+asyncpg://user:secret@database/app?ssl=maybe")
+
+
 def test_sqlite_runtime_enables_foreign_keys_on_every_connection(
     tmp_path: Path,
 ) -> None:
