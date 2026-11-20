@@ -316,7 +316,9 @@ def test_an_erased_type_one_level_down_is_still_reported(ports_package: Writer) 
             "rows.py": '''
             import abc
             from dataclasses import dataclass
-            from typing import Any, NamedTuple, NewType, Protocol, TypedDict, TypeVar
+            from typing import Annotated, Any, NamedTuple, NewType, Protocol, TypedDict, TypeVar
+
+            from pydantic import BaseModel, Field
 
             T = TypeVar("T")
             Opaque = NewType("Opaque", object)
@@ -344,7 +346,19 @@ def test_an_erased_type_one_level_down_is_still_reported(ports_package: Writer) 
                 right: object
 
 
+            class RowDto(BaseModel):
+                key: Annotated[str, Field(max_length=64)]
+                payload: Any
+
+
+            class KeyDto(BaseModel):
+                key: str
+                extra: "KeyDto | None" = None
+
+
             class Rows(Protocol):
+                def dto(self, key: str) -> RowDto: ...
+                def keys(self) -> list[KeyDto]: ...
                 def row(self, key: str) -> Row: ...
                 def page(self) -> Page: ...
                 def loose(self, key: str) -> Loose: ...
@@ -364,6 +378,7 @@ def test_an_erased_type_one_level_down_is_still_reported(ports_package: Writer) 
     assert _messages(find_port_type_violations(package)) == [
         "LegacyRows.find() returns Any",
         "Rows.anything() returns ~T, a type variable nothing binds",
+        "Rows.dto() returns RowDto (RowDto.payload is Any)",
         "Rows.loose() returns Loose (Loose.data is Any)",
         "Rows.opaque() returns Opaque (Opaque is object)",
         "Rows.page() returns Page (Row.payload is Any)",

@@ -531,8 +531,10 @@ Keep allowlists tied to an architecture rule: dedicated UoW adapters own the
 low-level transaction implementation, while top-level mutation commands own
 application transaction boundaries. Do not use a broad allowlist merely to make
 a violation disappear. An entry that matches no file or function under the
-root is a `transaction-allowlist-stale` violation, so a grant does not outlive
-the code it was written for. The transaction scanner is intentionally lexical and
+root (a renamed module, a removed helper) is a `transaction-allowlist-stale`
+violation, so a grant does not outlive renamed or removed code. A function
+that still exists but no longer begins or commits keeps its grant: remove the
+entry with the call. The transaction scanner is intentionally lexical and
 fail-closed around indirect or reflective access to `begin`, `commit` and
 `rollback`; it protects ownership, not the exact number, line or spelling of
 private calls.
@@ -547,8 +549,9 @@ it is opt-in. Every public method and property of a Protocol (or an abstract
 base class) under `ports/` declares its return type, and neither that type
 nor a Protocol attribute contains `object`, `Any` or a generic without
 parameters (`dict`, `Mapping`, `list`, `Callable`, `Awaitable`, `type`, ...),
-also one level down or deeper: in a field of a dataclass, TypedDict or
-NamedTuple it names, or as the type a `NewType` stands for. A result whose
+also one level down or deeper: in a field of a contract DTO (a Pydantic
+model), dataclass, TypedDict or NamedTuple it names, or as the type a
+`NewType` stands for. A result whose
 type variable nothing binds (not the port's own parameter, not a parameter's
 type) is whatever the caller says and is reported too. A port that returns `object` or a dict lets a wrong
 shape travel from infrastructure to the response unseen by the type checker,

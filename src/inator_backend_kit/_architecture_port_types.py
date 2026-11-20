@@ -20,6 +20,8 @@ from pathlib import Path
 from types import GenericAlias, ModuleType
 from typing import Any, TypeAliasType, get_args, get_origin, get_type_hints
 
+from pydantic import BaseModel
+
 from .architecture_testing import ArchitectureViolation
 
 _RULE = "port-erased-type"
@@ -86,23 +88,33 @@ def erased_parts(annotation: object, seen: frozenset[object] = frozenset()) -> l
     return [part for argument in get_args(annotation) for part in erased_parts(argument, seen)]
 
 
-def _is_record(annotation: type) -> bool:
-    """A class that is its fields: a dataclass, a TypedDict, a NamedTuple."""
+def _record_fields(annotation: type) -> dict[str, object] | None:
+    """The fields of a class that is its fields, or None for any other class.
 
-    return (
+    A Pydantic model (a contract DTO), a dataclass, a TypedDict, a NamedTuple.
+    A model's fields come from ``model_fields``: its class annotations also
+    name Pydantic's own attributes, such as ``__pydantic_extra__``.
+    """
+
+    if issubclass(annotation, BaseModel):
+        return {name: field.annotation for name, field in annotation.model_fields.items()}
+    if (
         dataclasses.is_dataclass(annotation)
         or typing.is_typeddict(annotation)
         or (issubclass(annotation, tuple) and hasattr(annotation, "_fields"))
-    )
+    ):
+        return get_type_hints(annotation)
+    return None
 
 
 def hidden_erasure(annotation: object, seen: frozenset[object] = frozenset()) -> str | None:
     """Where an erased type hides one level down or deeper, or None.
 
-    Wrapping a ``dict`` in a dataclass with ``payload: Any`` is the first
-    reaction to the rule; the field says no more than the dict did. The
-    fields of dataclasses, TypedDicts and NamedTuples are judged as the
-    port's own types are, and so is the type a ``NewType`` stands for.
+    Wrapping a ``dict`` in a DTO or a dataclass with ``payload: Any`` is the
+    first reaction to the rule; the field says no more than the dict did. The
+    fields of Pydantic models, dataclasses, TypedDicts and NamedTuples are
+    judged as the port's own types are, and so is the type a ``NewType``
+    stands for.
     """
 
     if isinstance(annotation, TypeAliasType):
@@ -115,11 +127,13 @@ def hidden_erasure(annotation: object, seen: frozenset[object] = frozenset()) ->
             return f"{annotation.__name__} is {_describe(supertype)}"
         return hidden_erasure(supertype, seen)
     if isinstance(annotation, type):
-        if annotation in seen or not _is_record(annotation):
+        if annotation in seen:
             return None
         try:
-            fields = get_type_hints(annotation)
+            fields = _record_fields(annotation)
         except Exception:  # noqa: BLE001 - an unresolvable field is not this rule's finding
+            return None
+        if fields is None:
             return None
         for name, field_type in fields.items():
             if get_origin(field_type) is typing.ClassVar:
