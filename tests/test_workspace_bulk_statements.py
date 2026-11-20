@@ -26,7 +26,7 @@ from inator_backend_kit.audit import (
     remove_workspace_statement_scope,
 )
 from inator_backend_kit.ids import uuid7
-from workspace_scope_models import Base, Project, Task, Workspace, seed_rows
+from workspace_scope_models import Base, Project, Tag, Task, Workspace, seed_rows
 
 A, B, PA, PB = uuid7(), uuid7(), uuid7(), uuid7()
 
@@ -145,6 +145,9 @@ def _laundered_b(form: str):
             select(Project.id, Project.workspace_id, literal(PA), Project.name).where(sa.false()),
             select(Project.id, literal(B), literal(PB), Project.name),
         )
+    if form == "unowned model":
+        # Tag has the column but not the mixin: the scope never filters it.
+        return select(Tag.id, Tag.workspace_id, literal(PB), Tag.name)
     # A Core table's column is never scoped: B's project, copied from A's session.
     projects = Project.__table__
     return select(projects.c.id, projects.c.workspace_id, literal(PB), projects.c.name).where(
@@ -152,7 +155,7 @@ def _laundered_b(form: str):
     )
 
 
-@pytest.mark.parametrize("form", ["subquery", "cte", "union", "core columns"])
+@pytest.mark.parametrize("form", ["subquery", "cte", "union", "core columns", "unowned model"])
 def test_insert_from_select_naming_b_one_level_down_is_refused(engine: sa.Engine, form) -> None:
     with _session(ScopedSession, engine) as session:
         with pytest.raises(ValueError, match="include_all_workspaces"):

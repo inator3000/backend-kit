@@ -43,8 +43,9 @@ PostgreSQL DDL as before.
   validity, RLS and policies, privileges, domains, partitions, persistence,
   materialized view queries and every non-system schema.
 - Bulk `INSERT ... SELECT` gets the statement scope, and in a session the
-  guard scopes its workspace column must be an ORM workspace column of what
-  it selects or the session's workspace (`literal(B)`, and a subquery's, a
+  guard scopes its workspace column must be an ORM workspace column of a
+  `WorkspaceOwnedMixin` model it selects (`WorkspaceAuditConfig.owned_mixin`
+  for another marker) or the session's workspace (`literal(B)`, and a subquery's, a
   CTE's, a union's or a Core table's column, are refused); a bulk `UPDATE`
   that sets the workspace column is refused in every session (in a bulk
   UPDATE by primary key without WHERE, the key columns find the row and are

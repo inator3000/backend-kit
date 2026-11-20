@@ -2304,8 +2304,9 @@ lazy relationship loads, and bulk `update()`/`delete()`. A bulk UPDATE by
 primary key (`session.execute(update(Model), [rows])`) takes no criterion;
 with the audit guard installed it is refused when a row it names is another
 workspace's, and `insert().from_select()` must take its workspace column
-from an ORM workspace column (not a subquery's, a CTE's, a union's or a Core
-table's) or the session's workspace. `session.get` is
+from an ORM workspace column of an owned model (not a subquery's, a CTE's, a
+union's, a Core table's or one of a model without the mixin) or the
+session's workspace. `session.get` is
 scoped when it reaches the database; a row already in the identity map (for
 example from an `include_all_workspaces` read) is returned as is, and its lazy
 relationship loads are scoped to the session workspace. A session without a

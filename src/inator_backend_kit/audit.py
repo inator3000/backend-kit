@@ -84,6 +84,12 @@ class WorkspaceAuditConfig:
     request's are. ``prepare_row`` and ``validate_row`` then also run for it,
     with ``actor_id`` ``None``. Off by default, which leaves such a session
     to the unbound rules, the same as one with no context at all.
+
+    ``owned_mixin`` is the marker class of the models the statement scope
+    filters (default :class:`~inator_backend_kit.models.WorkspaceOwnedMixin`;
+    pass the scope's own ``owned_mixin=`` if it has one): an
+    ``insert().from_select()`` takes its workspace column only from one of
+    those models.
     """
 
     actor_info_key: str = ACTOR_ID_INFO_KEY
@@ -97,6 +103,7 @@ class WorkspaceAuditConfig:
     follow_foreign_keys: bool = False
     single_workspace_fallback: bool = False
     scope_actorless_sessions: bool = False
+    owned_mixin: type | None = None
 
 
 DEFAULT_WORKSPACE_AUDIT_CONFIG = WorkspaceAuditConfig()
@@ -527,10 +534,17 @@ def _bound_workspace(state: ORMExecuteState, config: WorkspaceAuditConfig) -> An
     return workspace_id
 
 
-def _check_from_select(statement: Any, workspace_field: str, workspace_id: Any) -> None:
+def _check_from_select(
+    statement: Any, workspace_field: str, workspace_id: Any, owned_mixin: type | None
+) -> None:
     """Refuse ``insert().from_select()`` whose workspace column is neither an
     ORM column of a workspace-owned model (which the statement scope filters)
     nor a bound value equal to the session's workspace."""
+
+    if owned_mixin is None:
+        from .models import WorkspaceOwnedMixin
+
+        owned_mixin = WorkspaceOwnedMixin
 
     source = getattr(statement, "select", None)
     names = getattr(statement, "_select_names", None)
@@ -549,9 +563,12 @@ def _check_from_select(statement: Any, workspace_field: str, workspace_id: Any) 
             if str(selected.effective_value) == str(workspace_id):
                 return
         elif isinstance(selected, ColumnClause):
+            # A model with the column but not the marker (a global-or-owned
+            # tag) is not filtered by the scope: its rows can be anyone's.
             entity = selected._annotations.get("parententity")
             mapper = getattr(entity, "mapper", None)
-            column = None if mapper is None else mapper.columns.get(workspace_field)
+            owned = mapper is not None and issubclass(mapper.class_, owned_mixin)
+            column = mapper.columns.get(workspace_field) if owned else None
             if column is not None and selected.key == column.key:
                 return
     raise ValueError(
@@ -647,7 +664,9 @@ def make_workspace_bulk_statement_guard(
         if workspace_id is None:
             return
         if not state.execution_options.get(INCLUDE_ALL_WORKSPACES_OPTION):
-            _check_from_select(state.statement, config.workspace_field, workspace_id)
+            _check_from_select(
+                state.statement, config.workspace_field, workspace_id, config.owned_mixin
+            )
         for row in rows:
             value = row.get(config.workspace_field, _UNKNOWN)
             if value is not _UNKNOWN and str(value) != str(workspace_id):
