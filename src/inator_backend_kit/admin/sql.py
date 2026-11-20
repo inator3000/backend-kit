@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..audit import INCLUDE_ALL_WORKSPACES_OPTION
 from .._account_state import (
     delete_user_api_tokens,
     delete_user_push_subscriptions,
@@ -122,11 +123,13 @@ class SQLAdminAccounts:
                 )
             )
         if Token is not None and hasattr(Token, "last_used_at"):
+            # An account's tokens in every workspace: a workspace-owned token
+            # model under the statement scope is read across all of them.
             note(
                 await self._db.execute(
-                    select(Token.user_id, func.max(Token.last_used_at)).group_by(
-                        Token.user_id
-                    )
+                    select(Token.user_id, func.max(Token.last_used_at))
+                    .group_by(Token.user_id)
+                    .execution_options(**{INCLUDE_ALL_WORKSPACES_OPTION: True})
                 )
             )
         return seen

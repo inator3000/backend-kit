@@ -8,6 +8,8 @@ from typing import Any
 
 from sqlalchemy import delete, func, update
 
+from .audit import INCLUDE_ALL_WORKSPACES_OPTION
+
 ACCOUNT_DISABLED = "account_disabled"
 
 
@@ -41,11 +43,19 @@ async def revoke_user_sessions(db: Any, session_model: type | None, user_id: Any
 
 
 async def delete_user_api_tokens(db: Any, token_model: type | None, user_id: Any) -> None:
-    """Delete every API token of the user (no commit)."""
+    """Delete every API token of the user, in every workspace (no commit)."""
 
     if token_model is None:
         return
-    await db.execute(delete(token_model).where(token_model.user_id == user_id))
+    # Every workspace's tokens of the account, whatever workspace the
+    # session is bound to; the statement scope is lifted for this statement.
+    await db.execute(
+        delete(token_model)
+        .where(token_model.user_id == user_id)
+        .execution_options(
+            synchronize_session=False, **{INCLUDE_ALL_WORKSPACES_OPTION: True}
+        )
+    )
 
 
 async def revoke_unused_invites(db: Any, invite_model: type | None, user_id: Any) -> None:

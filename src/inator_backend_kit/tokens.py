@@ -41,6 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ._lifetimes import expires_at_after, parse_expires_in
 from ._account_state import is_account_disabled
 from .ids import EntityIdParser, InvalidEntityId, entity_id_parser_for_model
+from .audit import INCLUDE_ALL_WORKSPACES_OPTION
 from .datetimes import as_utc, is_expired
 from .dependency_error_responses import (
     DependencyErrorResponse,
@@ -80,6 +81,18 @@ API_TOKEN_SCOPE_REFUSED = DependencyErrorResponse(
     "The API token's scopes do not cover this operation",
     codes=(API_TOKEN_SCOPE_INSUFFICIENT,),
 )
+
+
+def _by_hash(token_model: Any, raw: str) -> Any:
+    # A token names its account, whatever workspace it was minted for: the
+    # lookup runs before any workspace is known (a fail-closed statement
+    # scope refused it, a 500) or in a session bound to another one (a
+    # token of workspace B was "invalid" there).
+    return (
+        select(token_model)
+        .where(token_model.token_hash == hash_token(raw))
+        .execution_options(**{INCLUDE_ALL_WORKSPACES_OPTION: True})
+    )
 
 
 def hash_token(plaintext: str) -> str:
@@ -479,9 +492,7 @@ def make_api_token_auth(
         raw = request.headers.get(header)
         if not raw:
             raise HTTPException(401, "Missing API token")
-        row = (
-            await db.execute(select(T).where(T.token_hash == hash_token(raw)))
-        ).scalar_one_or_none()
+        row = (await db.execute(_by_hash(T, raw))).scalar_one_or_none()
         if not row:
             raise HTTPException(401, "Invalid API token")
         if is_expired(row.expires_at):
@@ -558,9 +569,7 @@ def make_jwt_or_token_auth(
         raw = request.headers.get(header)
         if not raw:
             raise HTTPException(401, "Missing token")
-        row = (
-            await db.execute(select(T).where(T.token_hash == hash_token(raw)))
-        ).scalar_one_or_none()
+        row = (await db.execute(_by_hash(T, raw))).scalar_one_or_none()
         if not row:
             raise HTTPException(401, "Invalid API token")
         if is_expired(row.expires_at):
