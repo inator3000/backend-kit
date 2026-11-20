@@ -113,7 +113,13 @@ def stored_file_response(
     chunk_bytes: int = CHUNK_BYTES,
 ) -> Response:
     """Stream ``stored`` (which this response closes) with the download headers,
-    or answer 304 when ``If-None-Match`` names ``etag``."""
+    or answer 304 when ``If-None-Match`` names ``etag``.
+
+    ``disposition="inline"`` suits images. Send a PDF (or anything else a
+    browser opens in a built-in viewer) as ``"attachment"``: the sandboxing
+    CSP keeps the file's own content from running, and Chromium's PDF viewer
+    does not open inside such a sandbox, so an inline PDF shows as blocked.
+    """
 
     headers = {"Cache-Control": cache.value}
     if etag is not None:

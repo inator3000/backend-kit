@@ -533,7 +533,9 @@ return stored_file_response(
   loop and closes it however the response ends, so a 25 MiB document costs
   one chunk of memory, not 25 MiB per download. It sets `Content-Length`,
   `Content-Disposition` (ASCII fallback + UTF-8 name, also as
-  `content_disposition()`), `nosniff` and a sandboxing CSP. `cache` is
+  `content_disposition()`), `nosniff` and a sandboxing CSP. The default
+  `disposition="inline"` suits images; send a PDF as `"attachment"`, because
+  Chromium's PDF viewer does not open inside the sandbox. `cache` is
   `FileCache.IMMUTABLE` (`private, max-age=31536000, immutable`: content
   addressed by its file id, such as photos and their thumbnails),
   `REVALIDATE` (`private, no-cache`) or `NO_STORE` (`private, no-store`: a
