@@ -34,7 +34,7 @@ from typing import Annotated, Any, Callable, Iterable, Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field, create_model, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -70,6 +70,7 @@ _TOKEN_NOT_FOUND = DependencyErrorResponse(
 
 
 _HASH_LEN = 64  # sha256 hex
+_DEFAULT_TOKEN_EXPIRES_IN = "90d"
 
 # The scope every token has unless it was minted with a narrower one.
 API_TOKEN_SCOPE_ALL = "all"
@@ -255,9 +256,18 @@ class _CreateTokenIn(BaseModel):
             min_length=1, max_length=128, strip_whitespace=True, single_line=True
         ),
     ]
-    expires_in: Optional[str] = Field(default="90d", alias="expiresIn")
+    # Only "never" means never: an empty or null lifetime (a select left unset)
+    # is the default, as it is for an invite.
+    expires_in: Optional[str] = Field(
+        default=_DEFAULT_TOKEN_EXPIRES_IN, alias="expiresIn"
+    )
 
     model_config = {"populate_by_name": True}
+
+    @field_validator("expires_in", mode="before")
+    @classmethod
+    def _empty_lifetime_is_the_default(cls, value: Any) -> Any:
+        return _DEFAULT_TOKEN_EXPIRES_IN if value in (None, "") else value
 
 
 def _token_error(
