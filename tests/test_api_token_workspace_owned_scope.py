@@ -150,7 +150,7 @@ async def _scenario(tmp_path: Path, *, require_workspace: bool, info: dict) -> d
             token_prefix="t_",
             get_current_workspace=no_workspace,
             setting_model=Setting,
-            bootstrap=Bootstrap(code="zzzzzzzzzzzz"),
+            bootstrap=Bootstrap(code="z" * 16),
             browser_session=BrowserSessionConfig(
                 cookie_path="/api/auth",
                 public_origin=ORIGIN,

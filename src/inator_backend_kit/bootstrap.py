@@ -7,8 +7,9 @@ field instead of an invite, compared in constant time, and the account it
 makes is the instance's admin. Once a user exists the variable is ignored.
 
 ``setup_inator_app`` checks it at startup: no user and no code is a refusal
-to start (:class:`BootstrapCodeRequired`), and a code still set once users
-exist is one warning that it can go. Neither message carries the value, and
+to start (:class:`BootstrapCodeRequired`), no user and a code shorter than
+:data:`BOOTSTRAP_CODE_MIN_LENGTH` too (:class:`BootstrapCodeInvalid`), and a
+code still set once users exist is one warning that it can go. Neither message carries the value, and
 nothing generates one: a code printed at startup ends up in container logs,
 which are kept, shipped and shared (why ``ensure_first_invite`` stopped
 logging its invite). The operator chooses the value and puts it in the
@@ -32,6 +33,10 @@ BOOTSTRAP_CODE_ENV = "BOOTSTRAP_CODE"
 # The code arrives in the register request's ``invite_code``, which carries
 # at most this many characters.
 BOOTSTRAP_CODE_MAX_LENGTH = INVITE_CODE_MAX_LENGTH
+# The code makes its holder the instance's admin, and anyone can ask whether
+# an install is still unclaimed; the only bound on guessing is the invite
+# failure budget. Sixteen characters is half of ``openssl rand -hex 16``.
+BOOTSTRAP_CODE_MIN_LENGTH = 16
 
 logger = logging.getLogger("inator_backend_kit.bootstrap")
 
@@ -67,6 +72,10 @@ class Bootstrap:
         """Whether ``typed`` is the code, compared in constant time."""
 
         if self.code is None or typed is None:
+            return False
+        # A code too short to stand guessing opens nothing, also where the
+        # startup check did not run.
+        if len(self.code) < BOOTSTRAP_CODE_MIN_LENGTH:
             return False
         return hmac.compare_digest(typed.strip().encode(), self.code.encode())
 
@@ -104,6 +113,14 @@ async def check_bootstrap_at_startup(
         raise BootstrapCodeRequired(
             f"{log_prefix} no users yet: set {BOOTSTRAP_CODE_ENV} in the "
             "environment to the code the first account registers with"
+        )
+    # Only while the code still opens the install: a short one left in the
+    # environment of an instance with users is ignored, not a reason to stop.
+    if not users and len(bootstrap.code) < BOOTSTRAP_CODE_MIN_LENGTH:
+        raise BootstrapCodeInvalid(
+            f"{log_prefix} {BOOTSTRAP_CODE_ENV} is shorter than "
+            f"{BOOTSTRAP_CODE_MIN_LENGTH} characters, too easy to guess for the "
+            "code that makes the admin; use `openssl rand -hex 16`"
         )
     if users and bootstrap.code is not None:
         logger.warning(

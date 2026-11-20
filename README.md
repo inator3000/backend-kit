@@ -1475,8 +1475,10 @@ takes this variable's value in `invite_code` (compared in constant time),
 needs no invite, and makes the account `is_admin`. Once any user exists the
 variable is ignored. `setup_inator_app` checks it at startup: no user and no
 (or a blank) code refuses to start with `BootstrapCodeRequired: no users
-yet: set BOOTSTRAP_CODE`; users and a code still set log one warning that
-it can be removed. No message carries the value, and the kit never
+yet: set BOOTSTRAP_CODE`, and no user with a code shorter than 16
+characters refuses with `BootstrapCodeInvalid` (the code makes the admin, and
+`GET /auth/registration` tells anyone the install is unclaimed); users and a
+code still set log one warning that it can be removed, whatever its length. No message carries the value, and the kit never
 generates, prints or logs a code or a setup link: container logs are kept,
 shipped and shared, which is why `ensure_first_invite` stopped printing its
 invite. The operator picks the value (`openssl rand -hex 16`), sets it like

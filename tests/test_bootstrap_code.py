@@ -81,6 +81,50 @@ async def test_an_install_without_users_or_code_refuses_to_start(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["z", "qx7", "k" * 15])
+async def test_an_unclaimed_install_refuses_a_code_too_short_to_stand_guessing(
+    tmp_path: Path, code: str
+) -> None:
+    deployment = await deploy(sqlite_url(tmp_path), bootstrap_code=code)
+    try:
+        with pytest.raises(BootstrapCodeInvalid) as refused:
+            async with running(deployment):
+                pass
+        # Where the startup check does not run, the code still opens nothing.
+        async with client(deployment.app) as http:
+            response = await register(http, "misaka", code)
+    finally:
+        await deployment.engine.dispose()
+
+    assert "16" in str(refused.value)
+    assert code not in str(refused.value)
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "bootstrap_code_invalid"
+
+
+@pytest.mark.asyncio
+async def test_a_short_code_left_behind_once_users_exist_does_not_stop_the_start(
+    tmp_path: Path,
+) -> None:
+    url = sqlite_url(tmp_path)
+    first = await deploy(url)
+    try:
+        async with running(first), client(first.app) as http:
+            await first_admin(http)
+    finally:
+        await first.engine.dispose()
+
+    later = await deploy(url, bootstrap_code="1", create_schema=False)
+    try:
+        async with running(later), client(later.app) as http:
+            health = await http.get("/api/auth/registration")
+    finally:
+        await later.engine.dispose()
+
+    assert health.json()["mode"] == "invite"
+
+
+@pytest.mark.asyncio
 async def test_the_first_account_is_the_admin_and_later_ones_are_not(
     tmp_path: Path,
 ) -> None:
