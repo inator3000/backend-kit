@@ -320,13 +320,48 @@ def validate_json_size(
     return value
 
 
-def bounded_json(*, max_bytes: int = DEFAULT_JSON_MAX_BYTES) -> AfterValidator:
-    """Build Pydantic metadata for a byte-bounded JSON-compatible value."""
+def _require_storable_json(value: Any) -> None:
+    # An explicit stack: a value nested as deep as the JSON parser allows
+    # must not reach Python's recursion limit here. A container met again
+    # (shared, or a cycle the size check then refuses) is not walked twice.
+    pending = [value]
+    seen: set[int] = set()
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            validate_storable_text(item)
+            continue
+        if not isinstance(item, (list, tuple, dict)) or id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, (list, tuple)):
+            pending.extend(item)
+        else:
+            for key, nested in item.items():
+                if isinstance(key, str):
+                    validate_storable_text(key)
+                pending.append(nested)
+
+
+def bounded_json(
+    *, max_bytes: int = DEFAULT_JSON_MAX_BYTES, storable: bool = True
+) -> AfterValidator:
+    """Build Pydantic metadata for a byte-bounded JSON-compatible value.
+
+    Every string and key in the value also passes
+    :func:`validate_storable_text` (``text_unstorable``): PostgreSQL refuses
+    ``\\u0000`` in ``jsonb`` and in text. ``storable=False`` lets such a value
+    through for an endpoint that stores it through
+    :func:`replace_unstorable_json`.
+    """
 
     if max_bytes < 1:
         raise ValueError("max_bytes must be positive")
 
     def validate(value: Any) -> Any:
+        # First: the size check's UTF-8 encoding fails on a lone surrogate.
+        if storable:
+            _require_storable_json(value)
         return validate_json_size(value, max_bytes=max_bytes)
 
     return AfterValidator(validate)
