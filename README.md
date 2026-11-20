@@ -186,10 +186,16 @@ No Starlette or multipart internals are patched.
   cap is the whole encoded body: every part, boundary and header. Starlette's
   own per-part limits still apply on top.
 - **Timeouts.** `idle_timeout_seconds` (default 30) bounds each wait for the
-  next chunk. `total_timeout_seconds` (default off) bounds the whole body
-  read, measured from the start of the request. A stalled body is refused
-  with 408. Neither timeout applies once the body is complete, so slow
-  handlers and streaming responses are unaffected. Pass `None` to disable one.
+  next chunk. `min_bytes_per_second` (default 4096, 32 kbit/s) bounds the
+  whole body read by its size: the idle timeout plus the declared
+  `Content-Length` (else the route's cap) at that rate, so a 1 MiB cap gets
+  286 s and a route that raises its cap gets the time to receive it, while a
+  body dripped just inside the idle timeout still ends.
+  `total_timeout_seconds` (default off) is a fixed bound on top. Both are
+  measured from the start of the request (`body_deadline_seconds(size)`
+  answers the one that applies). A stalled or too slow body is refused with
+  408. None applies once the body is complete, so slow handlers and
+  streaming responses are unaffected. Pass `None` to disable one.
 - **Unread bodies.** Endpoints that never read the body are not affected.
 
 Refusals use the kit's error shape and close the connection

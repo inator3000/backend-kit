@@ -445,6 +445,53 @@ async def test_a_trickling_body_is_refused_after_the_total_timeout() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_body_dripped_inside_the_idle_timeout_still_ends() -> None:
+    # Each byte comes well inside the idle timeout, and no total timeout is
+    # set: the default minimum rate (4 KiB/s) ends it, after the pause plus
+    # CAP at that rate (0.35 s) instead of after the whole body (about 5 s).
+    app, observed = _build(
+        RequestBodyLimits(default_max_bytes=CAP, idle_timeout_seconds=0.1)
+    )
+
+    async def drips() -> AsyncIterator[bytes]:
+        for _ in range(CAP):
+            await asyncio.sleep(0.005)
+            yield b"x"
+
+    started = anyio.current_time()
+    with anyio.fail_after(30):
+        async with _client(app) as client:
+            response = await client.post("/echo", content=drips())
+
+    assert response.status_code == 408
+    assert response.json()["detail"]["code"] == "request_body_timeout"
+    assert anyio.current_time() - started < 3
+    assert observed.received_bytes < CAP
+
+
+@pytest.mark.asyncio
+async def test_the_minimum_rate_gives_a_larger_cap_the_time_to_arrive() -> None:
+    # A route that raises its cap to eight times the default gets eight
+    # times the time: its body, arriving faster than the minimum rate but
+    # for longer than the default cap is given, passes.
+    app, _observed = _build(
+        RequestBodyLimits(default_max_bytes=CAP, idle_timeout_seconds=0.1)
+    )
+
+    async def steady() -> AsyncIterator[bytes]:
+        for _ in range(16):
+            await asyncio.sleep(0.05)
+            yield b"x" * (CAP // 2)
+
+    with anyio.fail_after(5):
+        async with _client(app) as client:
+            response = await client.post("/upload", content=steady())
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"bytes": 8 * CAP}
+
+
+@pytest.mark.asyncio
 async def test_timeouts_stop_once_the_body_is_complete() -> None:
     app, _observed = _build(
         RequestBodyLimits(
