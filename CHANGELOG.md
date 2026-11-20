@@ -5,6 +5,76 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.14.0 — 2026-11-20
+
+A minor release of the second round of fixes from the 2026-11-19 review:
+test and release-gate helpers that called a broken
+application clean now fail it, and several 500s are the answers they should
+be. No migration: the kit's timestamp defaults compile to the same
+PostgreSQL DDL as before.
+
+### Added
+
+- `inator_backend_kit.request_parameters.find_dropped_parameter_metadata(app)`.
+- `inator_backend_kit.equipment.EquipmentError`, the common base of the equipment refusals.
+- `make_workspace_bulk_statement_guard` (installed by
+  `install_workspace_audit_guard`).
+- `inator_backend_kit.models.timestamp_now()`, the kit's timestamp default.
+- `int_bits=` on the cursor codec: 32 for an `Integer` keyset column,
+  `None` for a key compared with a `Numeric` expression that may pass int64.
+
+### Changed (may fail a consumer's tests or start)
+
+- `setup_inator_app` raises `RuntimeError` naming every route or dependency
+  parameter spelled `x: Annotated[T, <validation>] = Query()` (or `Path()`,
+  `Body()`, ...): FastAPI drops that validation. Put the marker inside the
+  `Annotated`.
+- `run_cross_workspace_probes().assert_clean()` fails on any unprobed route
+  (exclude it with a reason), treats `*_ids` and `ids` body fields as id
+  fields, and requires every foreign id it sends to be one workspace B can
+  actually see.
+- The architecture rules (import boundaries, route adapters, transaction
+  boundaries, ports, cycles) raise `ValueError` for a root that does not
+  exist or holds nothing to read, instead of passing.
+- `MetadataSchemaContract` refuses partial/full index drift, another index
+  predicate or expression, a server default differing in case, another
+  CHECK and another foreign-key ON UPDATE. A SERIAL integer key now passes.
+- The release-gate schema signature covers trigger enablement, index
+  validity, RLS and policies, privileges, domains, partitions, persistence,
+  materialized view queries and every non-system schema.
+- Bulk `INSERT ... SELECT` gets the statement scope; a bulk `UPDATE` that
+  sets the workspace column is refused in every session.
+
+### Fixed
+
+- A workspace-owned API-token model under the statement scope: `X-API-Token`
+  requests, the admin's user list and disabling an account no longer answer
+  500 (fail-closed scope), and a token of another workspace is no longer
+  "invalid" in a bound session; disabling deletes the account's tokens in
+  every workspace.
+- An integer id past its column's width (int2/int4/int8) is an unknown id
+  (the routes' 404), not a driver 500.
+- A blank nullable profile field (`email: ""`) in registration and
+  `PATCH /auth/me` is stored as null, so it takes no unique slot.
+- A tampered unsigned cursor whose value no database can bind is a 400. An
+  int key past int64 is refused by default: a listing whose key is a
+  `Numeric` expression (totals in cents) passes `int_bits=None`, or its own
+  next page past int64 is refused too.
+- Equipment refusals answer their status without `EQUIPMENT_ERROR_CATALOG`
+  merged into the application's catalog.
+- The fail-closed 500 of an uncatalogued `ApplicationError` and a raising
+  readiness check (503) are logged with the reason.
+- Keyset pages over `created_at` on SQLite list every row once.
+- A failed migration revision on SQLite leaves nothing behind.
+
+### Upgrading
+
+Bump the pin and run the suite: what fails now was a real gap. Fix a
+dropped-validation parameter by moving the marker into the `Annotated`;
+exclude a route the probe runner cannot probe with a reason, or give it a
+probe; fix schema drift the contract now reports in a migration. Apps may
+drop their own `email || undefined` around the sign-up form.
+
 ## 1.13.0 — 2026-11-19
 
 A minor release of fixes from the 2026-11-19 review of the kit:
