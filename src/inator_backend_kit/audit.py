@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
 from sqlalchemy import event, inspect, select
+from sqlalchemy.sql.elements import BindParameter, ClauseElement
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import (
     MANYTOONE,
@@ -29,6 +30,9 @@ AuditOperation = Literal["new", "dirty", "deleted"]
 AllowUnscopedHook = Callable[[Any], bool]
 BeforeFlushListener = Callable[[Session, Any, Any], None]
 OrmExecuteListener = Callable[[ORMExecuteState], None]
+# The bulk statement half of each installed guard, by the id of the
+# before_flush listener the caller holds to remove both.
+_BULK_GUARDS: dict[int, OrmExecuteListener] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -466,6 +470,80 @@ def make_workspace_audit_guard(
     return before_flush
 
 
+_UNKNOWN = object()
+
+
+def _statement_value(value: Any) -> Any:
+    """A DML value as Python, or ``_UNKNOWN`` for a SQL expression."""
+
+    if isinstance(value, BindParameter):
+        return _UNKNOWN if value.callable is not None else value.value
+    if isinstance(value, ClauseElement):
+        return _UNKNOWN
+    return value
+
+
+def _dml_rows(state: ORMExecuteState) -> list[dict[str, Any]]:
+    """Every row of values a bulk INSERT or UPDATE writes, keyed by attribute."""
+
+    statement = state.statement
+    rows: list[dict[str, Any]] = []
+    single = getattr(statement, "_values", None)
+    if single:
+        rows.append(dict(single))
+    for group in getattr(statement, "_multi_values", None) or ():
+        rows.extend(dict(row) for row in group)
+    ordered = getattr(statement, "_ordered_values", None)
+    if ordered:
+        rows.append(dict(ordered))
+    parameters = state.parameters
+    if isinstance(parameters, dict):
+        parameters = [parameters]
+    rows.extend(dict(row) for row in parameters or () if isinstance(row, dict))
+    return [
+        {str(getattr(key, "key", key)): _statement_value(value) for key, value in row.items()}
+        for row in rows
+    ]
+
+
+def make_workspace_bulk_statement_guard(
+    config: WorkspaceAuditConfig = DEFAULT_WORKSPACE_AUDIT_CONFIG,
+) -> OrmExecuteListener:
+    """Build a ``do_orm_execute`` listener: the audit guard for bulk statements.
+
+    ``session.execute(insert(...))`` and ``update(...)`` never reach
+    ``before_flush``. On a mapper with the workspace column, in every session,
+    a bulk UPDATE that sets the column is refused, as a unit-of-work change
+    is. In a session the guard scopes (see :func:`make_workspace_audit_guard`)
+    a bulk INSERT whose row names another workspace is refused; a value that
+    is a SQL expression rather than a value cannot be read and is let through,
+    and so is ``insert().from_select()``, whose rows the database makes (the
+    statement scope filters what it reads).
+    """
+
+    def do_orm_execute(state: ORMExecuteState) -> None:
+        if not (state.is_insert or state.is_update):
+            return
+        mapper = state.bind_mapper
+        if mapper is None or mapper.columns.get(config.workspace_field) is None:
+            return
+        rows = _dml_rows(state)
+        if state.is_update:
+            if any(config.workspace_field in row for row in rows):
+                raise ValueError("Workspace ownership cannot be changed")
+            return
+        workspace_id = state.session.info.get(config.workspace_info_key)
+        actor_id = state.session.info.get(config.actor_info_key)
+        if workspace_id is None or (actor_id is None and not config.scope_actorless_sessions):
+            return
+        for row in rows:
+            value = row.get(config.workspace_field, _UNKNOWN)
+            if value is not _UNKNOWN and str(value) != str(workspace_id):
+                raise ValueError("Workspace-owned rows must use the request workspace")
+
+    return do_orm_execute
+
+
 def install_workspace_audit_guard(
     session_type: type[Session] = Session,
     *,
@@ -474,11 +552,18 @@ def install_workspace_audit_guard(
     """Install one configured guard and return it for optional removal.
 
     Applications should call this once from their DB/audit module. Importing
-    the kit alone never installs a process-global SQLAlchemy listener.
+    the kit alone never installs a process-global SQLAlchemy listener. The
+    unit-of-work guard (:func:`make_workspace_audit_guard`) and its bulk
+    statement half (:func:`make_workspace_bulk_statement_guard`) are
+    installed together, and removed together by
+    :func:`remove_workspace_audit_guard`.
     """
 
     listener = make_workspace_audit_guard(config)
+    bulk = make_workspace_bulk_statement_guard(config)
     event.listen(session_type, "before_flush", listener)
+    event.listen(session_type, "do_orm_execute", bulk)
+    _BULK_GUARDS[id(listener)] = bulk
     return listener
 
 
@@ -489,6 +574,9 @@ def remove_workspace_audit_guard(
     """Remove a listener returned by :func:`install_workspace_audit_guard`."""
 
     event.remove(session_type, "before_flush", listener)
+    bulk = _BULK_GUARDS.pop(id(listener), None)
+    if bulk is not None:
+        event.remove(session_type, "do_orm_execute", bulk)
 
 
 def _mapper_registry(models: Registry | type[DeclarativeBase]) -> Registry:
@@ -602,7 +690,8 @@ def make_workspace_statement_scope(
 ) -> OrmExecuteListener:
     """Build a ``do_orm_execute`` listener that scopes ORM statements.
 
-    Every ORM SELECT, UPDATE and DELETE run by a session whose info carries a
+    Every ORM SELECT, UPDATE and DELETE, and the SELECT of an
+    ``insert().from_select()``, run by a session whose info carries a
     workspace (see :func:`bind_audit_context`) gets
     the equivalent of ``with_loader_criteria(model, model.<workspace_field> ==
     workspace, include_aliases=True)`` for each mapped subclass of ``owned_mixin``
@@ -642,7 +731,10 @@ def make_workspace_statement_scope(
     scoped_mixin = owned_mixin
 
     def do_orm_execute(state: ORMExecuteState) -> None:
-        if not (state.is_select or state.is_update or state.is_delete):
+        # An INSERT .. FROM SELECT reads like a SELECT; the criteria reach
+        # its select through the statement's options.
+        reads = state.is_insert and getattr(state.statement, "select", None) is not None
+        if not (state.is_select or state.is_update or state.is_delete or reads):
             return
         if state.execution_options.get(INCLUDE_ALL_WORKSPACES_OPTION):
             return
