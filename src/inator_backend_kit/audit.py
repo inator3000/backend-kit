@@ -86,10 +86,10 @@ class WorkspaceAuditConfig:
     to the unbound rules, the same as one with no context at all.
 
     ``owned_mixin`` is the marker class of the models the statement scope
-    filters (default :class:`~inator_backend_kit.models.WorkspaceOwnedMixin`;
-    pass the scope's own ``owned_mixin=`` if it has one): an
-    ``insert().from_select()`` takes its workspace column only from one of
-    those models.
+    filters (default :class:`~inator_backend_kit.models.WorkspaceOwnedMixin`):
+    the scope given this config filters them (its own ``owned_mixin=`` must
+    then be unset or the same), and the bulk guard takes an
+    ``insert().from_select()``'s workspace column only from one of them.
     """
 
     actor_info_key: str = ACTOR_ID_INFO_KEY
@@ -620,9 +620,10 @@ def make_workspace_bulk_statement_guard(
     a bulk INSERT whose row names another workspace is refused; a value that
     is a SQL expression rather than a value cannot be read and is let through.
     ``insert().from_select()`` must take its workspace column from an ORM
-    workspace column of what it selects (which the statement scope filters
-    to the session's workspace) or from a bound value equal to the session's
-    workspace; anything else (``literal(B)``, a subquery's, a CTE's, a
+    workspace column of an owned model it selects (``config.owned_mixin``,
+    which the statement scope filters to the session's workspace) or from a
+    bound value equal to the session's workspace; anything else (``literal(B)``,
+    a model without the marker, a subquery's, a CTE's, a
     compound select's or a Core table's column) is refused. A bulk UPDATE by
     primary key there is refused when a row it names is another
     workspace's. ``include_all_workspaces=True`` on the statement skips both.
@@ -854,6 +855,19 @@ def make_workspace_statement_scope(
             "_resolve_where_criteria; the workspace statement scope cannot "
             "filter aliased entities"
         )
+    # One marker for the scope and the bulk guard: what the scope filters is
+    # what the guard trusts a selected workspace column from.
+    if (
+        owned_mixin is not None
+        and config.owned_mixin is not None
+        and owned_mixin is not config.owned_mixin
+    ):
+        raise ValueError(
+            "owned_mixin= and WorkspaceAuditConfig.owned_mixin name different "
+            "markers; pass one of them"
+        )
+    if owned_mixin is None:
+        owned_mixin = config.owned_mixin
     if owned_mixin is None:
         # Imported here so that importing the audit module stays SQLAlchemy-only.
         from .models import WorkspaceOwnedMixin

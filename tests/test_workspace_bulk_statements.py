@@ -19,13 +19,16 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from inator_backend_kit.audit import (
     UnscopedWorkspaceStatementError,
+    WorkspaceAuditConfig,
     bind_audit_context,
     install_workspace_audit_guard,
     install_workspace_statement_scope,
+    make_workspace_statement_scope,
     remove_workspace_audit_guard,
     remove_workspace_statement_scope,
 )
 from inator_backend_kit.ids import uuid7
+from inator_backend_kit.models import WorkspaceOwnedMixin
 from workspace_scope_models import Base, Project, Tag, Task, Workspace, seed_rows
 
 A, B, PA, PB = uuid7(), uuid7(), uuid7(), uuid7()
@@ -176,6 +179,45 @@ def test_insert_from_select_of_the_orm_workspace_column_copies_the_sessions_rows
     with engine.connect() as connection:
         rows = connection.execute(select(Task.__table__.c.title, Task.__table__.c.workspace_id))
         assert [(title, workspace == A) for title, workspace in rows] == [("a", True)]
+
+
+def test_one_config_marks_what_the_scope_filters_and_the_guard_trusts(
+    engine: sa.Engine,
+) -> None:
+    # The same config handed to both installers: the guard trusts a Tag
+    # workspace column, so the scope has to filter Tag too.
+    class SharedConfigSession(Session):
+        pass
+
+    config = WorkspaceAuditConfig(owned_mixin=Tag)
+    guard = install_workspace_audit_guard(SharedConfigSession, config=config)
+    scope = install_workspace_statement_scope(SharedConfigSession, models=Base, config=config)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                seed_rows(
+                    Tag,
+                    {"id": uuid7(), "workspace_id": A, "name": "a-tag"},
+                    {"id": uuid7(), "workspace_id": B, "name": "b-secret"},
+                )
+            )
+        with _session(SharedConfigSession, engine) as session:
+            assert session.scalars(select(Tag.name)).all() == ["a-tag"]
+            session.execute(_into_tasks(select(Tag.id, Tag.workspace_id, literal(PA), Tag.name)))
+            session.commit()
+    finally:
+        remove_workspace_statement_scope(scope, SharedConfigSession)
+        remove_workspace_audit_guard(guard, SharedConfigSession)
+    with engine.connect() as connection:
+        rows = connection.execute(select(Task.__table__.c.title, Task.__table__.c.workspace_id))
+        assert [(title, workspace == A) for title, workspace in rows] == [("a-tag", True)]
+
+
+def test_a_scope_marker_other_than_its_configs_is_refused() -> None:
+    with pytest.raises(ValueError, match="different markers"):
+        make_workspace_statement_scope(
+            Base, config=WorkspaceAuditConfig(owned_mixin=Tag), owned_mixin=WorkspaceOwnedMixin
+        )
 
 
 @pytest.mark.parametrize("session_type", [GuardedSession, ScopedSession])
