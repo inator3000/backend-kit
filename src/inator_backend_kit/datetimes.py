@@ -111,7 +111,16 @@ def iana_timezone(value: TimezoneLike) -> ZoneInfo:
 
 
 def _local_midnight_utc(day: date, zone: ZoneInfo) -> datetime:
-    return datetime.combine(day, time.min, tzinfo=zone).astimezone(timezone.utc)
+    # East of UTC the first local midnight of year 1 is in year 0, which a
+    # datetime cannot hold: a ValueError like every other bad calendar input,
+    # so a caller that answers those with 422 does not answer a 500.
+    try:
+        return datetime.combine(day, time.min, tzinfo=zone).astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError(
+            f"{day.isoformat()} in {zone.key} starts outside the range a UTC "
+            "datetime can hold"
+        ) from exc
 
 
 def local_day_utc_bounds(

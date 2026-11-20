@@ -158,6 +158,19 @@ def test_local_bounds_reject_invalid_calendar_inputs() -> None:
         local_year_utc_bounds(0, "UTC")
 
 
+def test_year_one_east_of_utc_is_a_value_error_not_an_overflow() -> None:
+    # Local midnight of 0001-01-01 in Tokyo or Kyiv is in year 0 in UTC.
+    with pytest.raises(ValueError, match="range a UTC datetime can hold"):
+        local_month_utc_bounds(1, 1, "Asia/Tokyo")
+    with pytest.raises(ValueError, match="range a UTC datetime can hold"):
+        local_year_utc_bounds(1, "Europe/Kyiv")
+    with pytest.raises(ValueError, match="range a UTC datetime can hold"):
+        local_day_utc_bounds(date(1, 1, 1), "Asia/Tokyo")
+    # West of UTC the same year has its bounds.
+    start, _end = local_year_utc_bounds(1, "America/New_York")
+    assert start.year == 1
+
+
 class _WatchIn(BaseModel):
     watched_at: BoundedDatetime | None = None
     watched_on: BoundedDate | None = None
