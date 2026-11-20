@@ -1588,6 +1588,16 @@ class BulkUpdate(StrictRequestModel):
     metadata: Annotated[dict[str, Any], bounded_json(max_bytes=64 * 1024)]
 ```
 
+In a query, header, path, cookie or form parameter, put the FastAPI marker
+inside the `Annotated` type: `q: Annotated[Name128, Query(description=...)]`
+(or a bare `q: Name128`). FastAPI drops every other `Annotated` item when the
+marker is the default, so `q: Name128 = Query()` had no length cap and took
+NUL, and `day: BoundedDate = Query()` reached day arithmetic unchecked.
+`setup_inator_app` refuses that spelling with a `RuntimeError` naming the
+route and parameter: at setup for the routes registered so far, at startup
+for the rest. `inator_backend_kit.request_parameters.find_dropped_parameter_metadata(app)`
+lists them for a test.
+
 Every `bounded_string` (and so `Name128`, `Tag64`, `Host256`, `Notes20000`)
 refuses text no database can store: NUL, which PostgreSQL refuses in text and
 JSON, and a lone surrogate half, which has no UTF-8 form. The refusal is a

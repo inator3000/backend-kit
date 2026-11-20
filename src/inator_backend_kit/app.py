@@ -45,6 +45,7 @@ from .invites import (
 )
 from .readiness import NotReady, ReadinessCheck
 from .request_body_limits import RequestBodyLimits, install_request_body_limits
+from .request_parameters import require_parameter_metadata_kept
 from .version import DEFAULT_VERSION_FILE, get_app_version, make_version_router
 from .wiring import AuthBundle
 
@@ -490,11 +491,16 @@ def setup_inator_app(
     async def lifespan_with_invite_seed(
         application: FastAPI,
     ) -> AsyncIterator[dict[str, Any] | None]:
+        # Routes added after setup are checked here, before any request.
+        require_parameter_metadata_kept(application)
         async with existing_lifespan(application) as state:
             await seed_first_invite()
             yield state
 
     app.router.lifespan_context = lifespan_with_invite_seed
+    # The routes the application registered before setup fail it at once,
+    # in its test suite too, which may never start the lifespan.
+    require_parameter_metadata_kept(app)
 
     root = Path(static_dir).resolve()
     api_route = api_prefix.strip("/")
