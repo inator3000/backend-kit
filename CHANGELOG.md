@@ -45,7 +45,9 @@ PostgreSQL DDL as before.
 - Bulk `INSERT ... SELECT` gets the statement scope, and in a session the
   guard scopes its workspace column must be an ORM workspace column of a
   `WorkspaceOwnedMixin` model it selects (`WorkspaceAuditConfig.owned_mixin`
-  for another marker) or the session's workspace (`literal(B)`, and a subquery's, a
+  for another marker, which the statement scope given that config filters
+  too; a scope `owned_mixin=` naming a different marker refuses to install)
+  or the session's workspace (`literal(B)`, and a subquery's, a
   CTE's, a union's or a Core table's column, are refused); a bulk `UPDATE`
   that sets the workspace column is refused in every session (in a bulk
   UPDATE by primary key without WHERE, the key columns find the row and are
@@ -86,7 +88,13 @@ drop their own `email || undefined` around the sign-up form.
 
 An `insert().from_select()` that selects a Core table's columns
 (`Model.__table__.columns`) selects the ORM attributes instead, which the
-statement scope filters.
+statement scope filters. This is a fix, not a contract break: a Core column
+is never scoped, so the same statement without its own WHERE copied another
+workspace's rows. The one fleet caller is thinginator's
+`duplicate_thing` (`backend/app/application/things/duplicate.py`): replace
+`*model.__table__.columns` with `*(getattr(model, c.key) for c in
+model.__table__.columns)`; without it duplicating a thing with tags or
+classes is a 500.
 
 A listing whose int cursor key is a `Numeric` expression that can pass
 int64 (a total in cents) passes `int_bits=None` and bounds the value itself;
