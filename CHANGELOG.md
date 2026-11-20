@@ -5,6 +5,27 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.16.1 — 2026-11-20
+
+A patch release: one fix to the request-body limits under the kit's test
+client, and a test for a promise of 1.16.0's logout. No API change, no
+migration.
+
+### Fixed
+
+- With `total_timeout_seconds` set, a handler that works past the bound
+  before reading a body the server already holds answered 408 under
+  `asgi_client` (httpx's ASGI transport sends the body and then an empty
+  end message) but 200 under uvicorn (one message). The empty end of the
+  body is now read without waiting too; further bytes are still refused.
+  An app's tests now see the answer production gives.
+
+### Tests
+
+- `POST /auth/logout` and `POST /auth/revoke-all` with two family-hint
+  cookies (own and tossed, either order) revoke both families; revoking
+  only the first hint passed the suite before.
+
 ## 1.16.0 — 2026-11-20
 
 A minor release of the decisions taken on the third round's proposals:
