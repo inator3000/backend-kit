@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import hashlib
 from pathlib import Path
+import socket
 import textwrap
 from types import SimpleNamespace
 from typing import Any
@@ -189,6 +190,34 @@ def test_an_asyncpg_url_option_reaches_the_migration_as_libpq_spells_it(
     parsed = _psycopg2_connection_options(url)
 
     assert {key: parsed[key] for key in parsed if key not in {"host", "dbname", "user", "password"}} == expected
+
+
+@pytest.mark.parametrize("timeout", ["7.5", "0.2", "7"])
+def test_an_asyncpg_connect_timeout_is_one_libpq_accepts(timeout: str) -> None:
+    # asyncpg takes a fractional timeout; libpq only whole seconds, and it
+    # checks them when it connects, not when it parses the DSN. A closed
+    # port answers before any timeout, so the error says which one it was.
+    psycopg2 = pytest.importorskip("psycopg2")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    url = resolve_sync_database_url(
+        f"postgresql+asyncpg://user:secret@127.0.0.1:{port}/app?timeout={timeout}"
+    )
+    _args, options = sa.create_engine(url).dialect.create_connect_args(url)
+
+    with pytest.raises(psycopg2.OperationalError) as refused:
+        psycopg2.connect(**options)
+
+    assert "Connection refused" in str(refused.value), str(refused.value)
+
+
+@pytest.mark.parametrize("timeout", ["soon", "0", "-1", "nan", "inf"])
+def test_a_timeout_option_that_is_not_seconds_is_refused_by_name(timeout: str) -> None:
+    with pytest.raises(RuntimeError, match="option timeout must be"):
+        resolve_sync_database_url(
+            f"postgresql+asyncpg://user:secret@database/app?timeout={timeout}"
+        )
 
 
 def test_an_ssl_option_libpq_has_no_mode_for_is_refused_by_name() -> None:

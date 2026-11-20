@@ -1273,7 +1273,8 @@ Python's built-in `pysqlite`. `resolve_sync_database_url()` converts the
 standard async URLs without string replacement or credential re-rendering.
 An asyncpg URL's options are spelled for libpq: `ssl` becomes `sslmode`
 (`true`/`false` are `require`/`disable`), `timeout` becomes
-`connect_timeout`, and the statement-cache and `command_timeout` options only
+`connect_timeout` rounded up to whole seconds (`7.5` waits 8 s; a value
+that is not a positive number of seconds is refused by name), and the statement-cache and `command_timeout` options only
 asyncpg knows (`prepared_statement_cache_size=0` for PgBouncer) are dropped,
 so the app engine's URL also runs the migrations.
 

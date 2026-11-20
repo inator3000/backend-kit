@@ -223,14 +223,26 @@ _LIBPQ_SSL_MODES = frozenset(
 )
 
 
+def _libpq_connect_timeout(timeout: object) -> str:
+    try:
+        seconds = float(timeout) if isinstance(timeout, str) else math.nan
+    except ValueError:
+        seconds = math.nan
+    if not (math.isfinite(seconds) and seconds > 0):
+        raise RuntimeError(
+            "DATABASE_URL option timeout must be a positive number of seconds"
+        )
+    return str(max(1, math.ceil(seconds)))
+
+
 def _libpq_query(url: URL) -> URL:
     """The asyncpg URL's options as libpq (psycopg2) spells them.
 
     ``?ssl=require`` and ``?prepared_statement_cache_size=0`` (the PgBouncer
     setting) work for the app engine; psycopg2 refused both with ``invalid
     dsn`` and every migration failed. ``ssl`` is libpq's ``sslmode``,
-    ``timeout`` its ``connect_timeout``, and the options only asyncpg knows
-    are dropped.
+    ``timeout`` its ``connect_timeout`` (rounded up to whole seconds, which
+    is all libpq takes), and the options only asyncpg knows are dropped.
     """
 
     query = dict(url.query)
@@ -238,7 +250,7 @@ def _libpq_query(url: URL) -> URL:
         query.pop(name, None)
     timeout = query.pop("timeout", None)
     if timeout is not None:
-        query.setdefault("connect_timeout", timeout)
+        query.setdefault("connect_timeout", _libpq_connect_timeout(timeout))
     ssl = query.pop("ssl", None)
     if ssl is not None:
         mode = ssl.lower() if isinstance(ssl, str) else ssl
