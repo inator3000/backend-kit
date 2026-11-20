@@ -267,6 +267,9 @@ def validate_http_url(
         raise ValueError(f"url must be at most {max_length} characters")
     if any(character.isspace() or ord(character) < 32 for character in normalized):
         raise ValueError("url cannot contain whitespace or control characters")
+    # A lone surrogate half has no UTF-8 form: accepted here, it failed at
+    # the database driver with a 500.
+    validate_storable_text(normalized)
     try:
         parsed = urlsplit(normalized)
         port = parsed.port

@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 import pytest
-from pydantic import AfterValidator, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, Field, ValidationError
 
 from inator_backend_kit.validation import (
     Name128,
@@ -89,6 +89,17 @@ def test_http_url_validation_rejects_unsafe_or_ambiguous_inputs() -> None:
     ):
         with pytest.raises(ValueError):
             validate_http_url(invalid)
+
+
+def test_an_http_url_a_database_cannot_store_is_refused_as_unstorable_text() -> None:
+    class Link(BaseModel):
+        url: Annotated[str, AfterValidator(validate_http_url)]
+
+    for unstorable in ("https://example.com/\ud800", "https://example.com/?q=\udfff"):
+        with pytest.raises(ValidationError) as refused:
+            Link(url=unstorable)
+        assert refused.value.errors()[0]["type"] == "text_unstorable"
+    assert Link(url="https://example.com/caf\u00e9").url == "https://example.com/café"
 
 
 def test_json_size_validation_uses_compact_utf8_bytes() -> None:
