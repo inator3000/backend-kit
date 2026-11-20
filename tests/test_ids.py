@@ -28,6 +28,16 @@ def test_parse_entity_id_preserves_integer_compatibility() -> None:
     assert parse_entity_id("-3", kind="int") == -3
 
 
+@pytest.mark.parametrize(
+    "spelling", ["+7", " 7", "7 ", "7\n", "\u0667", "\uff17", "1_000"]
+)
+def test_an_integer_id_has_one_spelling_besides_leading_zeros(spelling: str) -> None:
+    with pytest.raises(InvalidEntityId):
+        parse_entity_id(spelling)
+    with pytest.raises(InvalidEntityId):
+        parse_entity_id(spelling, kind="int")
+
+
 def test_parse_entity_id_accepts_uuid_objects_and_strings() -> None:
     value = uuid4()
     assert parse_entity_id(value) is value

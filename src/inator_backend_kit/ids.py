@@ -24,7 +24,10 @@ class InvalidEntityId(ValueError):
     """Raised when an external value is not a supported entity identifier."""
 
 
-_INTEGER_RE = re.compile(r"^[+-]?\d+$")
+# ASCII digits only, no plus sign and no padding: '+7', ' 7 ' and '٧' (an
+# Arabic-Indic seven) loaded row 7 under URLs, cache keys and log lines that
+# differ from the one a client was given.
+_INTEGER_RE = re.compile(r"-?[0-9]+", re.ASCII)
 
 # No database key is wider than a signed 64-bit integer: a larger number names
 # nothing, and binding it made the driver fail (a 500 instead of the 404).
@@ -52,9 +55,9 @@ def parse_entity_id(value: Any, *, kind: EntityIdKind = "auto") -> EntityId:
     if kind in ("auto", "int"):
         if isinstance(value, int):
             return _in_signed_range(value, _INT64_BITS)
-        if isinstance(value, str) and _INTEGER_RE.fullmatch(value.strip()):
+        if isinstance(value, str) and _INTEGER_RE.fullmatch(value):
             try:
-                number = int(value.strip(), 10)
+                number = int(value, 10)
             except ValueError:
                 pass
             else:
