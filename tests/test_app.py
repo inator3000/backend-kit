@@ -900,3 +900,48 @@ async def test_api_cache_control_can_be_turned_off() -> None:
         response = await client.get("/api/health")
 
     assert "cache-control" not in response.headers
+
+
+@pytest.mark.asyncio
+async def test_a_route_added_after_setup_answers_instead_of_the_spa(tmp_path: Path) -> None:
+    root = tmp_path / "static"
+    root.mkdir()
+    (root / "index.html").write_text("SPA", encoding="utf-8")
+    empty_router = APIRouter()
+    auth = AuthBundle(empty_router, empty_router, empty_router)
+
+    async def get_db():
+        if False:
+            yield None
+
+    app = FastAPI()
+    setup_inator_app(
+        app,
+        auth=auth,
+        get_db=get_db,
+        invite_model=object,
+        log_prefix="[test]",
+        static_dir=root,
+    )
+
+    @app.get("/share/{token}")
+    async def share(token: str) -> dict[str, str]:
+        return {"shared": token}
+
+    @app.post("/.well-known/hook")
+    async def hook() -> dict[str, bool]:
+        return {"ok": True}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://app.test"
+    ) as http:
+        shared = await http.get("/share/abc")
+        page = await http.get("/things/12")
+        wrong_method = await http.get("/.well-known/hook")
+
+    assert shared.text != "SPA"
+    assert shared.json() == {"shared": "abc"}
+    # Every other path is still the SPA.
+    assert page.status_code == 200 and page.text == "SPA"
+    # The later route owns its path: a GET there is its 405, not the SPA.
+    assert wrong_method.status_code == 405

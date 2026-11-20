@@ -517,17 +517,26 @@ def setup_inator_app(
             return full_path == api_route or full_path.startswith(f"{api_route}/")
 
         class SpaFallbackRoute(APIRoute):
-            """Answers GET and HEAD, and never claims a path under the API.
+            """Answers GET and HEAD, and never claims a path under the API or
+            one a route registered after it serves.
 
             A ``HEAD`` catch-all would otherwise fully match ``HEAD
             /api/ready`` and turn the API route's 405 into the fallback's 404.
+            A route the application adds after setup (a ``/.well-known/``
+            file, a share link) sits behind this one in the router; without
+            the second rule it answered in tests, where no static directory
+            exists, and served ``index.html`` in the image.
             """
 
             def matches(self, scope: Scope) -> tuple[Match, Scope]:
                 match, child_scope = super().matches(scope)
-                if match is not Match.NONE and is_api_path(
-                    child_scope["path_params"]["full_path"]
-                ):
+                if match is Match.NONE:
+                    return match, child_scope
+                if is_api_path(child_scope["path_params"]["full_path"]):
+                    return Match.NONE, {}
+                routes = app.router.routes
+                later = routes[routes.index(self) + 1 :] if self in routes else []
+                if any(route.matches(scope)[0] is not Match.NONE for route in later):
                     return Match.NONE, {}
                 return match, child_scope
 
