@@ -87,16 +87,29 @@ class SupervisedWorkers:
         self._clock = clock
         self._sleep = sleep
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        # Workers a timed-out stop() left running: a start() before they end
+        # would run a second copy of the same job beside them.
+        self._abandoned: dict[str, asyncio.Task[None]] = {}
         self._waiting: set[str] = set()
 
     async def start(self, workers: Mapping[str, BackgroundWorker]) -> None:
         """Start one supervised task per worker; refused while already running.
 
+        Also refused while a worker an earlier :meth:`stop` gave up on is
+        still running: starting it again would run two copies at once.
         Async so it can be a startup handler as it is.
         """
 
         if self._tasks:
             raise RuntimeError("Background workers are already running")
+        self._abandoned = {
+            name: task for name, task in self._abandoned.items() if not task.done()
+        }
+        if self._abandoned:
+            raise RuntimeError(
+                "Background workers a stop() gave up on are still running: "
+                + ", ".join(sorted(self._abandoned))
+            )
         for name in workers:
             if not isinstance(name, str) or _WORKER_NAME.fullmatch(name) is None:
                 raise ValueError(
@@ -124,6 +137,9 @@ class SupervisedWorkers:
                 tasks.values(), timeout=self._stop_timeout_seconds
             )
             if pending:
+                self._abandoned.update(
+                    (name, task) for name, task in tasks.items() if task in pending
+                )
                 self._logger.error(
                     "Background workers ignored cancellation for %.1fs: %s",
                     self._stop_timeout_seconds,

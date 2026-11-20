@@ -531,6 +531,46 @@ async def test_stop_timeout_bounds_a_draining_job() -> None:
         await asyncio.sleep(0)
 
 
+@pytest.mark.asyncio
+async def test_a_restart_after_a_timed_out_stop_never_runs_the_job_twice_at_once() -> None:
+    started = asyncio.Event()
+    proceed = asyncio.Event()
+    running = 0
+    peak = 0
+
+    async def reconcile() -> None:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        started.set()
+        try:
+            await proceed.wait()
+        finally:
+            running -= 1
+
+    job = PeriodicJob("reconcile", reconcile, interval_seconds=30, drain_on_stop=True)
+    workers = SupervisedWorkers(stop_timeout_seconds=0.05)
+    await workers.start({job.name: job})
+    await asyncio.wait_for(started.wait(), timeout=5)
+    await asyncio.wait_for(workers.stop(), timeout=5)
+
+    with pytest.raises(RuntimeError, match="still running: reconcile"):
+        await workers.start({job.name: job})
+    assert peak == 1
+
+    # Once the abandoned run has ended, the job starts again.
+    proceed.set()
+    for _ in range(20):
+        await asyncio.sleep(0)
+    started.clear()
+    proceed.clear()
+    await workers.start({job.name: job})
+    await asyncio.wait_for(started.wait(), timeout=5)
+    assert peak == 1
+    proceed.set()
+    await asyncio.wait_for(workers.stop(), timeout=5)
+
+
 # Health's readiness fails when the reconciler has not succeeded for a while:
 # a job that keeps failing (or hangs) must not look healthy forever.
 @pytest.mark.asyncio
