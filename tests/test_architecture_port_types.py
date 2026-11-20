@@ -308,3 +308,89 @@ def test_a_bare_context_manager_erases_what_it_yields(ports_package: Writer) -> 
         "Sessions.open_async() returns AbstractAsyncContextManager",
         "Sessions.open_sync() returns AbstractContextManager",
     ]
+
+
+def test_an_erased_type_one_level_down_is_still_reported(ports_package: Writer) -> None:
+    package = ports_package(
+        {
+            "rows.py": '''
+            import abc
+            from dataclasses import dataclass
+            from typing import Any, NamedTuple, NewType, Protocol, TypedDict, TypeVar
+
+            T = TypeVar("T")
+            Opaque = NewType("Opaque", object)
+            NoteId = NewType("NoteId", int)
+
+
+            @dataclass
+            class Row:
+                key: str
+                payload: Any
+
+
+            @dataclass
+            class Page:
+                rows: list[Row]
+                next: "Page | None"
+
+
+            class Loose(TypedDict):
+                data: Any
+
+
+            class Pair(NamedTuple):
+                left: int
+                right: object
+
+
+            class Rows(Protocol):
+                def row(self, key: str) -> Row: ...
+                def page(self) -> Page: ...
+                def loose(self, key: str) -> Loose: ...
+                def pair(self) -> Pair: ...
+                def opaque(self, key: str) -> Opaque: ...
+                def note_id(self) -> NoteId: ...
+                def anything(self, key: str) -> T: ...
+
+
+            class LegacyRows(abc.ABC):
+                @abc.abstractmethod
+                def find(self, key: str) -> Any: ...
+            '''
+        }
+    )
+
+    assert _messages(find_port_type_violations(package)) == [
+        "LegacyRows.find() returns Any",
+        "Rows.anything() returns ~T, a type variable nothing binds",
+        "Rows.loose() returns Loose (Loose.data is Any)",
+        "Rows.opaque() returns Opaque (Opaque is object)",
+        "Rows.page() returns Page (Row.payload is Any)",
+        "Rows.pair() returns Pair (Pair.right is object)",
+        "Rows.row() returns Row (Row.payload is Any)",
+    ]
+
+
+def test_a_type_variable_the_port_or_a_parameter_binds_is_a_type(
+    ports_package: Writer,
+) -> None:
+    package = ports_package(
+        {
+            "store.py": '''
+            from typing import Protocol, TypeVar
+
+            K = TypeVar("K")
+            N = TypeVar("N", bound=int)
+
+
+            class Store[V](Protocol):
+                def value(self) -> V: ...
+                def by_kind(self, kind: type[K]) -> K: ...
+                def number(self) -> N: ...
+                def first[E](self, items: list[E]) -> E: ...
+            '''
+        }
+    )
+
+    assert find_port_type_violations(package) == ()

@@ -11,6 +11,7 @@ from __future__ import annotations
 import annotationlib
 import collections.abc as abc
 import contextlib
+import dataclasses
 import importlib
 import inspect
 import pkgutil
@@ -85,10 +86,85 @@ def erased_parts(annotation: object, seen: frozenset[object] = frozenset()) -> l
     return [part for argument in get_args(annotation) for part in erased_parts(argument, seen)]
 
 
+def _is_record(annotation: type) -> bool:
+    """A class that is its fields: a dataclass, a TypedDict, a NamedTuple."""
+
+    return (
+        dataclasses.is_dataclass(annotation)
+        or typing.is_typeddict(annotation)
+        or (issubclass(annotation, tuple) and hasattr(annotation, "_fields"))
+    )
+
+
+def hidden_erasure(annotation: object, seen: frozenset[object] = frozenset()) -> str | None:
+    """Where an erased type hides one level down or deeper, or None.
+
+    Wrapping a ``dict`` in a dataclass with ``payload: Any`` is the first
+    reaction to the rule; the field says no more than the dict did. The
+    fields of dataclasses, TypedDicts and NamedTuples are judged as the
+    port's own types are, and so is the type a ``NewType`` stands for.
+    """
+
+    if isinstance(annotation, TypeAliasType):
+        if annotation in seen:
+            return None
+        return hidden_erasure(annotation.__value__, seen | {annotation})
+    if isinstance(annotation, typing.NewType):
+        supertype = annotation.__supertype__
+        if erased_parts(supertype):
+            return f"{annotation.__name__} is {_describe(supertype)}"
+        return hidden_erasure(supertype, seen)
+    if isinstance(annotation, type):
+        if annotation in seen or not _is_record(annotation):
+            return None
+        try:
+            fields = get_type_hints(annotation)
+        except Exception:  # noqa: BLE001 - an unresolvable field is not this rule's finding
+            return None
+        for name, field_type in fields.items():
+            if get_origin(field_type) is typing.ClassVar:
+                continue
+            if erased_parts(field_type):
+                return f"{annotation.__qualname__}.{name} is {_describe(field_type)}"
+            found = hidden_erasure(field_type, seen | {annotation})
+            if found is not None:
+                return found
+        return None
+    arguments = annotation if isinstance(annotation, list) else get_args(annotation)
+    for argument in arguments:
+        found = hidden_erasure(argument, seen)
+        if found is not None:
+            return found
+    return None
+
+
+def _type_variables(annotation: object) -> set[typing.TypeVar]:
+    if isinstance(annotation, typing.TypeVar):
+        return {annotation}
+    arguments = annotation if isinstance(annotation, list) else get_args(annotation)
+    return {found for argument in arguments for found in _type_variables(argument)}
+
+
+def _unbound(variable: typing.TypeVar) -> bool:
+    return variable.__bound__ is None and not variable.__constraints__
+
+
 def _describe(annotation: object) -> str:
     if isinstance(annotation, type):
         return annotation.__qualname__
+    if isinstance(annotation, typing.NewType):
+        return annotation.__name__
     return repr(annotation).replace("typing.", "").replace("collections.abc.", "")
+
+
+def _judged(annotation: object) -> str | None:
+    """Why ``annotation`` erases the value's type, or None; the caller's
+    description of the type follows the verb."""
+
+    if erased_parts(annotation):
+        return ""
+    hidden = hidden_erasure(annotation)
+    return None if hidden is None else f" ({hidden})"
 
 
 def _modules(package: str) -> list[ModuleType]:
@@ -121,12 +197,13 @@ def _location(target: object, fallback: object, *, root: Path) -> tuple[str, int
 
 
 def _protocols(module: ModuleType) -> list[type]:
+    # An abstract base class is a port too, written the older way.
     return [
         value
         for value in vars(module).values()
         if inspect.isclass(value)
         and value.__module__ == module.__name__
-        and typing.is_protocol(value)
+        and (typing.is_protocol(value) or inspect.isabstract(value))
     ]
 
 
@@ -160,9 +237,12 @@ def _protocol_violations(
     for attribute in own:
         if attribute.startswith("_") or attribute not in hints:
             continue
-        erased = erased_parts(hints[attribute])
-        if erased:
-            report(protocol, f"{name}.{attribute} is typed {_describe(hints[attribute])}")
+        why = _judged(hints[attribute])
+        if why is not None:
+            report(protocol, f"{name}.{attribute} is typed {_describe(hints[attribute])}{why}")
+    # A type variable of the port's own parameters is chosen by whoever
+    # names the port (``Store[Note]``); one only a result names, nobody.
+    port_variables = set(getattr(protocol, "__parameters__", ()))
 
     for member_name, member in vars(protocol).items():
         if member_name.startswith("_"):
@@ -178,13 +258,38 @@ def _protocol_violations(
             continue
         if "return" not in function_hints:
             report(function, f"{label} declares no return type")
-        elif erased_parts(function_hints["return"]):
-            report(function, f"{label} returns {_describe(function_hints['return'])}")
+        else:
+            returned = function_hints["return"]
+            why = _judged(returned)
+            bound = port_variables | {
+                variable
+                for parameter, annotation in function_hints.items()
+                if parameter != "return"
+                for variable in _type_variables(annotation)
+            }
+            free = sorted(
+                (
+                    variable
+                    for variable in _type_variables(returned)
+                    if _unbound(variable) and variable not in bound
+                ),
+                key=repr,
+            )
+            if why is not None:
+                report(function, f"{label} returns {_describe(returned)}{why}")
+            elif free:
+                report(
+                    function,
+                    f"{label} returns {_describe(returned)}, a type variable nothing binds",
+                )
         if not check_parameters:
             continue
         for parameter, annotation in function_hints.items():
-            if parameter != "return" and erased_parts(annotation):
-                report(function, f"{label} takes {parameter}: {_describe(annotation)}")
+            if parameter == "return":
+                continue
+            why = _judged(annotation)
+            if why is not None:
+                report(function, f"{label} takes {parameter}: {_describe(annotation)}{why}")
     return violations
 
 

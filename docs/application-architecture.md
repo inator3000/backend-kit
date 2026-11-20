@@ -540,10 +540,14 @@ or a typo a rule with nothing to read would otherwise pass while checking
 nothing.
 
 `find_port_type_violations("app.ports")` is the typed-ports rule, and
-it is opt-in. Every public method and property of a Protocol under `ports/`
-declares its return type, and neither that type nor a Protocol attribute
-contains `object`, `Any` or a generic without parameters (`dict`,
-`Mapping`, `list`, `Callable`, `Awaitable`, `type`, ...). A port that returns `object` or a dict lets a wrong
+it is opt-in. Every public method and property of a Protocol (or an abstract
+base class) under `ports/` declares its return type, and neither that type
+nor a Protocol attribute contains `object`, `Any` or a generic without
+parameters (`dict`, `Mapping`, `list`, `Callable`, `Awaitable`, `type`, ...),
+also one level down or deeper: in a field of a dataclass, TypedDict or
+NamedTuple it names, or as the type a `NewType` stands for. A result whose
+type variable nothing binds (not the port's own parameter, not a parameter's
+type) is whatever the caller says and is reported too. A port that returns `object` or a dict lets a wrong
 shape travel from infrastructure to the response unseen by the type checker,
 and the handler has to re-validate what the adapter already knew. Ports
 return contract DTOs or domain dataclasses instead; a recursive JSON alias
