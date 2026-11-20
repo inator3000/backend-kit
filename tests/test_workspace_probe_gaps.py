@@ -31,7 +31,7 @@ class Bulk(BaseModel):
 def make_app(*, check_order_items: bool = False) -> FastAPI:
     items = {"ia": ("A", "A note"), "ib": ("B", "B secret note")}
     lists = {"la": "A", "lb": "B"}
-    notes = {"na": "A", "nb": "B"}
+    notes = {"na": "A", "nb": "B", "12": "B"}
     app = FastAPI()
 
     @app.get("/items")
@@ -161,6 +161,15 @@ def test_a_foreign_id_that_b_never_reads_is_refused() -> None:
     )
 
     _refused(report, "note_id", "nb-stale")
+
+
+@pytest.mark.parametrize("never", ["2", "b"])
+def test_a_never_existing_id_inside_one_b_lists_is_refused(never: str) -> None:
+    # B lists notes "nb" and "12": "b" and "2" are inside them (and "2" in
+    # every date) but name nothing, so they count as unseen.
+    report = _probe(make_app(check_order_items=True), foreign_ids={**FOREIGN, "note_id": never})
+
+    _refused(report, "note_id", repr(never))
 
 
 def test_a_foreign_id_b_lists_is_accepted_without_a_read_by_it() -> None:

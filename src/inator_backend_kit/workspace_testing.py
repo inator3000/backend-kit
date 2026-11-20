@@ -712,16 +712,19 @@ async def run_cross_workspace_probes(
     # A foreign id that never existed (a typo, an old fixture) is refused
     # like the never-existing id it is compared with, so each probed id
     # must be one B reads: in a response B gets, or in a read B made by it.
-    read_by_b = "\n".join(
-        request.url + "\n" + json.dumps(request.json_body)
-        for key, request, is_control in b_reads
-        if is_control and 200 <= b_before[(key, request.url)].status < 300
-    )
+    # Whole values only: "2" is inside "12" and every date, yet names nothing.
+    ids_seen_by_b: set[str] = set()
+    for response in b_before.values():
+        ids_seen_by_b |= _text_tokens(response.text)
+    for key, request, is_control in b_reads:
+        if is_control and 200 <= b_before[(key, request.url)].status < 300:
+            ids_seen_by_b |= _id_tokens(request.url)
+            ids_seen_by_b |= _json_tokens(request.json_body)
     unconfirmed: dict[tuple[str, str], list[str]] = {}
     for plan in plans:
         for name in plan.url_ids + plan.body_ids:
             value = str(plan.foreign[name])
-            if value not in seen_by_b and value not in read_by_b:
+            if value not in ids_seen_by_b:
                 unconfirmed.setdefault((name, value), []).append(plan.route.key)
     for (name, value), keys in unconfirmed.items():
         problems.append(
@@ -852,6 +855,35 @@ async def run_cross_workspace_probes(
         excluded=tuple(skipped),
         unprobed=tuple(unprobed),
     )
+
+
+_ID_SEPARATORS = re.compile(r"[\s/?&=#,;'\"<>()\[\]{}]+")
+
+
+def _id_tokens(text: str) -> set[str]:
+    """``text`` and the parts a URL or a list in it splits into."""
+
+    decoded = unquote(text)
+    return {decoded, *(part for part in _ID_SEPARATORS.split(decoded) if part)}
+
+
+def _json_tokens(value: Any) -> set[str]:
+    """Every scalar of a JSON value as text, and the parts of each string."""
+
+    if isinstance(value, dict):
+        return set().union(*(_json_tokens(item) for item in value.values()))
+    if isinstance(value, list):
+        return set().union(*(_json_tokens(item) for item in value))
+    if value is None or isinstance(value, bool):
+        return set()
+    return _id_tokens(str(value))
+
+
+def _text_tokens(text: str) -> set[str]:
+    try:
+        return _json_tokens(json.loads(text))
+    except ValueError:
+        return _id_tokens(text)
 
 
 def _names_ids(field_name: str) -> bool:
