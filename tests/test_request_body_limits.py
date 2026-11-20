@@ -69,6 +69,12 @@ def _build(
         observed.handler_calls.append("echo")
         return {"bytes": len(await request.body())}
 
+    @app.post("/slow-reader")
+    async def slow_reader(request: Request) -> dict[str, int]:
+        # Server-side work (a lock, a quota check) before the body is read.
+        await asyncio.sleep(0.6)
+        return {"bytes": len(await request.body())}
+
     @app.post("/json")
     async def parse_json(payload: list[int]) -> dict[str, int]:
         observed.handler_calls.append("json")
@@ -467,6 +473,40 @@ async def test_a_body_dripped_inside_the_idle_timeout_still_ends() -> None:
     assert response.json()["detail"]["code"] == "request_body_timeout"
     assert anyio.current_time() - started < 3
     assert observed.received_bytes < CAP
+
+
+@pytest.mark.asyncio
+async def test_a_handler_that_works_before_reading_is_not_charged_for_it() -> None:
+    # The body is all there; the handler takes 0.6 s before it reads it,
+    # twice what the rate allows for waiting on the client.
+    app, _observed = _build(
+        RequestBodyLimits(default_max_bytes=CAP, idle_timeout_seconds=0.3)
+    )
+
+    with anyio.fail_after(5):
+        async with _client(app) as client:
+            response = await client.post("/slow-reader", content=b"x" * 10)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"bytes": 10}
+
+
+@pytest.mark.asyncio
+async def test_a_body_that_arrived_before_the_total_timeout_is_read_after_it() -> None:
+    # The total timeout runs out while the handler works, but the body is
+    # already there when it reads.
+    app, _observed = _build(
+        RequestBodyLimits(
+            default_max_bytes=CAP, total_timeout_seconds=0.3, min_bytes_per_second=None
+        )
+    )
+
+    with anyio.fail_after(5):
+        async with _client(app) as client:
+            response = await client.post("/slow-reader", content=b"x" * 10)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"bytes": 10}
 
 
 @pytest.mark.asyncio
