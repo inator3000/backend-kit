@@ -434,6 +434,11 @@ class PhotoDecoder:
             try:
                 limit = self.max_decoded_pixels[image_format]
                 self._check_budget(image, image_format, data)
+                # Only a JPEG decodes at a reduced scale; any other format is
+                # held to the budget on its declared size before the EXIF is
+                # read, since a PNG's getexif() decodes every pixel.
+                if image_format != "JPEG" and image.width * image.height > limit:
+                    raise self.refuse()
                 orientation = _orientation(image)
                 stored_w, stored_h = image.size
                 turned = orientation in {5, 6, 7, 8}

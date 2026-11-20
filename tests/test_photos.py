@@ -8,6 +8,9 @@ this decoder the kit replaces.
 
 from __future__ import annotations
 
+import subprocess
+import sys
+import textwrap
 import threading
 from io import BytesIO
 
@@ -343,6 +346,74 @@ def test_a_portrait_is_held_to_the_budget_of_formats_that_cannot_scale() -> None
     with pytest.raises(Refused):
         _decoder(max_decoded_pixels=budget).portrait(data, Crop(0, 0, 0.25, 1 / 3))
     _decoder().portrait(data, Crop(0, 0, 0.25, 1 / 3))
+
+
+_PEAK_MEMORY_OF_A_REFUSED_PORTRAIT = textwrap.dedent(
+    """
+    import struct, sys, zlib
+    from inator_backend_kit import photos
+    from inator_backend_kit.photos import Crop, PhotoDecoder
+
+    def png(width, height):
+        # A solid RGBA PNG written row by row: a small file, a big picture.
+        def chunk(kind, data):
+            crc = struct.pack(">I", zlib.crc32(kind + data))
+            return struct.pack(">I", len(data)) + kind + data + crc
+        packer = zlib.compressobj(9)
+        row = b"\\x00" + b"\\x10\\x20\\x30\\xff" * width
+        body = b"".join(packer.compress(row) for _ in range(height)) + packer.flush()
+        header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+        return (b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", header)
+                + chunk(b"IDAT", body) + chunk(b"IEND", b""))
+
+    class Refused(Exception):
+        pass
+
+    data = png(6000, 4000)  # 24 MP, 96 MiB as RGBA
+    budget = dict(photos.MAX_DECODED_PIXELS, PNG=1_000_000)
+    decoder = PhotoDecoder(refuse=Refused, max_decoded_pixels=budget)
+
+    def peak_kib():
+        with open("/proc/self/status") as status:
+            for line in status:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1])
+
+    # This process's own peak, reset here: ru_maxrss would also count the
+    # peak of the pytest process it was forked from.
+    try:
+        with open("/proc/self/clear_refs", "w") as refs:
+            refs.write("5")
+    except OSError:
+        print("unsupported")
+        raise SystemExit(0)
+    before = peak_kib()
+    try:
+        getattr(decoder, sys.argv[1])(data, *([Crop(0.4, 0.4, 0.2, 0.2)] if sys.argv[1] == "portrait" else []))
+    except Refused:
+        pass
+    else:
+        raise SystemExit("not refused")
+    print((peak_kib() - before) // 1024)
+    """
+)
+
+
+@pytest.mark.parametrize("call", ["decode", "portrait"])
+def test_a_png_past_the_budget_is_refused_before_its_pixels_are_decoded(call: str) -> None:
+    # Measured in a fresh process from a reset peak. Decoding the 24 MP PNG
+    # would take about 96 MiB; refusing it first takes next to nothing.
+    measured = subprocess.run(
+        [sys.executable, "-c", _PEAK_MEMORY_OF_A_REFUSED_PORTRAIT, call],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert measured.returncode == 0, measured.stderr[-2000:]
+    if measured.stdout.strip() == "unsupported":
+        pytest.skip("needs Linux /proc/self/clear_refs to measure the peak")
+    assert int(measured.stdout.strip()) < 32, f"peak grew by {measured.stdout.strip()} MiB"
 
 
 def test_one_decode_runs_at_a_time_across_decoders() -> None:
