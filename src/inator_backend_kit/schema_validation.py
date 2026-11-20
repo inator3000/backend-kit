@@ -25,15 +25,34 @@ _POSTGRES_CAST = re.compile(
     r"double precision|boolean|bigint|integer|numeric|text|uuid|jsonb?)(?:\([^)]*\))?",
     re.IGNORECASE,
 )
+_SQL_LITERAL = re.compile(r"'(?:[^']|'')*'")
+
+
+def _lower_outside_literals(text: str) -> str:
+    """Lower-case SQL keywords and names, never a quoted literal's text.
+
+    ``'Active'`` and ``'ACTIVE'`` are different defaults.
+    """
+
+    parts: list[str] = []
+    position = 0
+    for match in _SQL_LITERAL.finditer(text):
+        parts.append(text[position : match.start()].lower())
+        parts.append(match.group(0))
+        position = match.end()
+    parts.append(text[position:].lower())
+    return "".join(parts)
+
+
 # The kit's timestamp default on SQLite (``models.timestamp_now``) is ``now()``
 # like ``CURRENT_TIMESTAMP``, whichever of the two a database was made with.
-_SQLITE_NOW = _SQL_WHITESPACE.sub(" ", SQLITE_NOW_SQL).lower()
+_SQLITE_NOW = _lower_outside_literals(_SQL_WHITESPACE.sub(" ", SQLITE_NOW_SQL))
 
 
 def _normalize_sql(value: object | None) -> str | None:
     if value is None:
         return None
-    normalized = _SQL_WHITESPACE.sub(" ", str(value).strip()).lower()
+    normalized = _lower_outside_literals(_SQL_WHITESPACE.sub(" ", str(value).strip()))
     normalized = _POSTGRES_CAST.sub("", normalized)
     while normalized.startswith("(") and normalized.endswith(")"):
         depth = 0
@@ -76,7 +95,10 @@ def _expected_server_default(
     if column.server_default is None:
         return None
     argument = column.server_default.arg
-    if isinstance(argument, sa.sql.ClauseElement):
+    if isinstance(argument, str):
+        # SQLAlchemy renders a plain string default as a quoted literal.
+        argument = "'" + argument.replace("'", "''") + "'"
+    elif isinstance(argument, sa.sql.ClauseElement):
         argument = argument.compile(
             dialect=dialect,
             compile_kwargs={"literal_binds": True},
@@ -98,12 +120,20 @@ def _constraint_columns(constraint: dict[str, Any]) -> tuple[str, ...]:
 def _foreign_key_signature(constraint: dict[str, Any]) -> tuple[Any, ...]:
     options = constraint.get("options") or {}
     ondelete = options.get("ondelete")
+    onupdate = options.get("onupdate")
     return (
         _constraint_columns(constraint),
         str(constraint.get("referred_table")),
         tuple(str(column) for column in constraint.get("referred_columns") or ()),
-        str(ondelete).upper() if ondelete else None,
+        _referential_action(ondelete),
+        _referential_action(onupdate),
     )
+
+
+def _referential_action(value: object | None) -> str | None:
+    # NO ACTION is the default a database reflects as no option at all.
+    action = str(value).upper() if value else None
+    return None if action == "NO ACTION" else action
 
 
 def _ddl_applies_to_dialect(value: object, dialect_name: str) -> bool:
@@ -149,6 +179,164 @@ def _assert_check_constraint_contract(
             f"{table_name} check constraints differ from the runtime contract: "
             "expressions do not match"
         )
+
+
+def _predicate_text(value: object | None) -> str | None:
+    normalized = _normalize_sql(value)
+    if normalized is None:
+        return None
+    return normalized.replace('"', "")
+
+
+def _metadata_index_predicate(index: sa.Index, dialect: sa.Dialect) -> str | None:
+    predicate = index.dialect_options[dialect.name].get("where") if (
+        dialect.name in ("postgresql", "sqlite")
+    ) else None
+    if predicate is None:
+        return None
+    if isinstance(predicate, sa.sql.ClauseElement):
+        predicate = predicate.compile(
+            dialect=dialect, compile_kwargs={"literal_binds": True, "include_table": False}
+        )
+    return _predicate_text(predicate)
+
+
+def _reflected_index_predicates(
+    connection: Connection, inspector: sa.Inspector, table_name: str
+) -> dict[str, str]:
+    key = f"{connection.dialect.name}_where"
+    found: dict[str, str] = {}
+    for index in inspector.get_indexes(table_name):
+        predicate = (index.get("dialect_options") or {}).get(key)
+        if index.get("name") is not None and predicate is not None:
+            found[str(index["name"])] = _predicate_text(predicate) or ""
+    return found
+
+
+def _assert_postgresql_definitions(
+    connection: Connection, table_name: str, table: sa.Table
+) -> None:
+    """Compare every index and CHECK with what PostgreSQL makes of the metadata.
+
+    PostgreSQL stores parsed expressions, not their source, so comparing its
+    reflection with SQLAlchemy's text would refuse an equivalent schema
+    (``IN`` comes back as ``= ANY (ARRAY[...])``). Instead the metadata's own
+    indexes and checks are created on an empty temporary twin of the table
+    (``LIKE`` it) and the server's definitions of both are compared: same
+    deparser, so an expression index on another expression, a partial index
+    with another predicate, a dropped predicate or a CHECK with another
+    expression differ, and equivalent spellings do not. The twin lives in a
+    savepoint that is rolled back. A read-only transaction cannot create it;
+    there only the comparisons above run.
+    """
+
+    if connection.exec_driver_sql("SHOW transaction_read_only").scalar() == "on":
+        return
+    indexes = [
+        index
+        for index in table.indexes
+        if index.name is not None and _ddl_applies_to_dialect(index, "postgresql")
+    ]
+    checks = [
+        constraint
+        for constraint in table.constraints
+        if isinstance(constraint, sa.CheckConstraint)
+        and constraint.name is not None
+        and _ddl_applies_to_dialect(constraint, "postgresql")
+    ]
+    if not indexes and not checks:
+        return
+    preparer = connection.dialect.identifier_preparer
+    twin_name = "inator_schema_twin"
+    savepoint = connection.begin_nested()
+    try:
+        connection.exec_driver_sql(
+            f"CREATE TEMPORARY TABLE {preparer.quote(twin_name)} "
+            f"(LIKE {preparer.format_table(table)})"
+        )
+        real = preparer.format_table(table)
+        twin_relation = f"pg_temp.{preparer.quote(twin_name)}"
+
+        def on_twin(ddl: str, prefix: str, replacement: str) -> str | None:
+            # The metadata's own DDL, pointed at the twin. A form the prefix
+            # does not match (an option this check does not know) is skipped.
+            if not ddl.startswith(prefix):
+                return None
+            # Compiled for this driver, so a % is already escaped for it.
+            return replacement + ddl[len(prefix) :]
+
+        names: dict[str, str] = {}
+        for number, index in enumerate(indexes):
+            ddl = str(sa.schema.CreateIndex(index).compile(dialect=connection.dialect))
+            unique = "UNIQUE " if index.unique else ""
+            twin_index = f"inator_twin_ix_{number}"
+            statement = on_twin(
+                ddl,
+                f"CREATE {unique}INDEX {preparer.format_index(index)} ON {real} ",
+                f"CREATE {unique}INDEX {twin_index} ON {twin_relation} ",
+            )
+            if statement is not None:
+                connection.exec_driver_sql(statement)
+                names[str(index.name)] = twin_index
+        check_names: dict[str, str] = {}
+        for number, constraint in enumerate(checks):
+            ddl = str(sa.schema.AddConstraint(constraint).compile(dialect=connection.dialect))
+            twin_check = f"inator_twin_ck_{number}"
+            statement = on_twin(
+                ddl,
+                f"ALTER TABLE {real} ADD CONSTRAINT {preparer.format_constraint(constraint)} ",
+                f"ALTER TABLE {twin_relation} ADD CONSTRAINT {twin_check} ",
+            )
+            if statement is not None:
+                connection.exec_driver_sql(statement)
+                check_names[str(constraint.name)] = twin_check
+
+        def index_definitions(relation: str) -> dict[str, str]:
+            rows = connection.execute(
+                sa.text(
+                    "SELECT i.relname, pg_get_indexdef(i.oid) FROM pg_index x "
+                    "JOIN pg_class i ON i.oid = x.indexrelid "
+                    "WHERE x.indrelid = CAST(:relation AS regclass)"
+                ),
+                {"relation": relation},
+            )
+            # Everything after the index and table names: method, keys,
+            # opclasses, INCLUDE and WHERE.
+            return {str(name): str(definition).split(" USING ", 1)[-1] for name, definition in rows}
+
+        def check_definitions(relation: str) -> dict[str, str]:
+            rows = connection.execute(
+                sa.text(
+                    "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conrelid = CAST(:relation AS regclass) AND contype = 'c'"
+                ),
+                {"relation": relation},
+            )
+            # NOT VALID is the validation state, a runtime concern.
+            return {str(name): str(definition).removesuffix(" NOT VALID") for name, definition in rows}
+
+        actual_indexes = index_definitions(real)
+        expected_indexes = index_definitions(twin_relation)
+        for original, twin_index in names.items():
+            expected = expected_indexes.get(twin_index)
+            actual = actual_indexes.get(original)
+            if expected is not None and actual != expected:
+                raise RuntimeError(
+                    f"{table_name} index {original} differs from the runtime "
+                    f"contract: expected USING {expected}, found USING {actual}"
+                )
+        actual_checks = check_definitions(real)
+        expected_checks = check_definitions(twin_relation)
+        for original, twin_check in check_names.items():
+            expected = expected_checks.get(twin_check)
+            if expected is not None and actual_checks.get(original) != expected:
+                raise RuntimeError(
+                    f"{table_name} check constraint {original} differs from the "
+                    f"runtime contract: expected {expected}, found "
+                    f"{actual_checks.get(original)}"
+                )
+    finally:
+        savepoint.rollback()
 
 
 class PostgresTriggerDefinition(NamedTuple):
@@ -257,6 +445,18 @@ def workspace_guard_triggers(
 @dataclass(frozen=True, slots=True)
 class MetadataSchemaContract:
     """Validate an Alembic head against an application's SQLAlchemy metadata.
+
+    Each table's columns (type, nullability, server default with literals
+    compared case-sensitively), primary key, indexes (columns, uniqueness and
+    whether they are partial), unique constraints, CHECK names and foreign
+    keys (columns, target, ON DELETE and ON UPDATE) must match. On PostgreSQL
+    every index and CHECK is also compared with what the server makes of the
+    metadata's own DDL (see ``_assert_postgresql_definitions``): expressions,
+    predicates, methods and opclasses, in the server's own spelling. On
+    SQLite an index predicate and a CHECK are compared as text; an
+    expression index only by name and uniqueness. Not compared: sequences,
+    views, functions other than required triggers, comments, privileges and
+    row-level security.
 
     On PostgreSQL every trigger in ``required_postgresql_triggers`` must exist
     and fire in an ordinary session (enabled, not disabled or replica-only).
@@ -463,6 +663,27 @@ class MetadataSchemaContract:
                     f"expected {(expected_columns, expected_unique)!r}, "
                     f"found {(actual_columns, actual_unique)!r}"
                 )
+        # A partial index rebuilt as a full one (or the reverse) changes what
+        # uniqueness means: "one live row per e-mail" becomes "one row".
+        actual_predicates = _reflected_index_predicates(
+            connection, inspector, table_name
+        )
+        for index in table.indexes:
+            if str(index.name) not in expected_indexes:
+                continue
+            expected_predicate = _metadata_index_predicate(index, connection.dialect)
+            actual_predicate = actual_predicates.get(str(index.name))
+            if (expected_predicate is None) != (actual_predicate is None) or (
+                connection.dialect.name == "sqlite"
+                and expected_predicate != actual_predicate
+            ):
+                raise RuntimeError(
+                    f"{table_name} index {index.name} differs from the runtime "
+                    f"contract: expected WHERE {expected_predicate!r}, found "
+                    f"WHERE {actual_predicate!r}"
+                )
+        if connection.dialect.name == "postgresql":
+            _assert_postgresql_definitions(connection, table_name, table)
 
         actual_unique_rows = inspector.get_unique_constraints(table_name)
         actual_unique_constraints = {
@@ -536,7 +757,8 @@ class MetadataSchemaContract:
                 tuple(element.parent.name for element in constraint.elements),
                 next(iter(referred_tables)),
                 tuple(element.column.name for element in constraint.elements),
-                constraint.ondelete.upper() if constraint.ondelete else None,
+                _referential_action(constraint.ondelete),
+                _referential_action(constraint.onupdate),
             )
             expected_foreign_keys[signature] = constraint.name
         if set(actual_foreign_keys) != set(expected_foreign_keys):

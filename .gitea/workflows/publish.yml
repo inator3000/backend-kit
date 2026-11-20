@@ -224,6 +224,7 @@ jobs:
         tests/test_engine_session_timeouts_postgres.py
         tests/test_database_busy_postgres.py
         tests/test_schema_validation_postgres.py
+        tests/test_schema_drift_postgres.py
         tests/test_datetimes_postgres.py
         tests/test_workspace_scope_postgres.py
         tests/test_secret_columns_postgres.py
