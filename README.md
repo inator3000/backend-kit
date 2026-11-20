@@ -2770,8 +2770,13 @@ async def list_panels(
 
 Supported cursor keys are timezone-aware `datetime`, `date`, `int`, `str` and
 `UUID`. Values are tagged in compact URL-safe JSON. Pass `secret=` to
-`CursorCodec` when cursors must also be tamper-evident. Namespace, sort and
-version mismatches have distinct error codes through `decode_or_422()`.
+`CursorCodec` when cursors must also be tamper-evident: an unsigned cursor
+is base64 JSON a user can edit. `decode` refuses a value no database binds
+with `CursorShapeMismatch` (an int outside int64, text with NUL or a lone
+surrogate, a datetime outside the kit's bounded range); pass `int_bits=32`
+when an int key is compared with an `Integer` column, whose int32 range
+PostgreSQL enforces. Namespace, sort and version mismatches have distinct
+error codes through `decode_or_422()`.
 
 A listing whose pages depend on the request (a day, a list, a search, the
 workspace) binds each cursor to it: pass the same `query=` mapping to

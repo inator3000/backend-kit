@@ -16,6 +16,9 @@ from pydantic import BaseModel
 from sqlalchemy import and_, or_
 from sqlalchemy.sql import ColumnElement, Select
 
+from .datetimes import require_bounded_datetime
+from .validation import validate_storable_text
+
 
 CursorValue: TypeAlias = datetime | date | int | str | UUID
 CursorValueType: TypeAlias = (
@@ -136,7 +139,11 @@ def _encode_value(value: CursorValue) -> list[str]:
     raise TypeError(f"Unsupported cursor value: {type(value).__name__}")
 
 
-def _decode_value(encoded: Any) -> CursorValue:
+def _decode_value(encoded: Any, *, int_bits: int = 64) -> CursorValue:
+    # An unsigned cursor is user-editable: a value of the right type but
+    # outside what a database binds (an int past the column's range, NUL or
+    # a lone surrogate, a datetime that overflows on conversion to UTC)
+    # reached the driver and came back as a 500. It is a malformed cursor.
     if not isinstance(encoded, list) or len(encoded) != 2:
         raise CursorShapeMismatch("Cursor key entries must be [type, value] pairs")
     tag, raw = encoded
@@ -147,17 +154,20 @@ def _decode_value(encoded: Any) -> CursorValue:
             value = datetime.fromisoformat(raw)
             if value.tzinfo is None or value.utcoffset() is None:
                 raise ValueError("timezone missing")
-            return value
+            return require_bounded_datetime(value)
         if tag == "date":
             return date.fromisoformat(raw)
         if tag == "int":
             if not raw or raw.strip() != raw:
                 raise ValueError("invalid integer")
-            return int(raw, 10)
+            number = int(raw, 10)
+            if not -(2 ** (int_bits - 1)) <= number < 2 ** (int_bits - 1):
+                raise ValueError("integer out of range")
+            return number
         if tag == "uuid":
             return UUID(raw)
         if tag == "str":
-            return raw
+            return validate_storable_text(raw)
     except (ValueError, OverflowError) as exc:
         raise CursorShapeMismatch(f"Invalid {tag!r} cursor value") from exc
     raise CursorShapeMismatch(f"Unsupported cursor key type: {tag!r}")
@@ -170,6 +180,10 @@ class CursorCodec:
     contract.  A cursor produced for one endpoint or sort cannot silently be
     reused by another.  ``secret`` optionally adds an HMAC-SHA256 signature;
     unsigned cursors remain safe SQL bind values but are user-modifiable.
+    ``decode`` refuses (``CursorShapeMismatch``) a value no database binds:
+    an int outside ``int_bits`` (64; pass 32 when an int key is compared
+    with an ``Integer`` column), text with NUL or a lone surrogate, and a
+    datetime outside the kit's bounded range.
 
     ``query`` binds a cursor to the request it was issued for: the filters,
     day or scope its page belongs to, as a mapping of JSON-like values
@@ -186,6 +200,7 @@ class CursorCodec:
         key_types: Sequence[CursorValueType],
         version: int = 1,
         secret: str | bytes | None = None,
+        int_bits: Literal[32, 64] = 64,
     ) -> None:
         if not namespace or len(namespace) > 128:
             raise ValueError("Cursor namespace must be 1..128 characters")
@@ -195,6 +210,9 @@ class CursorCodec:
             raise ValueError("Cursor version must be a positive integer")
         if not key_types:
             raise ValueError("Cursor must contain at least one key")
+        if int_bits not in (32, 64):
+            raise ValueError("Cursor int_bits must be 32 or 64")
+        self.int_bits = int_bits
         allowed = {datetime, date, int, str, UUID}
         if any(value_type not in allowed for value_type in key_types):
             raise TypeError("Cursor key types must be datetime/date/int/str/UUID")
@@ -274,7 +292,9 @@ class CursorCodec:
         if payload.get("q") != expected_query:
             raise CursorQueryMismatch("Cursor belongs to another query of this listing")
 
-        values = tuple(_decode_value(value) for value in payload["k"])
+        values = tuple(
+            _decode_value(value, int_bits=self.int_bits) for value in payload["k"]
+        )
         self._validate_types(values, error_type=CursorShapeMismatch)
         return values
 
