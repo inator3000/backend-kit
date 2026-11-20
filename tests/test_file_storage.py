@@ -3,7 +3,9 @@ behind on failure, no symlinks followed, the disk reserve."""
 
 from __future__ import annotations
 
+import asyncio
 import os
+import time
 from enum import StrEnum
 from types import SimpleNamespace
 from uuid import uuid4
@@ -241,6 +243,52 @@ async def test_a_cancelled_commit_still_decides_about_its_files(tmp_path) -> Non
             store, workspace_id, file_id, {Variant.ORIGINAL: b"raw"}, commit, committed=committed
         )
     assert asked == [True]
+    assert _variants_on_disk(tmp_path, workspace_id) == []
+
+
+class _SlowDiskFileStore(DiskFileStore[Variant]):
+    """Each variant takes a moment to write, like a large upload's fsync."""
+
+    def _write_atomic(self, path, data) -> None:
+        time.sleep(0.2)
+        super()._write_atomic(path, data)
+
+
+@pytest.mark.asyncio
+async def test_an_upload_cancelled_by_asyncio_mid_write_leaves_no_files(tmp_path) -> None:
+    # uvicorn's shutdown and asyncio.timeout cancel the task natively: the
+    # await ends while the writer thread is still writing.
+    stats = SimpleNamespace(f_bavail=10**12, f_frsize=1)
+    guard = DiskSpaceGuard(tmp_path, 0, statvfs=lambda _path: stats)
+    store = _SlowDiskFileStore(tmp_path / "files", guard, variants=Variant)
+    workspace_id = uuid4()
+    commits = []
+
+    async def commit() -> None:
+        commits.append(True)
+
+    async def committed() -> bool:
+        return False
+
+    upload = asyncio.ensure_future(
+        write_all_then_commit(
+            store,
+            workspace_id,
+            {
+                uuid4(): {Variant.ORIGINAL: b"o", Variant.THUMBNAIL: b"t"},
+                uuid4(): {Variant.ORIGINAL: b"o"},
+            },
+            commit,
+            committed=committed,
+        )
+    )
+    await asyncio.sleep(0.3)
+    upload.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await upload
+    await asyncio.sleep(0.8)  # the writer thread finishes its file
+
+    assert commits == []
     assert _variants_on_disk(tmp_path, workspace_id) == []
 
 

@@ -33,11 +33,12 @@ import logging
 import os
 import secrets
 import stat
+import threading
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import BinaryIO, Generic, Protocol, TypeVar
+from typing import Any, BinaryIO, Generic, Protocol, TypeVar
 from uuid import UUID
 
 import anyio
@@ -282,12 +283,19 @@ async def write_all_then_commit(
     """
 
     written: list[UUID] = []
+    writes = _AbandonableWrites(store, workspace_id)
     try:
         for file_id, contents in files.items():
             store.check_free_space()
-            await anyio.to_thread.run_sync(store.write, workspace_id, file_id, contents)
+            # Listed before the write: a cancellation can end the await while
+            # the thread is still writing this file.
             written.append(file_id)
+            await anyio.to_thread.run_sync(writes.write, file_id, contents)
     except BaseException:
+        # An asyncio task.cancel() (the server's shutdown, asyncio.timeout)
+        # does not wait for the thread, and no shield holds it back: a write
+        # still running removes its own file once it ends.
+        writes.abandon()
         with anyio.CancelScope(shield=True):
             await anyio.to_thread.run_sync(_remove_all, store, workspace_id, written)
         raise
@@ -315,6 +323,29 @@ async def write_all_then_commit(
                     _ids(written),
                 )
         raise
+
+
+class _AbandonableWrites:
+    """Writes in a worker thread that undo themselves once the caller left."""
+
+    def __init__(self, store: FileStore[Any], workspace_id: UUID) -> None:
+        self._store = store
+        self._workspace_id = workspace_id
+        self._lock = threading.Lock()
+        self._abandoned = False
+
+    def write(self, file_id: UUID, contents: Mapping[Any, bytes]) -> None:
+        with self._lock:
+            if self._abandoned:
+                return
+        self._store.write(self._workspace_id, file_id, contents)
+        with self._lock:
+            if self._abandoned:
+                self._store.remove(self._workspace_id, file_id)
+
+    def abandon(self) -> None:
+        with self._lock:
+            self._abandoned = True
 
 
 def _remove_all(store: FileStore[VariantT], workspace_id: UUID, file_ids: list[UUID]) -> None:
