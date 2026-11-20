@@ -111,6 +111,22 @@ def test_insert_from_select_copies_only_the_sessions_workspace(engine: sa.Engine
     assert titles == ["a"]
 
 
+def test_insert_from_select_into_another_workspace_is_refused(engine: sa.Engine) -> None:
+    # The rows are A's (the scope filters the select) but literal(B) would
+    # write them into B.
+    with _session(ScopedSession, engine) as session:
+        with pytest.raises(ValueError, match="must use the request workspace"):
+            session.execute(
+                insert(Task).from_select(
+                    ["id", "workspace_id", "project_id", "title"],
+                    select(Project.id, literal(B), literal(PB), Project.name),
+                )
+            )
+        session.rollback()
+    with engine.connect() as connection:
+        assert connection.execute(select(Task.__table__.c.title)).scalars().all() == []
+
+
 def test_insert_from_select_without_a_workspace_fails_closed(engine: sa.Engine) -> None:
     with _session(RequiredSession, engine, workspace=None) as session:
         with pytest.raises(UnscopedWorkspaceStatementError):
@@ -211,8 +227,29 @@ def test_a_bulk_update_by_a_key_holding_the_workspace_runs() -> None:
                 select(WorkspaceSetting.workspace_id, WorkspaceSetting.value)
             ).all()
         assert rows == [(str(A), "lb")]
-        with _session(GuardedSession, engine) as session:
-            with pytest.raises(ValueError, match="Workspace ownership cannot be changed"):
-                session.execute(update(WorkspaceSetting).values(workspace_id=str(B)))
+        # With a WHERE clause or a Core-only strategy, every parameter is a SET
+        # value: workspace_id there moves the row.
+        moves = [
+            lambda s: s.execute(update(WorkspaceSetting).values(workspace_id=str(B))),
+            lambda s: s.execute(
+                update(WorkspaceSetting).where(WorkspaceSetting.key == "unit"),
+                {"workspace_id": str(B)},
+            ),
+            lambda s: s.execute(
+                update(WorkspaceSetting)
+                .where(WorkspaceSetting.key == sa.bindparam("k"))
+                .execution_options(dml_strategy="core_only"),
+                [{"k": "unit", "workspace_id": str(B)}],
+            ),
+        ]
+        for move in moves:
+            with _session(GuardedSession, engine) as session:
+                with pytest.raises(ValueError, match="Workspace ownership cannot be changed"):
+                    move(session)
+                session.rollback()
+        with engine.connect() as connection:
+            assert connection.execute(select(WorkspaceSetting.workspace_id)).scalars().all() == [
+                str(A)
+            ]
     finally:
         engine.dispose()

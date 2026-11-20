@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
 from sqlalchemy import event, inspect, select
-from sqlalchemy.sql.elements import BindParameter, ClauseElement
+from sqlalchemy.sql.elements import BindParameter, ClauseElement, ColumnClause, Label
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import (
     MANYTOONE,
@@ -516,6 +516,29 @@ def _dml_rows(
     ]
 
 
+def _check_from_select(statement: Any, workspace_field: str, workspace_id: Any) -> None:
+    """Refuse ``insert().from_select()`` whose workspace column comes from
+    anywhere but a selected workspace column or the session's workspace."""
+
+    source = getattr(statement, "select", None)
+    names = getattr(statement, "_select_names", None)
+    if source is None or names is None:
+        return
+    keys = [str(getattr(name, "key", name)) for name in names]
+    if workspace_field not in keys:
+        return
+    selected = list(source.selected_columns)[keys.index(workspace_field)]
+    if isinstance(selected, Label):
+        selected = selected.element
+    if isinstance(selected, BindParameter):
+        if str(selected.effective_value) == str(workspace_id):
+            return
+    elif isinstance(selected, ColumnClause) and selected.key == workspace_field:
+        if selected.table is not None:
+            return
+    raise ValueError("Workspace-owned rows must use the request workspace")
+
+
 def make_workspace_bulk_statement_guard(
     config: WorkspaceAuditConfig = DEFAULT_WORKSPACE_AUDIT_CONFIG,
 ) -> OrmExecuteListener:
@@ -526,9 +549,11 @@ def make_workspace_bulk_statement_guard(
     a bulk UPDATE that sets the column is refused, as a unit-of-work change
     is. In a session the guard scopes (see :func:`make_workspace_audit_guard`)
     a bulk INSERT whose row names another workspace is refused; a value that
-    is a SQL expression rather than a value cannot be read and is let through,
-    and so is ``insert().from_select()``, whose rows the database makes (the
-    statement scope filters what it reads).
+    is a SQL expression rather than a value cannot be read and is let through.
+    ``insert().from_select()`` must take its workspace column from a
+    workspace column of what it selects (which the statement scope filters
+    to the session's workspace) or from a bound value equal to the session's
+    workspace; anything else (``literal(B)``) is refused.
     """
 
     def do_orm_execute(state: ORMExecuteState) -> None:
@@ -540,8 +565,19 @@ def make_workspace_bulk_statement_guard(
         if state.is_update:
             # A key column (``workspace_id`` of a (workspace_id, ...) key)
             # in a by-primary-key row names the row; the row cannot move.
-            identity = frozenset(
-                mapper.get_property_by_column(column).key for column in mapper.primary_key
+            # Only there: with a WHERE clause, one parameter dict, or a
+            # Core-only strategy, every parameter is a SET value.
+            by_primary_key = (
+                isinstance(state.parameters, list)
+                and state.statement.whereclause is None
+                and state.execution_options.get("dml_strategy", "auto") in ("auto", "bulk")
+            )
+            identity = (
+                frozenset(
+                    mapper.get_property_by_column(column).key for column in mapper.primary_key
+                )
+                if by_primary_key
+                else frozenset()
             )
             if any(
                 config.workspace_field in row for row in _dml_rows(state, identity=identity)
@@ -553,6 +589,7 @@ def make_workspace_bulk_statement_guard(
         actor_id = state.session.info.get(config.actor_info_key)
         if workspace_id is None or (actor_id is None and not config.scope_actorless_sessions):
             return
+        _check_from_select(state.statement, config.workspace_field, workspace_id)
         for row in rows:
             value = row.get(config.workspace_field, _UNKNOWN)
             if value is not _UNKNOWN and str(value) != str(workspace_id):
