@@ -44,6 +44,9 @@ def _lower_outside_literals(text: str) -> str:
     return "".join(parts)
 
 
+_SEQUENCE_DEFAULT = re.compile(r"^nextval\('[^']+'(?:::regclass)?\)$")
+
+
 # The kit's timestamp default on SQLite (``models.timestamp_now``) is ``now()``
 # like ``CURRENT_TIMESTAMP``, whichever of the two a database was made with.
 _SQLITE_NOW = _lower_outside_literals(_SQL_WHITESPACE.sub(" ", SQLITE_NOW_SQL))
@@ -576,6 +579,15 @@ class MetadataSchemaContract:
                 connection.dialect,
             )
             actual_default = _normalize_sql(actual_column.get("default"))
+            if (
+                expected_default is None
+                and column is table._autoincrement_column
+                and actual_default is not None
+                and _SEQUENCE_DEFAULT.match(actual_default)
+            ):
+                # A SERIAL key: PostgreSQL reflects the sequence the column
+                # draws from, which the metadata leaves to the database.
+                actual_default = None
             if actual_default != expected_default:
                 raise RuntimeError(
                     f"{table_name}.{column.name} default differs from the "

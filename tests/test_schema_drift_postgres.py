@@ -170,6 +170,12 @@ def test_an_equivalent_spelling_passes(server: Engine) -> None:
     _validate(server, EQUIVALENT)
 
 
+def test_a_serial_integer_key_passes(server: Engine) -> None:
+    # IntegerPrimaryKeyMixin's shape: PostgreSQL reflects nextval(...) as
+    # the default the metadata leaves to the database.
+    _validate(server, [], autoincrement="auto")
+
+
 def test_a_read_only_check_still_compares_what_it_can(server: Engine) -> None:
     metadata = model()
     with server.begin() as connection:
