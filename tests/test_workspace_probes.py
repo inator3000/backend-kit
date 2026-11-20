@@ -297,6 +297,12 @@ BODIES: dict[str, Any] = {
     "POST /imports": lambda ids: {"ref": ids["item_id"], "count": 1},
     "POST /pins": lambda ids: {"folder_id": ids["folder_id"], "ref": ids["item_id"]},
 }
+# Writes that take no id anywhere: excluded with a reason, since an unprobed
+# route fails assert_clean.
+ID_FREE = {
+    "POST /folders": "creates a folder from a name; takes no id",
+    "POST /folders/tidy": "takes no id",
+}
 ROUTE_IDS = {
     "POST /shortcuts": RouteIds(foreign={"folder_id": "ib"}, own={"folder_id": "ia"})
 }
@@ -312,6 +318,7 @@ def _probe(app: FastAPI, **overrides: Any) -> CrossWorkspaceProbeReport:
         "shared_values": {"year": "2026"},
         "bodies": BODIES,
         "route_ids": ROUTE_IDS,
+        "excluded": ID_FREE,
     }
     kwargs.update(overrides)
     return asyncio.run(run_cross_workspace_probes(app.openapi(), **kwargs))
@@ -347,9 +354,7 @@ def test_an_isolated_app_is_clean_and_every_id_route_is_probed() -> None:
         "DELETE /items/{item_id}",
     }
     assert set(report.listed) == {"GET /items", "GET /reports/{year}"}
-    # Takes no id anywhere: not called, but named so that nothing is
-    # skipped silently.
-    assert report.unprobed == ("POST /folders", "POST /folders/tidy")
+    assert report.unprobed == ()
 
 
 def test_a_read_of_a_foreign_id_is_reported_with_the_leaked_data() -> None:
@@ -429,6 +434,7 @@ def test_every_id_parameter_needs_a_twin_or_an_exclusion() -> None:
         foreign_ids={"item_id": "ib"},
         foreign_markers=("B secret note",),
         excluded={
+            **ID_FREE,
             "GET /folders/{folder_id}": "folders are shared by design",
             "POST /items/{item_id}/move": "covered by test_move",
             "POST /items": "covered by test_create",
@@ -612,7 +618,11 @@ def test_a_free_form_body_id_is_probed_and_controlled() -> None:
 
 
 def test_a_body_for_a_route_that_carries_no_id_is_a_problem() -> None:
-    report = _probe(make_app(), bodies={**BODIES, "POST /folders": {"name": "x"}})
+    report = _probe(
+        make_app(),
+        bodies={**BODIES, "POST /folders": {"name": "x"}},
+        excluded={"POST /folders/tidy": "takes no id"},
+    )
 
     _only(report, "POST /folders:", "carries an id")
 

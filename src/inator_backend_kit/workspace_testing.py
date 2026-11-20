@@ -264,10 +264,25 @@ class CrossWorkspaceProbeReport:
     unprobed: tuple[str, ...] = ()
 
     def assert_clean(self) -> None:
-        if self.problems:
+        """Raise unless no problem was found and every route was probed.
+
+        A route in ``unprobed`` was sent nothing, so nothing is known of it;
+        give it a body in ``bodies`` or exclude it with a reason.
+        """
+
+        found = [
+            *self.problems,
+            *(
+                f"{key}: unprobed: it takes no id the runner knows of and was "
+                "sent nothing; give a body in bodies that carries the ids it "
+                "takes, or exclude it with a reason"
+                for key in self.unprobed
+            ),
+        ]
+        if found:
             raise AssertionError(
-                f"{len(self.problems)} cross-workspace problem(s):\n"
-                + "\n".join(f"- {problem}" for problem in self.problems)
+                f"{len(found)} cross-workspace problem(s):\n"
+                + "\n".join(f"- {problem}" for problem in found)
             )
 
 
@@ -436,8 +451,11 @@ async def run_cross_workspace_probes(
       others set to A's (A's source, B's target);
     - ``shared_values``: values for parameters that are not workspace ids
       (``{"year": "2026"}``). A JSON body field whose name ends in ``_id``
-      must be in ``foreign_ids`` or here (any value: the runner only reads
-      the name), or the route is a problem until excluded;
+      or ``_ids``, or is ``ids``, must be in ``foreign_ids`` or here (any
+      value: the runner only reads the name), or the route is a problem
+      until excluded. A list field ``thing_ids`` carries ``thing_id`` when
+      that is in ``foreign_ids``: some body must then put ``ids["thing_id"]``
+      in it, so ``{"thing_ids": []}`` is a problem;
     - ``bodies``: request bodies by route key (``"POST /api/x/{id}/merge"``),
       a value, a callable that receives the ids of the request, or
       :class:`BodyVariants` of those, each probed with the ids it carries.
@@ -447,7 +465,9 @@ async def run_cross_workspace_probes(
       for each id field of the schema (change with it). A non-GET route
       with no id anywhere is probed only when it has an entry here (its
       callable then gets B's ids, and never-existing ones for the
-      comparison); otherwise it is named in the report's ``unprobed``;
+      comparison); otherwise it is named in the report's ``unprobed``,
+      which ``assert_clean`` refuses until the route is excluded with a
+      reason ("takes no ids" is one);
     - ``excluded``: route keys to skip, each with a non-empty reason;
     - ``route_ids``: :class:`RouteIds` by route key, for a name that means
       another entity on that route (``parent_id`` is a category on one
@@ -474,6 +494,10 @@ async def run_cross_workspace_probes(
       unknown id;
     - for GET routes, B gets a 2xx with its own ids, so a 404 for A is not a
       typo in ``foreign_ids``;
+    - every foreign id a probe sends appears in a response B gets or in a
+      read B made with it that answered 2xx: an id only write routes take,
+      if it never existed, is refused for A exactly like the never-existing
+      one it is compared with;
     - every GET route without ids (lists, reports, dashboards) answers A
       below 500 and without a B marker; so does every probe;
     - B's GET responses are the same after A's probes as before: A's
@@ -552,7 +576,9 @@ async def run_cross_workspace_probes(
         unnamed = [
             name
             for name in route.body_fields
-            if name.endswith("_id") and name not in foreign and name not in shared
+            if _names_ids(name)
+            and name not in shared
+            and _foreign_id_name(name, foreign) is None
         ]
         if unnamed:
             problems.append(
@@ -569,11 +595,14 @@ async def run_cross_workspace_probes(
         ]
         optional_ids = [name for name in route.optional_query if name in foreign]
         url_ids = required_ids + optional_ids
-        body_ids = [
-            name
-            for name in route.body_fields
-            if name in foreign and name not in url_ids
-        ]
+        body_ids = list(
+            dict.fromkeys(
+                id_name
+                for field_name in route.body_fields
+                if (id_name := _foreign_id_name(field_name, foreign)) is not None
+                and id_name not in url_ids
+            )
+        )
         if route.key not in bodies and body_ids:
             problems.append(
                 f"{route.key}: names {', '.join(body_ids)} in its body; give "
@@ -680,6 +709,27 @@ async def run_cross_workspace_probes(
                 "ids, so A's refusal proves nothing; check foreign_ids"
             )
     seen_by_b = "\n".join(response.text for response in b_before.values())
+    # A foreign id that never existed (a typo, an old fixture) is refused
+    # like the never-existing id it is compared with, so each probed id
+    # must be one B reads: in a response B gets, or in a read B made by it.
+    read_by_b = "\n".join(
+        request.url + "\n" + json.dumps(request.json_body)
+        for key, request, is_control in b_reads
+        if is_control and 200 <= b_before[(key, request.url)].status < 300
+    )
+    unconfirmed: dict[tuple[str, str], list[str]] = {}
+    for plan in plans:
+        for name in plan.url_ids + plan.body_ids:
+            value = str(plan.foreign[name])
+            if value not in seen_by_b and value not in read_by_b:
+                unconfirmed.setdefault((name, value), []).append(plan.route.key)
+    for (name, value), keys in unconfirmed.items():
+        problems.append(
+            f"B's {name} {value!r} (used by {', '.join(dict.fromkeys(keys))}) is "
+            "in no response B gets, and no route B reads by it answered B, so "
+            "A's refusal of it may compare two ids that never existed; check "
+            "foreign_ids, or give B a read that lists or returns it"
+        )
     if not markers:
         problems.append("no foreign_markers given")
     for marker in markers:
@@ -802,6 +852,26 @@ async def run_cross_workspace_probes(
         excluded=tuple(skipped),
         unprobed=tuple(unprobed),
     )
+
+
+def _names_ids(field_name: str) -> bool:
+    """Whether a body field's name says it holds one or more ids."""
+
+    return field_name == "ids" or field_name.endswith(("_id", "_ids"))
+
+
+def _foreign_id_name(field_name: str, foreign: Mapping[str, str]) -> str | None:
+    """The ``foreign_ids`` name a body field carries, if any.
+
+    ``thing_ids`` (a list) carries ``thing_id`` unless ``thing_ids`` itself
+    is named.
+    """
+
+    if field_name in foreign:
+        return field_name
+    if field_name.endswith("_ids") and field_name[:-1] in foreign:
+        return field_name[:-1]
+    return None
 
 
 def _placeholders(

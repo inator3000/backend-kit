@@ -2460,8 +2460,10 @@ What it checks, each failure as one line of the report:
   A's. Without them all ids are B's, and the first lookup can hide a leak in
   the second.
 - **The probe is real.** For GET routes B must get a 2xx with its own ids,
-  and every marker must appear in some response B gets; otherwise a typo
-  would pass as isolation.
+  every marker must appear in some response B gets, and so must every
+  foreign id a probe sends (or B read by it with a 2xx); otherwise a typo,
+  or a stale id only write routes take, would pass as isolation: A's 404
+  for it equals the 404 for a never-existing id.
 - **Lists carry no B data.** Every GET route without ids (lists, reports,
   dashboards, search) answers A below 500 and with no B marker. A sum over B
   carries no marker; aggregates still need the app's own tests.
@@ -2481,8 +2483,12 @@ What it checks, each failure as one line of the report:
   transfer, ...)`: each variant is probed with the ids it carries, so every
   request can be valid. A body id is a required id: A's request with B's id
   must be refused, and with `own_ids` it is varied alone like a path id (A's
-  envelope merged into B's). Non-GET routes with no id anywhere and no entry
-  in `bodies` are not called; the report names them in `unprobed`.
+  envelope merged into B's). A body field ending in `_id` or `_ids`, or named
+  `ids`, is an id field; `thing_ids` carries `thing_id`, so a body
+  `{"thing_ids": []}` is reported until it sends `[ids["thing_id"]]`.
+  Non-GET routes with no id anywhere and no entry in `bodies` are not
+  called; the report names them in `unprobed`, and `assert_clean()` fails
+  until each is excluded with a reason ("takes no id" is one).
 - **A's own request succeeds.** A refusal proves nothing when the request
   would be refused anyway (an invalid body, a referenced row that cannot be
   deleted, a gate that refuses every write). After the probes and B's
