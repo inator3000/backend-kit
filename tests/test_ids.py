@@ -42,7 +42,37 @@ def test_parse_entity_id_accepts_uuid_objects_and_strings() -> None:
     value = uuid4()
     assert parse_entity_id(value) is value
     assert parse_entity_id(str(value)) == value
-    assert parse_entity_id(value.hex, kind="uuid") == value
+    assert parse_entity_id(str(value), kind="uuid") == value
+
+
+def test_a_uuid_id_is_read_in_either_case() -> None:
+    # RFC 9562 makes the hex digits case-insensitive on input; the id is
+    # always written back in lower case.
+    value = uuid4()
+    assert parse_entity_id(str(value).upper()) == value
+    assert parse_entity_id(str(value).upper(), kind="uuid") == value
+
+
+_UUID = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        f" {_UUID}",
+        f"{_UUID} ",
+        f"{_UUID}\n",
+        f"{{{_UUID}}}",
+        f"urn:uuid:{_UUID}",
+        _UUID.replace("-", ""),
+        _UUID.replace("-", "", 1),
+    ],
+)
+def test_a_uuid_id_has_one_spelling_besides_case(spelling: str) -> None:
+    with pytest.raises(InvalidEntityId):
+        parse_entity_id(spelling)
+    with pytest.raises(InvalidEntityId):
+        parse_entity_id(spelling, kind="uuid")
 
 
 @pytest.mark.parametrize("value", [None, True, False, "", "not-an-id", object()])

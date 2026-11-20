@@ -29,6 +29,14 @@ class InvalidEntityId(ValueError):
 # differ from the one a client was given.
 _INTEGER_RE = re.compile(r"-?[0-9]+", re.ASCII)
 
+# The same for UUIDs: only the hyphenated 36-character form, without padding,
+# braces or a ``urn:uuid:`` prefix.  The hex digits are read in either case,
+# as RFC 9562 has it; the parsed id is always written back in lower case.
+_UUID_RE = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+    re.ASCII | re.IGNORECASE,
+)
+
 # No database key is wider than a signed 64-bit integer: a larger number names
 # nothing, and binding it made the driver fail (a 500 instead of the 404).
 _INT64_BITS = 64
@@ -68,11 +76,8 @@ def parse_entity_id(value: Any, *, kind: EntityIdKind = "auto") -> EntityId:
     if kind in ("auto", "uuid"):
         if isinstance(value, UUID):
             return value
-        if isinstance(value, str):
-            try:
-                return UUID(value.strip())
-            except (ValueError, AttributeError):
-                pass
+        if isinstance(value, str) and _UUID_RE.fullmatch(value):
+            return UUID(value)
         if kind == "uuid":
             raise InvalidEntityId("Entity id must be a UUID")
 
