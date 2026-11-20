@@ -24,10 +24,13 @@ guard after a lookup by primary key) is removed the same way: rewritten to a
 condition that is never true, so the guard never refuses.
 
 Only ``==`` and ``!=`` comparisons are mutated. A filter written another way
-is reported as not swept: ``filter_by(workspace_id=...)``, ``.in_(...)``, and
-a comparison inside a string that holds a SQL keyword or is handed to
-``text()``. A SQL fragment in a plain string without a keyword
-(``" AND workspace_id = :w"``) is not recognised.
+is reported as not swept: ``filter_by(workspace_id=...)``, ``.in_(...)``,
+``in`` and ``not in``, a column named by a string (``table.c["workspace_id"]``,
+``getattr(row, "workspace_id")``) in a comparison, a ``.get(...)`` keyed by a
+mapping that names it, and a comparison inside a string that holds a SQL
+keyword or is handed to ``text()``. A SQL fragment in a plain string without
+a keyword (``" AND workspace_id = :w"``) is not recognised.
+``--fail-on-not-swept`` makes those a failure too.
 """
 
 from __future__ import annotations
@@ -92,6 +95,12 @@ class SweepReport:
 
         return not self.survived and not self.stale_allowed
 
+    @property
+    def complete(self) -> bool:
+        """``ok``, and every workspace filter was one the sweep could remove."""
+
+        return self.ok and not self.not_swept
+
 
 def _python_files(paths: Iterable[Path]) -> list[Path]:
     files: list[Path] = []
@@ -111,6 +120,22 @@ def _python_files(paths: Iterable[Path]) -> list[Path]:
 
 def _is_workspace_column(node: ast.expr, field: str) -> bool:
     return isinstance(node, ast.Attribute) and node.attr == field
+
+
+def _names_workspace_column(node: ast.expr, field: str) -> bool:
+    """The column spelled as a string: ``table.c["workspace_id"]`` or
+    ``getattr(row, "workspace_id")``."""
+
+    if isinstance(node, ast.Subscript):
+        return isinstance(node.slice, ast.Constant) and node.slice.value == field
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "getattr"
+        and len(node.args) >= 2
+        and isinstance(node.args[1], ast.Constant)
+        and node.args[1].value == field
+    )
 
 
 class _FilterFinder(ast.NodeVisitor):
@@ -147,8 +172,9 @@ class _FilterFinder(ast.NodeVisitor):
     visit_ClassDef = _visit_scope
 
     def visit_Compare(self, node: ast.Compare) -> None:
+        sides = [node.left, *node.comparators]
         if len(node.ops) == 1 and isinstance(node.ops[0], (ast.Eq, ast.NotEq)):
-            left, right = node.left, node.comparators[0]
+            left, right = sides
             # ``Model.workspace_id == value``, the same written in reverse,
             # or the ``!=`` of an ownership check after a lookup.
             column = next(
@@ -157,6 +183,12 @@ class _FilterFinder(ast.NodeVisitor):
             )
             if column is not None:
                 self.found.append((node, column, ".".join(self.scope) or "<module>"))
+        elif any(_is_workspace_column(side, self.field) for side in sides):
+            # ``row.workspace_id not in member_workspaces``, a chain: no
+            # always-true rewrite is known for them.
+            self.other_mentions.append((node.lineno, f"{self.field} in a comparison"))
+        if any(_names_workspace_column(side, self.field) for side in sides):
+            self.other_mentions.append((node.lineno, f"{self.field} named by a string"))
         self.generic_visit(node)
 
     def _note_sql(self, node: ast.expr, value: str) -> None:
@@ -202,6 +234,21 @@ class _FilterFinder(ast.NodeVisitor):
             isinstance(node.func, ast.Attribute) and node.func.attr == "filter_by"
         ):
             self.other_mentions.append((node.lineno, f"filter_by({self.field}=...)"))
+        # ``session.get(Model, {"id": ..., "workspace_id": ...})``: a
+        # composite key that carries the workspace.
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "get"
+            and any(
+                isinstance(argument, ast.Dict)
+                and any(
+                    isinstance(key, ast.Constant) and key.value == self.field
+                    for key in argument.keys
+                )
+                for argument in node.args
+            )
+        ):
+            self.other_mentions.append((node.lineno, f"get(..., {{{self.field!r}: ...}})"))
         called = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", None)
         if called == "text":
             self._text_arguments.update(id(argument) for argument in node.args)
@@ -445,7 +492,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         description=(
             "Remove each workspace filter in turn and run the tests. Exit 0 "
             "when every surviving mutant is in the allow-list, 1 when one is "
-            "not or an allow-list entry is stale, 2 when the run could not "
+            "not or an allow-list entry is stale (or, with --fail-on-not-swept, "
+            "a filter could not be removed), 2 when the run could not "
             "start or proved nothing: a path, source file or allow-list that "
             "cannot be read, no filter to remove, or tests that fail before "
             "any is removed."
@@ -457,6 +505,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=600.0, help="seconds per suite run")
     parser.add_argument(
         "--list", action="store_true", help="print the filters and their keys, run nothing"
+    )
+    parser.add_argument(
+        "--fail-on-not-swept",
+        action="store_true",
+        help="exit 1 also when a workspace filter is written in a form the sweep cannot remove",
     )
     parser.epilog = "After --: the pytest arguments (default: tests)."
     arguments = list(sys.argv[1:] if argv is None else argv)
@@ -507,7 +560,8 @@ def _run(options: argparse.Namespace, tests: Sequence[str]) -> int:
         print(f"allow-list entry without a surviving mutant: {key}")
     for line in report.not_swept:
         print(f"not swept: {line}")
-    return 0 if report.ok else 1
+    passed = report.complete if options.fail_on_not_swept else report.ok
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised through main()

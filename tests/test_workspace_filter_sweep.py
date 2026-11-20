@@ -703,3 +703,51 @@ def test_the_command_line_fails_on_an_unexplained_survivor(
     assert listed[:2] == [_LIST_FILTER, _COUNT_FILTER]
     assert listed[2].startswith("not swept: store.py:")
     assert listed[2].endswith(".workspace_id.in_(...)")
+
+
+def test_filters_the_sweep_cannot_remove_are_reported_whatever_their_form(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "queries.py"
+    source.write_text(
+        textwrap.dedent(
+            '''
+            def guard(row, member_workspaces):
+                if row.workspace_id not in member_workspaces:
+                    raise LookupError
+
+            def same(row, workspace_id):
+                return workspace_id == getattr(row, "workspace_id")
+
+            def core(table, workspace_id):
+                return table.c["workspace_id"] == workspace_id
+
+            async def load(session, Model, workspace_id, item_id):
+                return await session.get(Model, {"id": item_id, "workspace_id": workspace_id})
+            '''
+        )
+    )
+
+    mutants, not_swept = find_workspace_filters([source])
+
+    assert mutants == []
+    assert [line.split(" ", 1)[0] for line in not_swept] == [
+        f"{source.as_posix()}:3",
+        f"{source.as_posix()}:7",
+        f"{source.as_posix()}:10",
+        f"{source.as_posix()}:13",
+    ]
+
+
+def test_the_command_line_can_fail_on_filters_it_did_not_sweep(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (project / "sweep.toml").write_text(
+        f'[[equivalent]]\nmutant = "{_COUNT_FILTER}"\nreason = "counted per caller above"\n'
+    )
+    arguments = ["store.py", "--allow", "sweep.toml"]
+
+    assert main([*arguments, "--", "test_store.py"]) == 0
+    assert main([*arguments, "--fail-on-not-swept", "--", "test_store.py"]) == 1
+    assert "not swept: store.py:" in capsys.readouterr().out
