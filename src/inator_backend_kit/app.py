@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -46,6 +47,8 @@ from .readiness import NotReady, ReadinessCheck
 from .request_body_limits import RequestBodyLimits, install_request_body_limits
 from .version import DEFAULT_VERSION_FILE, get_app_version, make_version_router
 from .wiring import AuthBundle
+
+LOGGER = logging.getLogger(__name__)
 
 
 class HealthResponse(StrictResponseModel):
@@ -430,9 +433,11 @@ def setup_inator_app(
         f"{api_prefix}/ready", methods=["GET", "HEAD"], include_in_schema=False
     )
     async def readiness(db: AsyncSession = Depends(get_db)):
+        current = "the database query"
         try:
             await db.execute(text("SELECT 1"))
             for check in readiness_checks:
+                current = getattr(check, "__qualname__", None) or repr(check)
                 outcome = await check(db)
                 if outcome is False:
                     return JSONResponse(status_code=503, content={"ok": False})
@@ -442,6 +447,9 @@ def setup_inator_app(
                         content={"ok": False, "reason": outcome.reason},
                     )
         except Exception:
+            # The answer says only "not ready"; the reason goes to the log,
+            # or nobody can tell a vanished volume from a missing table.
+            LOGGER.exception("%s readiness: %s raised; answered 503", log_prefix, current)
             return JSONResponse(status_code=503, content={"ok": False})
         return {"ok": True}
 

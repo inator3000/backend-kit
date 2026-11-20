@@ -188,6 +188,24 @@ def make_application_error_handler(
             or error.kind is ErrorKind.INTERNAL
             or error.kind is not spec.kind
         ):
+            # The answer is a bare 500 and no traceback is logged for a
+            # handled exception: say which code fell through, and why. The
+            # message and params stay out, as they stay out of the answer.
+            if spec is None:
+                reason = "is not in the catalog"
+            elif error.kind is ErrorKind.INTERNAL:
+                reason = "is an internal error"
+            else:
+                reason = f"is catalogued as {spec.kind.value}"
+            LOGGER.error(
+                "Application error code=%r kind=%s %s; answered 500 (%s %s, %s)",
+                error.code,
+                getattr(error.kind, "value", error.kind),
+                reason,
+                request.method,
+                request.url.path,
+                type(error).__name__,
+            )
             return await render_unknown_error(request)
         try:
             detail = spec.detail_renderer(error)
