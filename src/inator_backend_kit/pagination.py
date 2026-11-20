@@ -232,6 +232,19 @@ class CursorCodec:
 
     def encode(self, *values: CursorValue, query: CursorQuery | None = None) -> str:
         self._validate_types(values)
+        bits = self.int_bits
+        for value in values:
+            # What decode would refuse is not minted: the next page would
+            # answer 400 as if the client had edited it.
+            if (
+                bits is not None
+                and isinstance(value, int)
+                and not -(2 ** (bits - 1)) <= value < 2 ** (bits - 1)
+            ):
+                raise ValueError(
+                    f"Cursor int key {value} is outside int{bits}; pass "
+                    "int_bits=None for a key compared with a Numeric expression"
+                )
         payload: dict[str, Any] = {
             "v": self.version,
             "n": self.namespace,

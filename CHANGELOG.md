@@ -27,12 +27,12 @@ PostgreSQL DDL as before.
 
 - `setup_inator_app` raises `RuntimeError` naming every route or dependency
   parameter spelled `x: Annotated[T, <validation>] = Query()` (or `Path()`,
-  `Body()`, ...): FastAPI drops that validation. Put the marker inside the
-  `Annotated`.
+  `Body()`, ...), a pydantic `Field(max_length=...)` included: FastAPI drops
+  that validation. Put the marker inside the `Annotated`.
 - `run_cross_workspace_probes().assert_clean()` fails on any unprobed route
   (exclude it with a reason), treats `*_ids` and `ids` body fields as id
   fields, and requires every foreign id it sends to be one workspace B can
-  actually see.
+  actually see, as a whole value in B's answers or read URLs.
 - The architecture rules (import boundaries, route adapters, transaction
   boundaries, ports, cycles) raise `ValueError` for a root that does not
   exist or holds nothing to read, instead of passing.
@@ -43,7 +43,11 @@ PostgreSQL DDL as before.
   validity, RLS and policies, privileges, domains, partitions, persistence,
   materialized view queries and every non-system schema.
 - Bulk `INSERT ... SELECT` gets the statement scope; a bulk `UPDATE` that
-  sets the workspace column is refused in every session.
+  sets the workspace column is refused in every session (in a bulk UPDATE
+  by primary key, the key columns find the row and are not values).
+- The cursor codec refuses an int key past `int_bits` (int64 by default)
+  in `decode` (a 400) and in `encode` (a `ValueError` naming
+  `int_bits=None`).
 
 ### Fixed
 
@@ -56,15 +60,13 @@ PostgreSQL DDL as before.
   (the routes' 404), not a driver 500.
 - A blank nullable profile field (`email: ""`) in registration and
   `PATCH /auth/me` is stored as null, so it takes no unique slot.
-- A tampered unsigned cursor whose value no database can bind is a 400. An
-  int key past int64 is refused by default: a listing whose key is a
-  `Numeric` expression (totals in cents) passes `int_bits=None`, or its own
-  next page past int64 is refused too.
+- A tampered unsigned cursor whose value no database can bind is a 400.
 - Equipment refusals answer their status without `EQUIPMENT_ERROR_CATALOG`
   merged into the application's catalog.
 - The fail-closed 500 of an uncatalogued `ApplicationError` and a raising
   readiness check (503) are logged with the reason.
-- Keyset pages over `created_at` on SQLite list every row once.
+- Keyset pages over `created_at` on SQLite list every row once, on tables
+  created from the metadata (below for migrated ones).
 - A failed migration revision on SQLite leaves nothing behind.
 
 ### Upgrading
@@ -74,6 +76,14 @@ dropped-validation parameter by moving the marker into the `Annotated`;
 exclude a route the probe runner cannot probe with a reason, or give it a
 probe; fix schema drift the contract now reports in a migration. Apps may
 drop their own `email || undefined` around the sign-up form.
+
+A listing whose int cursor key is a `Numeric` expression that can pass
+int64 (a total in cents) passes `int_bits=None` and bounds the value itself;
+otherwise `encode` raises once a value passes int64. A SQLite database made
+by migrations keeps `DEFAULT CURRENT_TIMESTAMP` on its timestamp columns
+(`sa.func.now()` in a revision), which the schema contract accepts and
+which still lists rows of one second wrongly: a revision that moves the
+default to `timestamp_now()` fixes it. PostgreSQL is not affected.
 
 ## 1.13.0 — 2026-11-19
 

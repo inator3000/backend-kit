@@ -2787,7 +2787,9 @@ surrogate, a datetime outside the kit's bounded range); pass `int_bits=32`
 when an int key is compared with an `Integer` column, whose int32 range
 PostgreSQL enforces, and `int_bits=None` when it is compared with a
 `Numeric` expression (a total in cents) that may pass int64: the listing then
-bounds the value itself. Namespace, sort and version mismatches have distinct
+bounds the value itself. `encode` raises `ValueError` for an int its own
+`decode` would refuse, so such a listing fails when it mints the cursor,
+not with a 400 on the next page. Namespace, sort and version mismatches have distinct
 error codes through `decode_or_422()`.
 
 A listing whose pages depend on the request (a day, a list, a search, the

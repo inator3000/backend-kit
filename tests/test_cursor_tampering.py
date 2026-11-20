@@ -196,7 +196,7 @@ def test_a_64_bit_codec_takes_what_an_int64_column_binds() -> None:
     assert codec.decode(codec.encode(2**40)) == (2**40,)
     assert codec.decode(codec.encode(2**63 - 1)) == (2**63 - 1,)
     with pytest.raises(CursorShapeMismatch):
-        codec.decode(codec.encode(2**63))
+        codec.decode(forge({"v": 1, "n": "items", "s": "id", "k": [["int", str(2**63)]]}))
 
 
 def test_an_int32_codec_refuses_an_int_past_int32() -> None:
@@ -207,10 +207,13 @@ def test_an_int32_codec_refuses_an_int_past_int32() -> None:
 
 def test_a_numeric_key_past_int64_pages_when_the_codec_is_unbounded() -> None:
     # A total in cents compared with a Numeric expression passes int64; the
-    # codec's own next cursor must decode, while the default still refuses.
+    # codec's own next cursor must decode. The default codec refuses to mint
+    # one its decode would answer 400, and names the option.
     codec = CursorCodec(namespace="items", sort="total", key_types=(int,), int_bits=None)
     for total in (2**63, 10**21, -(10**21)):
         assert codec.decode(codec.encode(total)) == (total,)
-    default = CursorCodec(namespace="items", sort="total", key_types=(int,))
-    with pytest.raises(CursorShapeMismatch):
-        default.decode(default.encode(10**21))
+    for bits, total in ((64, 2**63), (64, -(2**63) - 1), (32, 2**31)):
+        default = CursorCodec(namespace="items", sort="total", key_types=(int,), int_bits=bits)
+        with pytest.raises(ValueError, match="int_bits=None"):
+            default.encode(total)
+        assert default.decode(default.encode(total - 1 if total > 0 else total + 1))
