@@ -5,6 +5,77 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.16.0 — 2026-11-20
+
+A minor release of the decisions taken on the third round's proposals:
+a refresh with two refresh cookies is refused, a migration
+statement no longer waits five minutes for a table lock, an unset token
+lifetime is the default, `bounded_json` refuses text no database stores,
+and the workspace-table check accepts the kit's own default-workspace
+pointer. No migration.
+
+### Added
+
+- `bounded_json(..., storable=False)`, for an endpoint that keeps such a
+  value and stores it through `replace_unstorable_json`.
+- `inator_backend_kit.migrations.DEFAULT_STATEMENT_LOCK_TIMEOUT_SECONDS`
+  (10).
+- `inator_backend_kit.auth.REFRESH_COOKIE_AMBIGUOUS`
+  (`"refresh_cookie_ambiguous"`).
+
+### Changed (may fail a consumer's tests or deploy)
+
+- **Deploys behind a long transaction now fail fast and need a retry.**
+  Once the advisory lock is held, each migration statement waits at most
+  `MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS` (`statement_lock_timeout_seconds=`)
+  for a table lock, now 10 s by default instead of the advisory lock's 300 s.
+  A migration whose `ALTER TABLE` waits behind a report, a backup or a
+  forgotten `psql` session fails with SQLSTATE 55P03, is rolled back, and
+  the deploy restores the previous release; retry it once that transaction
+  has ended. A second migrator still waits the full advisory-lock time.
+  `MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS=off` (`None`) restores the
+  previous behaviour.
+- `bounded_json` refuses a NUL or a lone surrogate in any string or key of
+  the value (422, `text_unstorable`, with the field's `loc`). PostgreSQL's
+  `jsonb` refused it as a 500 before.
+- `POST /tokens` with `"expiresIn": ""` or `null` mints a token with the
+  90-day default, as an omitted lifetime and an invite do. Only `"never"`
+  mints a token that never expires.
+- `find_unscoped_workspace_tables` reports a `users` declaration whose only
+  workspace reference is the kit's `default_workspace_id` as stale.
+
+### Fixed
+
+- `POST /auth/refresh` answers 401 `refresh_cookie_ambiguous` when the
+  `Cookie` header carries the refresh cookie's name more than once, instead
+  of using the last one: a cookie set for the parent domain by another host
+  (cookie tossing) could otherwise sign the victim in to the attacker's
+  account. The answer clears no cookie, because a host-only clear would
+  leave the tossed one for the next refresh; every refresh is refused until
+  the user clears the site's cookies. Neither session family is rotated.
+  `POST /auth/logout` and `POST /auth/revoke-all` revoke the family of every
+  refresh cookie and family hint the header carries (logout revoked only the
+  last, revoke-all only the user's own), so the tossed cookie their host-only
+  clear leaves behind cannot refresh either. The cookie keeps its name.
+  Not closed: a browser with no refresh cookie of its own (signed out) that
+  carries a single tossed one is still refreshed into that session; the
+  `__Host-` rename in 2.0 closes it. Until then no untrusted host may share
+  the parent domain.
+- `find_unscoped_workspace_tables` no longer reports
+  `users.default_workspace_id` on a model built on `AuthUserMixin` /
+  `UUIDv7AuthUserMixin`; another workspace reference on that table, or the
+  same column name on another table, is still reported.
+
+### Upgrading
+
+Bump the pin and run the suite. Drop a `users` entry that only covered
+`default_workspace_id` from the isolation test's global tables. Expect a
+deploy that migrates behind a long transaction to fail and need a retry, or
+set `MIGRATION_STATEMENT_LOCK_TIMEOUT_SECONDS=off`. An endpoint that stores
+arbitrary JSON with NUL characters passes `storable=False` and cleans the
+value with `replace_unstorable_json`. A client that sends an empty token
+lifetime to mean "never" sends `"never"`.
+
 ## 1.15.0 — 2026-11-20
 
 A minor release of the third round of fixes from the 2026-11-19 review:
