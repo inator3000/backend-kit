@@ -42,9 +42,12 @@ PostgreSQL DDL as before.
 - The release-gate schema signature covers trigger enablement, index
   validity, RLS and policies, privileges, domains, partitions, persistence,
   materialized view queries and every non-system schema.
-- Bulk `INSERT ... SELECT` gets the statement scope; a bulk `UPDATE` that
+- Bulk `INSERT ... SELECT` gets the statement scope, and in a session the
+  guard scopes its workspace column must be a selected workspace column or
+  the session's workspace (`literal(B)` is refused); a bulk `UPDATE` that
   sets the workspace column is refused in every session (in a bulk UPDATE
-  by primary key, the key columns find the row and are not values).
+  by primary key without WHERE, the key columns find the row and are not
+  values).
 - The cursor codec refuses an int key past `int_bits` (int64 by default)
   in `decode` (a 400) and in `encode` (a `ValueError` naming
   `int_bits=None`).
