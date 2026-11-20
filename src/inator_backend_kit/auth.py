@@ -520,7 +520,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         warnings.warn(
             "create_auth_router without browser_session (the stateless "
             "POST /auth/refresh that takes a refresh token in the body) is "
-            "deprecated and will be removed in 0.26.0: its refresh tokens are "
+            "deprecated since 0.25.0 and will be removed in 2.0: its refresh tokens are "
             "neither rotated nor revocable. Pass a BrowserSessionConfig.",
             DeprecationWarning,
             stacklevel=2,

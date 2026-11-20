@@ -9,6 +9,8 @@ warns with DeprecationWarning in 0.25.0 and goes in 0.26.0.
 from __future__ import annotations
 
 import importlib
+import importlib.metadata
+import re
 import sys
 import warnings
 
@@ -32,6 +34,20 @@ def test_importing_an_unused_module_warns(module, monkeypatch) -> None:
         importlib.import_module(module)
 
 
+def _release(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split(".")[:3])
+
+
+def assert_removal_is_still_ahead(warning: warnings.WarningMessage) -> None:
+    """The release a warning announces for the removal has not shipped yet:
+    one that names a past release tells nobody when to plan for it."""
+
+    announced = re.search(r"removed in (\d+(?:\.\d+)*)", str(warning.message))
+    assert announced is not None, str(warning.message)
+    installed = _release(importlib.metadata.version("inator-backend-kit"))
+    assert _release(announced.group(1)) > installed, str(warning.message)
+
+
 def _auth_config(**options) -> AuthConfig:
     async def get_db():
         yield None
@@ -52,8 +68,10 @@ def _auth_config(**options) -> AuthConfig:
 
 
 def test_the_stateless_refresh_warns() -> None:
-    with pytest.warns(DeprecationWarning, match="stateless POST /auth/refresh"):
+    with pytest.warns(DeprecationWarning, match="stateless POST /auth/refresh") as caught:
         create_auth_router(_auth_config())
+
+    assert_removal_is_still_ahead(caught[0])
 
 
 def test_browser_sessions_do_not_warn() -> None:

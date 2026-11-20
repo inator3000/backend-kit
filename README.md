@@ -3542,7 +3542,7 @@ other limits it is counted per process, so N workers allow N budgets.
 
 The default auth contract remains the legacy stateless JSON token pair when
 `browser_session` is omitted. **That mode is deprecated since 0.25.0 and goes
-in 0.26.0**: its refresh tokens are neither rotated nor revocable, and every
+in 2.0**: its refresh tokens are neither rotated nor revocable, and every
 application runs browser sessions; `create_auth_router` warns without one. Browser applications opt into the stateful
 HttpOnly refresh-cookie contract by passing `BrowserSessionConfig`; the secure
 mode is additive and does not require a compatibility flag in existing apps.
