@@ -3248,8 +3248,8 @@ table; each command owns its transaction). Provisional until
 fitnessinator3000 runs on it. Secret settings are stored apart, never answered or logged, kept
 when an update leaves them blank, and masked in any message a provider
 writes. The runtime publishes live state to an `EquipmentStateHub`. The
-routes raise codes from `EQUIPMENT_ERROR_CATALOG`, which the application
-merges into its catalog. The contract, endpoints and wire shapes:
+routes answer their refusals from `EQUIPMENT_ERROR_CATALOG` themselves,
+whatever catalog the application installs. The contract, endpoints and wire shapes:
 [docs/equipment.md](docs/equipment.md); ui-kit's v2 `Equipment*`
 components render it.
 

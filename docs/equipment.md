@@ -27,7 +27,6 @@ the changelog. cookinator3000 adopts it after fitnessinator3000.
 
 ```python
 from inator_backend_kit.equipment import (
-    EQUIPMENT_ERROR_CATALOG,
     EquipmentRecordMixin,
     EquipmentRouterConfig,
     EquipmentStateHub,
@@ -65,8 +64,11 @@ api.include_router(
         )
     )
 )
-install_application_error_handler(app, catalog={**APP_CATALOG, **EQUIPMENT_ERROR_CATALOG})
+install_application_error_handler(app, catalog=APP_CATALOG)
 ```
+
+The equipment routes render their own refusals from `EQUIPMENT_ERROR_CATALOG`
+(`EquipmentErrorRoute`); the application's catalog needs no entry for them.
 
 Each application keeps its own table and Alembic migration. The reference
 `EquipmentRecordMixin` has `id` (UUIDv7), `provider_id`, `name`, `notes`,
@@ -209,7 +211,7 @@ together in one answer.
 ## HTTP contract
 
 Prefix `/equipment` by default. `{id}` is a UUID. Errors use the canonical
-body `{"detail": {"code", "message", "params"?}}`; the application installs
+body `{"detail": {"code", "message", "params"?}}`, rendered by the routes from
 `EQUIPMENT_ERROR_CATALOG`.
 
 | Method and path | Body | Answer |

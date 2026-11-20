@@ -39,6 +39,7 @@ from .errors import (
     EQUIPMENT_PROVIDER_UNKNOWN,
     EQUIPMENT_SECRET_FORBIDDEN,
     EQUIPMENT_TEST_UNSUPPORTED,
+    EquipmentErrorRoute,
 )
 from .providers import ProviderRegistry
 from .service import DEFAULT_TEST_TIMEOUT_SECONDS, EquipmentService, OnEquipmentChange
@@ -255,6 +256,7 @@ def create_equipment_router(
     router = APIRouter(
         prefix=prefix,
         tags=list(tags),
+        route_class=EquipmentErrorRoute,
         dependencies=[Depends(dependency) for dependency in cfg.read_dependencies],
     )
     writes = [Depends(dependency) for dependency in cfg.write_dependencies]

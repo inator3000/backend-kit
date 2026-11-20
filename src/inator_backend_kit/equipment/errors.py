@@ -1,15 +1,20 @@
 """The equipment routes' application errors and their HTTP catalog.
 
-An application merges :data:`EQUIPMENT_ERROR_CATALOG` into the catalog it
-installs with ``install_application_error_handler``; without it every
-refusal below answers a generic 500.
+Every refusal is an :class:`EquipmentError`. The routes of
+``create_equipment_router`` render them with :data:`EQUIPMENT_ERROR_CATALOG`
+themselves (:class:`EquipmentErrorRoute`), whatever catalog the application
+installs for its own errors, so the equipment API needs no entry in it.
+Merging the catalog into the application's is harmless and still works.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from types import MappingProxyType
 from typing import Any
+
+from fastapi import Request, Response
+from fastapi.routing import APIRoute
 
 from ..errors import (
     ApplicationError,
@@ -22,6 +27,7 @@ from ..errors import (
 from ..http_errors import (
     ApplicationErrorHttpSpec,
     application_error_http_spec,
+    make_application_error_handler,
     render_application_error_detail,
 )
 
@@ -33,12 +39,16 @@ EQUIPMENT_TEST_UNSUPPORTED = "equipment.test_unsupported"
 EQUIPMENT_SECRET_FORBIDDEN = "equipment.secret_forbidden"
 
 
-class EquipmentNotFound(NotFoundError):
+class EquipmentError(ApplicationError):
+    """Base of the equipment routes' refusals."""
+
+
+class EquipmentNotFound(EquipmentError, NotFoundError):
     def __init__(self) -> None:
         super().__init__(EQUIPMENT_NOT_FOUND, "No such equipment")
 
 
-class ProviderUnknown(InvalidInputError):
+class ProviderUnknown(EquipmentError, InvalidInputError):
     """A request named a provider that is not installed."""
 
     def __init__(self, provider_id: str) -> None:
@@ -49,7 +59,7 @@ class ProviderUnknown(InvalidInputError):
         )
 
 
-class ProviderUnavailable(ConflictError):
+class ProviderUnavailable(EquipmentError, ConflictError):
     """Stored equipment whose provider is no longer installed."""
 
     def __init__(self, provider_id: str) -> None:
@@ -60,7 +70,7 @@ class ProviderUnavailable(ConflictError):
         )
 
 
-class TestUnsupported(InvalidInputError):
+class TestUnsupported(EquipmentError, InvalidInputError):
     __test__ = False  # not a pytest class
 
     def __init__(self, provider_id: str) -> None:
@@ -71,7 +81,7 @@ class TestUnsupported(InvalidInputError):
         )
 
 
-class SecretChangeForbidden(ForbiddenError):
+class SecretChangeForbidden(EquipmentError, ForbiddenError):
     def __init__(self) -> None:
         super().__init__(
             EQUIPMENT_SECRET_FORBIDDEN,
@@ -79,7 +89,7 @@ class SecretChangeForbidden(ForbiddenError):
         )
 
 
-class EquipmentConfigError(InvalidInputError):
+class EquipmentConfigError(EquipmentError, InvalidInputError):
     """Settings the kit or the provider refused.
 
     ``fields`` maps a setting's key to what is wrong with it; ``message``
@@ -119,7 +129,31 @@ EQUIPMENT_ERROR_CATALOG: Mapping[str, ApplicationErrorHttpSpec] = MappingProxyTy
         EQUIPMENT_SECRET_FORBIDDEN: application_error_http_spec(ErrorKind.FORBIDDEN),
     }
 )
-"""Every code the equipment routes raise; merge it into the application's catalog."""
+"""Every code the equipment routes raise; the routes render it themselves."""
+
+_render_equipment_error = make_application_error_handler(catalog=EQUIPMENT_ERROR_CATALOG)
+
+
+class EquipmentErrorRoute(APIRoute):
+    """A route that answers an :class:`EquipmentError` from its catalog.
+
+    A router cannot install an exception handler on the application that
+    mounts it, and an application that did not merge the catalog answered
+    every refusal (unknown id, unknown provider, refused settings) 500.
+    ``include_router`` keeps the route class, so the refusals render
+    wherever the router is mounted.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except EquipmentError as error:
+                return await _render_equipment_error(request, error)
+
+        return handle
 
 
 __all__ = [
@@ -131,6 +165,8 @@ __all__ = [
     "EQUIPMENT_SECRET_FORBIDDEN",
     "EQUIPMENT_TEST_UNSUPPORTED",
     "EquipmentConfigError",
+    "EquipmentError",
+    "EquipmentErrorRoute",
     "EquipmentNotFound",
     "ProviderUnavailable",
     "ProviderUnknown",

@@ -22,7 +22,12 @@ from fastapi.responses import StreamingResponse
 
 from ..http_error_responses import application_error_responses
 from ..sse import ServerSentEvent, event_stream
-from .errors import EQUIPMENT_ERROR_CATALOG, EQUIPMENT_NOT_FOUND, EquipmentNotFound
+from .errors import (
+    EQUIPMENT_ERROR_CATALOG,
+    EQUIPMENT_NOT_FOUND,
+    EquipmentErrorRoute,
+    EquipmentNotFound,
+)
 from .service import EquipmentService
 
 MAX_DIAGNOSTICS_LIMIT = 200
@@ -49,7 +54,7 @@ class EquipmentStreams:
 def equipment_stream_routes(
     service: Callable[..., EquipmentService], cfg: EquipmentStreams
 ) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=EquipmentErrorRoute)
     Service = Annotated[EquipmentService, Depends(service)]
     Recheck = Annotated[Any, Depends(cfg.recheck)]
     Limit = Annotated[int, Query(ge=1, le=MAX_DIAGNOSTICS_LIMIT)]
