@@ -435,6 +435,41 @@ async def test_a_logout_with_two_refresh_cookies_leaves_neither_alive(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tossed_first", [False, True], ids=["tossed-last", "tossed-first"])
+@pytest.mark.parametrize("route", ["/auth/logout", "/auth/revoke-all"])
+async def test_a_logout_with_two_family_hints_leaves_neither_family_alive(
+    deployment: Deployment,
+    tossed_first: bool,
+    route: str,
+) -> None:
+    # The family hint outlives its refresh cookie, so a logout can carry
+    # hints alone, and a sibling host can toss in a second one. The clear
+    # reaches only this host's cookies: a family left live behind either
+    # hint keeps its refresh cookie working.
+    await add_user(deployment, "asuka")
+    await add_user(deployment, "mallory")
+    family = f"{REFRESH_COOKIE}_family"
+    async with browser(deployment) as victim, browser(deployment) as attacker:
+        access = await sign_in(victim, "asuka")
+        await sign_in(attacker, "mallory")
+        own_refresh = f"{REFRESH_COOKIE}={victim.cookies.get(REFRESH_COOKIE)}"
+        tossed_refresh = f"{REFRESH_COOKIE}={attacker.cookies.get(REFRESH_COOKIE)}"
+        own_hint = f"{family}={victim.cookies.get(family)}"
+        tossed_hint = f"{family}={attacker.cookies.get(family)}"
+        hints = [tossed_hint, own_hint] if tossed_first else [own_hint, tossed_hint]
+
+        logged_out = await victim.post(
+            route,
+            headers={"Cookie": "; ".join(hints), "Authorization": f"Bearer {access}"},
+        )
+        assert logged_out.status_code == 200
+
+        for cookie in (own_refresh, tossed_refresh):
+            refreshed = await victim.post("/auth/refresh", headers={"Cookie": cookie})
+            assert refreshed.status_code == 401, refreshed.json()
+
+
+@pytest.mark.asyncio
 async def test_expired_browser_session_ends_its_access_token(
     deployment: Deployment,
 ) -> None:
