@@ -632,7 +632,7 @@ return stored_file_response(
 | `UnitOfWork` / `SQLAlchemyUnitOfWork` | top-level transaction contract and async-session adapter |
 | `SQLAlchemyUnitOfWorkFactory` / `close_clean_read_transaction` | existing-session UoWs and safe provider-I/O release |
 | architecture testing helpers | canonical HTTP composition, import direction, one-call route, transaction ownership and opt-in typed-ports checks |
-| `fastapi_contract_snapshot` | deprecated (0.25.0, removed in 0.26.0): diagnostic route/dependency inventory |
+| `fastapi_contract_snapshot` | deprecated (0.25.0, removed in 2.0): diagnostic route/dependency inventory |
 | `IanaTimezoneName` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
 | `BoundedDatetime` / `BoundedAwareDatetime` / `BoundedDate` | user dates that convert to any offset without `OverflowError` |
 | workspace audit guard  | request actor stamping and immutable workspace ownership       |
@@ -688,7 +688,7 @@ catalog. Unregistered/internal errors fail closed to a generic HTTP 500. Only a
 top-level command commits through its UoW; routes and leaf repositories never
 commit.
 
-**Deprecated since 0.25.0, removed in 0.26.0** (no application uses it;
+**Deprecated since 0.25.0, removed in 2.0** (no application uses it;
 importing `inator_backend_kit.fastapi_contracts` warns).
 `fastapi_contract_snapshot()` is a diagnostic tool for inspecting the composed
 application when reviewing a deliberate public-contract change:
@@ -2581,7 +2581,7 @@ workspace is empty, or a lookup by a natural key (a login, a slug) that finds
 the neighbour's row; and a route that writes first and answers 404 afterwards
 passes a status check. `inator_backend_kit.workspace_twin_testing` holds the
 parts of a route test that does see them. **Deprecated since 0.25.0, removed
-in 0.26.0** (no application adopted it; importing it warns):
+in 2.0** (no application adopted it; importing it warns):
 
 ```python
 from inator_backend_kit.workspace_testing import ProbeRequest, asgi_probe_client

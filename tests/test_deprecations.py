@@ -3,7 +3,7 @@
 No application uses ``fastapi_contracts`` or ``workspace_twin_testing``, and
 all of them run browser sessions, so the stateless ``POST /auth/refresh``
 (refresh tokens neither rotated nor revocable) has no user either. Each
-warns with DeprecationWarning in 0.25.0 and goes in 0.26.0.
+warns with DeprecationWarning since 0.25.0 and goes in 2.0.
 """
 
 from __future__ import annotations
@@ -30,8 +30,10 @@ from test_password_change import ORIGIN, SECRET, BrowserSession, UpdateMe, User
 )
 def test_importing_an_unused_module_warns(module, monkeypatch) -> None:
     monkeypatch.delitem(sys.modules, module, raising=False)
-    with pytest.warns(DeprecationWarning, match="removed in 0.26.0"):
+    with pytest.warns(DeprecationWarning, match="is deprecated") as caught:
         importlib.import_module(module)
+
+    assert_removal_is_still_ahead(caught[0])
 
 
 def _release(text: str) -> tuple[int, ...]:
