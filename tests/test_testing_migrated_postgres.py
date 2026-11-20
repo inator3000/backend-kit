@@ -71,6 +71,24 @@ def upgrade():
     )
     op.execute("INSERT INTO kinds (name) VALUES ('car')")
     op.execute("INSERT INTO audits (what) VALUES ('migrated')")
+    # A guard the migrations leave switched off (enabled by a later
+    # release), and seeded rows that reference each other: an owner and
+    # the home it lives in.
+    op.execute("CREATE TABLE archive (id bigint PRIMARY KEY)")
+    op.execute(
+        "CREATE TRIGGER archive_guard BEFORE INSERT ON archive "
+        "FOR EACH ROW EXECUTE FUNCTION refuse()"
+    )
+    op.execute("ALTER TABLE archive DISABLE TRIGGER archive_guard")
+    op.execute("CREATE TABLE owners (id bigint PRIMARY KEY, home_id bigint)")
+    op.execute(
+        "CREATE TABLE homes (id bigint PRIMARY KEY, "
+        "owner_id bigint NOT NULL REFERENCES owners (id))"
+    )
+    op.execute("ALTER TABLE owners ADD FOREIGN KEY (home_id) REFERENCES homes (id)")
+    op.execute("INSERT INTO owners VALUES (1, NULL)")
+    op.execute("INSERT INTO homes VALUES (1, 1)")
+    op.execute("UPDATE owners SET home_id = 1")
 '''
 
 
@@ -104,6 +122,12 @@ async def _state(url: str) -> dict[str, object]:
                 "notes": await rows("SELECT id, body FROM notes"),
                 "audits": await rows("SELECT what FROM audits"),
                 "kind_log": await rows("SELECT name FROM kind_log"),
+                "triggers": await rows(
+                    "SELECT tgname::text, tgenabled::text FROM pg_trigger "
+                    "WHERE NOT tgisinternal ORDER BY tgname"
+                ),
+                "owners": await rows("SELECT id, home_id FROM owners"),
+                "homes": await rows("SELECT id, owner_id FROM homes"),
             }
     finally:
         await engine.dispose()
@@ -116,6 +140,13 @@ SEEDED = {
     "notes": [],
     "audits": [("migrated",)],
     "kind_log": [("car",)],
+    "triggers": [
+        ("archive_guard", "D"),
+        ("audits_append_only", "O"),
+        ("kinds_logged", "O"),
+    ],
+    "owners": [(1, 1)],
+    "homes": [(1, 1)],
 }
 
 

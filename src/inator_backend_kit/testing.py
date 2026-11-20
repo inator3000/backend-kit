@@ -287,8 +287,13 @@ class _Baseline:
     tables: list[str] = field(default_factory=list)
     rows: list[tuple[str, str, bytes]] = field(default_factory=list)
     sequences: list[tuple[str, int, bool]] = field(default_factory=list)
-    # Tables with triggers of the application's own (not FK constraints).
+    # Tables with triggers of the application's own (not FK constraints),
+    # and each such trigger's state as the migrations left it.
     triggered: list[str] = field(default_factory=list)
+    trigger_states: list[tuple[str, str, str]] = field(default_factory=list)
+    # Seeded rows reference each other across tables: no order of COPYs
+    # satisfies the foreign keys one statement at a time.
+    cyclic: bool = False
 
     @classmethod
     def capture(cls, connection: Connection) -> _Baseline:
@@ -302,11 +307,15 @@ class _Baseline:
             )
         ).all()
         leaves: dict[int, str] = {}
-        with_triggers = set(
-            connection.scalars(
-                sa.text("SELECT DISTINCT tgrelid FROM pg_trigger WHERE NOT tgisinternal")
+        triggers: dict[int, list[tuple[str, str]]] = {}
+        for relid, name, state in connection.execute(
+            sa.text(
+                "SELECT tgrelid, tgname, tgenabled::text FROM pg_trigger "
+                "WHERE NOT tgisinternal ORDER BY tgrelid, tgname"
             )
-        )
+        ):
+            triggers.setdefault(relid, []).append((name, state))
+        with_triggers = set(triggers)
         for oid, schema, name, kind in listed:
             qualified = _quoted(schema, name)
             if kind == "S":
@@ -318,13 +327,18 @@ class _Baseline:
             baseline.tables.append(qualified)
             if oid in with_triggers:
                 baseline.triggered.append(qualified)
+                baseline.trigger_states.extend(
+                    (qualified, '"{}"'.format(name.replace('"', '""')), state)
+                    for name, state in triggers[oid]
+                )
             if kind == "r" and connection.scalar(
                 sa.text(f"SELECT EXISTS (SELECT 1 FROM {qualified})")
             ):
                 leaves[oid] = qualified
         cursor = connection.connection.dbapi_connection.cursor()  # type: ignore[union-attr]
         try:
-            for oid in _parents_first(connection, leaves):
+            ordered, baseline.cyclic = _parents_first(connection, leaves)
+            for oid in ordered:
                 columns = ", ".join(
                     '"{}"'.format(column.replace('"', '""'))
                     for column in connection.scalars(
@@ -363,14 +377,24 @@ class _Baseline:
                 "of an earlier test is still in a transaction (dispose the "
                 "engines a test creates)"
             ) from error
+        if self.cyclic:
+            # The rows were consistent when captured; checking each COPY
+            # against tables not filled yet can only refuse them. Needs a
+            # superuser, as a test server's role is.
+            connection.execute(sa.text("SET LOCAL session_replication_role = replica"))
         cursor = connection.connection.dbapi_connection.cursor()  # type: ignore[union-attr]
         try:
             for table, columns, data in self.rows:
                 cursor.copy_expert(f"COPY {table} ({columns}) FROM STDIN", io.BytesIO(data))
         finally:
             cursor.close()
-        for table in self.triggered:
-            connection.execute(sa.text(f"ALTER TABLE {table} ENABLE TRIGGER USER"))
+        if self.cyclic:
+            connection.execute(sa.text("SET LOCAL session_replication_role = origin"))
+        # Each trigger as the migrations left it: one they disabled stays off.
+        for table, trigger, state in self.trigger_states:
+            enable = _TRIGGER_ENABLE.get(state)
+            if enable is not None:
+                connection.execute(sa.text(f"ALTER TABLE {table} {enable} {trigger}"))
         for sequence, last_value, is_called in self.sequences:
             connection.execute(
                 sa.text("SELECT setval(CAST(:sequence AS regclass), :value, :called)"),
@@ -378,9 +402,19 @@ class _Baseline:
             )
 
 
-def _parents_first(connection: Connection, tables: Mapping[int, str]) -> list[int]:
+_TRIGGER_ENABLE = {
+    "O": "ENABLE TRIGGER",
+    "R": "ENABLE REPLICA TRIGGER",
+    "A": "ENABLE ALWAYS TRIGGER",
+}
+
+
+def _parents_first(
+    connection: Connection, tables: Mapping[int, str]
+) -> tuple[list[int], bool]:
     # Seeded tables ordered so that a referenced table is filled before the
-    # tables that reference it; a cycle keeps catalog order for its members.
+    # tables that reference it; a cycle keeps catalog order for its members
+    # and is reported, since no order then satisfies the foreign keys.
     edges = connection.execute(
         sa.text(
             "SELECT conrelid, confrelid FROM pg_constraint "
@@ -392,14 +426,18 @@ def _parents_first(connection: Connection, tables: Mapping[int, str]) -> list[in
         if child in tables and parent in tables:
             parents[child].add(parent)
     ordered: list[int] = []
+    cyclic = False
     while parents:
-        ready = [oid for oid, needs in parents.items() if not needs] or [next(iter(parents))]
+        ready = [oid for oid, needs in parents.items() if not needs]
+        if not ready:
+            cyclic = True
+            ready = [next(iter(parents))]
         for oid in ready:
             ordered.append(oid)
             del parents[oid]
         for needs in parents.values():
             needs.difference_update(ready)
-    return ordered
+    return ordered, cyclic
 
 
 @dataclass(slots=True)
