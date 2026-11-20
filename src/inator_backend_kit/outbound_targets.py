@@ -73,6 +73,7 @@ METADATA_ADDRESSES: frozenset[IPAddress] = frozenset(
         "fd20:ce::254",  # GCP IPv6
         "100.100.100.200",  # Alibaba Cloud
         "168.63.129.16",  # Azure wire server
+        "192.0.0.192",  # Oracle Cloud (the older endpoint)
     )
 )
 _PROC_NET_ROUTE = "/proc/net/route"
@@ -272,6 +273,10 @@ class OutboundTargetPolicy:
             return "a loopback address"
         if address.is_link_local:
             return "a link-local address"
+        # fec0::/10 was deprecated without ever being routed publicly, and
+        # Python counts it global; networks still use it inside a site.
+        if address.version == 6 and address.is_site_local:
+            return "a site-local address"
         if address.is_multicast:
             return "a multicast address"
         if address.is_unspecified:
@@ -296,6 +301,10 @@ class OutboundTargetPolicy:
         name = host.strip().rstrip(".").lower()
         if not name:
             return "the host is empty"
+        if "%" in name:
+            # The check reads %31%32%37.0.0.1 as a name that does not
+            # resolve; a client that decodes the host (curl) dials 127.0.0.1.
+            return "the host is percent-encoded; write it as it is dialled"
         if not name.isascii():
             # Python's IDNA 2003 and a client's IDNA 2008 encode some names
             # differently (ß.example is ss.example to one and xn--zca.example

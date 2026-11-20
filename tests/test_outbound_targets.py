@@ -494,3 +494,35 @@ def test_require_checked_url_returns_the_target_or_raises_the_application_code()
     assert caught.value.message == (
         "Proxy refused: db.internal resolves to a private or special-purpose address"
     )
+
+
+@pytest.mark.parametrize("address", ["fec0::1", "feff:ffff::1"])
+def test_site_local_ipv6_is_refused_although_python_calls_it_global(address: str) -> None:
+    problem = STRICT.address_problem(_address(address))
+
+    assert problem is not None and "site-local" in problem
+    # An operator who routes it on purpose can still open it.
+    assert OutboundTargetPolicy(allowed_networks=parse_networks("fec0::/10")).address_problem(
+        _address(address)
+    ) is None
+
+
+def test_oracle_cloud_metadata_stays_refused_when_private_targets_are_allowed() -> None:
+    policy = OutboundTargetPolicy(allow_private=True)
+
+    assert policy.url_problem("http://192.0.0.192/opc/v1/instance/") is not None
+    assert policy.address_problem(_address("192.0.0.192")) == "a cloud metadata address"
+
+
+@pytest.mark.parametrize(
+    "url", ["http://%31%32%37.0.0.1/", "http://local%68ost/", "http://example%2ecom/"]
+)
+def test_a_percent_encoded_host_is_refused_before_any_resolution(url: str) -> None:
+    async def resolver(host: str, port: int) -> list[str]:
+        raise AssertionError("a percent-encoded host must not be resolved")
+
+    problem = STRICT.url_problem(url)
+    resolved = asyncio.run(STRICT.resolved_url_problem(url, resolve=resolver))
+
+    assert problem is not None and "percent" in problem
+    assert resolved is not None and "percent" in resolved
