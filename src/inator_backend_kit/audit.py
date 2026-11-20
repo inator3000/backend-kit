@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
-from sqlalchemy import event, inspect, select
+from sqlalchemy import and_, event, inspect, or_, select
+from sqlalchemy.sql import Select
 from sqlalchemy.sql.elements import BindParameter, ClauseElement, ColumnClause, Label
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import (
@@ -516,9 +517,20 @@ def _dml_rows(
     ]
 
 
+def _bound_workspace(state: ORMExecuteState, config: WorkspaceAuditConfig) -> Any:
+    """The workspace of a session the guard scopes, else ``None``."""
+
+    workspace_id = state.session.info.get(config.workspace_info_key)
+    actor_id = state.session.info.get(config.actor_info_key)
+    if workspace_id is None or (actor_id is None and not config.scope_actorless_sessions):
+        return None
+    return workspace_id
+
+
 def _check_from_select(statement: Any, workspace_field: str, workspace_id: Any) -> None:
-    """Refuse ``insert().from_select()`` whose workspace column comes from
-    anywhere but a selected workspace column or the session's workspace."""
+    """Refuse ``insert().from_select()`` whose workspace column is neither an
+    ORM column of a workspace-owned model (which the statement scope filters)
+    nor a bound value equal to the session's workspace."""
 
     source = getattr(statement, "select", None)
     names = getattr(statement, "_select_names", None)
@@ -527,16 +539,56 @@ def _check_from_select(statement: Any, workspace_field: str, workspace_id: Any) 
     keys = [str(getattr(name, "key", name)) for name in names]
     if workspace_field not in keys:
         return
-    selected = list(source.selected_columns)[keys.index(workspace_field)]
-    if isinstance(selected, Label):
-        selected = selected.element
-    if isinstance(selected, BindParameter):
-        if str(selected.effective_value) == str(workspace_id):
-            return
-    elif isinstance(selected, ColumnClause) and selected.key == workspace_field:
-        if selected.table is not None:
-            return
-    raise ValueError("Workspace-owned rows must use the request workspace")
+    # A compound select's later arms, a subquery's or a CTE's columns and a
+    # Core table's columns are not what the scope filters: not read here.
+    if isinstance(source, Select):
+        selected = list(source.selected_columns)[keys.index(workspace_field)]
+        if isinstance(selected, Label):
+            selected = selected.element
+        if isinstance(selected, BindParameter):
+            if str(selected.effective_value) == str(workspace_id):
+                return
+        elif isinstance(selected, ColumnClause):
+            entity = selected._annotations.get("parententity")
+            mapper = getattr(entity, "mapper", None)
+            column = None if mapper is None else mapper.columns.get(workspace_field)
+            if column is not None and selected.key == column.key:
+                return
+    raise ValueError(
+        "Workspace-owned rows must use the request workspace: select the workspace "
+        "column of a workspace-owned model or bind the session's workspace, or set "
+        f"{INCLUDE_ALL_WORKSPACES_OPTION}=True for a deliberate cross-workspace copy"
+    )
+
+
+def _check_rows_by_primary_key(
+    state: ORMExecuteState, mapper: Any, workspace_field: str, workspace_id: Any
+) -> None:
+    """Refuse a bulk UPDATE by primary key that names another workspace's row.
+
+    Such an UPDATE gets no workspace criterion from the statement scope; the
+    rows it names are read first, whatever workspace they are in.
+    """
+
+    if state.execution_options.get(INCLUDE_ALL_WORKSPACES_OPTION):
+        return
+    keys = list(mapper.primary_key)
+    names = [mapper.get_property_by_column(column).key for column in keys]
+    wanted = [
+        tuple(row[name] for name in names)
+        for row in state.parameters
+        if isinstance(row, dict) and all(name in row for name in names)
+    ]
+    workspace_column = mapper.columns[workspace_field]
+    for start in range(0, len(wanted), 500):
+        chunk = wanted[start : start + 500]
+        found = state.session.execute(
+            select(workspace_column)
+            .where(or_(*(and_(*(c == v for c, v in zip(keys, key))) for key in chunk)))
+            .execution_options(**{INCLUDE_ALL_WORKSPACES_OPTION: True})
+        ).scalars()
+        if any(str(value) != str(workspace_id) for value in found):
+            raise ValueError("Workspace-owned rows must use the request workspace")
 
 
 def make_workspace_bulk_statement_guard(
@@ -550,10 +602,13 @@ def make_workspace_bulk_statement_guard(
     is. In a session the guard scopes (see :func:`make_workspace_audit_guard`)
     a bulk INSERT whose row names another workspace is refused; a value that
     is a SQL expression rather than a value cannot be read and is let through.
-    ``insert().from_select()`` must take its workspace column from a
+    ``insert().from_select()`` must take its workspace column from an ORM
     workspace column of what it selects (which the statement scope filters
     to the session's workspace) or from a bound value equal to the session's
-    workspace; anything else (``literal(B)``) is refused.
+    workspace; anything else (``literal(B)``, a subquery's, a CTE's, a
+    compound select's or a Core table's column) is refused. A bulk UPDATE by
+    primary key there is refused when a row it names is another
+    workspace's. ``include_all_workspaces=True`` on the statement skips both.
     """
 
     def do_orm_execute(state: ORMExecuteState) -> None:
@@ -583,13 +638,16 @@ def make_workspace_bulk_statement_guard(
                 config.workspace_field in row for row in _dml_rows(state, identity=identity)
             ):
                 raise ValueError("Workspace ownership cannot be changed")
+            workspace_id = _bound_workspace(state, config)
+            if by_primary_key and workspace_id is not None:
+                _check_rows_by_primary_key(state, mapper, config.workspace_field, workspace_id)
             return
         rows = _dml_rows(state)
-        workspace_id = state.session.info.get(config.workspace_info_key)
-        actor_id = state.session.info.get(config.actor_info_key)
-        if workspace_id is None or (actor_id is None and not config.scope_actorless_sessions):
+        workspace_id = _bound_workspace(state, config)
+        if workspace_id is None:
             return
-        _check_from_select(state.statement, config.workspace_field, workspace_id)
+        if not state.execution_options.get(INCLUDE_ALL_WORKSPACES_OPTION):
+            _check_from_select(state.statement, config.workspace_field, workspace_id)
         for row in rows:
             value = row.get(config.workspace_field, _UNKNOWN)
             if value is not _UNKNOWN and str(value) != str(workspace_id):

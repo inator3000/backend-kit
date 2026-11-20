@@ -127,6 +127,65 @@ def test_insert_from_select_into_another_workspace_is_refused(engine: sa.Engine)
         assert connection.execute(select(Task.__table__.c.title)).scalars().all() == []
 
 
+def _into_tasks(source):
+    return insert(Task).from_select(["id", "workspace_id", "project_id", "title"], source)
+
+
+def _laundered_b(form: str):
+    """A select whose workspace column is B's, one level below the select."""
+
+    inner = select(
+        Project.id.label("id"), literal(B).label("workspace_id"), Project.name.label("name")
+    )
+    if form in ("subquery", "cte"):
+        q = inner.subquery() if form == "subquery" else inner.cte("src")
+        return select(q.c.id, q.c.workspace_id, literal(PB), q.c.name)
+    if form == "union":
+        return sa.union_all(
+            select(Project.id, Project.workspace_id, literal(PA), Project.name).where(sa.false()),
+            select(Project.id, literal(B), literal(PB), Project.name),
+        )
+    # A Core table's column is never scoped: B's project, copied from A's session.
+    projects = Project.__table__
+    return select(projects.c.id, projects.c.workspace_id, literal(PB), projects.c.name).where(
+        projects.c.workspace_id == B
+    )
+
+
+@pytest.mark.parametrize("form", ["subquery", "cte", "union", "core columns"])
+def test_insert_from_select_naming_b_one_level_down_is_refused(engine: sa.Engine, form) -> None:
+    with _session(ScopedSession, engine) as session:
+        with pytest.raises(ValueError, match="include_all_workspaces"):
+            session.execute(_into_tasks(_laundered_b(form)))
+        session.rollback()
+    with engine.connect() as connection:
+        assert connection.execute(select(Task.__table__.c.title)).scalars().all() == []
+
+
+def test_insert_from_select_of_the_orm_workspace_column_copies_the_sessions_rows(
+    engine: sa.Engine,
+) -> None:
+    with _session(ScopedSession, engine) as session:
+        session.execute(
+            _into_tasks(select(Project.id, Project.workspace_id, literal(PA), Project.name))
+        )
+        session.commit()
+    with engine.connect() as connection:
+        rows = connection.execute(select(Task.__table__.c.title, Task.__table__.c.workspace_id))
+        assert [(title, workspace == A) for title, workspace in rows] == [("a", True)]
+
+
+@pytest.mark.parametrize("session_type", [GuardedSession, ScopedSession])
+def test_a_bulk_update_by_primary_key_of_bs_row_is_refused(engine: sa.Engine, session_type) -> None:
+    with _session(session_type, engine) as session:
+        with pytest.raises(ValueError, match="must use the request workspace"):
+            session.execute(update(Project), [{"id": PB, "name": "by-A"}])
+        session.rollback()
+        session.execute(update(Project), [{"id": PA, "name": "renamed"}])
+        session.commit()
+    assert _projects(engine) == {("renamed", "A"), ("b-secret", "B")}
+
+
 def test_insert_from_select_without_a_workspace_fails_closed(engine: sa.Engine) -> None:
     with _session(RequiredSession, engine, workspace=None) as session:
         with pytest.raises(UnscopedWorkspaceStatementError):
@@ -214,7 +273,11 @@ def test_a_bulk_update_by_a_key_holding_the_workspace_runs() -> None:
     _KeyedBase.metadata.create_all(engine)
     with engine.begin() as connection:
         connection.execute(
-            insert(WorkspaceSetting), [{"workspace_id": str(A), "key": "unit", "value": "kg"}]
+            insert(WorkspaceSetting),
+            [
+                {"workspace_id": str(A), "key": "unit", "value": "kg"},
+                {"workspace_id": str(B), "key": "unit", "value": "st"},
+            ],
         )
     try:
         with _session(GuardedSession, engine) as session:
@@ -222,11 +285,21 @@ def test_a_bulk_update_by_a_key_holding_the_workspace_runs() -> None:
                 update(WorkspaceSetting), [{"workspace_id": str(A), "key": "unit", "value": "lb"}]
             )
             session.commit()
+        # B's row named by its key from A's session: refused, B's value stays.
+        with _session(GuardedSession, engine) as session:
+            with pytest.raises(ValueError, match="must use the request workspace"):
+                session.execute(
+                    update(WorkspaceSetting),
+                    [{"workspace_id": str(B), "key": "unit", "value": "hacked"}],
+                )
+            session.rollback()
         with engine.connect() as connection:
             rows = connection.execute(
-                select(WorkspaceSetting.workspace_id, WorkspaceSetting.value)
+                select(WorkspaceSetting.workspace_id, WorkspaceSetting.value).order_by(
+                    WorkspaceSetting.value
+                )
             ).all()
-        assert rows == [(str(A), "lb")]
+        assert sorted(rows) == sorted([(str(A), "lb"), (str(B), "st")])
         # With a WHERE clause or a Core-only strategy, every parameter is a SET
         # value: workspace_id there moves the row.
         moves = [
@@ -248,8 +321,44 @@ def test_a_bulk_update_by_a_key_holding_the_workspace_runs() -> None:
                     move(session)
                 session.rollback()
         with engine.connect() as connection:
-            assert connection.execute(select(WorkspaceSetting.workspace_id)).scalars().all() == [
-                str(A)
-            ]
+            assert sorted(
+                connection.execute(select(WorkspaceSetting.workspace_id)).scalars().all()
+            ) == sorted([str(A), str(B)])
     finally:
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_update_by_primary_key_is_checked_on_an_async_session(tmp_path) -> None:
+    # The check reads the named rows from inside the statement, as an
+    # application's AsyncSession runs it.
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'a.db'}")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+            await connection.execute(
+                seed_rows(Workspace, {"id": A, "name": "a"}, {"id": B, "name": "b"})
+            )
+            await connection.execute(
+                seed_rows(
+                    Project,
+                    {"id": PA, "workspace_id": A, "name": "a"},
+                    {"id": PB, "workspace_id": B, "name": "b-secret"},
+                )
+            )
+        sessions = async_sessionmaker(engine, sync_session_class=GuardedSession)
+        async with sessions() as session:
+            bind_audit_context(session.sync_session, actor_id="actor", workspace_id=A)
+            with pytest.raises(ValueError, match="must use the request workspace"):
+                await session.execute(update(Project), [{"id": PB, "name": "by-A"}])
+            await session.rollback()
+            bind_audit_context(session.sync_session, actor_id="actor", workspace_id=A)
+            await session.execute(update(Project), [{"id": PA, "name": "renamed"}])
+            await session.commit()
+        async with engine.connect() as connection:
+            names = (await connection.execute(select(Project.__table__.c.name))).scalars().all()
+        assert sorted(names) == ["b-secret", "renamed"]
+    finally:
+        await engine.dispose()

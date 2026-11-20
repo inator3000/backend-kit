@@ -43,11 +43,14 @@ PostgreSQL DDL as before.
   validity, RLS and policies, privileges, domains, partitions, persistence,
   materialized view queries and every non-system schema.
 - Bulk `INSERT ... SELECT` gets the statement scope, and in a session the
-  guard scopes its workspace column must be a selected workspace column or
-  the session's workspace (`literal(B)` is refused); a bulk `UPDATE` that
-  sets the workspace column is refused in every session (in a bulk UPDATE
-  by primary key without WHERE, the key columns find the row and are not
-  values).
+  guard scopes its workspace column must be an ORM workspace column of what
+  it selects or the session's workspace (`literal(B)`, and a subquery's, a
+  CTE's, a union's or a Core table's column, are refused); a bulk `UPDATE`
+  that sets the workspace column is refused in every session (in a bulk
+  UPDATE by primary key without WHERE, the key columns find the row and are
+  not values), and in a bound session a bulk UPDATE by primary key that
+  names another workspace's row is refused. `include_all_workspaces=True` on
+  the statement allows a deliberate cross-workspace one.
 - The cursor codec refuses an int key past `int_bits` (int64 by default)
   in `decode` (a 400) and in `encode` (a `ValueError` naming
   `int_bits=None`).
@@ -79,6 +82,10 @@ dropped-validation parameter by moving the marker into the `Annotated`;
 exclude a route the probe runner cannot probe with a reason, or give it a
 probe; fix schema drift the contract now reports in a migration. Apps may
 drop their own `email || undefined` around the sign-up form.
+
+An `insert().from_select()` that selects a Core table's columns
+(`Model.__table__.columns`) selects the ORM attributes instead, which the
+statement scope filters.
 
 A listing whose int cursor key is a `Numeric` expression that can pass
 int64 (a total in cents) passes `int_bits=None` and bounds the value itself;
