@@ -483,8 +483,14 @@ def _statement_value(value: Any) -> Any:
     return value
 
 
-def _dml_rows(state: ORMExecuteState) -> list[dict[str, Any]]:
-    """Every row of values a bulk INSERT or UPDATE writes, keyed by attribute."""
+def _dml_rows(
+    state: ORMExecuteState, *, identity: frozenset[str] = frozenset()
+) -> list[dict[str, Any]]:
+    """Every row of values a bulk INSERT or UPDATE writes, keyed by attribute.
+
+    ``identity`` names attributes left out of parameter rows: in a bulk
+    UPDATE by primary key they find the row, they never set it.
+    """
 
     statement = state.statement
     rows: list[dict[str, Any]] = []
@@ -499,7 +505,11 @@ def _dml_rows(state: ORMExecuteState) -> list[dict[str, Any]]:
     parameters = state.parameters
     if isinstance(parameters, dict):
         parameters = [parameters]
-    rows.extend(dict(row) for row in parameters or () if isinstance(row, dict))
+    rows.extend(
+        {key: value for key, value in row.items() if str(key) not in identity}
+        for row in parameters or ()
+        if isinstance(row, dict)
+    )
     return [
         {str(getattr(key, "key", key)): _statement_value(value) for key, value in row.items()}
         for row in rows
@@ -527,11 +537,18 @@ def make_workspace_bulk_statement_guard(
         mapper = state.bind_mapper
         if mapper is None or mapper.columns.get(config.workspace_field) is None:
             return
-        rows = _dml_rows(state)
         if state.is_update:
-            if any(config.workspace_field in row for row in rows):
+            # A key column (``workspace_id`` of a (workspace_id, ...) key)
+            # in a by-primary-key row names the row; the row cannot move.
+            identity = frozenset(
+                mapper.get_property_by_column(column).key for column in mapper.primary_key
+            )
+            if any(
+                config.workspace_field in row for row in _dml_rows(state, identity=identity)
+            ):
                 raise ValueError("Workspace ownership cannot be changed")
             return
+        rows = _dml_rows(state)
         workspace_id = state.session.info.get(config.workspace_info_key)
         actor_id = state.session.info.get(config.actor_info_key)
         if workspace_id is None or (actor_id is None and not config.scope_actorless_sessions):

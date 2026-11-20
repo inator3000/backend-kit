@@ -15,7 +15,7 @@ from collections.abc import Iterator
 import pytest
 import sqlalchemy as sa
 from sqlalchemy import insert, literal, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from inator_backend_kit.audit import (
     UnscopedWorkspaceStatementError,
@@ -176,3 +176,43 @@ def test_a_bulk_update_of_other_columns_still_runs(engine: sa.Engine) -> None:
         session.execute(update(Project).values(name="renamed"))
         session.commit()
     assert _projects(engine) == {("renamed", "A"), ("b-secret", "B")}
+
+
+class _KeyedBase(DeclarativeBase):
+    pass
+
+
+class WorkspaceSetting(_KeyedBase):
+    """A row keyed by its workspace, like a membership or a per-workspace setting."""
+
+    __tablename__ = "workspace_settings"
+    workspace_id: Mapped[str] = mapped_column(sa.String(36), primary_key=True)
+    key: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
+    value: Mapped[str] = mapped_column(sa.String(32))
+
+
+def test_a_bulk_update_by_a_key_holding_the_workspace_runs() -> None:
+    # In a by-primary-key row the key columns find the row; workspace_id
+    # there moves nothing, so the update of the other columns runs.
+    engine = sa.create_engine("sqlite://")
+    _KeyedBase.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(
+            insert(WorkspaceSetting), [{"workspace_id": str(A), "key": "unit", "value": "kg"}]
+        )
+    try:
+        with _session(GuardedSession, engine) as session:
+            session.execute(
+                update(WorkspaceSetting), [{"workspace_id": str(A), "key": "unit", "value": "lb"}]
+            )
+            session.commit()
+        with engine.connect() as connection:
+            rows = connection.execute(
+                select(WorkspaceSetting.workspace_id, WorkspaceSetting.value)
+            ).all()
+        assert rows == [(str(A), "lb")]
+        with _session(GuardedSession, engine) as session:
+            with pytest.raises(ValueError, match="Workspace ownership cannot be changed"):
+                session.execute(update(WorkspaceSetting).values(workspace_id=str(B)))
+    finally:
+        engine.dispose()
