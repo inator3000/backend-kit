@@ -249,7 +249,12 @@ def _token_out(
 
 
 class _CreateTokenIn(BaseModel):
-    name: Annotated[str, bounded_string(min_length=1, max_length=128, single_line=True)]
+    name: Annotated[
+        str,
+        bounded_string(
+            min_length=1, max_length=128, strip_whitespace=True, single_line=True
+        ),
+    ]
     expires_in: Optional[str] = Field(default="90d", alias="expiresIn")
 
     model_config = {"populate_by_name": True}
