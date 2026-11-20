@@ -316,9 +316,22 @@ def test_an_erased_type_one_level_down_is_still_reported(ports_package: Writer) 
             "rows.py": '''
             import abc
             from dataclasses import dataclass
-            from typing import Annotated, Any, NamedTuple, NewType, Protocol, TypedDict, TypeVar
+            from typing import (
+                TYPE_CHECKING,
+                Annotated,
+                Any,
+                Generic,
+                NamedTuple,
+                NewType,
+                Protocol,
+                TypedDict,
+                TypeVar,
+            )
 
             from pydantic import BaseModel, Field
+
+            if TYPE_CHECKING:
+                from decimal import Decimal
 
             T = TypeVar("T")
             Opaque = NewType("Opaque", object)
@@ -364,9 +377,22 @@ def test_an_erased_type_one_level_down_is_still_reported(ports_package: Writer) 
                 payload: Any
 
 
+            class PageDto(BaseModel, Generic[T]):
+                items: list[T]
+
+
+            class MixedDto(BaseModel):
+                amount: "Decimal"
+                payload: Any
+
+
             class Rows(Protocol):
                 def dto(self, key: str) -> RowDto: ...
                 def outer(self) -> OuterDto: ...
+                def page_of_any(self) -> PageDto[Any]: ...
+                def page_of_later(self) -> PageDto[LaterDto]: ...
+                def page_of_keys(self) -> PageDto[KeyDto]: ...
+                def mixed(self) -> MixedDto: ...
                 def keys(self) -> list[KeyDto]: ...
                 def row(self, key: str) -> Row: ...
                 def page(self) -> Page: ...
@@ -389,9 +415,12 @@ def test_an_erased_type_one_level_down_is_still_reported(ports_package: Writer) 
         "Rows.anything() returns ~T, a type variable nothing binds",
         "Rows.dto() returns RowDto (RowDto.payload is Any)",
         "Rows.loose() returns Loose (Loose.data is Any)",
+        "Rows.mixed() returns MixedDto (MixedDto.payload is Any)",
         "Rows.opaque() returns Opaque (Opaque is object)",
         "Rows.outer() returns OuterDto (LaterDto.payload is Any)",
         "Rows.page() returns Page (Row.payload is Any)",
+        "Rows.page_of_any() returns PageDto[Any] (PageDto[Any].items is list[Any])",
+        "Rows.page_of_later() returns PageDto[LaterDto] (LaterDto.payload is Any)",
         "Rows.pair() returns Pair (Pair.right is object)",
         "Rows.row() returns Row (Row.payload is Any)",
     ]
