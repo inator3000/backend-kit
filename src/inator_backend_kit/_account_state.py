@@ -29,7 +29,9 @@ async def revoke_user_sessions(db: Any, session_model: type | None, user_id: Any
     """Revoke every live browser session of the user (no commit).
 
     Each access token names its session, so they all stop on their next
-    request too.
+    request too. ``updated_at`` keeps the session's last activity: the admin
+    list reads "last seen" from it, and an admin's disable or a reset by code
+    is not the account using the session.
     """
 
     if session_model is None:
@@ -38,7 +40,8 @@ async def revoke_user_sessions(db: Any, session_model: type | None, user_id: Any
     await db.execute(
         update(session_model)
         .where(session_model.user_id == user_id, session_model.revoked_at.is_(None))
-        .values(revoked_at=now, updated_at=now)
+        # Set to itself, or the column's onupdate would stamp it now.
+        .values(revoked_at=now, updated_at=session_model.updated_at)
     )
 
 
