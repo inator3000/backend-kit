@@ -14,6 +14,7 @@ from typing import Annotated
 import httpx
 import pytest
 from fastapi import APIRouter, Depends, FastAPI, Header, Query
+from pydantic import Field
 
 from inator_backend_kit.app import setup_inator_app
 from inator_backend_kit.datetimes import BoundedDate, IanaTimezoneName
@@ -78,6 +79,14 @@ def _dropping_routes() -> dict[str, FastAPI]:
         return {}
 
     apps["bounded_string = Header()"] = header
+
+    field = FastAPI()
+
+    @field.get("/short")
+    async def short(q: Annotated[str, Field(max_length=3)] = Query()) -> dict:
+        return {}
+
+    apps["Field(max_length=3) = Query()"] = field
 
     dependency = FastAPI()
 

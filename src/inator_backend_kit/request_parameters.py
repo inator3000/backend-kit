@@ -20,7 +20,6 @@ from typing import Annotated, Any
 
 from fastapi import FastAPI, params
 from fastapi.routing import APIRoute
-from pydantic.fields import FieldInfo
 
 
 def _annotation_metadata(annotation: Any) -> tuple[Any, ...]:
@@ -79,10 +78,12 @@ def find_dropped_parameter_metadata(
             for name, annotation, default in _parameters(call):
                 if not isinstance(default, (params.Param, params.Body)):
                     continue
+                # A pydantic ``Field(max_length=...)`` is dropped as well; only
+                # a FastAPI marker in the type is not validation of its own.
                 dropped = [
                     item
                     for item in _annotation_metadata(annotation)
-                    if not isinstance(item, FieldInfo)
+                    if not isinstance(item, (params.Param, params.Body))
                 ]
                 if dropped:
                     owner = getattr(call, "__qualname__", repr(call))
