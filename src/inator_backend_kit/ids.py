@@ -12,6 +12,8 @@ from collections.abc import Callable
 from typing import Any, Literal, TypeAlias
 from uuid import UUID, uuid7 as uuid7
 
+from sqlalchemy import BigInteger, Integer, SmallInteger
+
 
 EntityId: TypeAlias = int | UUID
 EntityIdKind: TypeAlias = Literal["auto", "int", "uuid"]
@@ -23,6 +25,16 @@ class InvalidEntityId(ValueError):
 
 
 _INTEGER_RE = re.compile(r"^[+-]?\d+$")
+
+# No database key is wider than a signed 64-bit integer: a larger number names
+# nothing, and binding it made the driver fail (a 500 instead of the 404).
+_INT64_BITS = 64
+
+
+def _in_signed_range(value: int, bits: int) -> int:
+    if not -(2 ** (bits - 1)) <= value < 2 ** (bits - 1):
+        raise InvalidEntityId("Entity id is out of range")
+    return value
 
 
 def parse_entity_id(value: Any, *, kind: EntityIdKind = "auto") -> EntityId:
@@ -39,12 +51,14 @@ def parse_entity_id(value: Any, *, kind: EntityIdKind = "auto") -> EntityId:
 
     if kind in ("auto", "int"):
         if isinstance(value, int):
-            return value
+            return _in_signed_range(value, _INT64_BITS)
         if isinstance(value, str) and _INTEGER_RE.fullmatch(value.strip()):
             try:
-                return int(value.strip(), 10)
+                number = int(value.strip(), 10)
             except ValueError:
                 pass
+            else:
+                return _in_signed_range(number, _INT64_BITS)
         if kind == "int":
             raise InvalidEntityId("Entity id must be an integer")
 
@@ -86,13 +100,28 @@ def entity_id_parser_for_model(
         ) from exc
 
     if python_type is int:
-        return lambda value: parse_entity_id(value, kind="int")
+        bits = _integer_bits(column.type)
+        return lambda value: _in_signed_range(
+            parse_entity_id(value, kind="int"), bits
+        )
     if python_type is UUID:
         return lambda value: parse_entity_id(value, kind="uuid")
     raise TypeError(
         f"Unsupported id type {python_type!r} for "
         f"{getattr(model, '__name__', model)!r}; pass an explicit id_parser"
     )
+
+
+def _integer_bits(column_type: Any) -> int:
+    # PostgreSQL stores Integer as int4 and SmallInteger as int2: an id past
+    # the column's width cannot exist there and fails to bind.
+    if isinstance(column_type, BigInteger):
+        return 64
+    if isinstance(column_type, SmallInteger):
+        return 16
+    if isinstance(column_type, Integer):
+        return 32
+    return _INT64_BITS
 
 
 def uuid7_milliseconds(value: UUID) -> int:
