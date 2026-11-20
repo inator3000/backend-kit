@@ -860,10 +860,18 @@ async def run_cross_workspace_probes(
 _ID_SEPARATORS = re.compile(r"[\s/?&=#,;'\"<>()\[\]{}]+")
 
 
+_URL_OR_LIST = re.compile(r"[/?=,&]")
+
+
 def _id_tokens(text: str) -> set[str]:
-    """``text`` and the parts a URL or a list in it splits into."""
+    """``text`` and, when it is URL- or list-shaped, the parts it splits into.
+
+    Free text stays whole: a number word in B's note is not an id B sees.
+    """
 
     decoded = unquote(text)
+    if not _URL_OR_LIST.search(decoded):
+        return {decoded}
     return {decoded, *(part for part in _ID_SEPARATORS.split(decoded) if part)}
 
 

@@ -67,8 +67,10 @@ def make_app(*, check_order_items: bool = False) -> FastAPI:
         return {"deleted": len(body.ids)}
 
     @app.get("/notes")
-    def list_notes(x_workspace: str = Header()) -> list[str]:
-        return [note for note, ws in notes.items() if ws == x_workspace]
+    def list_notes(x_workspace: str = Header()) -> dict[str, Any]:
+        own = [note for note, ws in notes.items() if ws == x_workspace]
+        # Free text with a number word in it: "2" there is not a note id.
+        return {"ids": own, "summary": f"{x_workspace} has notes 2 and more"}
 
     @app.delete("/notes/{note_id}", status_code=204)
     def delete_note(note_id: str, x_workspace: str = Header()) -> None:
