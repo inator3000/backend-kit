@@ -92,10 +92,19 @@ async def postgres_timezone_names(connection: Any) -> frozenset[str]:
     return frozenset(result.scalars())
 
 
+def _request_timezone_name(value: str) -> str:
+    # The 422 a request gets must not repeat what was sent (a token pasted
+    # into the wrong field), unlike the operator-facing messages above.
+    try:
+        return canonical_timezone_name(value)
+    except InvalidTimezoneError:
+        raise InvalidTimezoneError("unknown IANA timezone") from None
+
+
 IanaTimezoneName = Annotated[
     str,
     StringConstraints(min_length=1, max_length=255),
-    AfterValidator(canonical_timezone_name),
+    AfterValidator(_request_timezone_name),
 ]
 """Pydantic/FastAPI type for a canonical, resolvable IANA timezone name."""
 

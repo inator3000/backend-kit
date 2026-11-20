@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo, reset_tzpath
 
 import pytest
 from fastapi import FastAPI, Query
+from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
@@ -26,6 +27,7 @@ from inator_backend_kit.datetimes import (
     local_month_utc_bounds,
     local_year_utc_bounds,
 )
+from inator_backend_kit.http_errors import request_validation_error_handler
 from inator_backend_kit.invites import _status
 
 
@@ -113,6 +115,23 @@ def test_iana_timezone_name_is_a_reusable_fastapi_contract() -> None:
 
     response = client.get("/calendar", params={"time_zone": "Mars/Olympus_Mons"})
     assert response.status_code == 422
+
+
+def test_a_refused_request_timezone_is_not_repeated_in_the_422() -> None:
+    app = FastAPI()
+    app.add_exception_handler(RequestValidationError, request_validation_error_handler)
+
+    @app.get("/calendar")
+    async def calendar(time_zone: IanaTimezoneName = "UTC") -> dict[str, str]:
+        return {"timezone": time_zone}
+
+    pasted = "s3cr3t-token-pasted-into-the-wrong-field"
+    for sent in (pasted, f"Etc/{pasted}", f" {pasted} "):
+        response = TestClient(app).get("/calendar", params={"time_zone": sent})
+
+        assert response.status_code == 422
+        assert "s3cr3t" not in response.text
+        assert response.json()["detail"][0]["loc"] == ["query", "time_zone"]
 
 
 def test_local_day_bounds_follow_spring_and_fall_dst() -> None:
