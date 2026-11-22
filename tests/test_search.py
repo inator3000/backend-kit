@@ -254,6 +254,20 @@ def test_an_api_token_needs_the_all_scope_unless_the_app_names_a_narrower_one(
     assert status(narrow_ok, "api_token", "photos") == 403
 
 
+def test_a_refused_token_spends_none_of_the_actors_rate_budget(tmp_path) -> None:
+    client = _client(tmp_path, [Notes()], rate_limit_per_minute=2)
+    narrow = {"X-Auth": "api_token", "X-Token-Scopes": "measurements"}
+
+    refused = [
+        client.get("/api/search", params={"q": "rack"}, headers=narrow).status_code
+        for _ in range(3)
+    ]
+    browser = client.get("/api/search", params={"q": "rack"}, headers={"X-Auth": "jwt"})
+
+    assert refused == [403, 403, 403]
+    assert browser.status_code == 200
+
+
 def test_titles_subtitles_and_notices_are_capped(tmp_path) -> None:
     @dataclass
     class Long:

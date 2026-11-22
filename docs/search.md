@@ -56,8 +56,10 @@ app.include_router(create_search_router(SearchConfig(registry, context=get_app_c
   the next still reads, including on PostgreSQL, where a failed statement aborts the
   transaction otherwise. After `budget_seconds` (default 2), providers not yet asked answer
   `timeout`. The budget is no deadline: a provider already asked runs to its end, so bound
-  a slow one with the app's `statement_timeout` (`EngineConfig(statement_timeout_seconds=…)`,
-  503 `database_busy`) and keep its query on an index.
+  a slow one with the app's `statement_timeout` (`EngineConfig(statement_timeout_seconds=…)`)
+  and keep its query on an index. A provider cut off that way fails inside its savepoint: its
+  group answers `unavailable` and the request still answers 200 (no 503 `database_busy` on
+  this route).
 - Bounds: `q` 1..200 characters (stripped), `limit` 1..10 hits per group (default 5), titles,
   subtitles, notices and meta values cut at 200 characters, and
   `providers=a,b` narrows the search (unknown keys are ignored). The limit is 120 requests a
