@@ -18,7 +18,8 @@ Releases before this file existed are described in their
   Asymmetric ID-token signatures only. Accounts made on first sign-in get a
   username from `preferred_username` in Ukraine's national transliteration.
   An application that uses it adds one table, `oidc_identities`; nothing else
-  changes for applications that do not. See `docs/oidc.md`.
+  changes for applications that do not. Provisional until Thinginator3000
+  runs on it. See `docs/oidc.md`.
 
 ## 1.16.1 — 2026-11-20
 

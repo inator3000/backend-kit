@@ -1,0 +1,486 @@
+"""The single sign-on commands and queries over :class:`OidcUnitOfWork`.
+
+:class:`OidcService` is what the routes call, one call per request. Each
+command owns its transaction: it reads, decides, writes, builds its answer,
+then commits; a refusal is an :class:`SsoError` and rolls back. A command
+that checks the caller's password reads the hash in a unit of work it leaves
+before bcrypt runs, so a burst of attempts does not hold database connections.
+
+The lockout guard: nobody is left without a way in. A way in is a password
+the account has, with password sign-in on for the instance, or a linked
+identity at the enabled provider's issuer. Unlinking and removing one's
+password are refused (409) when they would leave the caller none;
+``PASSWORD_LOGIN=off`` takes effect only once an admin has an identity at the
+enabled provider (``password_login``). ``PASSWORD_LOGIN_BREAK_GLASS`` is the
+admins' emergency way back when the provider is down.
+
+The redirect commands (:meth:`OidcService.start`, :meth:`OidcService.callback`)
+answer a :class:`Redirect`: where the browser goes and which cookies change.
+The routes turn it into the response; the service never sees one.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .._account_state import is_account_disabled
+from ..auth import AuthConfig
+from ..ids import entity_id_parser_for_model
+from ..password_login import NO_PASSWORD, PasswordLoginPolicy, has_password
+from ..security import verify_password
+from .config import OidcConfig, safe_next_path
+from .contracts import (
+    AdminSsoOut,
+    AdminSsoTestOut,
+    AuthorizeUrlOut,
+    IdentityOut,
+    SignInMethodsOut,
+    SignInOptionsOut,
+    SignInProviderOut,
+)
+from .errors import (
+    CurrentPasswordInvalid,
+    IdentityNotFound,
+    LastSignInMethod,
+    SsoAlreadyLinked,
+    SsoNotConfigured,
+    SsoProviderUnavailable,
+)
+from .ports import OidcProviderPort, SessionIssuer
+from .provider import ASYMMETRIC_KEY_TYPES, OidcError, VerifiedIdentity
+from .settings import DEFAULT_SLUG, ProviderSettings
+from .sql import OidcUnitOfWork
+from .state import ConsumedStates, SignInAttempt, states_match, unseal
+from .usernames import username_candidates
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Redirect:
+    """A redirect route's answer.
+
+    ``url`` is the provider's authorization URL (``start``); otherwise the
+    browser goes to ``path`` + ``query`` on the application's origin.
+    ``attempt`` is a new state cookie to set, ``clear_state`` drops the old
+    one, ``session`` is a browser session to sign the browser into.
+    """
+
+    slug: str
+    path: str = "/"
+    query: dict[str, str] = field(default_factory=dict)
+    url: str | None = None
+    attempt: SignInAttempt | None = None
+    clear_state: bool = False
+    session: tuple[str, datetime] | None = None
+
+
+@dataclass(frozen=True)
+class LinkStarted:
+    answer: AuthorizeUrlOut
+    attempt: SignInAttempt
+
+
+@dataclass
+class OidcFeature:
+    """What every request's :class:`OidcService` shares (one per application)."""
+
+    oidc: OidcConfig
+    auth: AuthConfig
+    policy: PasswordLoginPolicy
+    provider: OidcProviderPort
+    new_session: SessionIssuer
+    state_key: bytes
+    redirect_uri: Callable[[str], str]
+    start_url: Callable[[str], str]
+    consumed: ConsumedStates = field(default_factory=ConsumedStates)
+
+    def __post_init__(self) -> None:
+        self.parse_user_id = entity_id_parser_for_model(self.auth.user_model, self.auth.id_parser)
+        self.parse_identity_id = entity_id_parser_for_model(self.oidc.identity_model)
+
+    def service(self, session: AsyncSession) -> OidcService:
+        return OidcService(
+            self,
+            lambda: OidcUnitOfWork(session, self.auth.user_model, self.oidc.identity_model),
+        )
+
+
+class OidcService:
+    def __init__(self, feature: OidcFeature, unit_of_work: Callable[[], OidcUnitOfWork]) -> None:
+        self._f = feature
+        self._cfg = feature.oidc
+        self._policy = feature.policy
+        self._unit_of_work = unit_of_work
+
+    # Helpers
+
+    def _provider_out(self, provider: ProviderSettings) -> SignInProviderOut:
+        return SignInProviderOut(
+            slug=provider.slug, label=provider.label, start_url=self._f.start_url(provider.slug)
+        )
+
+    @staticmethod
+    def _ways_in(
+        user: Any, identities: list[Any], provider: ProviderSettings | None, *, instance_password: bool
+    ) -> tuple[bool, bool]:
+        password = has_password(user) and instance_password
+        sso = provider is not None and any(i.issuer == provider.issuer for i in identities)
+        return password, sso
+
+    async def _methods_out(self, uow: OidcUnitOfWork, user: Any) -> SignInMethodsOut:
+        provider = self._cfg.enabled_provider()
+        instance_password = await self._policy.instance_enabled(uow.session)
+        identities = await uow.accounts.identities_of(user.id)
+        out: list[IdentityOut] = []
+        for identity in identities:
+            rest = [i for i in identities if i.id != identity.id]
+            password, sso = self._ways_in(user, rest, provider, instance_password=instance_password)
+            out.append(
+                IdentityOut(
+                    id=str(identity.id),
+                    provider=identity.provider,
+                    label=(
+                        provider.label
+                        if provider is not None and provider.issuer == identity.issuer
+                        else identity.provider
+                    ),
+                    email=identity.email,
+                    created_at=identity.created_at,
+                    last_login_at=identity.last_login_at,
+                    can_unlink=password or sso,
+                )
+            )
+        _, sso = self._ways_in(user, identities, provider, instance_password=instance_password)
+        linked_issuers = {i.issuer for i in identities}
+        return SignInMethodsOut(
+            has_password=has_password(user),
+            password_login_instance=instance_password,
+            can_remove_password=has_password(user) and sso,
+            identities=out,
+            linkable=(
+                [self._provider_out(provider)]
+                if provider is not None and provider.issuer not in linked_issuers
+                else []
+            ),
+        )
+
+    async def _verify_password(self, user_id: Any, password: str) -> None:
+        """CurrentPasswordInvalid unless ``password`` is the account's."""
+
+        async with self._unit_of_work() as uow:
+            user = await uow.accounts.user(user_id)
+            stored = (user.password_hash or NO_PASSWORD) if user is not None else NO_PASSWORD
+        # The unit of work is left: no connection is held while bcrypt runs.
+        valid = bool(stored) and await self._f.auth.password_work_limiter.run(
+            verify_password, password, stored
+        )
+        if not valid:
+            raise CurrentPasswordInvalid()
+
+    async def _user(self, uow: OidcUnitOfWork, user_id: Any) -> Any:
+        user = await uow.accounts.user(user_id)
+        if user is None:
+            raise IdentityNotFound()
+        return user
+
+    # Queries
+
+    async def sign_in_options(self) -> SignInOptionsOut:
+        provider = self._cfg.enabled_provider()
+        async with self._unit_of_work() as uow:
+            instance_password = await self._policy.instance_enabled(uow.session)
+        return SignInOptionsOut(
+            password_login=instance_password or self._policy.break_glass,
+            providers=[self._provider_out(provider)] if provider is not None else [],
+        )
+
+    async def sign_in_methods(self, user_id: Any) -> SignInMethodsOut:
+        async with self._unit_of_work() as uow:
+            return await self._methods_out(uow, await self._user(uow, user_id))
+
+    async def admin_status(self) -> AdminSsoOut:
+        provider = self._cfg.provider
+        enabled = self._cfg.enabled_provider()
+        async with self._unit_of_work() as uow:
+            lockout = (
+                None if self._policy.switched_on else await self._policy.lockout_reason(uow.session)
+            )
+            without = await uow.accounts.accounts_without_identity_at(
+                enabled.issuer if enabled is not None else None
+            )
+        return AdminSsoOut(
+            configured=provider is not None,
+            enabled=enabled is not None,
+            label=provider.label if provider else None,
+            issuer=provider.issuer if provider else None,
+            client_id=provider.client_id if provider else None,
+            client_secret_set=bool(self._cfg.client_secret),
+            redirect_uri=self._f.redirect_uri(provider.slug if provider else DEFAULT_SLUG),
+            registration=self._cfg.registration,
+            password_login=self._policy.switched_on,
+            password_login_effective=self._policy.switched_on or lockout is not None,
+            password_login_lockout=lockout,
+            accounts_without_sso=without,
+            break_glass=self._policy.break_glass,
+        )
+
+    async def admin_test(self) -> AdminSsoTestOut:
+        """Discovery, JWKS and asymmetric signing of the configured provider."""
+
+        provider = self._cfg.provider
+        if provider is None:
+            return AdminSsoTestOut(
+                ok=False, issuer="", error="OIDC_ISSUER and OIDC_CLIENT_ID are not set"
+            )
+        issuer = provider.issuer
+        try:
+            discovery = await self._f.provider.discover(issuer, fresh=True)
+            keys = await self._f.provider.keys(discovery, fresh=True)
+        except OidcError as exc:
+            return AdminSsoTestOut(ok=False, issuer=issuer, error=exc.reason)
+        if not any(key.key_type in ASYMMETRIC_KEY_TYPES for key in keys.keys):
+            return AdminSsoTestOut(
+                ok=False,
+                issuer=issuer,
+                error=(
+                    "the JWKS has no public signing key "
+                    "(in Authentik: pick a signing key in the provider)"
+                ),
+            )
+        return AdminSsoTestOut(ok=True, issuer=issuer, algorithms=list(discovery.algorithms))
+
+    # Commands
+
+    async def start_link(self, user_id: Any, slug: str, password: str) -> LinkStarted:
+        """With the caller's password, an authorization URL whose callback links."""
+
+        await self._verify_password(user_id, password)
+        provider = self._cfg.enabled_provider(slug)
+        if provider is None:
+            raise SsoNotConfigured()
+        async with self._unit_of_work() as uow:
+            # Read before the unit of work ends: its rollback expires the rows.
+            issuers = {i.issuer for i in await uow.accounts.identities_of(user_id)}
+        if provider.issuer in issuers:
+            raise SsoAlreadyLinked(provider.label)
+        try:
+            discovery = await self._f.provider.discover(provider.issuer)
+        except OidcError as exc:
+            logger.warning("SSO link (%s): %s", provider.issuer, exc.reason)
+            raise SsoProviderUnavailable(provider.label) from exc
+        attempt = SignInAttempt.new(
+            slug=slug, intent="link", user_id=str(user_id), next_path=self._cfg.account_path
+        )
+        url = self._f.provider.authorization_url(
+            discovery, provider, redirect_uri=self._f.redirect_uri(slug),
+            state=attempt.state, nonce=attempt.nonce, code_verifier=attempt.code_verifier,
+        )
+        return LinkStarted(answer=AuthorizeUrlOut(authorize_url=url), attempt=attempt)
+
+    async def unlink(self, user_id: Any, identity_id: str, password: str) -> SignInMethodsOut:
+        await self._verify_password(user_id, password)
+        try:
+            parsed = self._f.parse_identity_id(identity_id)
+        except Exception:
+            raise IdentityNotFound() from None
+        async with self._unit_of_work() as uow:
+            user = await self._user(uow, user_id)
+            identities = await uow.accounts.identities_of(user.id)
+            target = next((i for i in identities if i.id == parsed), None)
+            if target is None:
+                raise IdentityNotFound()
+            password_ok, sso = self._ways_in(
+                user, [i for i in identities if i.id != target.id], self._cfg.enabled_provider(),
+                instance_password=await self._policy.instance_enabled(uow.session),
+            )
+            if not (password_ok or sso):
+                raise LastSignInMethod("This is your only way to sign in")
+            await uow.accounts.delete_identity(target)
+            answer = await self._methods_out(uow, user)
+            await uow.commit()
+            return answer
+
+    async def remove_password(self, user_id: Any, password: str) -> SignInMethodsOut:
+        """The account goes without a password; an admin's reset code gives one back."""
+
+        await self._verify_password(user_id, password)
+        async with self._unit_of_work() as uow:
+            user = await self._user(uow, user_id)
+            _, sso = self._ways_in(
+                user, await uow.accounts.identities_of(user.id), self._cfg.enabled_provider(),
+                instance_password=True,
+            )
+            if not sso:
+                raise LastSignInMethod(
+                    "Link single sign-on first: without a password you would have no way in"
+                )
+            user.password_hash = NO_PASSWORD
+            await uow.accounts.reload(user)
+            answer = await self._methods_out(uow, user)
+            await uow.commit()
+            return answer
+
+    async def start(self, slug: str, next_path: str | None) -> Redirect:
+        provider = self._cfg.enabled_provider(slug)
+        if provider is None:
+            return Redirect(slug, self._cfg.login_path, {"sso_error": "not_configured"})
+        try:
+            discovery = await self._f.provider.discover(provider.issuer)
+        except OidcError as exc:
+            logger.warning("SSO start (%s): %s", provider.issuer, exc.reason)
+            return Redirect(slug, self._cfg.login_path, {"sso_error": exc.code})
+        attempt = SignInAttempt.new(slug=slug, next_path=safe_next_path(next_path))
+        url = self._f.provider.authorization_url(
+            discovery, provider, redirect_uri=self._f.redirect_uri(slug),
+            state=attempt.state, nonce=attempt.nonce, code_verifier=attempt.code_verifier,
+        )
+        return Redirect(slug, url=url, attempt=attempt)
+
+    async def callback(
+        self,
+        slug: str,
+        *,
+        sealed_attempt: str | None,
+        state: str | None,
+        code: str | None,
+        error: str | None,
+        rate_limited: bool,
+    ) -> Redirect:
+        """Back from the provider: sign in, link or register, and say where to go."""
+
+        attempt = unseal(sealed_attempt, self._f.state_key)
+        linking = attempt is not None and attempt.intent == "link"
+
+        def fail(reason: str) -> Redirect:
+            if linking:
+                return Redirect(slug, self._cfg.account_path, {"sso_link": reason}, clear_state=True)
+            return Redirect(slug, self._cfg.login_path, {"sso_error": reason}, clear_state=True)
+
+        if (
+            attempt is None
+            or attempt.slug != slug
+            or not states_match(attempt.state, state)
+            or not self._f.consumed.consume(attempt.state)
+        ):
+            return fail("state_invalid")
+        if error is not None:
+            return fail("cancelled" if error == "access_denied" else "provider_error")
+        if not code:
+            return fail("provider_error")
+        if rate_limited:
+            return fail("rate_limited")
+        provider = self._cfg.enabled_provider(slug)
+        if provider is None:
+            return fail("not_configured")
+        port = self._f.provider
+        try:
+            discovery = await port.discover(provider.issuer)
+            id_token = await port.exchange_code(
+                discovery, provider, client_secret=self._cfg.client_secret, code=code,
+                redirect_uri=self._f.redirect_uri(slug), code_verifier=attempt.code_verifier,
+            )
+            verified = await port.verify_id_token(discovery, provider, id_token, nonce=attempt.nonce)
+        except OidcError as exc:
+            logger.warning("SSO callback (%s): %s", provider.issuer, exc.reason)
+            return fail(exc.code)
+        if linking:
+            return await self._link(slug, attempt, provider, verified, fail)
+        return await self._sign_in(slug, attempt, provider, verified, fail)
+
+    async def _link(
+        self,
+        slug: str,
+        attempt: SignInAttempt,
+        provider: ProviderSettings,
+        verified: VerifiedIdentity,
+        fail: Callable[[str], Redirect],
+    ) -> Redirect:
+        try:
+            owner_id = self._f.parse_user_id(attempt.user_id)
+        except Exception:
+            return fail("state_invalid")
+        async with self._unit_of_work() as uow:
+            owner = await uow.accounts.user(owner_id)
+            if owner is None or is_account_disabled(owner):
+                return fail("account_disabled")
+            linked = await uow.accounts.identity_by_subject(verified.issuer, verified.subject)
+            if linked is not None:
+                return fail("linked" if linked.user_id == owner.id else "identity_in_use")
+            if any(i.issuer == verified.issuer for i in await uow.accounts.identities_of(owner.id)):
+                return fail("already_linked")
+            try:
+                await uow.accounts.add_identity(
+                    user_id=owner.id, provider=provider.slug, issuer=verified.issuer,
+                    subject=verified.subject, email=verified.email,
+                )
+                await uow.commit()
+            except IntegrityError:
+                return fail("identity_in_use")
+        return Redirect(slug, self._cfg.account_path, {"sso_link": "linked"}, clear_state=True)
+
+    async def _sign_in(
+        self,
+        slug: str,
+        attempt: SignInAttempt,
+        provider: ProviderSettings,
+        verified: VerifiedIdentity,
+        fail: Callable[[str], Redirect],
+    ) -> Redirect:
+        now = datetime.fromtimestamp(self._cfg.clock(), timezone.utc)
+        async with self._unit_of_work() as uow:
+            linked = await uow.accounts.identity_by_subject(verified.issuer, verified.subject)
+            if linked is not None:
+                user = await uow.accounts.user(linked.user_id)
+                if user is None or is_account_disabled(user):
+                    return fail("account_disabled")
+                linked.last_login_at = now
+                if verified.email is not None:
+                    linked.email = verified.email
+            else:
+                if not self._cfg.registration:
+                    return fail("not_linked")
+                try:
+                    user = await self._register(uow, verified)
+                    if user is None:
+                        return fail("registration_unavailable")
+                    await uow.accounts.add_identity(
+                        user_id=user.id, provider=provider.slug, issuer=verified.issuer,
+                        subject=verified.subject, email=verified.email, last_login_at=now,
+                    )
+                except IntegrityError:
+                    # A concurrent first sign-in of the same identity, or a name taken meanwhile.
+                    return fail("registration_unavailable")
+            session = await self._f.new_session(user.id, uow.session)
+            await uow.commit()
+        return Redirect(slug, attempt.next_path, clear_state=True, session=session)
+
+    async def _register(self, uow: OidcUnitOfWork, identity: VerifiedIdentity) -> Any | None:
+        """A new account for ``identity`` (not committed); None when none can be made."""
+
+        if not await uow.accounts.any_user():
+            # The first account still registers with BOOTSTRAP_CODE.
+            return None
+        email = None
+        if identity.email_verified and identity.email:
+            # Never joined to an account that has it: the new one goes without.
+            email = None if await uow.accounts.email_taken(identity.email) else identity.email
+        candidates = username_candidates(identity.preferred_username, identity.email)
+        taken = await uow.accounts.taken_usernames(candidates)
+        username = next((c for c in candidates if c not in taken), None)
+        if username is None:
+            return None
+        fields: dict[str, Any] = {"username": username, "password_hash": NO_PASSWORD}
+        if email is not None:
+            fields["email"] = email
+        user = await uow.accounts.add_user(**fields)
+        if self._f.auth.after_register_fn is not None:
+            await self._f.auth.after_register_fn(user, uow.session)
+        return user

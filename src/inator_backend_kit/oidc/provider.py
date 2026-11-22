@@ -108,6 +108,8 @@ class OidcProviderClient:
 
     transport: httpx.AsyncBaseTransport | None = None
     clock: Any = time.time
+    # Accept http:// endpoints (local development only, as for the issuer).
+    allow_insecure: bool = False
     _discovery: dict[str, _Cached] = field(default_factory=dict)
     _jwks: dict[str, _Cached] = field(default_factory=dict)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -154,7 +156,9 @@ class OidcProviderClient:
         endpoints = {}
         for name in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
             value = document.get(name)
-            if not isinstance(value, str) or not value.startswith(("https://", "http://")):
+            schemes = ("https://", "http://") if self.allow_insecure else ("https://",)
+            # The token endpoint gets the client secret: never over plain HTTP.
+            if not isinstance(value, str) or not value.startswith(schemes):
                 raise OidcError("provider_error", f"discovery has no usable {name}")
             endpoints[name] = value
         announced = document.get("id_token_signing_alg_values_supported") or ["RS256"]
@@ -169,7 +173,7 @@ class OidcProviderClient:
         self._discovery[issuer] = _Cached(discovery, now)
         return discovery
 
-    async def _keys(self, discovery: Discovery, *, fresh: bool = False) -> KeySet:
+    async def keys(self, discovery: Discovery, *, fresh: bool = False) -> KeySet:
         now = self.clock()
         cached = self._jwks.get(discovery.jwks_uri)
         if not fresh and cached and now - cached.fetched_at < JWKS_TTL_SECONDS:
@@ -269,11 +273,11 @@ class OidcProviderClient:
             raise OidcError("token_invalid", "the ID token is not a JWS") from exc
         if header.get("alg") not in discovery.algorithms:
             raise OidcError("token_invalid", f"algorithm {header.get('alg')!r} refused")
-        keys = await self._keys(discovery)
+        keys = await self.keys(discovery)
         kid = header.get("kid")
         if kid is not None and not any(k.kid == kid for k in keys.keys):
             # A rotated key: fetch the set once more before refusing.
-            keys = await self._keys(discovery, fresh=True)
+            keys = await self.keys(discovery, fresh=True)
         try:
             claims = jwt.decode(id_token, keys, algorithms=list(discovery.algorithms)).claims
         except (JoseError, ValueError) as exc:

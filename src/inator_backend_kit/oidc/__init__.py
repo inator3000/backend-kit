@@ -4,10 +4,22 @@ Install with the ``oidc`` extra. The application adds one model and its
 migration (the ``oidc_identities`` table) and passes
 ``oidc=oidc_config_from_env(OidcIdentity)`` to ``create_auth_bundle``.
 Everything is configured in the environment (``settings``): nothing changes
-until ``OIDC_ISSUER`` and ``OIDC_CLIENT_ID`` are set. ``router`` describes
+until ``OIDC_ISSUER`` and ``OIDC_CLIENT_ID`` are set. ``service`` describes
 the routes and the lockout guard, ``state`` the attempt cookie,
 ``provider`` the ID-token checks, ``usernames`` the names of accounts it
 makes, ``testing`` a fake provider for tests.
+
+The feature is laid out as the kit's shared feature modules are
+(docs/application-architecture.md): ``config`` and ``settings`` (the
+environment), ``contracts`` (strict request and response models),
+``errors`` (``SsoError`` and its catalog), ``sql`` (repository and unit of
+work), ``ports`` (the provider and the session issuer; ``provider`` is the
+HTTP adapter), ``service`` (every command and query), and the thin routes
+in ``http`` (JSON) and ``redirects`` (the browser's round trip).
+
+Provisional: Thinginator3000 is its first application, with
+``@inator/ui-kit``'s single sign-on parts of the same round. Until it runs
+on it, the module may change in a minor release.
 """
 
 from ..password_login import (
@@ -17,13 +29,16 @@ from ..password_login import (
 )
 from .models import IntegerUserOidcIdentityMixin, UUIDv7OidcIdentityMixin
 from .provider import ASYMMETRIC_ALGORITHMS, OidcError, OidcProviderClient
-from .router import (
+from .config import OidcConfig, oidc_config_from_env, password_login_policy_for
+from .errors import (
     LAST_SIGN_IN_METHOD,
-    OidcConfig,
-    create_oidc_routers,
-    oidc_config_from_env,
-    password_login_policy_for,
+    SSO_ERROR_CATALOG,
+    SsoError,
+    install_sso_error_handler,
 )
+from .http import create_oidc_routers
+from .ports import OidcProviderPort, SessionIssuer
+from .service import OidcFeature, OidcService, Redirect
 from .settings import (
     AUTO_REGISTER_ENV,
     BUTTON_LABEL_ENV,
@@ -51,14 +66,22 @@ __all__ = [
     "LAST_SIGN_IN_METHOD",
     "OidcConfig",
     "OidcError",
+    "OidcFeature",
     "OidcProviderClient",
+    "OidcProviderPort",
+    "OidcService",
     "PASSWORD_LOGIN_DISABLED",
     "PASSWORD_LOGIN_ENV",
     "PasswordLoginPolicy",
     "ProviderSettings",
+    "Redirect",
+    "SSO_ERROR_CATALOG",
+    "SessionIssuer",
+    "SsoError",
     "SsoSettings",
     "UUIDv7OidcIdentityMixin",
     "create_oidc_routers",
+    "install_sso_error_handler",
     "normalized_username",
     "oidc_config_from_env",
     "password_login_policy_for",

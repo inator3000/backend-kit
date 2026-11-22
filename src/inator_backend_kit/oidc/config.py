@@ -1,0 +1,105 @@
+"""What single sign-on needs besides the ``AuthConfig``, and where it comes from."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Any, Callable
+
+import httpx
+
+from ..password_login import PasswordLoginPolicy, break_glass_from_env
+from .settings import ProviderSettings, sso_settings_from_env
+
+
+@dataclass
+class OidcConfig:
+    """What single sign-on needs besides the ``AuthConfig``.
+
+    identity_model:   the application's ``*OidcIdentityMixin`` model.
+    provider:         the provider (``OIDC_ISSUER``, ``OIDC_CLIENT_ID``,
+                      ``OIDC_BUTTON_LABEL``, ``OIDC_ENABLED``); None: no SSO.
+    client_secret:    the confidential client's secret (``OIDC_CLIENT_SECRET``);
+                      None makes a public client that proves itself by PKCE.
+    registration:     create an account on an unknown identity's first
+                      sign-in (``OIDC_AUTO_REGISTER``).
+    password_login:   password sign-in for the instance (``PASSWORD_LOGIN``),
+                      subject to the lockout guard.
+    api_prefix:       where the application mounts the kit's routers; the
+                      redirect URI is ``public_origin + api_prefix +
+                      /auth/oidc/<slug>/callback``.
+    login_path:       the SPA's sign-in page, told ``?sso_error=<code>``.
+    account_path:     the SPA's account settings, told ``?sso_link=<code>``.
+    transport:        an ``httpx`` transport for the provider (tests pass the
+                      fake provider of ``inator_backend_kit.oidc.testing``).
+    allow_insecure_issuer:
+                      accept ``http://`` issuers and endpoints (local
+                      development only).
+    """
+
+    identity_model: type
+    provider: ProviderSettings | None = None
+    client_secret: str | None = None
+    registration: bool = False
+    password_login: bool = True
+    api_prefix: str = "/api"
+    login_path: str = "/login"
+    account_path: str = "/settings/account"
+    transport: httpx.AsyncBaseTransport | None = None
+    allow_insecure_issuer: bool = False
+    clock: Callable[[], float] = time.time
+
+    def enabled_provider(self, slug: str | None = None) -> ProviderSettings | None:
+        """The provider while it is enabled (and named ``slug``, if given)."""
+
+        provider = self.provider
+        if provider is None or not provider.enabled:
+            return None
+        if slug is not None and provider.slug != slug:
+            return None
+        return provider
+
+
+def oidc_config_from_env(identity_model: type, **overrides: Any) -> OidcConfig:
+    """``OidcConfig`` from the environment (``settings``); raises ``ValueError``
+    naming the variable that cannot be used, so the application stops at startup."""
+
+    settings = sso_settings_from_env(
+        allow_insecure_issuer=bool(overrides.get("allow_insecure_issuer", False))
+    )
+    values: dict[str, Any] = {
+        "provider": settings.provider,
+        "client_secret": settings.client_secret,
+        "registration": settings.registration,
+        "password_login": settings.password_login,
+    }
+    values.update(overrides)
+    return OidcConfig(identity_model=identity_model, **values)
+
+
+def password_login_policy_for(oidc: OidcConfig, user_model: type) -> PasswordLoginPolicy:
+    """The password sign-in policy single sign-on brings (``password_login``)."""
+
+    provider = oidc.enabled_provider()
+    return PasswordLoginPolicy(
+        switched_on=oidc.password_login,
+        break_glass=break_glass_from_env(),
+        sso_issuer=provider.issuer if provider is not None else None,
+        identity_model=oidc.identity_model,
+        user_model=user_model,
+    )
+
+
+def safe_next_path(value: str | None) -> str:
+    """A same-origin path to land on after sign-in; ``/`` for anything else."""
+
+    if (
+        not value
+        or len(value) > 512
+        or not value.startswith("/")
+        or value.startswith(("//", "/\\"))
+        or any(ch in value for ch in "\\\r\n\t")
+        or any(ord(ch) < 0x20 for ch in value)
+    ):
+        return "/"
+    return value

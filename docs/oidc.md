@@ -5,6 +5,15 @@ Authentik is the one it was built against. Install the `oidc` extra
 (`inator-backend-kit[oidc]`: Authlib's protocol helpers and its JOSE library
 `joserfc`, plus `httpx`).
 
+**Provisional.** Thinginator3000 is the first application, paired with the
+`@inator/ui-kit` release that ships `createSsoRoutes` and the single sign-on
+page parts. Until it runs on them, the module may change in a minor release.
+It is laid out like the kit's other shared feature modules
+(application-architecture.md): `OidcService` over `OidcUnitOfWork`, strict
+contracts, `SsoError` refusals with `SSO_ERROR_CATALOG`, the provider behind
+`OidcProviderPort`, and thin routes (`http` for JSON, `redirects` for the
+browser's round trip).
+
 ## In the application
 
 1. One model, next to the existing ones:
@@ -68,6 +77,10 @@ signed with an asymmetric algorithm.
    provider page, and `OIDC_BUTTON_LABEL=Authentik`. Restart.
 4. As an admin: Settings → Registration → Single sign-on → **Test**. Then
    Settings → Account → link your own account (current password required).
+5. Before `PASSWORD_LOGIN=off`: have **every** user link their account in
+   Settings → Account. With it off, an account without a linked identity has
+   no way in (an admin's reset code gives a password nobody may use). The
+   admin page counts them (`accounts_without_sso`).
 
 ## Accounts, usernames and the lockout guard
 
@@ -82,10 +95,13 @@ signed with an asymmetric algorithm.
 - Account owners link and unlink in Settings → Account (current password
   required) and, once linked, may remove their password. An admin's reset code
   gives such an account a password again.
-- `PASSWORD_LOGIN=off` takes effect only while SSO is enabled **and** an admin
-  has linked their own account at its issuer; until then passwords keep
-  working and the admin page says why.
-- Nothing that would leave an account without a way in is accepted (409).
+- `PASSWORD_LOGIN=off` takes effect only while SSO is enabled **and** an
+  enabled admin has linked their own account at its issuer; until then
+  passwords keep working and the admin page says why.
+- An account's own actions never leave it without a way in: unlinking the
+  last identity or removing the password then is refused (409). The instance
+  switch is the admin's decision: it shuts out every account not yet linked,
+  which the admin page counts.
 
 ## Break-glass (emergency only)
 
