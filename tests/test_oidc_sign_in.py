@@ -161,6 +161,7 @@ def _bad_token_cases():
         "expired": {"id_token_claims": {"exp": now - 120, "iat": now - 600}},
         "issued in the future": {"id_token_claims": {"iat": now + 600, "exp": now + 900}},
         "several audiences without azp": {"id_token_claims": {"aud": ["app-client", "other"]}},
+        "another client's azp": {"id_token_claims": {"azp": "someone-else"}},
         "no subject": {"id_token_claims": {"sub": None}},
         "a key outside the JWKS": {"sign_with": other_rsa_key()},
         "HS256 with the client id": {
@@ -258,3 +259,22 @@ async def test_auto_registration_turns_a_cyrillic_name_into_a_latin_username(tmp
     async with sso.client("198.51.100.4") as other:
         await sso_round_trip(other, sso.idp, subject="y2", preferred_username="ЮЛІЯ ЇЖАК")
         assert (await refreshed_user(other))["username"] == "yuliia-yizhak-2"
+
+
+async def test_the_first_account_is_never_made_by_sign_on(tmp_path):
+    sso = await deploy(tmp_path, registration=True)
+    async with sso.client() as browser:
+        done = await sso_round_trip(browser, sso.idp, subject="first", preferred_username="misaka")
+        assert landing(done) == ("/login", {"sso_error": "registration_unavailable"})
+        assert await refreshed_user(browser) is None
+    async with sso.sessions() as db:
+        assert (await db.execute(select(User))).scalars().all() == []
+
+
+async def test_a_provider_endpoint_over_plain_http_is_refused(tmp_path):
+    sso, admin = await _ready(tmp_path)
+    sso.idp.discovery_overrides["token_endpoint"] = sso.idp.base.replace("https://", "http://") + "/token"
+    async with sso.client() as http:
+        test = (await http.post("/api/admin/sso/test", headers=admin)).json()
+        assert test["ok"] is False and "token_endpoint" in test["error"]
+        assert landing(await http.get(START)) == ("/login", {"sso_error": "provider_error"})

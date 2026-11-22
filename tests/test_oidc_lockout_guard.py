@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import select
 
 from _oidc_deploy import (
     PASSWORD,
     SLUG,
+    OidcIdentity,
+    User,
     deploy,
     first_admin,
     invited,
@@ -297,3 +300,71 @@ async def test_the_admin_test_says_when_nothing_is_configured(tmp_path):
     async with sso.client() as http:
         out = (await http.post("/api/admin/sso/test", headers=admin)).json()
     assert out["ok"] is False and "OIDC_ISSUER" in out["error"]
+
+
+async def test_a_non_admins_link_does_not_switch_passwords_off(tmp_path):
+    sso, admin = await _ready(tmp_path, password_login=False)
+    user = await invited(sso, admin, "asuka")
+    async with sso.client() as http:
+        await link(http, user, sso.idp, subject="a")
+        assert (await _login(http, "misaka")).status_code == 200
+        settings = (await http.get("/api/admin/sso", headers=admin)).json()
+    assert settings["password_login_effective"] is True
+    assert settings["password_login_lockout"].startswith("no admin has linked")
+
+
+async def test_an_admins_link_at_another_issuer_does_not_switch_passwords_off(tmp_path):
+    sso, admin = await _ready(tmp_path, password_login=False)
+    async with sso.sessions() as db:
+        misaka = (await db.execute(select(User).where(User.username == "misaka"))).scalar_one()
+        db.add(OidcIdentity(
+            user_id=misaka.id, provider="old", issuer="https://old-idp.test/", subject="m",
+        ))
+        await db.commit()
+    async with sso.client() as http:
+        assert (await _login(http, "misaka")).status_code == 200
+
+
+async def test_passwords_come_back_when_the_only_linked_admin_is_disabled(tmp_path):
+    sso, admin = await _ready(tmp_path, password_login=False)
+    second = await invited(sso, admin, "asuka")
+    async with sso.client() as http:
+        users = (await http.get("/api/admin/users", headers=admin)).json()
+        asuka = next(u for u in users if u["username"] == "asuka")
+        await http.patch(f"/api/admin/users/{asuka['id']}", json={"is_admin": True}, headers=admin)
+        await link(http, second, sso.idp, subject="a")
+        assert (await _login(http, "misaka")).status_code == 403
+        disabled = await http.post(f"/api/admin/users/{asuka['id']}/disable", headers=admin)
+        assert disabled.status_code == 200, disabled.text
+        assert (await _login(http, "misaka")).status_code == 200
+
+
+async def test_the_admin_page_counts_the_accounts_sso_cannot_sign_in(tmp_path):
+    sso, admin = await _ready(tmp_path, password_login=False)
+    await invited(sso, admin, "asuka")
+    await invited(sso, admin, "shinji")
+    async with sso.client() as http:
+        before = (await http.get("/api/admin/sso", headers=admin)).json()
+        await link(http, admin, sso.idp, subject="m")
+        after = (await http.get("/api/admin/sso", headers=admin)).json()
+    assert before["accounts_without_sso"] == 3
+    # Password sign-in is off now: asuka and shinji have no way in.
+    assert (after["password_login_effective"], after["accounts_without_sso"]) == (False, 2)
+
+
+async def test_a_disabled_owner_cannot_finish_a_link(tmp_path):
+    sso, admin = await _ready(tmp_path)
+    user = await invited(sso, admin, "asuka")
+    async with sso.client("198.51.100.20") as http:
+        started = await http.post(
+            f"/api/auth/oidc/{SLUG}/link", json={"current_password": PASSWORD}, headers=user
+        )
+        assert started.status_code == 200, started.text
+        async with sso.client() as admin_http:
+            users = (await admin_http.get("/api/admin/users", headers=admin)).json()
+            asuka = next(u for u in users if u["username"] == "asuka")
+            await admin_http.post(f"/api/admin/users/{asuka['id']}/disable", headers=admin)
+        done = await http.get(sso.idp.authorize(started.json()["authorize_url"], subject="a"))
+        assert landing(done) == ("/settings/account", {"sso_link": "account_disabled"})
+    async with sso.sessions() as db:
+        assert (await db.execute(select(OidcIdentity))).scalars().all() == []
