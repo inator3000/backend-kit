@@ -228,6 +228,19 @@ async def test_read_all_leaves_what_arrived_after_the_user_looked_unread(db) -> 
 
 
 @pytest.mark.asyncio
+async def test_read_all_up_to_another_accounts_notification_marks_nothing(db) -> None:
+    n = notifier()
+    user, other = await a_user(db), await a_user(db)
+    await tell(db, n, user, "due:1", now=T0)
+    theirs = await tell(db, n, other, "due:1", now=T0 + timedelta(minutes=1))
+    async with db() as session, session.begin():
+        assert await n.read_all(session, user, up_to=theirs) == 0
+    async with db() as session:
+        assert await n.unread(session, user) == 1
+        assert await n.unread(session, other) == 1
+
+
+@pytest.mark.asyncio
 async def test_retention_lets_old_read_rows_go_and_keeps_recent_ones(db) -> None:
     n = notifier()
     user = await a_user(db)
