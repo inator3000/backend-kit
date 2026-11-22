@@ -14,11 +14,14 @@ Releases before this file existed are described in their
   as `GET /search?q=&limit=&providers=`. Groups keep the registry's order;
   each provider runs in its own savepoint, so one that fails answers
   `error: "unavailable"` and the rest still answer (on PostgreSQL too);
-  providers past the 2 s budget answer `timeout`. A provider limited to
+  providers not yet asked when the 2 s budget is spent answer `timeout`
+  (no deadline: the app's `statement_timeout` bounds a slow one). A provider limited to
   some roles is left out for the others. Hit and "see all" URLs must be
   paths of the app (`app_path_problem`). Rate limit per actor, 120 a
   minute by default. `title_score` ranks whole, start, word start and
-  substring matches. A provider answers `None` when its group has no place
+  substring matches. An API token needs the `all` scope (or one of
+  `SearchConfig.token_scopes`); titles, subtitles and notices are cut at
+  200 characters. A provider answers `None` when its group has no place
   for the text: the answer then has no group for it. No table, no
   migration.
 - `inator_backend_kit.search_testing.search_isolation_problems`: run the

@@ -3,15 +3,17 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from dataclasses import dataclass
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
-from fastapi import FastAPI, Header
+from fastapi import FastAPI, Header, Request
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from inator_backend_kit.context import OperationContext
+from inator_backend_kit.request_auth import set_request_auth_context
 from inator_backend_kit.search import (
     SearchConfig,
     SearchHit,
@@ -129,10 +131,24 @@ def _client(tmp_path, providers, **config) -> TestClient:
                 yield session
 
     def context(
+        request: Request,
         x_actor: str = Header(default="1"),
         x_workspace: str = Header(default=str(WS_A)),
         x_role: str = Header(default="viewer"),
+        x_auth: str | None = Header(default=None),
+        x_token_scopes: str | None = Header(default=None),
     ) -> OperationContext:
+        # As the kit's auth dependency leaves it: "jwt" or "api_token" with
+        # the token row's stored scopes (none stored: all).
+        if x_auth is not None:
+            set_request_auth_context(
+                request,
+                kind=x_auth,
+                user=None,
+                api_token=SimpleNamespace(scopes=x_token_scopes)
+                if x_auth == "api_token"
+                else None,
+            )
         return OperationContext(
             actor_id=int(x_actor), workspace_id=UUID(x_workspace), role=x_role
         )
@@ -211,6 +227,50 @@ def test_a_provider_answering_none_has_no_group_for_that_text(tmp_path) -> None:
     # Without hits the group is still there for a text it answers.
     assert [group["key"] for group in its_own["groups"]] == ["notes", "only"]
     assert its_own["groups"][1]["error"] is None
+
+
+def test_an_api_token_needs_the_all_scope_unless_the_app_names_a_narrower_one(
+    tmp_path,
+) -> None:
+    client = _client(tmp_path, [Notes()])
+    (tmp_path / "narrow").mkdir()
+    narrow_ok = _client(tmp_path / "narrow", [Notes()], token_scopes=("measurements",))
+
+    def status(on, auth: str, scopes: str | None = None) -> int:
+        headers = {"X-Auth": auth} | ({"X-Token-Scopes": scopes} if scopes else {})
+        return on.get("/api/search", params={"q": "rack"}, headers=headers).status_code
+
+    refused = client.get(
+        "/api/search",
+        params={"q": "rack"},
+        headers={"X-Auth": "api_token", "X-Token-Scopes": "measurements"},
+    )
+    assert refused.status_code == 403
+    assert refused.json()["detail"]["code"] == "api_token_scope_insufficient"
+    assert status(client, "api_token") == 200, "a token minted before scopes is all"
+    assert status(client, "api_token", "all") == 200
+    assert status(client, "jwt") == 200, "scopes narrow only API tokens"
+    assert status(narrow_ok, "api_token", "measurements") == 200
+    assert status(narrow_ok, "api_token", "photos") == 403
+
+
+def test_titles_subtitles_and_notices_are_capped(tmp_path) -> None:
+    @dataclass
+    class Long:
+        key: str = "long"
+        label: str = "Long"
+        roles: frozenset[str] | None = None
+
+        async def search(self, request, *, context, db) -> SearchResult:
+            hit = SearchHit(id="1", title="t" * 500, subtitle="s" * 500, url="/long")
+            return SearchResult(hits=[hit], notice="n" * 500)
+
+    group = _client(tmp_path, [Long()]).get("/api/search", params={"q": "x"}).json()
+    group = group["groups"][0]
+
+    assert len(group["hits"][0]["title"]) == 200
+    assert len(group["hits"][0]["subtitle"]) == 200
+    assert len(group["notice"]) == 200
 
 
 def test_a_failing_provider_answers_unavailable_and_the_next_still_reads(
@@ -346,3 +406,28 @@ def test_isolation_helper_tells_a_leaky_provider_from_a_filtered_one(tmp_path) -
     assert any(
         "returned 4 record(s) of both workspaces" in problem for problem in leaky
     )
+
+
+def test_isolation_helper_reports_a_provider_failing_for_the_twin(tmp_path) -> None:
+    @dataclass
+    class FailsForB(Notes):
+        async def search(self, request, *, context, db) -> SearchResult:
+            if context.workspace_id == WS_B:
+                raise RuntimeError("twin only")
+            return await Notes(leaky=True).search(request, context=context, db=db)
+
+    engine = create_async_engine(_database(tmp_path))
+
+    async def problems() -> list[str]:
+        async with async_sessionmaker(engine)() as db:
+            return await search_isolation_problems(
+                SearchRegistry([FailsForB()]),
+                db=db,
+                mine=OperationContext(actor_id=1, workspace_id=WS_A),
+                theirs=OperationContext(actor_id=2, workspace_id=WS_B),
+                texts=["ssd"],
+            )
+
+    assert asyncio.run(problems()) == [
+        "'ssd': provider 'notes' answered unavailable for the twin workspace"
+    ]

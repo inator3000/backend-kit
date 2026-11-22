@@ -37,6 +37,8 @@ from .api_models import StrictResponseModel
 from .context import OperationContext
 from .dependency_error_responses import declare_dependency_error_responses
 from .rate_limit import RATE_LIMITED, SlidingWindowRateLimiter
+from .request_auth import get_request_auth_context
+from .tokens import API_TOKEN_SCOPE_REFUSED, require_api_token_scope
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +50,8 @@ _KEY = re.compile(r"[a-z][a-z0-9_]{0,31}")
 # slash or a backslash that a browser reads as one: all of them leave the app.
 _OFF_APP = re.compile(r"^(?:[^/]*:|//|/\\|\\)")
 _META_MAX_KEYS = 12
+# Meta values, titles, subtitles and notes: a provider that hands over a
+# note's body ships at most this much of it per hit.
 _META_MAX_LENGTH = 200
 
 
@@ -246,8 +250,8 @@ def _hit_out(hit: SearchHit) -> SearchHitOut:
     }
     return SearchHitOut(
         id=hit.id,
-        title=hit.title,
-        subtitle=hit.subtitle,
+        title=hit.title[:_META_MAX_LENGTH],
+        subtitle=None if hit.subtitle is None else hit.subtitle[:_META_MAX_LENGTH],
         url=hit.url,
         icon=hit.icon,
         score=hit.score,
@@ -269,7 +273,11 @@ def _group(
         hits=[_hit_out(hit) for hit in hits],
         total=result.total if result is not None else None,
         more_url=result.more_url if result is not None else None,
-        notice=result.notice if result is not None else None,
+        notice=(
+            result.notice[:_META_MAX_LENGTH]
+            if result is not None and result.notice is not None
+            else None
+        ),
         error=error,
     )
 
@@ -286,8 +294,10 @@ async def run_search(
 ) -> SearchOut:
     """Ask every provider ``context`` may use, in order, each in its own
     savepoint: one that fails leaves the transaction usable for the next.
-    One that answers ``None`` has no group. Once ``budget_seconds`` have passed, the providers not asked yet answer
-    ``timeout``."""
+    One that answers ``None`` has no group. Once ``budget_seconds`` have
+    passed, the providers not asked yet answer ``timeout``. It is no
+    deadline: a provider already asked runs to its end, bounded only by the
+    application's ``statement_timeout``."""
 
     started = clock()
     groups: list[SearchGroupOut] = []
@@ -312,13 +322,17 @@ class SearchConfig:
 
     ``context`` is the application's workspace operation dependency (the
     same one its list routes read through: membership, role, an API token's
-    workspaces and scope), ``db`` its session dependency. Each actor may
-    search ``rate_limit_per_minute`` times a minute.
+    workspaces), ``db`` its session dependency. The search reads every
+    provider, so an API token needs the ``all`` scope, or one of
+    ``token_scopes`` when the application lets a narrower one search too;
+    others get 403 ``api_token_scope_insufficient``. Each actor may search
+    ``rate_limit_per_minute`` times a minute.
     """
 
     registry: SearchRegistry
     context: Callable[..., Any]
     db: Callable[..., Any]
+    token_scopes: tuple[str, ...] = ()
     rate_limit_per_minute: int = 120
     budget_seconds: float = 2.0
     clock: Callable[[], float] = monotonic
@@ -365,6 +379,12 @@ def create_search_router(cfg: SearchConfig, *, prefix: str = "/search") -> APIRo
         context: OperationContext = Depends(cfg.context),
         db: Any = Depends(cfg.db),
     ) -> SearchOut:
+        # The context dependency authenticated the request: with the kit's
+        # auth an API token's scopes are known by now. A narrow token
+        # ("measurements") passes a narrow list route's dependency, but the
+        # search reads every provider's titles.
+        if get_request_auth_context(request) is not None:
+            require_api_token_scope(request, *cfg.token_scopes)
         # Per actor, after the workspace check: one user's typing never
         # spends another's budget, and a refused caller spends nothing.
         setattr(request.state, _ACTOR_STATE, str(context.actor_id))
@@ -388,7 +408,7 @@ def create_search_router(cfg: SearchConfig, *, prefix: str = "/search") -> APIRo
             clock=cfg.clock,
         )
 
-    declare_dependency_error_responses(search, RATE_LIMITED)
+    declare_dependency_error_responses(search, RATE_LIMITED, API_TOKEN_SCOPE_REFUSED)
     return router
 
 

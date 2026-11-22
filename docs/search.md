@@ -33,8 +33,14 @@ app.include_router(create_search_router(SearchConfig(registry, context=get_app_c
 ## Contract
 
 - `context` is the app's **workspace operation dependency**, the same one as its list routes.
-  It covers membership, role, an API token's workspaces and read scope. Providers get the
-  verified `OperationContext` and must filter by `context.workspace_id`.
+  It covers membership, role and an API token's workspaces. Providers get the verified
+  `OperationContext` and must filter by `context.workspace_id`.
+- The search reads every provider, so an API token needs the `all` scope: a narrow token
+  (`measurements`) that passes a narrow list route's dependency gets 403
+  `api_token_scope_insufficient` here. `SearchConfig(token_scopes=("measurements",))` lets
+  a narrower scope search too. Browser (JWT) requests pass; scopes narrow only API tokens.
+  The check needs the kit's auth (`request_auth`); an app with its own auth enforces its
+  scopes in `context`.
 - Groups come back in registry order, and the router never re-sorts hits. Sort them in the
   provider, usually by `title_score` (1.0 whole title, 0.8 its start, 0.6 a word's start,
   0.4 inside, 0.2 another field) and then by your own order. The client shows a lone 1.0
@@ -49,8 +55,11 @@ app.include_router(create_search_router(SearchConfig(registry, context=get_app_c
 - Each provider runs in a SAVEPOINT. One that raises is logged and answers `unavailable`, and
   the next still reads, including on PostgreSQL, where a failed statement aborts the
   transaction otherwise. After `budget_seconds` (default 2), providers not yet asked answer
-  `timeout`.
-- Bounds: `q` 1..200 characters (stripped), `limit` 1..10 hits per group (default 5), and
+  `timeout`. The budget is no deadline: a provider already asked runs to its end, so bound
+  a slow one with the app's `statement_timeout` (`EngineConfig(statement_timeout_seconds=…)`,
+  503 `database_busy`) and keep its query on an index.
+- Bounds: `q` 1..200 characters (stripped), `limit` 1..10 hits per group (default 5), titles,
+  subtitles, notices and meta values cut at 200 characters, and
   `providers=a,b` narrows the search (unknown keys are ignored). The limit is 120 requests a
   minute per actor, then 429 with `Retry-After`.
 - Nothing is stored: there's no table, no history and no migration.
@@ -68,4 +77,4 @@ assert await search_isolation_problems(
 ```
 
 It reports a hit id that both workspaces see, totals that differ between the twins, a provider
-that failed, and a text that finds nothing (which would prove nothing).
+that failed for either workspace, and a text that finds nothing (which would prove nothing).

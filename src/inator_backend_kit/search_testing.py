@@ -59,11 +59,19 @@ async def search_isolation_problems(
             problems.append(
                 f"{text!r}: no provider found anything; seed records it matches"
             )
+        # A provider failing for the twin would make both checks below vacuous.
+        for key, (_ids_b, _total_b, error) in b.items():
+            if error is not None:
+                problems.append(
+                    f"{text!r}: provider {key!r} answered {error} for the twin workspace"
+                )
         for key, (ids, total, error) in a.items():
             if error is not None:
                 problems.append(f"{text!r}: provider {key!r} answered {error}")
                 continue
-            other_ids, other_total, _ = b.get(key, (set(), None, None))
+            other_ids, other_total, other_error = b.get(key, (set(), None, None))
+            if other_error is not None:
+                continue
             shared = ids & other_ids
             if shared:
                 problems.append(
