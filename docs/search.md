@@ -1,0 +1,67 @@
+# Global search (`inator_backend_kit.search`)
+
+The ui-kit shell's search dialog (`/`, `Ctrl K`, or the bar's magnifier on a phone) asks
+`GET /api/search?q=…` and shows one group per provider. The kit owns the route, the bounds,
+the rate limit and the failure handling. The application owns the providers. A provider usually
+wraps a list query the app already has, so the dialog finds what the app's own pages find.
+
+```python
+from inator_backend_kit.search import (
+    SearchConfig, SearchHit, SearchRegistry, SearchRequest, SearchResult,
+    create_search_router, title_score,
+)
+
+class ListsProvider:
+    key = "lists"            # [a-z][a-z0-9_]{0,31}; also the client's scope "lists:"
+    label = "Lists"
+    roles = None             # or frozenset({"owner"}): left out for other roles
+
+    async def search(self, request: SearchRequest, *, context, db) -> SearchResult:
+        rows = await my_lists_named_like(db, context.workspace_id, request.text)  # FILTER BY WORKSPACE
+        hits = sorted(
+            (SearchHit(id=str(r.id), title=r.name, url=f"/lists/{r.id}", icon="lists",
+                       score=title_score(request.text, r.name)) for r in rows),
+            key=lambda hit: -hit.score,
+        )
+        return SearchResult(hits=hits, total=len(rows), more_url=None)
+
+registry = SearchRegistry([ThingsProvider(), ListsProvider()])
+app.include_router(create_search_router(SearchConfig(registry, context=get_app_context, db=get_db)),
+                   prefix="/api")
+```
+
+## Contract
+
+- `context` is the app's **workspace operation dependency**, the same one as its list routes.
+  It covers membership, role, an API token's workspaces and read scope. Providers get the
+  verified `OperationContext` and must filter by `context.workspace_id`.
+- Groups come back in registry order, and the router never re-sorts hits. Sort them in the
+  provider, usually by `title_score` (1.0 whole title, 0.8 its start, 0.6 a word's start,
+  0.4 inside, 0.2 another field) and then by your own order. The client shows a lone 1.0
+  as the top hit.
+- `SearchHit.url` and `SearchResult.more_url` must be paths of the app: they start with `/`,
+  with no scheme, no `//` and no backslash. A hit that breaks this raises, and its group
+  answers `error: "unavailable"`.
+- Each provider runs in a SAVEPOINT. One that raises is logged and answers `unavailable`, and
+  the next still reads, including on PostgreSQL, where a failed statement aborts the
+  transaction otherwise. After `budget_seconds` (default 2), providers not yet asked answer
+  `timeout`.
+- Bounds: `q` 1..200 characters (stripped), `limit` 1..10 hits per group (default 5), and
+  `providers=a,b` narrows the search (unknown keys are ignored). The limit is 120 requests a
+  minute per actor, then 429 with `Retry-After`.
+- Nothing is stored: there's no table, no history and no migration.
+
+## Testing isolation
+
+Seed the same records (same names) into two workspaces, then:
+
+```python
+from inator_backend_kit.search_testing import search_isolation_problems
+
+assert await search_isolation_problems(
+    registry, db=db, mine=context_a, theirs=context_b, texts=["ssd", "rack"]
+) == []
+```
+
+It reports a hit id that both workspaces see, totals that differ between the twins, a provider
+that failed, and a text that finds nothing (which would prove nothing).

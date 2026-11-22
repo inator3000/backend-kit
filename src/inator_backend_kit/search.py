@@ -1,0 +1,408 @@
+"""Global search: one ``GET /search`` over the providers an application registers.
+
+Each provider answers for one kind of record (an application's Things, its
+lists, its classes) and usually wraps a list query the application already
+has, so the search matches what its own pages find. The router asks the
+providers in the registry's order, one after another on the request's
+session, and answers one group per provider::
+
+    registry = SearchRegistry([ThingsProvider(), ListsProvider()])
+    app.include_router(
+        create_search_router(SearchConfig(registry, context=get_thing_context, db=get_db)),
+        prefix="/api",
+    )
+
+Isolation is the provider's to keep: it gets the verified
+:class:`~inator_backend_kit.context.OperationContext` and filters by its
+``workspace_id``. :func:`~inator_backend_kit.search_testing.search_isolation_problems`
+checks it from a test. A provider limited to some roles is left out for the
+others, without a word: the answer does not tell what exists.
+
+No table: nothing about a search is stored.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import unicodedata
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from time import monotonic
+from typing import Annotated, Any, Literal, Protocol, runtime_checkable
+
+from fastapi import APIRouter, Depends, Query, Request
+
+from .api_models import StrictResponseModel
+from .context import OperationContext
+from .dependency_error_responses import declare_dependency_error_responses
+from .rate_limit import RATE_LIMITED, SlidingWindowRateLimiter
+
+logger = logging.getLogger(__name__)
+
+SEARCH_TEXT_MAX_LENGTH = 200
+SEARCH_LIMIT_MAX = 10
+SEARCH_LIMIT_DEFAULT = 5
+_KEY = re.compile(r"[a-z][a-z0-9_]{0,31}")
+# A scheme (``javascript:``, ``https:``) before the first slash, a second
+# slash or a backslash that a browser reads as one: all of them leave the app.
+_OFF_APP = re.compile(r"^(?:[^/]*:|//|/\\|\\)")
+_META_MAX_KEYS = 12
+_META_MAX_LENGTH = 200
+
+
+def app_path_problem(url: str) -> str | None:
+    """Why ``url`` is no path of this application's, or ``None`` when it is one.
+
+    A hit opens in the same tab, so a provider must never hand the client an
+    address on another origin.
+    """
+
+    if not isinstance(url, str) or not url.startswith("/"):
+        return "a search URL must be a path starting with /"
+    if _OFF_APP.match(url) or "\\" in url:
+        return "a search URL must stay on the application"
+    if any(unicodedata.category(char) == "Cc" for char in url):
+        return "a search URL must not hold control characters"
+    return None
+
+
+def _checked_path(url: str | None, what: str) -> None:
+    if url is None:
+        return
+    problem = app_path_problem(url)
+    if problem is not None:
+        raise ValueError(f"{what}: {problem}")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SearchHit:
+    """One row of a group: what the client shows and where it leads."""
+
+    id: str
+    title: str
+    url: str
+    subtitle: str | None = None
+    icon: str | None = None
+    score: float = 0.0
+    meta: Mapping[str, str | int | None] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not self.id or not self.title:
+            raise ValueError("a search hit needs an id and a title")
+        _checked_path(self.url, "SearchHit.url")
+        if not 0.0 <= self.score <= 1.0:
+            raise ValueError("a search hit's score is between 0 and 1")
+        if len(self.meta) > _META_MAX_KEYS:
+            raise ValueError(
+                f"a search hit carries at most {_META_MAX_KEYS} meta values"
+            )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SearchRequest:
+    """The text as typed (stripped) and how many hits each provider returns."""
+
+    text: str
+    limit: int = SEARCH_LIMIT_DEFAULT
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SearchResult:
+    """A provider's answer: its best hits, how many it found in all when it
+    knows, the page that shows them all, and a short note for the group."""
+
+    hits: Sequence[SearchHit] = ()
+    total: int | None = None
+    more_url: str | None = None
+    notice: str | None = None
+
+    def __post_init__(self) -> None:
+        _checked_path(self.more_url, "SearchResult.more_url")
+
+
+@runtime_checkable
+class SearchProvider(Protocol):
+    """One kind of record the search finds.
+
+    ``key`` names the group (and the client's scope, ``things:``), ``label``
+    is its heading. ``roles`` limits it to members of those roles; ``None``
+    lets every member who may read the workspace use it.
+    """
+
+    key: str
+    label: str
+    roles: frozenset[str] | None
+
+    async def search(
+        self, request: SearchRequest, *, context: OperationContext, db: Any
+    ) -> SearchResult: ...
+
+
+class SearchRegistry:
+    """The providers of one application, in the order their groups are shown."""
+
+    def __init__(self, providers: Iterable[SearchProvider]) -> None:
+        self._providers: tuple[SearchProvider, ...] = tuple(providers)
+        seen: set[str] = set()
+        for provider in self._providers:
+            if not isinstance(provider.key, str) or not _KEY.fullmatch(provider.key):
+                raise ValueError(
+                    f"search provider key {provider.key!r} must match {_KEY.pattern}"
+                )
+            if provider.key in seen:
+                raise ValueError(f"two search providers share the key {provider.key!r}")
+            if not provider.label:
+                raise ValueError(f"search provider {provider.key!r} needs a label")
+            seen.add(provider.key)
+
+    @property
+    def providers(self) -> tuple[SearchProvider, ...]:
+        return self._providers
+
+    def visible(
+        self, context: OperationContext, keys: Iterable[str] | None = None
+    ) -> tuple[SearchProvider, ...]:
+        """The providers ``context`` may use, limited to ``keys`` when given."""
+
+        wanted = None if keys is None else set(keys)
+        return tuple(
+            provider
+            for provider in self._providers
+            if (wanted is None or provider.key in wanted)
+            and (provider.roles is None or context.role in provider.roles)
+        )
+
+
+def _folded(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text.casefold())
+    return "".join(
+        char for char in decomposed if not unicodedata.combining(char)
+    ).strip()
+
+
+def title_score(text: str, title: str, *, other_field: bool = False) -> float:
+    """How well ``title`` matches ``text``, in any case and without accents.
+
+    1.0 the whole title, 0.8 its start, 0.6 the start of one of its words,
+    0.4 anywhere in it. A hit found by another field (a serial number, a
+    note) scores 0.2 with ``other_field``, else 0.
+    """
+
+    needle = _folded(text)
+    hay = _folded(title)
+    if not needle:
+        return 0.0
+    if hay == needle:
+        return 1.0
+    if hay.startswith(needle):
+        return 0.8
+    if any(word.startswith(needle) for word in re.split(r"[\W_]+", hay) if word):
+        return 0.6
+    if needle in hay:
+        return 0.4
+    return 0.2 if other_field else 0.0
+
+
+# Responses -----------------------------------------------------------------
+
+
+class SearchHitOut(StrictResponseModel):
+    id: str
+    title: str
+    subtitle: str | None
+    url: str
+    icon: str | None
+    score: float
+    meta: dict[str, str | int | None]
+
+
+class SearchGroupOut(StrictResponseModel):
+    key: str
+    label: str
+    hits: list[SearchHitOut]
+    total: int | None
+    more_url: str | None
+    notice: str | None
+    # unavailable: the provider failed (logged); timeout: the request's time
+    # budget was spent before it was asked. The other groups still answer.
+    error: Literal["unavailable", "timeout"] | None
+
+
+class SearchOut(StrictResponseModel):
+    query: str
+    groups: list[SearchGroupOut]
+
+
+def _hit_out(hit: SearchHit) -> SearchHitOut:
+    meta = {
+        str(key)[:_META_MAX_LENGTH]: value[:_META_MAX_LENGTH]
+        if isinstance(value, str)
+        else value
+        for key, value in hit.meta.items()
+    }
+    return SearchHitOut(
+        id=hit.id,
+        title=hit.title,
+        subtitle=hit.subtitle,
+        url=hit.url,
+        icon=hit.icon,
+        score=hit.score,
+        meta=meta,
+    )
+
+
+def _group(
+    provider: SearchProvider,
+    *,
+    result: SearchResult | None = None,
+    error: Literal["unavailable", "timeout"] | None = None,
+    limit: int = SEARCH_LIMIT_DEFAULT,
+) -> SearchGroupOut:
+    hits = list(result.hits[:limit]) if result is not None else []
+    return SearchGroupOut(
+        key=provider.key,
+        label=provider.label,
+        hits=[_hit_out(hit) for hit in hits],
+        total=result.total if result is not None else None,
+        more_url=result.more_url if result is not None else None,
+        notice=result.notice if result is not None else None,
+        error=error,
+    )
+
+
+async def run_search(
+    registry: SearchRegistry,
+    request: SearchRequest,
+    *,
+    context: OperationContext,
+    db: Any,
+    keys: Iterable[str] | None = None,
+    budget_seconds: float = 2.0,
+    clock: Callable[[], float] = monotonic,
+) -> SearchOut:
+    """Ask every provider ``context`` may use, in order, each in its own
+    savepoint: one that fails leaves the transaction usable for the next.
+    Once ``budget_seconds`` have passed, the providers not asked yet answer
+    ``timeout``."""
+
+    started = clock()
+    groups: list[SearchGroupOut] = []
+    for provider in registry.visible(context, keys):
+        if clock() - started > budget_seconds:
+            groups.append(_group(provider, error="timeout"))
+            continue
+        try:
+            async with db.begin_nested():
+                result = await provider.search(request, context=context, db=db)
+            groups.append(_group(provider, result=result, limit=request.limit))
+        except Exception:
+            logger.exception("search provider %r failed", provider.key)
+            groups.append(_group(provider, error="unavailable"))
+    return SearchOut(query=request.text, groups=groups)
+
+
+@dataclass(frozen=True)
+class SearchConfig:
+    """Glue between ``GET {prefix}`` and one application.
+
+    ``context`` is the application's workspace operation dependency (the
+    same one its list routes read through: membership, role, an API token's
+    workspaces and scope), ``db`` its session dependency. Each actor may
+    search ``rate_limit_per_minute`` times a minute.
+    """
+
+    registry: SearchRegistry
+    context: Callable[..., Any]
+    db: Callable[..., Any]
+    rate_limit_per_minute: int = 120
+    budget_seconds: float = 2.0
+    clock: Callable[[], float] = monotonic
+
+
+_ACTOR_STATE = "inator_search_actor"
+
+
+def _actor_key(request: Request) -> str:
+    return getattr(request.state, _ACTOR_STATE, "<anonymous>")
+
+
+def create_search_router(cfg: SearchConfig, *, prefix: str = "/search") -> APIRouter:
+    router = APIRouter(prefix=prefix, tags=["search"])
+    limiter = SlidingWindowRateLimiter(
+        limit=cfg.rate_limit_per_minute,
+        key_resolver=_actor_key,
+        detail="Searching too fast; retry after the Retry-After delay",
+        clock=cfg.clock,
+    )
+
+    @router.get("", response_model=SearchOut)
+    async def search(
+        request: Request,
+        q: Annotated[
+            str,
+            Query(
+                min_length=1,
+                max_length=SEARCH_TEXT_MAX_LENGTH,
+                description="The text as typed; each provider reads it its own way",
+            ),
+        ],
+        limit: Annotated[
+            int,
+            Query(ge=1, le=SEARCH_LIMIT_MAX, description="Hits per provider"),
+        ] = SEARCH_LIMIT_DEFAULT,
+        providers: Annotated[
+            str | None,
+            Query(
+                max_length=400,
+                description="Comma-separated provider keys; left out: every provider",
+            ),
+        ] = None,
+        context: OperationContext = Depends(cfg.context),
+        db: Any = Depends(cfg.db),
+    ) -> SearchOut:
+        # Per actor, after the workspace check: one user's typing never
+        # spends another's budget, and a refused caller spends nothing.
+        setattr(request.state, _ACTOR_STATE, str(context.actor_id))
+        limiter.check(request)
+        text = q.strip()
+        keys = (
+            None if providers is None else [key.strip() for key in providers.split(",")]
+        )
+        if not text:
+            visible = cfg.registry.visible(context, keys)
+            return SearchOut(
+                query="", groups=[_group(provider) for provider in visible]
+            )
+        return await run_search(
+            cfg.registry,
+            SearchRequest(text=text, limit=limit),
+            context=context,
+            db=db,
+            keys=keys,
+            budget_seconds=cfg.budget_seconds,
+            clock=cfg.clock,
+        )
+
+    declare_dependency_error_responses(search, RATE_LIMITED)
+    return router
+
+
+__all__ = [
+    "SEARCH_LIMIT_DEFAULT",
+    "SEARCH_LIMIT_MAX",
+    "SEARCH_TEXT_MAX_LENGTH",
+    "SearchConfig",
+    "SearchGroupOut",
+    "SearchHit",
+    "SearchHitOut",
+    "SearchOut",
+    "SearchProvider",
+    "SearchRegistry",
+    "SearchRequest",
+    "SearchResult",
+    "app_path_problem",
+    "create_search_router",
+    "run_search",
+    "title_score",
+]

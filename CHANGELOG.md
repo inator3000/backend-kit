@@ -5,6 +5,24 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Added
+
+- `inator_backend_kit.search`: global search for the shell's "/" dialog.
+  An application registers providers (`SearchProvider`: key, label,
+  optional roles, `search(request, context=, db=)`) in a `SearchRegistry`
+  and mounts `create_search_router(SearchConfig(registry, context=, db=))`
+  as `GET /search?q=&limit=&providers=`. Groups keep the registry's order;
+  each provider runs in its own savepoint, so one that fails answers
+  `error: "unavailable"` and the rest still answer (on PostgreSQL too);
+  providers past the 2 s budget answer `timeout`. A provider limited to
+  some roles is left out for the others. Hit and "see all" URLs must be
+  paths of the app (`app_path_problem`). Rate limit per actor, 120 a
+  minute by default. `title_score` ranks whole, start, word start and
+  substring matches. No table, no migration.
+- `inator_backend_kit.search_testing.search_isolation_problems`: run the
+  registry as two workspaces seeded with the same records and list every
+  hit, total or failure that crosses them. See docs/search.md.
+
 ## 1.17.0 — 2026-11-22
 
 A minor release: single sign-on with an OpenID Connect provider, in the new

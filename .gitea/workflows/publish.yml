@@ -236,6 +236,7 @@ jobs:
         tests/test_leases_postgres.py
         tests/test_storable_text_postgres.py
         tests/test_cursor_tampering_postgres.py
+        tests/test_search_postgres.py
         tests/test_file_storage_postgres.py
         tests/test_equipment_postgres.py
     steps:
