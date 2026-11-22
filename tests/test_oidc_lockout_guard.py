@@ -1,4 +1,4 @@
-"""Linking, unlinking and the password switches: nobody is left without a way in."""
+"""Linking, unlinking, removing a password and PASSWORD_LOGIN: nobody is left without a way in."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import pytest
 from _oidc_deploy import (
     PASSWORD,
     SLUG,
-    configure,
     deploy,
     first_admin,
     invited,
@@ -24,7 +23,6 @@ async def _ready(tmp_path, **options):
     sso = await deploy(tmp_path, **options)
     async with sso.client() as http:
         admin = await first_admin(http)
-        assert (await configure(http, admin, sso.idp)).status_code == 200
     return sso, admin
 
 
@@ -34,11 +32,9 @@ async def _methods(http, headers):
     return response.json()
 
 
-async def _password_login(http, headers, enabled, password=PASSWORD):
-    return await http.put(
-        "/api/auth/password-login",
-        json={"enabled": enabled, "current_password": password},
-        headers=headers,
+async def _remove_password(http, headers, password=PASSWORD):
+    return await http.post(
+        "/api/auth/password/remove", json={"current_password": password}, headers=headers
     )
 
 
@@ -67,7 +63,7 @@ async def test_a_link_shows_in_the_account_and_lands_on_it(tmp_path):
     [identity] = methods["identities"]
     assert (identity["label"], identity["email"], identity["can_unlink"]) == ("Authentik", "m@idp.test", True)
     assert methods["linkable"] == []
-    assert methods["can_disable_password"] is True
+    assert methods["can_remove_password"] is True
 
 
 async def test_an_identity_linked_elsewhere_is_not_moved(tmp_path):
@@ -93,56 +89,101 @@ async def test_a_second_account_at_the_same_provider_is_refused(tmp_path):
         assert again.status_code == 409
 
 
-async def test_switching_ones_password_off_needs_a_linked_identity(tmp_path):
+async def test_removing_ones_password_needs_a_linked_identity(tmp_path):
     sso, admin = await _ready(tmp_path)
     user = await invited(sso, admin, "asuka")
     async with sso.client() as http:
-        refused = await _password_login(http, user, False)
-        assert refused.status_code == 409
-        assert refused.json()["detail"]["code"] == "last_sign_in_method"
+        assert (await _methods(http, user))["can_remove_password"] is False
+        refused = await _remove_password(http, user)
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "last_sign_in_method")
         assert (await _login(http, "asuka")).status_code == 200
         await link(http, user, sso.idp, subject="asuka-sub")
-        assert (await _password_login(http, user, False)).status_code == 200
+        removed = await _remove_password(http, user)
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["has_password"] is False
 
 
-async def test_a_switched_off_password_signs_nobody_in_and_tells_only_its_holder(tmp_path):
+async def test_a_removed_password_signs_nobody_in_and_sso_still_does(tmp_path):
     sso, admin = await _ready(tmp_path)
     user = await invited(sso, admin, "asuka")
     async with sso.client() as http:
         await link(http, user, sso.idp, subject="asuka-sub")
-        await _password_login(http, user, False)
-        right = await _login(http, "asuka")
-        wrong = await _login(http, "asuka", "not the password")
-    assert (right.status_code, right.json()["detail"]["code"]) == (403, "password_login_disabled")
-    assert (wrong.status_code, wrong.json()["detail"]["code"]) == (401, "invalid_credentials")
+        await _remove_password(http, user)
+        old = await _login(http, "asuka")
+    assert (old.status_code, old.json()["detail"]["code"]) == (401, "invalid_credentials")
     async with sso.client() as browser:
         await sso_round_trip(browser, sso.idp, subject="asuka-sub")
         assert (await refreshed_user(browser))["username"] == "asuka"
 
 
-async def test_the_last_way_in_cannot_be_unlinked(tmp_path):
+async def test_removing_a_password_needs_the_password(tmp_path):
     sso, admin = await _ready(tmp_path)
-    user = await invited(sso, admin, "asuka")
     async with sso.client() as http:
-        await link(http, user, sso.idp, subject="asuka-sub")
-        await _password_login(http, user, False)
-        [identity] = (await _methods(http, user))["identities"]
+        await link(http, admin, sso.idp, subject="m")
+        refused = await _remove_password(http, admin, "wrong")
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (400, "current_password_invalid")
+        assert (await _login(http, "misaka")).status_code == 200
+
+
+async def test_the_last_way_in_cannot_be_unlinked(tmp_path):
+    sso, admin = await _ready(tmp_path, registration=True)
+    async with sso.client() as browser:
+        await sso_round_trip(browser, sso.idp, subject="sso-only", preferred_username="rei")
+        refreshed = await browser.post("/api/auth/refresh")
+        headers = {"Authorization": f"Bearer {refreshed.json()['access_token']}"}
+        [identity] = (await _methods(browser, headers))["identities"]
+        assert identity["can_unlink"] is False
+    async with sso.client() as http:
+        # A password-less account cannot confirm anything with one either.
+        refused = await http.post(
+            f"/api/auth/identities/{identity['id']}/unlink",
+            json={"current_password": "anything"}, headers=headers,
+        )
+        assert refused.status_code == 400
+    async with sso.client() as browser:
+        await sso_round_trip(browser, sso.idp, subject="sso-only")
+        assert (await refreshed_user(browser))["username"] == "rei"
+
+
+async def test_with_passwords_off_an_admins_only_identity_cannot_be_unlinked(tmp_path):
+    sso, admin = await _ready(tmp_path, password_login=False)
+    second = await invited(sso, admin, "asuka")
+    async with sso.client() as http:
+        await link(http, admin, sso.idp, subject="m")
+        # A second admin keeps PASSWORD_LOGIN=off in effect after the first unlinks.
+        users = (await http.get("/api/admin/users", headers=admin)).json()
+        asuka = next(u for u in users if u["username"] == "asuka")
+        promoted = await http.patch(
+            f"/api/admin/users/{asuka['id']}", json={"is_admin": True}, headers=admin
+        )
+        assert promoted.status_code == 200, promoted.text
+        await link(http, second, sso.idp, subject="a")
+        [identity] = (await _methods(http, admin))["identities"]
         assert identity["can_unlink"] is False
         refused = await http.post(
             f"/api/auth/identities/{identity['id']}/unlink",
-            json={"current_password": PASSWORD}, headers=user,
+            json={"current_password": PASSWORD}, headers=admin,
         )
         assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "last_sign_in_method")
-        # With the password back on, it can go.
-        await _password_login(http, user, True)
+    async with sso.client() as browser:
+        await sso_round_trip(browser, sso.idp, subject="m")
+        assert (await refreshed_user(browser))["username"] == "misaka"
+
+
+async def test_an_identity_can_go_while_the_password_remains(tmp_path):
+    sso, admin = await _ready(tmp_path)
+    async with sso.client() as http:
+        await link(http, admin, sso.idp, subject="m")
+        [identity] = (await _methods(http, admin))["identities"]
+        assert identity["can_unlink"] is True
         gone = await http.post(
             f"/api/auth/identities/{identity['id']}/unlink",
-            json={"current_password": PASSWORD}, headers=user,
+            json={"current_password": PASSWORD}, headers=admin,
         )
         assert gone.status_code == 200, gone.text
         assert gone.json()["identities"] == []
     async with sso.client() as browser:
-        done = await sso_round_trip(browser, sso.idp, subject="asuka-sub")
+        done = await sso_round_trip(browser, sso.idp, subject="m")
         assert landing(done) == ("/login", {"sso_error": "not_linked"})
 
 
@@ -160,24 +201,31 @@ async def test_nobody_unlinks_another_accounts_identity(tmp_path):
         assert len((await _methods(http, admin))["identities"]) == 1
 
 
-async def test_an_admin_cannot_switch_instance_passwords_off_without_their_own_identity(tmp_path):
-    sso, admin = await _ready(tmp_path)
+async def test_password_login_off_waits_until_an_admin_has_linked_their_account(tmp_path):
+    sso, admin = await _ready(tmp_path, password_login=False)
     async with sso.client() as http:
-        refused = await http.patch("/api/admin/sso", json={"password_login": False}, headers=admin)
-        assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "password_login_lockout")
         settings = (await http.get("/api/admin/sso", headers=admin)).json()
-        assert settings["password_login"] is True
-        assert settings["password_login_lockout"].startswith("Link your own account")
+        assert (settings["password_login"], settings["password_login_effective"]) == (False, True)
+        assert settings["password_login_lockout"].startswith("no admin has linked")
         assert (await _login(http, "misaka")).status_code == 200
+        await link(http, admin, sso.idp, subject="m")
+        settings = (await http.get("/api/admin/sso", headers=admin)).json()
+        assert (settings["password_login_effective"], settings["password_login_lockout"]) == (False, None)
+
+
+async def test_password_login_off_has_no_effect_while_sso_is_off(tmp_path):
+    sso, admin = await _ready(tmp_path, password_login=False, enabled=False)
+    async with sso.client() as http:
+        assert (await _login(http, "misaka")).status_code == 200
+        assert (await http.get("/api/auth/sign-in-options")).json()["password_login"] is True
 
 
 async def test_instance_passwords_off_leaves_sso_and_refuses_password_paths(tmp_path):
-    sso, admin = await _ready(tmp_path)
-    user = await invited(sso, admin, "asuka")
+    sso, admin = await _ready(tmp_path, password_login=False)
+    await invited(sso, admin, "asuka")
     async with sso.client() as http:
         await link(http, admin, sso.idp, subject="m")
-        switched = await http.patch("/api/admin/sso", json={"password_login": False}, headers=admin)
-        assert switched.status_code == 200, switched.text
+        code = (await http.post("/api/invites", json={}, headers=admin)).json()["code"]
         assert (await http.get("/api/auth/sign-in-options")).json()["password_login"] is False
         for username in ("misaka", "asuka"):
             refused = await _login(http, username)
@@ -185,24 +233,11 @@ async def test_instance_passwords_off_leaves_sso_and_refuses_password_paths(tmp_
         # Refused before any password is checked: a wrong one hears the same.
         guessed = await _login(http, "misaka", "a guess")
         assert (guessed.status_code, guessed.json()["detail"]["code"]) == (403, "password_login_disabled")
-        code = (await http.post("/api/invites", json={}, headers=admin)).json()["code"]
         registered = await http.post(
             "/api/auth/register",
             json={"username": "newbie", "password": PASSWORD, "invite_code": code},
         )
         assert registered.status_code == 403
-        # And SSO can no longer be switched off under them.
-        provider = (await http.get("/api/admin/sso", headers=admin)).json()["provider"]
-        off = await http.patch(
-            "/api/admin/sso", json={"provider": {**provider, "enabled": False}}, headers=admin
-        )
-        assert off.status_code == 409
-        moved = await http.patch(
-            "/api/admin/sso",
-            json={"provider": {**provider, "issuer": "https://elsewhere.test/"}}, headers=admin,
-        )
-        assert moved.status_code == 409
-    assert user  # asuka's account still exists; only the password path is closed
     async with sso.client() as browser:
         await sso_round_trip(browser, sso.idp, subject="m")
         assert (await refreshed_user(browser))["username"] == "misaka"
@@ -210,43 +245,55 @@ async def test_instance_passwords_off_leaves_sso_and_refuses_password_paths(tmp_
 
 async def test_break_glass_lets_only_admins_use_their_password(tmp_path, monkeypatch):
     monkeypatch.setenv("PASSWORD_LOGIN_BREAK_GLASS", "1")
-    sso, admin = await _ready(tmp_path)
+    sso, admin = await _ready(tmp_path, password_login=False)
     await invited(sso, admin, "asuka")
     async with sso.client() as http:
         await link(http, admin, sso.idp, subject="m")
-        await http.patch("/api/admin/sso", json={"password_login": False}, headers=admin)
         assert (await _login(http, "misaka")).status_code == 200
         assert (await _login(http, "asuka")).status_code == 403
+        assert (await http.get("/api/admin/sso", headers=admin)).json()["break_glass"] is True
 
 
-async def test_only_admins_see_or_change_sso_settings(tmp_path):
-    sso, admin = await _ready(tmp_path)
+async def test_break_glass_is_off_by_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("PASSWORD_LOGIN_BREAK_GLASS", raising=False)
+    sso, admin = await _ready(tmp_path, password_login=False)
+    async with sso.client() as http:
+        await link(http, admin, sso.idp, subject="m")
+        assert (await _login(http, "misaka")).status_code == 403
+        assert (await http.get("/api/admin/sso", headers=admin)).json()["break_glass"] is False
+
+
+async def test_only_admins_see_sso_settings_and_nobody_can_change_them(tmp_path):
+    sso, admin = await _ready(tmp_path, client_secret="s3cret-from-env")
     user = await invited(sso, admin, "asuka")
     async with sso.client() as http:
         assert (await http.get("/api/admin/sso", headers=user)).status_code == 403
-        assert (await http.patch("/api/admin/sso", json={"registration": True}, headers=user)).status_code == 403
-        assert (await http.get("/api/admin/sso", headers=admin)).json()["registration"] is False
-
-
-@pytest.mark.parametrize("issuer", ["http://idp.test/", "ftp://idp.test/", "https://idp.test/?x=1", "not a url"])
-async def test_an_issuer_that_is_not_plain_https_is_refused(tmp_path, issuer):
-    sso, admin = await _ready(tmp_path)
-    async with sso.client() as http:
-        provider = (await http.get("/api/admin/sso", headers=admin)).json()["provider"]
-        refused = await http.patch(
-            "/api/admin/sso", json={"provider": {**provider, "issuer": issuer}}, headers=admin
-        )
-        assert (refused.status_code, refused.json()["detail"]["code"]) == (422, "sso_setting_invalid")
+        assert (await http.post("/api/admin/sso/test", headers=user)).status_code == 403
+        settings = (await http.get("/api/admin/sso", headers=admin)).json()
+        changed = await http.patch("/api/admin/sso", json={"registration": True}, headers=admin)
+    assert changed.status_code == 405
+    assert (settings["configured"], settings["enabled"], settings["label"]) == (True, True, "Authentik")
+    assert settings["issuer"] == sso.idp.issuer
+    assert settings["client_secret_set"] is True and "s3cret-from-env" not in str(settings)
+    assert settings["redirect_uri"].endswith(f"/api/auth/oidc/{SLUG}/callback")
 
 
 async def test_the_admin_test_reports_what_is_wrong(tmp_path):
     sso, admin = await _ready(tmp_path)
     async with sso.client() as http:
-        ok = (await http.post("/api/admin/sso/test", json={"issuer": sso.idp.issuer}, headers=admin)).json()
+        ok = (await http.post("/api/admin/sso/test", headers=admin)).json()
         assert (ok["ok"], ok["algorithms"]) == (True, ["RS256"])
         sso.idp.algorithms = ("HS256",)
-        hs = (await http.post("/api/admin/sso/test", json={"issuer": sso.idp.issuer}, headers=admin)).json()
-        assert hs["ok"] is False and "signing key" in hs["error"]
+        hs = (await http.post("/api/admin/sso/test", headers=admin)).json()
+        assert hs["ok"] is False and "pick a signing key in the provider" in hs["error"]
+        sso.idp.algorithms = ("RS256",)
         sso.idp.failures["discovery"] = 404
-        down = (await http.post("/api/admin/sso/test", json={"issuer": sso.idp.issuer}, headers=admin)).json()
+        down = (await http.post("/api/admin/sso/test", headers=admin)).json()
         assert down["ok"] is False and "404" in down["error"]
+
+
+async def test_the_admin_test_says_when_nothing_is_configured(tmp_path):
+    sso, admin = await _ready(tmp_path, configured=False)
+    async with sso.client() as http:
+        out = (await http.post("/api/admin/sso/test", headers=admin)).json()
+    assert out["ok"] is False and "OIDC_ISSUER" in out["error"]

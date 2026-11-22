@@ -13,28 +13,27 @@ Under ``/auth``:
 - ``POST /oidc/{slug}/link``: with the current password, an authorization URL
   whose callback links the identity to the caller.
 - ``POST /identities/{id}/unlink``: with the current password.
-- ``PUT  /password-login``: the caller's own password sign-in, on or off.
+- ``POST /password/remove``: with the current password, the caller's account
+  goes without one (an admin's reset code gives it one again).
 
 Under ``/admin`` (admins only):
 
-- ``GET / PATCH /sso``: provider, auto-registration, instance password sign-in.
-- ``POST /sso/test``: fetch a provider's discovery document and keys.
+- ``GET  /sso``: what the environment configured (``settings``), read only.
+- ``POST /sso/test``: fetch the provider's discovery document and keys, and
+  check it signs ID tokens with an asymmetric algorithm.
 
 The lockout guard: nobody is left without a way in. A way in is a password
-the account has, with password sign-in on for the account and the instance,
-or a linked identity at the enabled provider's issuer. Unlinking, switching
-one's password off, and the admin's switches are refused (409) when they
-would leave the caller none; an admin switching instance password sign-in
-off must have an identity at the enabled provider. ``PASSWORD_LOGIN_BREAK_GLASS``
-(``password_login``) is the admins' way back when the provider is down.
+the account has, with password sign-in on for the instance, or a linked
+identity at the enabled provider's issuer. Unlinking and removing one's
+password are refused (409) when they would leave the caller none;
+``PASSWORD_LOGIN=off`` takes effect only once an admin has an identity at the
+enabled provider (``password_login``). ``PASSWORD_LOGIN_BREAK_GLASS`` is the
+admins' emergency way back when the provider is down.
 """
 
 from __future__ import annotations
 
 import logging
-import os
-import re
-import secrets
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -50,7 +49,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .._account_state import is_account_disabled
-from .._auth_models import USERNAME_MAX_LENGTH, USERNAME_PATTERN
 from .._auth_session_runtime import _BrowserAuthRuntime
 from ..auth import AuthConfig, _check_limit, _coded_http_error, cleanup_browser_sessions
 from ..bootstrap import has_users
@@ -58,20 +56,18 @@ from ..ids import entity_id_parser_for_model
 from ..password_login import (
     NO_PASSWORD,
     PasswordLoginPolicy,
+    break_glass_from_env,
     has_password,
-    write_password_login,
 )
 from ..rate_limit import SlidingWindowRateLimiter
 from ..security import verify_password
-from .provider import OidcError, OidcProviderClient, VerifiedIdentity
+from .provider import ASYMMETRIC_KEY_TYPES, OidcError, OidcProviderClient, VerifiedIdentity
 from .settings import (
+    DEFAULT_SLUG,
     ProviderSettings,
-    provider_settings_problem,
-    read_provider,
-    read_registration,
-    write_provider,
-    write_registration,
+    sso_settings_from_env,
 )
+from .usernames import username_candidates
 from .state import (
     STATE_COOKIE_NAME,
     STATE_TTL,
@@ -83,14 +79,11 @@ from .state import (
     unseal,
 )
 
-CLIENT_SECRET_ENV = "OIDC_CLIENT_SECRET"
 # detail.code of the JSON refusals below.
 CURRENT_PASSWORD_INVALID = "current_password_invalid"
 LAST_SIGN_IN_METHOD = "last_sign_in_method"
 SSO_NOT_CONFIGURED = "sso_not_configured"
 SSO_ALREADY_LINKED = "sso_already_linked"
-SSO_SETTING_INVALID = "sso_setting_invalid"
-PASSWORD_LOGIN_LOCKOUT = "password_login_lockout"
 IDENTITY_NOT_FOUND = "identity_not_found"
 ADMIN_REQUIRED = "admin_required"
 SIGN_IN_RATE_LIMITED = "login_rate_limited"
@@ -103,8 +96,14 @@ class OidcConfig:
     """What single sign-on needs besides the ``AuthConfig``.
 
     identity_model:   the application's ``*OidcIdentityMixin`` model.
+    provider:         the provider (``OIDC_ISSUER``, ``OIDC_CLIENT_ID``,
+                      ``OIDC_BUTTON_LABEL``, ``OIDC_ENABLED``); None: no SSO.
     client_secret:    the confidential client's secret (``OIDC_CLIENT_SECRET``);
                       None makes a public client that proves itself by PKCE.
+    registration:     create an account on an unknown identity's first
+                      sign-in (``OIDC_AUTO_REGISTER``).
+    password_login:   password sign-in for the instance (``PASSWORD_LOGIN``),
+                      subject to the lockout guard.
     api_prefix:       where the application mounts the kit's routers; the
                       redirect URI is ``public_origin + api_prefix +
                       /auth/oidc/<slug>/callback``.
@@ -117,7 +116,10 @@ class OidcConfig:
     """
 
     identity_model: type
+    provider: ProviderSettings | None = None
     client_secret: str | None = None
+    registration: bool = False
+    password_login: bool = True
     api_prefix: str = "/api"
     login_path: str = "/login"
     account_path: str = "/settings/account"
@@ -127,36 +129,37 @@ class OidcConfig:
 
 
 def oidc_config_from_env(identity_model: type, **overrides: Any) -> OidcConfig:
-    """``OidcConfig`` with the client secret from ``OIDC_CLIENT_SECRET``."""
+    """``OidcConfig`` from the environment (``settings``); raises ``ValueError``
+    naming the variable that cannot be used, so the application stops at startup."""
 
-    secret = os.environ.get(CLIENT_SECRET_ENV, "").strip() or None
-    return OidcConfig(identity_model=identity_model, client_secret=secret, **overrides)
+    settings = sso_settings_from_env(
+        allow_insecure_issuer=bool(overrides.get("allow_insecure_issuer", False))
+    )
+    values: dict[str, Any] = {
+        "provider": settings.provider,
+        "client_secret": settings.client_secret,
+        "registration": settings.registration,
+        "password_login": settings.password_login,
+    }
+    values.update(overrides)
+    return OidcConfig(identity_model=identity_model, **values)
+
+
+def password_login_policy_for(oidc: OidcConfig, user_model: type) -> PasswordLoginPolicy:
+    """The password sign-in policy single sign-on brings (``password_login``)."""
+
+    provider = oidc.provider if oidc.provider is not None and oidc.provider.enabled else None
+    return PasswordLoginPolicy(
+        switched_on=oidc.password_login,
+        break_glass=break_glass_from_env(),
+        sso_issuer=provider.issuer if provider is not None else None,
+        identity_model=oidc.identity_model,
+        user_model=user_model,
+    )
 
 
 class _PasswordConfirmIn(BaseModel):
     current_password: str = Field(min_length=1, max_length=72)
-
-
-class _PasswordLoginIn(_PasswordConfirmIn):
-    enabled: bool
-
-
-class _ProviderIn(BaseModel):
-    slug: str = Field(max_length=32)
-    label: str = Field(max_length=64)
-    issuer: str = Field(max_length=512)
-    client_id: str = Field(max_length=255)
-    enabled: bool = False
-
-
-class _AdminSsoPatch(BaseModel):
-    provider: Optional[_ProviderIn] = None
-    registration: Optional[bool] = None
-    password_login: Optional[bool] = None
-
-
-class _AdminSsoTestIn(BaseModel):
-    issuer: str = Field(max_length=512)
 
 
 class SignInProviderOut(BaseModel):
@@ -182,31 +185,32 @@ class IdentityOut(BaseModel):
 
 class SignInMethodsOut(BaseModel):
     has_password: bool
-    # The account's own switch, and the instance's.
-    password_login: bool
+    # Password sign-in for the instance (PASSWORD_LOGIN, guard applied).
     password_login_instance: bool
-    can_disable_password: bool
+    # The password may go: a linked identity at the enabled provider remains.
+    can_remove_password: bool
     identities: list[IdentityOut]
     # The providers one may link (enabled, not linked yet).
     linkable: list[SignInProviderOut]
 
 
-class AdminSsoProviderOut(BaseModel):
-    slug: str
-    label: str
-    issuer: str
-    client_id: str
-    enabled: bool
-
-
 class AdminSsoOut(BaseModel):
-    provider: Optional[AdminSsoProviderOut]
+    """What the environment configured; nothing here is editable."""
+
+    configured: bool
+    enabled: bool
+    label: Optional[str]
+    issuer: Optional[str]
+    client_id: Optional[str]
     client_secret_set: bool
     redirect_uri: str
     registration: bool
+    # PASSWORD_LOGIN as set, and whether password sign-in is on in effect.
     password_login: bool
-    # Why password sign-in cannot be switched off now; None when it can.
+    password_login_effective: bool
+    # Why PASSWORD_LOGIN=off is not in effect yet; None when it is (or is on).
     password_login_lockout: Optional[str]
+    break_glass: bool
 
 
 class AdminSsoTestOut(BaseModel):
@@ -231,20 +235,6 @@ def safe_next_path(value: str | None) -> str:
     return value
 
 
-def _username_candidates(identity: VerifiedIdentity) -> list[str]:
-    """Usernames to try for an account made by sign-on, best first."""
-
-    raw = identity.preferred_username or (identity.email or "").split("@")[0]
-    base = re.sub(r"[^a-z0-9._-]+", "-", raw.strip().lower())
-    base = re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", base)[: USERNAME_MAX_LENGTH - 4]
-    candidates: list[str] = []
-    if len(base) >= 2 and re.fullmatch(USERNAME_PATTERN, base):
-        candidates.append(base)
-        candidates.extend(f"{base}-{n}" for n in range(2, 10))
-    candidates.extend(f"user-{secrets.token_hex(3)}" for _ in range(3))
-    return candidates
-
-
 def create_oidc_routers(
     oidc: OidcConfig,
     auth: AuthConfig,
@@ -260,11 +250,8 @@ def create_oidc_routers(
             "single sign-on needs BrowserSessionConfig.public_origin "
             "(BROWSER_SESSION_PUBLIC_ORIGIN): the redirect URI is built from it"
         )
-    Setting = auth.setting_model
-    if Setting is None:
-        raise ValueError("single sign-on needs AuthConfig.setting_model")
-    policy = auth.password_login_policy or PasswordLoginPolicy(setting_model=Setting)
     U = auth.user_model
+    policy = auth.password_login_policy or password_login_policy_for(oidc, U)
     Identity = oidc.identity_model
     parse_user_id = entity_id_parser_for_model(U, auth.id_parser)
     parse_identity_id = entity_id_parser_for_model(Identity)
@@ -333,8 +320,8 @@ def create_oidc_routers(
             samesite="lax",
         )
 
-    async def enabled_provider(db: AsyncSession, slug: str | None = None) -> ProviderSettings | None:
-        provider = await read_provider(db, Setting)
+    def enabled_provider(slug: str | None = None) -> ProviderSettings | None:
+        provider = oidc.provider
         if provider is None or not provider.enabled:
             return None
         if slug is not None and provider.slug != slug:
@@ -358,10 +345,8 @@ def create_oidc_routers(
         provider: ProviderSettings | None,
         *,
         instance_password: bool,
-        password_disabled: bool | None = None,
     ) -> tuple[bool, bool]:
-        disabled = user.password_login_disabled if password_disabled is None else password_disabled
-        password = has_password(user) and instance_password and not disabled
+        password = has_password(user) and instance_password
         sso = provider is not None and any(i.issuer == provider.issuer for i in identities)
         return password, sso
 
@@ -388,7 +373,7 @@ def create_oidc_routers(
         return fresh
 
     async def methods_out(db: AsyncSession, user: Any) -> SignInMethodsOut:
-        provider = await enabled_provider(db)
+        provider = enabled_provider()
         instance_password = await policy.instance_enabled(db)
         identities = await identities_of(db, user.id)
         out: list[IdentityOut] = []
@@ -414,9 +399,8 @@ def create_oidc_routers(
         linked_issuers = {i.issuer for i in identities}
         return SignInMethodsOut(
             has_password=has_password(user),
-            password_login=not user.password_login_disabled,
             password_login_instance=instance_password,
-            can_disable_password=sso,
+            can_remove_password=has_password(user) and sso,
             identities=out,
             linkable=(
                 [provider_out(provider)]
@@ -430,7 +414,7 @@ def create_oidc_routers(
 
     @auth_router.get("/sign-in-options", response_model=SignInOptionsOut)
     async def sign_in_options(db: AsyncSession = Depends(auth.get_db)) -> SignInOptionsOut:
-        provider = await enabled_provider(db)
+        provider = enabled_provider()
         instance_password = await policy.instance_enabled(db)
         await db.rollback()
         return SignInOptionsOut(
@@ -449,7 +433,7 @@ def create_oidc_routers(
             limiter.check(request)
         except HTTPException:
             return spa_redirect(oidc.login_path, sso_error="rate_limited")
-        provider = await enabled_provider(db, slug)
+        provider = enabled_provider(slug)
         await db.rollback()
         if provider is None:
             return spa_redirect(oidc.login_path, sso_error="not_configured")
@@ -493,13 +477,18 @@ def create_oidc_routers(
             ).first()
             # Never joined to that account: the new one just goes without.
             email = None if taken else identity.email
-        for username in _username_candidates(identity):
-            exists = (
+        candidates = username_candidates(identity.preferred_username, identity.email)
+        taken = set(
+            (
                 await db.execute(
-                    select(U.id).where(func.lower(func.trim(U.username)) == username).limit(1)
+                    select(func.lower(func.trim(U.username))).where(
+                        func.lower(func.trim(U.username)).in_(candidates)
+                    )
                 )
-            ).first()
-            if exists:
+            ).scalars()
+        )
+        for username in candidates:
+            if username in taken:
                 continue
             kwargs: dict[str, Any] = {"username": username, "password_hash": NO_PASSWORD}
             if email is not None:
@@ -548,7 +537,7 @@ def create_oidc_routers(
             limiter.check(request)
         except HTTPException:
             return fail("rate_limited")
-        provider = await enabled_provider(db, slug)
+        provider = enabled_provider(slug)
         await db.rollback()
         if provider is None:
             return fail("not_configured")
@@ -612,7 +601,7 @@ def create_oidc_routers(
             if verified.email is not None:
                 linked.email = verified.email
         else:
-            if not await read_registration(db, Setting):
+            if not oidc.registration:
                 await db.rollback()
                 return fail("not_linked")
             try:
@@ -654,7 +643,7 @@ def create_oidc_routers(
     ) -> dict[str, str]:
         user = await confirm_password(request, db, user, payload.current_password)
         user_id = user.id
-        provider = await enabled_provider(db, slug)
+        provider = enabled_provider(slug)
         if provider is None:
             await db.rollback()
             raise _coded_http_error(404, SSO_NOT_CONFIGURED, "Single sign-on is not set up")
@@ -704,14 +693,14 @@ def create_oidc_routers(
             raise _coded_http_error(404, IDENTITY_NOT_FOUND, "No such linked sign-in")
         rest = [i for i in identities if i.id != target.id]
         password, sso = ways_in(
-            user, rest, await enabled_provider(db),
+            user, rest, enabled_provider(),
             instance_password=await policy.instance_enabled(db),
         )
         if not (password or sso):
             await db.rollback()
             raise _coded_http_error(
                 409, LAST_SIGN_IN_METHOD,
-                "This is your only way to sign in: switch password sign-in on first",
+                "This is your only way to sign in",
             )
         await db.delete(target)
         await db.commit()
@@ -719,26 +708,24 @@ def create_oidc_routers(
         await db.rollback()
         return out
 
-    @auth_router.put("/password-login", response_model=SignInMethodsOut)
-    async def password_login(
-        payload: _PasswordLoginIn,
+    @auth_router.post("/password/remove", response_model=SignInMethodsOut)
+    async def remove_password(
+        payload: _PasswordConfirmIn,
         request: Request,
         user: Any = Depends(auth.get_current_user),
         db: AsyncSession = Depends(auth.get_db),
     ) -> SignInMethodsOut:
         user = await confirm_password(request, db, user, payload.current_password)
-        if not payload.enabled:
-            _, sso = ways_in(
-                user, await identities_of(db, user.id), await enabled_provider(db),
-                instance_password=True,
+        _, sso = ways_in(
+            user, await identities_of(db, user.id), enabled_provider(), instance_password=True
+        )
+        if not sso:
+            await db.rollback()
+            raise _coded_http_error(
+                409, LAST_SIGN_IN_METHOD,
+                "Link single sign-on first: without a password you would have no way in",
             )
-            if not sso:
-                await db.rollback()
-                raise _coded_http_error(
-                    409, LAST_SIGN_IN_METHOD,
-                    "Link single sign-on first: without a password you would have no way in",
-                )
-        user.password_login_disabled = not payload.enabled
+        user.password_hash = NO_PASSWORD
         await db.commit()
         await db.refresh(user)
         out = await methods_out(db, user)
@@ -750,90 +737,46 @@ def create_oidc_routers(
             raise HTTPException(403, {"code": ADMIN_REQUIRED, "message": "Only an admin may do this"})
         return user
 
-    async def admin_out(db: AsyncSession, admin: Any) -> AdminSsoOut:
-        provider = await read_provider(db, Setting)
-        instance_password = await policy.instance_enabled(db)
-        lockout = await _lockout_reason(db, admin, provider)
-        return AdminSsoOut(
-            provider=AdminSsoProviderOut(**provider.as_json()) if provider else None,
-            client_secret_set=bool(oidc.client_secret),
-            redirect_uri=redirect_uri(provider.slug if provider else "authentik"),
-            registration=await read_registration(db, Setting),
-            password_login=instance_password,
-            password_login_lockout=lockout,
-        )
-
-    async def _lockout_reason(
-        db: AsyncSession, admin: Any, provider: ProviderSettings | None
-    ) -> str | None:
-        """Why instance password sign-in may not be off with ``provider``."""
-
-        if provider is None or not provider.enabled:
-            return "Enable single sign-on first"
-        mine = await identities_of(db, admin.id)
-        if not any(i.issuer == provider.issuer for i in mine):
-            return f"Link your own account to {provider.label} first (Settings → Account)"
-        return None
-
     @admin_router.get("/sso", response_model=AdminSsoOut)
     async def read_sso(
-        admin: Any = Depends(require_admin), db: AsyncSession = Depends(auth.get_db)
+        _admin: Any = Depends(require_admin), db: AsyncSession = Depends(auth.get_db)
     ) -> AdminSsoOut:
-        out = await admin_out(db, admin)
+        provider = oidc.provider
+        lockout = None if policy.switched_on else await policy.lockout_reason(db)
         await db.rollback()
-        return out
-
-    @admin_router.patch("/sso", response_model=AdminSsoOut)
-    async def update_sso(
-        payload: _AdminSsoPatch,
-        admin: Any = Depends(require_admin),
-        db: AsyncSession = Depends(auth.get_db),
-    ) -> AdminSsoOut:
-        provider = await read_provider(db, Setting)
-        if payload.provider is not None:
-            provider = ProviderSettings(**payload.provider.model_dump())
-            problem = provider_settings_problem(
-                provider, allow_insecure_issuer=oidc.allow_insecure_issuer
-            )
-            if problem is not None:
-                await db.rollback()
-                raise _coded_http_error(422, SSO_SETTING_INVALID, problem)
-        password_on = (
-            payload.password_login
-            if payload.password_login is not None
-            else await policy.instance_enabled(db)
+        return AdminSsoOut(
+            configured=provider is not None,
+            enabled=provider is not None and provider.enabled,
+            label=provider.label if provider else None,
+            issuer=provider.issuer if provider else None,
+            client_id=provider.client_id if provider else None,
+            client_secret_set=bool(oidc.client_secret),
+            redirect_uri=redirect_uri(provider.slug if provider else DEFAULT_SLUG),
+            registration=oidc.registration,
+            password_login=policy.switched_on,
+            password_login_effective=policy.switched_on or lockout is not None,
+            password_login_lockout=lockout,
+            break_glass=policy.break_glass,
         )
-        if not password_on:
-            reason = await _lockout_reason(db, admin, provider)
-            if reason is not None:
-                await db.rollback()
-                raise _coded_http_error(409, PASSWORD_LOGIN_LOCKOUT, reason)
-        if payload.provider is not None and provider is not None:
-            await write_provider(db, Setting, provider)
-        if payload.registration is not None:
-            await write_registration(db, Setting, payload.registration)
-        if payload.password_login is not None:
-            await write_password_login(db, Setting, payload.password_login)
-        await db.commit()
-        out = await admin_out(db, admin)
-        await db.rollback()
-        return out
 
     @admin_router.post("/sso/test", response_model=AdminSsoTestOut)
-    async def test_sso(
-        payload: _AdminSsoTestIn, _admin: Any = Depends(require_admin)
-    ) -> AdminSsoTestOut:
-        probe = ProviderSettings(slug="test", label="test", issuer=payload.issuer, client_id="test")
-        problem = provider_settings_problem(probe, allow_insecure_issuer=oidc.allow_insecure_issuer)
-        if problem is not None:
-            return AdminSsoTestOut(ok=False, issuer=payload.issuer, error=problem)
+    async def test_sso(_admin: Any = Depends(require_admin)) -> AdminSsoTestOut:
+        provider = oidc.provider
+        if provider is None:
+            return AdminSsoTestOut(
+                ok=False, issuer="", error="OIDC_ISSUER and OIDC_CLIENT_ID are not set"
+            )
+        issuer = provider.issuer
         try:
-            discovery = await client.discover(payload.issuer, fresh=True)
+            discovery = await client.discover(issuer, fresh=True)
             keys = await client._keys(discovery, fresh=True)
         except OidcError as exc:
-            return AdminSsoTestOut(ok=False, issuer=payload.issuer, error=exc.reason)
-        if not keys.keys:
-            return AdminSsoTestOut(ok=False, issuer=payload.issuer, error="the JWKS has no signing key")
-        return AdminSsoTestOut(ok=True, issuer=payload.issuer, algorithms=list(discovery.algorithms))
+            return AdminSsoTestOut(ok=False, issuer=issuer, error=exc.reason)
+        if not any(key.key_type in ASYMMETRIC_KEY_TYPES for key in keys.keys):
+            return AdminSsoTestOut(
+                ok=False, issuer=issuer,
+                error="the JWKS has no public signing key (in Authentik: pick a signing key in the provider)",
+            )
+        return AdminSsoTestOut(ok=True, issuer=issuer, algorithms=list(discovery.algorithms))
 
     return auth_router, admin_router

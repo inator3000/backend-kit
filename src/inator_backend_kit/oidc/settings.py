@@ -1,30 +1,48 @@
-"""Single sign-on settings kept in the application's ``KitSettingMixin`` table.
+"""Single sign-on settings, read from the environment only.
 
-- ``oidc.provider``: ``{"slug", "label", "issuer", "client_id", "enabled"}``,
-  what an admin fills in at ``/admin/sso``. No row: no provider.
-- ``oidc.registration``: ``"on"`` creates an account on the first sign-in of
-  an identity nobody linked yet; ``"off"`` (no row) refuses it.
+- ``OIDC_ISSUER``: the provider's issuer URL, exactly as its discovery
+  document names it (Authentik: the provider's "OpenID Configuration
+  Issuer", trailing slash included).
+- ``OIDC_CLIENT_ID``: the application's client id at the provider.
+- ``OIDC_CLIENT_SECRET``: the confidential client's secret. Unset makes a
+  public client that proves itself by PKCE alone. No route returns it.
+- ``OIDC_BUTTON_LABEL``: the login button's text (default ``Single sign-on``).
+- ``OIDC_ENABLED``: single sign-on is on once the issuer and client id are
+  set; ``off`` switches it off without removing them.
+- ``OIDC_AUTO_REGISTER``: ``on`` creates an account on the first sign-in of
+  an identity nobody linked yet; off by default.
+- ``PASSWORD_LOGIN``: ``off`` switches password sign-in off for the whole
+  instance. The lockout guard keeps it on until single sign-on is enabled
+  and an admin has linked their own account (``password_login``).
 
-The client secret is not here: it comes from the environment
-(``OIDC_CLIENT_SECRET``) and no route returns it.
+Switches take ``on``/``off`` (also ``1``/``0``, ``true``/``false``,
+``yes``/``no``). A value that cannot be read, or an issuer without a client
+id, stops the application at startup with the variable's name.
 """
 
 from __future__ import annotations
 
-import re
-from dataclasses import asdict, dataclass
-from typing import Any
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from sqlalchemy.ext.asyncio import AsyncSession
+ISSUER_ENV = "OIDC_ISSUER"
+CLIENT_ID_ENV = "OIDC_CLIENT_ID"
+CLIENT_SECRET_ENV = "OIDC_CLIENT_SECRET"
+BUTTON_LABEL_ENV = "OIDC_BUTTON_LABEL"
+ENABLED_ENV = "OIDC_ENABLED"
+AUTO_REGISTER_ENV = "OIDC_AUTO_REGISTER"
+PASSWORD_LOGIN_ENV = "PASSWORD_LOGIN"
 
-PROVIDER_KEY = "oidc.provider"
-REGISTRATION_KEY = "oidc.registration"
-REGISTRATION_VALUES = ("off", "on")
-SLUG_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
+DEFAULT_SLUG = "sso"
+DEFAULT_LABEL = "Single sign-on"
 LABEL_MAX_LENGTH = 64
 ISSUER_MAX_LENGTH = 512
 CLIENT_ID_MAX_LENGTH = 255
+
+_ON = ("1", "on", "true", "yes")
+_OFF = ("0", "off", "false", "no")
 
 
 @dataclass(frozen=True)
@@ -33,77 +51,77 @@ class ProviderSettings:
     label: str
     issuer: str
     client_id: str
-    enabled: bool = False
-
-    def as_json(self) -> dict[str, Any]:
-        return asdict(self)
+    enabled: bool = True
 
 
-def provider_settings_problem(
-    settings: ProviderSettings, *, allow_insecure_issuer: bool = False
-) -> str | None:
-    """Why these settings cannot be stored, in words for the admin; None if fine."""
+@dataclass(frozen=True)
+class SsoSettings:
+    """Everything single sign-on reads from the environment."""
 
-    if not SLUG_PATTERN.fullmatch(settings.slug):
-        return "The short name takes 1 to 32 lowercase letters, digits or hyphens"
-    if not settings.label.strip() or len(settings.label) > LABEL_MAX_LENGTH:
-        return f"The provider name takes 1 to {LABEL_MAX_LENGTH} characters"
-    if not settings.client_id.strip() or len(settings.client_id) > CLIENT_ID_MAX_LENGTH:
-        return f"The client ID takes 1 to {CLIENT_ID_MAX_LENGTH} characters"
-    if len(settings.issuer) > ISSUER_MAX_LENGTH:
-        return f"The issuer URL takes at most {ISSUER_MAX_LENGTH} characters"
-    parts = urlsplit(settings.issuer)
+    provider: ProviderSettings | None = None
+    client_secret: str | None = None
+    registration: bool = False
+    password_login: bool = True
+
+
+def issuer_problem(issuer: str, *, allow_insecure_issuer: bool = False) -> str | None:
+    """Why ``issuer`` cannot be used, in words; None if fine."""
+
+    if len(issuer) > ISSUER_MAX_LENGTH:
+        return f"the issuer URL takes at most {ISSUER_MAX_LENGTH} characters"
+    parts = urlsplit(issuer)
     schemes = ("https", "http") if allow_insecure_issuer else ("https",)
     if parts.scheme not in schemes or not parts.hostname:
-        return "The issuer URL must be an https:// URL"
+        return "the issuer URL must be an https:// URL"
     if parts.query or parts.fragment or parts.username or parts.password:
-        return "The issuer URL takes no query, fragment or credentials"
+        return "the issuer URL takes no query, fragment or credentials"
     return None
 
 
-def _provider_from_json(value: Any) -> ProviderSettings | None:
-    if not isinstance(value, dict):
-        return None
-    try:
-        settings = ProviderSettings(
-            slug=str(value["slug"]),
-            label=str(value["label"]),
-            issuer=str(value["issuer"]),
-            client_id=str(value["client_id"]),
-            enabled=value.get("enabled") is True,
+def _switch(environ: Mapping[str, str], name: str, default: bool) -> bool:
+    value = environ.get(name, "").strip().lower()
+    if not value:
+        return default
+    if value in _ON:
+        return True
+    if value in _OFF:
+        return False
+    raise ValueError(f"{name} must be on or off, not {value!r}")
+
+
+def sso_settings_from_env(
+    environ: Mapping[str, str] | None = None,
+    *,
+    slug: str = DEFAULT_SLUG,
+    allow_insecure_issuer: bool = False,
+) -> SsoSettings:
+    env = os.environ if environ is None else environ
+    issuer = env.get(ISSUER_ENV, "").strip()
+    client_id = env.get(CLIENT_ID_ENV, "").strip()
+    label = env.get(BUTTON_LABEL_ENV, "").strip() or DEFAULT_LABEL
+    if issuer and not client_id:
+        raise ValueError(f"{ISSUER_ENV} is set but {CLIENT_ID_ENV} is not")
+    if client_id and not issuer:
+        raise ValueError(f"{CLIENT_ID_ENV} is set but {ISSUER_ENV} is not")
+    provider = None
+    if issuer:
+        problem = issuer_problem(issuer, allow_insecure_issuer=allow_insecure_issuer)
+        if problem is not None:
+            raise ValueError(f"{ISSUER_ENV}: {problem}")
+        if len(client_id) > CLIENT_ID_MAX_LENGTH:
+            raise ValueError(f"{CLIENT_ID_ENV} takes at most {CLIENT_ID_MAX_LENGTH} characters")
+        if len(label) > LABEL_MAX_LENGTH:
+            raise ValueError(f"{BUTTON_LABEL_ENV} takes at most {LABEL_MAX_LENGTH} characters")
+        provider = ProviderSettings(
+            slug=slug,
+            label=label,
+            issuer=issuer,
+            client_id=client_id,
+            enabled=_switch(env, ENABLED_ENV, True),
         )
-    except KeyError:
-        return None
-    # A row written by hand that the admin page could not have stored counts
-    # as no provider, as kit_settings does with an unknown value.
-    if provider_settings_problem(settings, allow_insecure_issuer=True) is not None:
-        return None
-    return settings
-
-
-async def read_provider(db: AsyncSession, setting_model: type) -> ProviderSettings | None:
-    row = await db.get(setting_model, PROVIDER_KEY)
-    return _provider_from_json(row.value) if row is not None else None
-
-
-async def read_registration(db: AsyncSession, setting_model: type) -> bool:
-    row = await db.get(setting_model, REGISTRATION_KEY)
-    return row is not None and row.value == "on"
-
-
-async def _put(db: AsyncSession, setting_model: type, key: str, value: Any) -> None:
-    row = await db.get(setting_model, key)
-    if row is None:
-        db.add(setting_model(key=key, value=value))
-    else:
-        row.value = value
-
-
-async def write_provider(
-    db: AsyncSession, setting_model: type, settings: ProviderSettings
-) -> None:
-    await _put(db, setting_model, PROVIDER_KEY, settings.as_json())
-
-
-async def write_registration(db: AsyncSession, setting_model: type, on: bool) -> None:
-    await _put(db, setting_model, REGISTRATION_KEY, "on" if on else "off")
+    return SsoSettings(
+        provider=provider,
+        client_secret=env.get(CLIENT_SECRET_ENV, "").strip() or None,
+        registration=_switch(env, AUTO_REGISTER_ENV, False),
+        password_login=_switch(env, PASSWORD_LOGIN_ENV, True),
+    )

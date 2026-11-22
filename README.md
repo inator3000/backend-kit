@@ -1666,6 +1666,28 @@ provide non-networking boundary validation. URL validation rejects embedded
 credentials and control characters; outbound clients remain responsible for
 DNS/IP policy, redirect handling and response-size limits.
 
+## Single sign-on (OpenID Connect)
+
+`inator_backend_kit.oidc` (the `oidc` extra: `inator-backend-kit[oidc]`) adds
+"Sign in with …" for any OpenID Connect provider, Authentik first. The
+application adds one table (`oidc_identities`, from `UUIDv7OidcIdentityMixin`
+or `IntegerUserOidcIdentityMixin`) and passes
+`oidc=oidc_config_from_env(OidcIdentity)` to `create_auth_bundle`. Everything
+else comes from the environment and is read-only on the admin page:
+
+| variable | meaning |
+|---|---|
+| `OIDC_ISSUER` | the provider's issuer URL (`https://`, exactly as its discovery names it) |
+| `OIDC_CLIENT_ID` | the client ID at the provider |
+| `OIDC_CLIENT_SECRET` | the client secret; unset makes a public PKCE client; never stored or returned |
+| `OIDC_BUTTON_LABEL` | the login button's text (default `Single sign-on`) |
+| `OIDC_ENABLED`, `OIDC_AUTO_REGISTER`, `PASSWORD_LOGIN` | on/off switches: SSO (on once configured), accounts on first sign-in (off), instance password sign-in (on) |
+| `PASSWORD_LOGIN_BREAK_GLASS` | emergency only, off by default: admins may use their password while `PASSWORD_LOGIN=off` |
+
+ID tokens must be signed with RS*, PS*, ES* or EdDSA (HS* and `none` are
+refused), so the Authentik provider needs a signing key. Setup steps, the
+lockout guard and usernames: [docs/oidc.md](docs/oidc.md).
+
 ## Web Push notifications
 
 `inator_backend_kit.push` (the `push` extra: `inator-backend-kit[push]`) lets

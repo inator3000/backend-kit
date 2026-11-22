@@ -431,11 +431,12 @@ class AuthConfig:
     password_login_policy:
                        a ``PasswordLoginPolicy`` (``password_login``): with it
                        ``/auth/login`` and ``/auth/register`` answer 403
-                       ``password_login_disabled`` where an admin switched
-                       password sign-in off for the instance, and login does
-                       so for an account whose owner switched it off. An
-                       account without a password (made by single sign-on)
-                       costs a dummy bcrypt like an unknown username.
+                       ``password_login_disabled`` where ``PASSWORD_LOGIN=off``
+                       switched password sign-in off for the instance (and
+                       its lockout guard let it). An account without a
+                       password (made by single sign-on, or whose owner
+                       removed it) costs a dummy bcrypt like an unknown
+                       username.
     """
 
     user_model: type

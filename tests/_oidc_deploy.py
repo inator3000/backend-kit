@@ -32,7 +32,7 @@ from inator_backend_kit import (
 )
 from inator_backend_kit.oidc import (
     OidcConfig,
-    PasswordLoginFieldsMixin,
+    ProviderSettings,
     UUIDv7OidcIdentityMixin,
 )
 from inator_backend_kit.oidc.testing import FakeOidcProvider
@@ -43,7 +43,7 @@ class Base(DeclarativeBase):
     pass
 
 
-class User(UUIDv7AuthUserMixin, AdminUserFieldsMixin, PasswordLoginFieldsMixin, Base):
+class User(UUIDv7AuthUserMixin, AdminUserFieldsMixin, Base):
     __tablename__ = "users"
 
 
@@ -77,7 +77,7 @@ SECRET = "test-secret-that-is-at-least-32-bytes-long"
 ORIGIN = "https://spa.test"
 PASSWORD = "correct horse battery"
 BOOTSTRAP_CODE = "first-account-code-7d1f"
-SLUG = "authentik"
+SLUG = "sso"
 START = f"/api/auth/oidc/{SLUG}/start"
 
 
@@ -96,9 +96,26 @@ class SsoApp:
 
 
 async def deploy(
-    tmp_path: Path, *, idp: FakeOidcProvider | None = None, client_secret: str | None = None
+    tmp_path: Path,
+    *,
+    idp: FakeOidcProvider | None = None,
+    client_secret: str | None = None,
+    configured: bool = True,
+    enabled: bool = True,
+    registration: bool = False,
+    password_login: bool = True,
 ) -> SsoApp:
+    """The application as the environment would configure it (``settings``)."""
+
     idp = idp or FakeOidcProvider(client_secret=client_secret)
+    provider = (
+        ProviderSettings(
+            slug=SLUG, label="Authentik", issuer=idp.issuer,
+            client_id=idp.client_id, enabled=enabled,
+        )
+        if configured
+        else None
+    )
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'app.db'}")
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
@@ -124,7 +141,8 @@ async def deploy(
         registration_rate_limit_per_minute=None,
         login_rate_limit_per_minute=1000,
         oidc=OidcConfig(
-            identity_model=OidcIdentity, client_secret=client_secret, transport=idp.transport
+            identity_model=OidcIdentity, provider=provider, client_secret=client_secret,
+            registration=registration, password_login=password_login, transport=idp.transport,
         ),
     )
     app = FastAPI()
@@ -158,20 +176,6 @@ async def invited(sso: SsoApp, admin: dict[str, str], username: str) -> dict[str
         )
         assert response.status_code == 200, response.text
         return bearer(response)
-
-
-async def configure(
-    http: AsyncClient, admin: dict[str, str], idp: FakeOidcProvider, **extra: Any
-) -> Response:
-    body: dict[str, Any] = {
-        "provider": {
-            "slug": SLUG, "label": "Authentik", "issuer": idp.issuer,
-            "client_id": idp.client_id, "enabled": True,
-        },
-        **extra,
-    }
-    response = await http.patch("/api/admin/sso", json=body, headers=admin)
-    return response
 
 
 def landing(response: Response) -> tuple[str, dict[str, str]]:

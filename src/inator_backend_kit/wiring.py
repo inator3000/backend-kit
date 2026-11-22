@@ -332,8 +332,8 @@ def create_auth_bundle(
     ``oidc=oidc_config_from_env(OidcIdentity)`` (the ``oidc`` extra) adds
     single sign-on: ``/auth/sign-in-options``, ``/auth/oidc/<slug>/...``,
     ``/auth/sign-in-methods``, ``/admin/sso`` (``inator_backend_kit.oidc``),
-    and the password sign-in switches of ``password_login``. It needs
-    ``browser_session`` with a public origin and ``setting_model``.
+    and the password sign-in switch of ``password_login``, all configured in
+    the environment. It needs ``browser_session`` with a public origin.
 
     ``token_revoked_on_password_change=True`` makes ``POST /auth/password``
     and ``POST /auth/password-reset`` also delete every API token of the
@@ -439,9 +439,12 @@ def create_auth_bundle(
         and login_rate_limit_per_minute > 0
         else None
     )
-    password_login_policy = (
-        PasswordLoginPolicy.from_env(setting_model) if oidc is not None else None
-    )
+    password_login_policy: PasswordLoginPolicy | None = None
+    if oidc is not None:
+        # Imported here: the oidc extra (Authlib) is needed only by its users.
+        from .oidc import password_login_policy_for
+
+        password_login_policy = password_login_policy_for(oidc, user_model)
     auth_config = AuthConfig(
         user_model=user_model,
         get_db=deps.get_db,

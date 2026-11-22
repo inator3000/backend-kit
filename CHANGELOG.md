@@ -5,6 +5,21 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Added
+
+- Single sign-on with any OpenID Connect provider (`inator_backend_kit.oidc`,
+  the new `oidc` extra): `create_auth_bundle(oidc=oidc_config_from_env(OidcIdentity))`
+  adds `/auth/sign-in-options`, `/auth/oidc/<slug>/start|callback|link`,
+  `/auth/sign-in-methods`, `/auth/identities/<id>/unlink`,
+  `/auth/password/remove`, and the read-only `/admin/sso` with its Test.
+  Configured from the environment only (`OIDC_ISSUER`, `OIDC_CLIENT_ID`,
+  `OIDC_CLIENT_SECRET`, `OIDC_BUTTON_LABEL`, `OIDC_ENABLED`,
+  `OIDC_AUTO_REGISTER`, `PASSWORD_LOGIN`, `PASSWORD_LOGIN_BREAK_GLASS`).
+  Asymmetric ID-token signatures only. Accounts made on first sign-in get a
+  username from `preferred_username` in Ukraine's national transliteration.
+  An application that uses it adds one table, `oidc_identities`; nothing else
+  changes for applications that do not. See `docs/oidc.md`.
+
 ## 1.16.1 — 2026-11-20
 
 A patch release: one fix to the request-body limits under the kit's test

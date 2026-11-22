@@ -7,50 +7,92 @@ Authentik is the one it was built against. Install the `oidc` extra
 
 ## In the application
 
-1. Models, next to the existing ones:
+1. One model, next to the existing ones:
 
    ```python
-   from inator_backend_kit.oidc import IntegerUserOidcIdentityMixin, PasswordLoginFieldsMixin
-
-   class User(Base, AuthUserMixin, AdminUserFieldsMixin, PasswordLoginFieldsMixin): ...
+   from inator_backend_kit.oidc import IntegerUserOidcIdentityMixin
 
    class OidcIdentity(Base, IntegerUserOidcIdentityMixin):   # UUIDv7OidcIdentityMixin for UUID users
        __tablename__ = "oidc_identities"
    ```
 
 2. One Alembic migration: the `oidc_identities` table (unique `(issuer, subject)`
-   and `(user_id, issuer)`, `user_id` → `users.id` ON DELETE CASCADE) and
-   `users.password_login_disabled BOOLEAN NOT NULL DEFAULT false`.
+   and `(user_id, issuer)`, `user_id` → `users.id` ON DELETE CASCADE, indexed).
+   That is the whole schema: the configuration lives in the environment.
 
 3. Wiring: `create_auth_bundle(..., oidc=oidc_config_from_env(OidcIdentity))`.
-   It needs `browser_session` with a public origin (`BROWSER_SESSION_PUBLIC_ORIGIN`)
-   and `setting_model`. `setup_inator_app` mounts the routes.
+   It needs `browser_session` with a public origin (`BROWSER_SESSION_PUBLIC_ORIGIN`).
+   `setup_inator_app` mounts the routes. A variable that cannot be used stops
+   the application at startup with its name.
 
-Nothing changes until an admin fills in a provider at `/admin/sso`.
+Nothing changes until `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set.
+
+## Environment
+
+| variable | default | meaning |
+|---|---|---|
+| `OIDC_ISSUER` | unset | The provider's issuer URL, exactly as its discovery document names it (`https://` only). |
+| `OIDC_CLIENT_ID` | unset | The application's client ID at the provider. |
+| `OIDC_CLIENT_SECRET` | unset | The confidential client's secret. Unset: a public client (PKCE only). Never stored in the database or returned by any route. |
+| `OIDC_BUTTON_LABEL` | `Single sign-on` | The login button's text, e.g. `Sign in with Authentik` (at most 64 characters). |
+| `OIDC_ENABLED` | `on` once issuer and client ID are set | `off` hides the button and refuses sign-ins, keeping the other values. |
+| `OIDC_AUTO_REGISTER` | `off` | `on` creates an account on the first sign-in of an identity nobody has linked. |
+| `PASSWORD_LOGIN` | `on` | `off` switches password sign-in off for the whole instance (see the lockout guard). |
+| `PASSWORD_LOGIN_BREAK_GLASS` | `off` | Emergency only, see below. |
+
+Switches take `on`/`off` (or `1`/`0`, `true`/`false`, `yes`/`no`). Put the
+secret in the host's env file or a secret reference, never in a repository.
+
+The admin page (`GET /api/admin/sso`) shows this read-only: whether SSO is
+configured and enabled, the issuer, label and client ID, whether a secret is
+set, the redirect URI and the switches. **Test** (`POST /api/admin/sso/test`)
+fetches the discovery document and the JWKS and checks that ID tokens are
+signed with an asymmetric algorithm.
 
 ## In Authentik
 
-- Create an OAuth2/OpenID provider: client type *confidential* (or *public*:
-  PKCE is always used), redirect URI from the admin page
-  (`https://<app>/api/auth/oidc/<slug>/callback`), scopes `openid email profile`,
-  and a **signing key** (the default self-signed certificate is enough: HS256
-  ID tokens are refused).
-- Put the client secret into the app's environment as `OIDC_CLIENT_SECRET`.
-  It is never stored in the database or returned by any route.
-- The issuer is the provider's "OpenID Configuration Issuer"
-  (`https://auth.example.org/application/o/<app-slug>/`, trailing slash included).
+1. *Applications → Providers → Create → OAuth2/OpenID Provider*.
+   - Client type *Confidential* (or *Public*: PKCE is always used).
+   - Redirect URI: `https://<app>/api/auth/oidc/sso/callback` (strict; the admin
+     page shows it).
+   - **Signing Key: pick one** (the default `authentik Self-signed Certificate`
+     is enough). Without a signing key Authentik signs ID tokens with HS256 and
+     the client secret, which this kit refuses: only RS*, PS*, ES* and EdDSA
+     are accepted, never HS* or `none`. Test says so.
+   - Scopes: `openid`, `email`, `profile` (the defaults).
+2. *Applications → Create*: name it, pick that provider, and bind the users or
+   groups that may sign in (Authentik decides who gets in).
+3. Into the application's environment: `OIDC_ISSUER` is the provider's
+   "OpenID Configuration Issuer" (`https://auth.example.org/application/o/<app-slug>/`,
+   trailing slash included), `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET` from the
+   provider page, and a `OIDC_BUTTON_LABEL`. Restart.
+4. As an admin: Settings → Registration → Single sign-on → **Test**. Then
+   Settings → Account → link your own account (current password required).
 
-## Switches and the lockout guard
+## Accounts, usernames and the lockout guard
 
-- `oidc.registration` ("Create accounts on first sign-in"): off by default.
-  Accounts are found by `(issuer, sub)` only, never by e-mail.
+- Accounts are found by `(issuer, sub)` only, never by e-mail. An e-mail is
+  copied to a new account only when verified and not used by another account.
+- An account made by `OIDC_AUTO_REGISTER` has no password and a username from
+  `preferred_username` (else the e-mail's local part): Cyrillic in Ukraine's
+  national transliteration (2010; Russian ё ы э ъ as yo/io, y, e, dropped),
+  lowercased, whitespace as `-`, anything outside `a-z0-9._-` dropped, cut to
+  64 characters, `-2`, `-3`… on collision, `user-<6 hex>` when nothing is
+  left. The first account still registers with `BOOTSTRAP_CODE`.
 - Account owners link and unlink in Settings → Account (current password
-  required) and may switch their own password sign-in off once linked.
-- Admins may switch password sign-in off for the instance once SSO is enabled
-  and they have linked their own account.
+  required) and, once linked, may remove their password. An admin's reset code
+  gives such an account a password again.
+- `PASSWORD_LOGIN=off` takes effect only while SSO is enabled **and** an admin
+  has linked their own account at its issuer; until then passwords keep
+  working and the admin page says why.
 - Nothing that would leave an account without a way in is accepted (409).
-- `PASSWORD_LOGIN_BREAK_GLASS=1` lets admins sign in with a password whatever
-  the switches say, for a provider outage. Logged at startup and on each use.
+
+## Break-glass (emergency only)
+
+`PASSWORD_LOGIN_BREAK_GLASS=1` lets admins sign in with their password while
+`PASSWORD_LOGIN=off`, for when the provider is down. It is off by default and
+logged at startup and on each use. To use it: set it, restart, sign in as an
+admin and fix what is wrong, then remove it and restart again.
 
 ## Tests
 

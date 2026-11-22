@@ -1,0 +1,71 @@
+"""Single sign-on is configured from the environment only."""
+
+from __future__ import annotations
+
+import pytest
+
+from inator_backend_kit.oidc import oidc_config_from_env, sso_settings_from_env
+
+ISSUER = "https://auth.example.org/application/o/thinginator/"
+
+
+def test_nothing_set_means_no_sso_and_passwords_on():
+    settings = sso_settings_from_env({})
+    assert settings.provider is None
+    assert (settings.client_secret, settings.registration, settings.password_login) == (
+        None, False, True,
+    )
+
+
+def test_issuer_and_client_id_enable_sso_with_the_button_label():
+    settings = sso_settings_from_env(
+        {
+            "OIDC_ISSUER": ISSUER, "OIDC_CLIENT_ID": "thing", "OIDC_CLIENT_SECRET": " s3cret ",
+            "OIDC_BUTTON_LABEL": "Sign in with Authentik",
+        }
+    )
+    provider = settings.provider
+    assert (provider.issuer, provider.client_id, provider.label, provider.enabled) == (
+        ISSUER, "thing", "Sign in with Authentik", True,
+    )
+    assert settings.client_secret == "s3cret"
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({"OIDC_ENABLED": "off"}, (False, False, True)),
+        ({"OIDC_AUTO_REGISTER": "on"}, (True, True, True)),
+        ({"PASSWORD_LOGIN": "0"}, (True, False, False)),
+    ],
+)
+def test_the_switches(env, expected):
+    settings = sso_settings_from_env({"OIDC_ISSUER": ISSUER, "OIDC_CLIENT_ID": "thing", **env})
+    assert (settings.provider.enabled, settings.registration, settings.password_login) == expected
+
+
+@pytest.mark.parametrize(
+    ("env", "named"),
+    [
+        ({"OIDC_ISSUER": ISSUER}, "OIDC_CLIENT_ID"),
+        ({"OIDC_CLIENT_ID": "thing"}, "OIDC_ISSUER"),
+        ({"OIDC_ISSUER": "http://auth.example.org/", "OIDC_CLIENT_ID": "t"}, "OIDC_ISSUER"),
+        ({"OIDC_ISSUER": ISSUER + "?x=1", "OIDC_CLIENT_ID": "t"}, "OIDC_ISSUER"),
+        ({"OIDC_ISSUER": ISSUER, "OIDC_CLIENT_ID": "t", "OIDC_ENABLED": "maybe"}, "OIDC_ENABLED"),
+        ({"PASSWORD_LOGIN": "disabled-ish"}, "PASSWORD_LOGIN"),
+        ({"OIDC_ISSUER": ISSUER, "OIDC_CLIENT_ID": "t", "OIDC_BUTTON_LABEL": "x" * 65}, "OIDC_BUTTON_LABEL"),
+    ],
+)
+def test_a_setting_that_cannot_be_used_stops_startup_naming_it(env, named):
+    with pytest.raises(ValueError, match=named):
+        sso_settings_from_env(env)
+
+
+def test_the_config_comes_from_the_process_environment(monkeypatch):
+    monkeypatch.setenv("OIDC_ISSUER", ISSUER)
+    monkeypatch.setenv("OIDC_CLIENT_ID", "thing")
+    monkeypatch.setenv("OIDC_AUTO_REGISTER", "yes")
+    monkeypatch.delenv("OIDC_CLIENT_SECRET", raising=False)
+    config = oidc_config_from_env(object)
+    assert config.provider.issuer == ISSUER
+    assert (config.client_secret, config.registration, config.password_login) == (None, True, True)

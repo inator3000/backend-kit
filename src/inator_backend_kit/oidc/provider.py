@@ -42,6 +42,8 @@ ASYMMETRIC_ALGORITHMS = (
     "RS256", "RS384", "RS512", "PS256", "PS384", "PS512",
     "ES256", "ES384", "ES512", "EdDSA",
 )
+# What a JWKS needs for any of them (an "oct" key would be HS*).
+ASYMMETRIC_KEY_TYPES = ("RSA", "EC", "OKP")
 SCOPES = "openid email profile"
 LEEWAY_SECONDS = 60
 DISCOVERY_TTL_SECONDS = 3600.0

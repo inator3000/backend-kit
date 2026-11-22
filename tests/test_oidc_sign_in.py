@@ -12,9 +12,9 @@ from inator_backend_kit.oidc.testing import FakeOidcProvider, other_rsa_key
 
 from _oidc_deploy import (
     PASSWORD,
+    SLUG,
     START,
     User,
-    configure,
     deploy,
     first_admin,
     invited,
@@ -31,7 +31,6 @@ async def _ready(tmp_path, **options):
     sso = await deploy(tmp_path, **options)
     async with sso.client() as http:
         admin = await first_admin(http)
-        assert (await configure(http, admin, sso.idp)).status_code == 200
     return sso, admin
 
 
@@ -65,10 +64,9 @@ async def test_an_unknown_identity_is_refused_while_auto_registration_is_off(tmp
 
 
 async def test_an_email_match_never_joins_an_existing_account(tmp_path):
-    sso, admin = await _ready(tmp_path)
+    sso, admin = await _ready(tmp_path, registration=True)
     async with sso.client() as http:
         await http.patch("/api/auth/me", json={"email": "misaka@example.org"}, headers=admin)
-        await http.patch("/api/admin/sso", json={"registration": True}, headers=admin)
     async with sso.client() as browser:
         done = await sso_round_trip(
             browser, sso.idp, subject="other", email="misaka@example.org",
@@ -85,9 +83,7 @@ async def test_an_email_match_never_joins_an_existing_account(tmp_path):
 
 
 async def test_auto_registration_makes_an_account_without_a_password(tmp_path):
-    sso, admin = await _ready(tmp_path)
-    async with sso.client() as http:
-        await http.patch("/api/admin/sso", json={"registration": True}, headers=admin)
+    sso, admin = await _ready(tmp_path, registration=True)
     async with sso.client() as browser:
         await sso_round_trip(browser, sso.idp, subject="n", preferred_username="Rei Ayanami",
                              email="rei@example.org")
@@ -101,9 +97,7 @@ async def test_auto_registration_makes_an_account_without_a_password(tmp_path):
 
 
 async def test_an_unverified_email_is_not_copied(tmp_path):
-    sso, admin = await _ready(tmp_path)
-    async with sso.client() as http:
-        await http.patch("/api/admin/sso", json={"registration": True}, headers=admin)
+    sso, admin = await _ready(tmp_path, registration=True)
     async with sso.client() as browser:
         await sso_round_trip(browser, sso.idp, subject="u", email="x@example.org", email_verified=False)
         assert (await refreshed_user(browser))["email"] is None
@@ -144,7 +138,7 @@ async def test_a_callback_is_accepted_once(tmp_path):
         cookie = browser.cookies.get("inator_oidc_state")
         code_url = sso.idp.authorize(started.headers["location"], subject="s")
         assert landing(await browser.get(code_url))[0] == "/"
-        browser.cookies.set("inator_oidc_state", cookie, path="/api/auth/oidc/authentik/callback")
+        browser.cookies.set("inator_oidc_state", cookie, path=f"/api/auth/oidc/{SLUG}/callback")
         assert landing(await browser.get(code_url)) == ("/login", {"sso_error": "state_invalid"})
 
 
@@ -233,22 +227,34 @@ async def test_a_wrong_client_secret_is_a_provider_error(tmp_path):
     sso = await deploy(tmp_path, idp=FakeOidcProvider(client_secret="right"), client_secret="wrong")
     async with sso.client() as http:
         admin = await first_admin(http)
-        await configure(http, admin, sso.idp)
-        started = await http.post("/api/auth/oidc/authentik/link", json={"current_password": PASSWORD}, headers=admin)
+        started = await http.post(f"/api/auth/oidc/{SLUG}/link", json={"current_password": PASSWORD}, headers=admin)
         done = await http.get(sso.idp.authorize(started.json()["authorize_url"]))
         assert landing(done) == ("/settings/account", {"sso_link": "provider_error"})
 
 
-async def test_sso_is_not_offered_until_an_admin_enables_it(tmp_path):
-    sso = await deploy(tmp_path)
+@pytest.mark.parametrize("options", [{"configured": False}, {"enabled": False}])
+async def test_sso_is_not_offered_until_the_environment_enables_it(tmp_path, options):
+    sso = await deploy(tmp_path, **options)
     async with sso.client() as http:
-        admin = await first_admin(http)
+        await first_admin(http)
         assert (await http.get("/api/auth/sign-in-options")).json() == {
             "password_login": True, "providers": [],
         }
         assert landing(await http.get(START)) == ("/login", {"sso_error": "not_configured"})
-        await configure(http, admin, sso.idp)
+
+
+async def test_an_enabled_provider_is_offered_under_its_button_label(tmp_path):
+    sso = await deploy(tmp_path)
+    async with sso.client() as http:
         options = (await http.get("/api/auth/sign-in-options")).json()
-        assert options["providers"] == [
-            {"slug": "authentik", "label": "Authentik", "start_url": START},
-        ]
+    assert options["providers"] == [{"slug": SLUG, "label": "Authentik", "start_url": START}]
+
+
+async def test_auto_registration_turns_a_cyrillic_name_into_a_latin_username(tmp_path):
+    sso, admin = await _ready(tmp_path, registration=True)
+    async with sso.client() as browser:
+        await sso_round_trip(browser, sso.idp, subject="y", preferred_username="Юлія Їжак")
+        assert (await refreshed_user(browser))["username"] == "yuliia-yizhak"
+    async with sso.client("198.51.100.4") as other:
+        await sso_round_trip(other, sso.idp, subject="y2", preferred_username="ЮЛІЯ ЇЖАК")
+        assert (await refreshed_user(other))["username"] == "yuliia-yizhak-2"
