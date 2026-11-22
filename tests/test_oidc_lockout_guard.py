@@ -255,6 +255,8 @@ async def test_break_glass_lets_only_admins_use_their_password(tmp_path, monkeyp
         assert (await _login(http, "misaka")).status_code == 200
         assert (await _login(http, "asuka")).status_code == 403
         assert (await http.get("/api/admin/sso", headers=admin)).json()["break_glass"] is True
+        # The provider may be the thing that is down: the login page keeps the form.
+        assert (await http.get("/api/auth/sign-in-options")).json()["password_login"] is True
 
 
 async def test_break_glass_is_off_by_default(tmp_path, monkeypatch):
@@ -368,3 +370,112 @@ async def test_a_disabled_owner_cannot_finish_a_link(tmp_path):
         assert landing(done) == ("/settings/account", {"sso_link": "account_disabled"})
     async with sso.sessions() as db:
         assert (await db.execute(select(OidcIdentity))).scalars().all() == []
+
+
+async def _old_identity(sso, username):
+    """An identity at an issuer the instance no longer uses (OIDC_ISSUER moved)."""
+
+    async with sso.sessions() as db:
+        user = (
+            await db.execute(select(User).where(User.username == username))
+        ).scalar_one()
+        db.add(
+            OidcIdentity(
+                user_id=user.id,
+                provider="old",
+                issuer="https://old-idp.test/",
+                subject=username,
+            )
+        )
+        await db.commit()
+
+
+async def test_an_identity_at_a_previous_issuer_is_no_way_in_for_removing_the_password(
+    tmp_path,
+):
+    sso, admin = await _ready(tmp_path)
+    user = await invited(sso, admin, "asuka")
+    await _old_identity(sso, "asuka")
+    async with sso.client() as http:
+        assert (await _methods(http, user))["can_remove_password"] is False
+        refused = await _remove_password(http, user)
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (
+            409,
+            "last_sign_in_method",
+        )
+        assert (await _login(http, "asuka")).status_code == 200
+
+
+async def test_an_identity_at_a_previous_issuer_is_no_way_in_for_unlinking(tmp_path):
+    sso, admin = await _ready(tmp_path, password_login=False)
+    second = await invited(sso, admin, "asuka")
+    await _old_identity(sso, "misaka")
+    async with sso.client() as http:
+        await link(http, admin, sso.idp, subject="m")
+        users = (await http.get("/api/admin/users", headers=admin)).json()
+        asuka = next(u for u in users if u["username"] == "asuka")
+        await http.patch(
+            f"/api/admin/users/{asuka['id']}", json={"is_admin": True}, headers=admin
+        )
+        await link(http, second, sso.idp, subject="a")
+        identities = (await _methods(http, admin))["identities"]
+        current = next(i for i in identities if i["provider"] != "old")
+        assert current["can_unlink"] is False
+        refused = await http.post(
+            f"/api/auth/identities/{current['id']}/unlink",
+            json={"current_password": PASSWORD},
+            headers=admin,
+        )
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (
+            409,
+            "last_sign_in_method",
+        )
+    async with sso.client() as browser:
+        await sso_round_trip(browser, sso.idp, subject="m")
+        assert (await refreshed_user(browser))["username"] == "misaka"
+
+
+async def test_the_count_skips_disabled_accounts_and_ignores_links_at_a_previous_issuer(
+    tmp_path,
+):
+    sso, admin = await _ready(tmp_path)
+    await invited(sso, admin, "asuka")
+    await invited(sso, admin, "kaworu")
+    await _old_identity(sso, "asuka")
+    async with sso.client() as http:
+        await link(http, admin, sso.idp, subject="m")
+        users = (await http.get("/api/admin/users", headers=admin)).json()
+        kaworu = next(u for u in users if u["username"] == "kaworu")
+        disabled = await http.post(
+            f"/api/admin/users/{kaworu['id']}/disable", headers=admin
+        )
+        assert disabled.status_code == 200, disabled.text
+        settings = (await http.get("/api/admin/sso", headers=admin)).json()
+    # asuka is linked only at the old issuer; kaworu cannot sign in anyway.
+    assert settings["accounts_without_sso"] == 1
+
+
+async def test_two_links_started_together_leave_one_identity_per_issuer(tmp_path):
+    sso, admin = await _ready(tmp_path)
+    user = await invited(sso, admin, "asuka")
+    async with (
+        sso.client("198.51.100.21") as first,
+        sso.client("198.51.100.22") as second,
+    ):
+        starts = []
+        for http in (first, second):
+            started = await http.post(
+                f"/api/auth/oidc/{SLUG}/link",
+                json={"current_password": PASSWORD},
+                headers=user,
+            )
+            assert started.status_code == 200, started.text
+            starts.append(started.json()["authorize_url"])
+        done = await first.get(sso.idp.authorize(starts[0], subject="a"))
+        assert landing(done) == ("/settings/account", {"sso_link": "linked"})
+        late = await second.get(sso.idp.authorize(starts[1], subject="b"))
+        assert landing(late) == ("/settings/account", {"sso_link": "already_linked"})
+    async with sso.sessions() as db:
+        assert [
+            i.subject for i in (await db.execute(select(OidcIdentity))).scalars()
+        ] == ["a"]

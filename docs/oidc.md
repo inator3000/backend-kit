@@ -5,9 +5,9 @@ Authentik is the one it was built against. Install the `oidc` extra
 (`inator-backend-kit[oidc]`: Authlib's protocol helpers and its JOSE library
 `joserfc`, plus `httpx`).
 
-**Provisional.** Thinginator3000 is the first application, paired with the
-`@inator/ui-kit` release that ships `createSsoRoutes` and the single sign-on
-page parts. Until it runs on them, the module may change in a minor release.
+**Provisional.** Thinginator3000 is the first application (thinginator3000#341),
+paired with `@inator/ui-kit` ui-kit#312, which ships `createSsoRoutes` and the
+single sign-on page parts. Until it runs on them, the module may change in a minor release.
 It is laid out like the kit's other shared feature modules
 (application-architecture.md): `OidcService` over `OidcUnitOfWork`, strict
 contracts, `SsoError` refusals with `SSO_ERROR_CATALOG`, the provider behind
