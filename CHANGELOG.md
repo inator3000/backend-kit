@@ -5,6 +5,12 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.17.0 — 2026-11-22
+
+A minor release: single sign-on with an OpenID Connect provider, in the new
+`oidc` extra. Nothing changes for an application that does not pass `oidc=`;
+one that does adds the `oidc_identities` table. No API is removed or renamed.
+
 ### Added
 
 - Single sign-on with any OpenID Connect provider (`inator_backend_kit.oidc`,
