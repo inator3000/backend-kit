@@ -127,7 +127,10 @@ class SearchProvider(Protocol):
 
     ``key`` names the group (and the client's scope, ``things:``), ``label``
     is its heading. ``roles`` limits it to members of those roles; ``None``
-    lets every member who may read the workspace use it.
+    lets every member who may read the workspace use it. ``search`` answers
+    ``None`` when its group has no place for this text (a "Gone" group
+    beside a query that already names a status): the answer has no group
+    for it, as for a provider left out by role.
     """
 
     key: str
@@ -136,7 +139,7 @@ class SearchProvider(Protocol):
 
     async def search(
         self, request: SearchRequest, *, context: OperationContext, db: Any
-    ) -> SearchResult: ...
+    ) -> SearchResult | None: ...
 
 
 class SearchRegistry:
@@ -283,7 +286,7 @@ async def run_search(
 ) -> SearchOut:
     """Ask every provider ``context`` may use, in order, each in its own
     savepoint: one that fails leaves the transaction usable for the next.
-    Once ``budget_seconds`` have passed, the providers not asked yet answer
+    One that answers ``None`` has no group. Once ``budget_seconds`` have passed, the providers not asked yet answer
     ``timeout``."""
 
     started = clock()
@@ -295,7 +298,8 @@ async def run_search(
         try:
             async with db.begin_nested():
                 result = await provider.search(request, context=context, db=db)
-            groups.append(_group(provider, result=result, limit=request.limit))
+            if result is not None:
+                groups.append(_group(provider, result=result, limit=request.limit))
         except Exception:
             logger.exception("search provider %r failed", provider.key)
             groups.append(_group(provider, error="unavailable"))

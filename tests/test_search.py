@@ -104,6 +104,21 @@ class Fixed:
         return SearchResult(hits=[SearchHit(id="1", title="Fixed", url=self.url)])
 
 
+@dataclass
+class OnlyFor:
+    """A provider with a group only for texts that start with ``prefix``."""
+
+    key: str = "only"
+    label: str = "Only"
+    roles: frozenset[str] | None = None
+    prefix: str = "rack"
+
+    async def search(self, request, *, context, db) -> SearchResult | None:
+        if not request.text.startswith(self.prefix):
+            return None
+        return SearchResult()
+
+
 def _client(tmp_path, providers, **config) -> TestClient:
     engine = create_async_engine(_database(tmp_path))
     sessions = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
@@ -184,6 +199,18 @@ def test_providers_narrows_the_search_to_the_keys_named(tmp_path) -> None:
     ).json()
 
     assert [group["key"] for group in body["groups"]] == ["notes"]
+
+
+def test_a_provider_answering_none_has_no_group_for_that_text(tmp_path) -> None:
+    client = _client(tmp_path, [Notes(), OnlyFor()])
+
+    other = client.get("/api/search", params={"q": "ssd"}).json()
+    its_own = client.get("/api/search", params={"q": "rack"}).json()
+
+    assert [group["key"] for group in other["groups"]] == ["notes"]
+    # Without hits the group is still there for a text it answers.
+    assert [group["key"] for group in its_own["groups"]] == ["notes", "only"]
+    assert its_own["groups"][1]["error"] is None
 
 
 def test_a_failing_provider_answers_unavailable_and_the_next_still_reads(

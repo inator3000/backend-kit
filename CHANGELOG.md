@@ -18,7 +18,9 @@ Releases before this file existed are described in their
   some roles is left out for the others. Hit and "see all" URLs must be
   paths of the app (`app_path_problem`). Rate limit per actor, 120 a
   minute by default. `title_score` ranks whole, start, word start and
-  substring matches. No table, no migration.
+  substring matches. A provider answers `None` when its group has no place
+  for the text: the answer then has no group for it. No table, no
+  migration.
 - `inator_backend_kit.search_testing.search_isolation_problems`: run the
   registry as two workspaces seeded with the same records and list every
   hit, total or failure that crosses them. See docs/search.md.

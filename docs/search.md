@@ -39,6 +39,10 @@ app.include_router(create_search_router(SearchConfig(registry, context=get_app_c
   provider, usually by `title_score` (1.0 whole title, 0.8 its start, 0.6 a word's start,
   0.4 inside, 0.2 another field) and then by your own order. The client shows a lone 1.0
   as the top hit.
+- A provider answers `None` when its group has no place for the text, for example a "Gone"
+  group beside a query that already names a status. The answer then has no group for it, as
+  for a provider left out by role. A `SearchResult` with no hits is still a group: the client
+  hides it unless it carries a `notice`.
 - `SearchHit.url` and `SearchResult.more_url` must be paths of the app: they start with `/`,
   with no scheme, no `//` and no backslash. A hit that breaks this raises, and its group
   answers `error: "unavailable"`.
