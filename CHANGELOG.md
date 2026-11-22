@@ -7,6 +7,21 @@ Releases before this file existed are described in their
 
 ### Added
 
+- `inator_backend_kit.avatars` (needs the `photos` extra): one square
+  picture per account. `UUIDv7UserAvatarMixin` / `IntegerUserAvatarMixin`
+  (table `user_avatars`: `user_id` primary key cascading with the account,
+  `image` bytea, `sha256`, `updated_at`, a 256 KiB check), and
+  `create_avatar_router(AvatarRouterConfig(...))`: `PUT /auth/avatar`
+  (multipart `file` + `crop_x/y/w/h`, up to 10 MiB, 20 a minute),
+  `DELETE /auth/avatar`, `GET /avatars/{user id}/{version}` (immutable,
+  behind `can_view`). The upload is decoded by `PhotoDecoder`, cut square on
+  the upright image and re-encoded as a 256 px WebP without metadata; its own
+  bytes are never kept. `avatar_me_extra(model, inner)` adds `avatar` to
+  `/auth/me`; `avatar_urls(db, model, ids)` gives a members list its URLs.
+  **Migration**: an application that adopts it adds the table.
+- `PhotoDecoder.portrait(..., fit=)`: the crop is adjusted once the upright
+  size is known, inside the decode budget.
+
 - `LeaseQueue(exhausted_values=)`: what to write with a row closed because
   its last attempt's lease ran out (a status, a finish time).
 

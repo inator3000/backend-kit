@@ -1,0 +1,54 @@
+# Account avatars
+
+`inator_backend_kit.avatars` (the `photos` extra) gives every account one square picture.
+The browser half is the UI kit's `src/v2/avatars` (`AvatarField` in Settings → Account,
+`AccountAvatar` wherever a person is shown).
+
+## Adopting it
+
+1. The table, and its migration:
+
+   ```python
+   from inator_backend_kit.avatars import UUIDv7UserAvatarMixin  # IntegerUserAvatarMixin for int ids
+
+   class UserAvatar(UUIDv7UserAvatarMixin, Base):
+       __tablename__ = "user_avatars"
+   ```
+
+   ```python
+   op.create_table(
+       "user_avatars",
+       sa.Column("user_id", sa.Uuid(), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+       sa.Column("image", sa.LargeBinary(), nullable=False),
+       sa.Column("sha256", sa.String(64), nullable=False),
+       sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+       sa.CheckConstraint("length(image) BETWEEN 1 AND 262144", name="ck_user_avatars_image_size"),
+   )
+   ```
+
+2. The routes, under the API prefix:
+
+   ```python
+   app.include_router(create_avatar_router(AvatarRouterConfig(
+       model=UserAvatar, get_db=get_db, get_current_user=get_current_user,
+       can_view=shares_a_workspace,  # default: any signed-in account
+   )), prefix="/api")
+   ```
+
+3. `/auth/me`: `create_auth_bundle(..., me_extra_fn=avatar_me_extra(UserAvatar, workspace_me_extra))`.
+4. Lists of people: `await avatar_urls(db, UserAvatar, user_ids)` → `{user_id: url}`; put it in each row as `avatar`.
+
+## Routes
+
+- `PUT /auth/avatar` — `multipart/form-data`: `file`, `crop_x`, `crop_y`, `crop_w`, `crop_h` (fractions of the
+  upright picture). → `{"avatar": "/api/avatars/<user id>/<version>"}`. The crop is made square around its centre
+  (its shorter side). 413 over 10 MiB; 422 `avatar.unsupported_type`, `avatar.invalid_crop`, `avatar.malformed`;
+  429 over 20 a minute.
+- `DELETE /auth/avatar` — 204, also without a picture.
+- `GET /avatars/{user_id}/{version}` — `image/webp`, `immutable`; 404 `avatar.not_found` for an old version, no
+  picture, or a viewer `can_view` refuses (the owner always sees their own).
+
+## What is stored
+
+Only the re-encoded 256 × 256 WebP (8-30 KB), never the upload: EXIF, GPS, colour profiles and whatever else the
+file carried are gone. Replacing it updates the row; removing it deletes the row; deleting the account cascades.

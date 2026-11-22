@@ -1,0 +1,420 @@
+"""Account avatars: one square picture per account, kept in the database.
+
+Needs the ``photos`` extra (Pillow). An upload is decoded by
+:class:`~inator_backend_kit.photos.PhotoDecoder` (its memory budget, its
+refused formats), cut to a square on the upright image and re-encoded as a
+``AVATAR_EDGE`` WebP without any metadata: the bytes the client sent are
+never stored, so EXIF, GPS, colour profiles and anything hidden in the file
+are gone. The type is the decoder's judgement of the bytes, never the
+``Content-Type`` or the file name.
+
+The picture lives in the database, one row per account
+(:class:`UUIDv7UserAvatarMixin` / :class:`IntegerUserAvatarMixin`): it is a
+few kilobytes, most applications have no file volume, and the row commits
+with the upload, so there is nothing to reconcile. It is a table of its own
+so the user row every request loads does not carry it. The application owns
+the mapped class and its migration, as with the kit's other mixins::
+
+    class UserAvatar(UUIDv7UserAvatarMixin, Base):
+        __tablename__ = "user_avatars"
+
+    app.include_router(
+        create_avatar_router(AvatarRouterConfig(
+            model=UserAvatar, get_db=get_db, get_current_user=get_current_user,
+        )),
+        prefix="/api",
+    )
+
+``PUT /auth/avatar`` sets the caller's picture, ``DELETE /auth/avatar``
+removes it, and ``GET /avatars/{user id}/{version}`` serves it to a signed-in
+account ``can_view`` admits. The version is the start of the picture's
+SHA-256, so the URL changes with the picture and can be cached for good; an
+old URL answers 404. :func:`avatar_me_extra` adds ``avatar`` (that URL, or
+``null``) to ``/auth/me``; :func:`avatar_urls` gives the URLs of many
+accounts at once (a members list) without loading their pictures.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, ClassVar
+from uuid import UUID
+
+import anyio
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, create_model
+from sqlalchemy import CheckConstraint, DateTime, LargeBinary, String, delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Mapped, declared_attr, mapped_column
+from starlette.datastructures import UploadFile
+
+from .api_models import StrictResponseModel
+from .dependency_error_responses import (
+    DependencyErrorResponse,
+    declare_dependency_error_responses,
+)
+from .models import integer_foreign_key, timestamp_now, uuid7_foreign_key
+from .photos import Crop, PhotoDecoder, sha256
+from .rate_limit import SlidingWindowRateLimiter
+from .request_body_limits import MiB, read_multipart_form, request_body_limit
+
+AVATAR_EDGE = 256
+AVATAR_TYPE = "image/webp"
+AVATAR_QUALITY = 85
+# The largest upload taken (refused at the ASGI boundary above it) and the
+# largest stored picture (a database constraint; a 256 px WebP is ~10-30 KB).
+AVATAR_MAX_UPLOAD_BYTES = 10 * MiB
+AVATAR_MAX_STORED_BYTES = 256 * 1024
+# The smallest crop side, in pixels of the upright upload.
+AVATAR_MIN_CROP_PIXELS = 32
+AVATAR_VERSION_LENGTH = 16
+AVATAR_UPLOADS_PER_MINUTE = 20
+
+AVATAR_NOT_FOUND = "avatar.not_found"
+AVATAR_UNSUPPORTED_TYPE = "avatar.unsupported_type"
+AVATAR_INVALID_CROP = "avatar.invalid_crop"
+AVATAR_MALFORMED = "avatar.malformed"
+
+_SERVED_HEADERS = {
+    "Cache-Control": "private, max-age=31536000, immutable",
+    "Content-Disposition": "inline",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+def _error(status: int, code: str, message: str) -> HTTPException:
+    return HTTPException(status, {"code": code, "message": message})
+
+
+def _unsupported() -> HTTPException:
+    return _error(
+        422, AVATAR_UNSUPPORTED_TYPE, "The picture must be a JPEG, PNG, WebP or AVIF image"
+    )
+
+
+def _invalid_crop() -> HTTPException:
+    return _error(
+        422, AVATAR_INVALID_CROP, "The crop must be a square inside the picture"
+    )
+
+
+def _malformed() -> HTTPException:
+    return _error(
+        422, AVATAR_MALFORMED, "Send the picture as multipart/form-data: file, crop_x, crop_y, crop_w, crop_h"
+    )
+
+
+def _not_found() -> HTTPException:
+    return _error(404, AVATAR_NOT_FOUND, "No such avatar")
+
+
+DECODER = PhotoDecoder(
+    refuse=_unsupported, portrait_edge=AVATAR_EDGE, portrait_quality=AVATAR_QUALITY
+)
+
+
+# -- the table ------------------------------------------------------------------
+
+
+class _UserAvatarFieldsMixin:
+    # The picture as served: ``AVATAR_EDGE`` square WebP, no metadata.
+    image: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    # Of ``image``; its first ``AVATAR_VERSION_LENGTH`` characters are the URL's version.
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=timestamp_now()
+    )
+
+    @declared_attr.directive
+    def __table_args__(cls) -> tuple[Any, ...]:
+        return (
+            CheckConstraint(
+                f"length(image) BETWEEN 1 AND {AVATAR_MAX_STORED_BYTES}",
+                name=f"ck_{cls.__tablename__}_image_size",
+            ),
+        )
+
+
+class UUIDv7UserAvatarMixin(_UserAvatarFieldsMixin):
+    """The avatar of a UUIDv7-ID user: one row per account, gone with it."""
+
+    __user_table__: ClassVar[str] = "users"
+
+    @declared_attr
+    def user_id(cls) -> Mapped[UUID]:
+        return uuid7_foreign_key(
+            f"{cls.__user_table__}.id", ondelete="CASCADE", primary_key=True
+        )
+
+
+class IntegerUserAvatarMixin(_UserAvatarFieldsMixin):
+    """The avatar of an integer-ID user: one row per account, gone with it."""
+
+    __user_table__: ClassVar[str] = "users"
+
+    @declared_attr
+    def user_id(cls) -> Mapped[int]:
+        return integer_foreign_key(
+            f"{cls.__user_table__}.id", ondelete="CASCADE", primary_key=True
+        )
+
+
+# -- URLs -----------------------------------------------------------------------
+
+
+def avatar_version(digest: str) -> str:
+    return digest[:AVATAR_VERSION_LENGTH]
+
+
+def avatar_url(user_id: Any, digest: str, *, prefix: str = "/api") -> str:
+    """Where the picture with SHA-256 ``digest`` of ``user_id`` is served."""
+
+    return f"{prefix}/avatars/{user_id}/{avatar_version(digest)}"
+
+
+async def avatar_urls(
+    db: AsyncSession, model: type, user_ids: Iterable[Any], *, prefix: str = "/api"
+) -> dict[Any, str]:
+    """The avatar URL of each of ``user_ids`` that has one (the pictures
+    themselves are not read)."""
+
+    ids = list(dict.fromkeys(user_ids))
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(model.user_id, model.sha256).where(model.user_id.in_(ids))
+    )
+    return {user_id: avatar_url(user_id, digest, prefix=prefix) for user_id, digest in rows}
+
+
+class AvatarOut(StrictResponseModel):
+    # ``/api/avatars/<user id>/<version>``, or null without a picture.
+    avatar: str | None
+
+
+def avatar_me_extra(
+    model: type,
+    inner: Callable[[Any, Any], Awaitable[dict[str, Any]]] | None = None,
+    *,
+    prefix: str = "/api",
+) -> Callable[[Any, Any], Awaitable[dict[str, Any]]]:
+    """An ``AuthConfig.me_extra_fn`` that adds ``avatar`` to ``/auth/me``,
+    after ``inner``'s own fields (e.g. the workspaces)."""
+
+    async def me_extra(user: Any, db: AsyncSession) -> dict[str, Any]:
+        result = dict(await inner(user, db)) if inner is not None else {}
+        urls = await avatar_urls(db, model, [user.id], prefix=prefix)
+        result["avatar"] = urls.get(user.id)
+        return result
+
+    inner_model: type[BaseModel] | None = getattr(inner, "__inator_response_model__", None)
+    me_extra.__inator_response_model__ = (  # type: ignore[attr-defined]
+        create_model("AvatarMeOut", __base__=(inner_model, AvatarOut))
+        if inner_model is not None
+        else AvatarOut
+    )
+    return me_extra
+
+
+# -- the picture ----------------------------------------------------------------
+
+
+def square_crop(crop: Crop, width: int, height: int) -> Crop:
+    """``crop`` (fractions of the upright ``width`` x ``height`` image) made
+    square in pixels, around its own centre: the side is its shorter one, so
+    a sent rectangle is never stretched. Refused outside the image, below
+    ``AVATAR_MIN_CROP_PIXELS`` or when not finite."""
+
+    values = (crop.x, crop.y, crop.w, crop.h)
+    if not all(math.isfinite(value) for value in values):
+        raise _invalid_crop()
+    slack = 1e-6
+    if (
+        crop.x < -slack
+        or crop.y < -slack
+        or crop.w <= 0
+        or crop.h <= 0
+        or crop.x + crop.w > 1 + slack
+        or crop.y + crop.h > 1 + slack
+    ):
+        raise _invalid_crop()
+    side = min(crop.w * width, crop.h * height)
+    if side < AVATAR_MIN_CROP_PIXELS:
+        raise _invalid_crop()
+    centre_x = (crop.x + crop.w / 2) * width
+    centre_y = (crop.y + crop.h / 2) * height
+    left = min(max(centre_x - side / 2, 0), width - side)
+    top = min(max(centre_y - side / 2, 0), height - side)
+    return Crop(left / width, top / height, side / width, side / height)
+
+
+def make_avatar(data: bytes, crop: Crop) -> bytes:
+    """The stored picture: ``crop`` of the upright upload, made square, as an
+    ``AVATAR_EDGE`` WebP without metadata."""
+
+    # The decoder refuses a crop that is not finite as a picture it does
+    # not take; this is a crop the client got wrong.
+    if not all(math.isfinite(value) for value in (crop.x, crop.y, crop.w, crop.h)):
+        raise _invalid_crop()
+    return DECODER.portrait(data, crop, fit=square_crop)
+
+
+# -- routes ---------------------------------------------------------------------
+
+
+async def _anyone_signed_in(db: AsyncSession, viewer: Any, owner_id: Any) -> bool:
+    return True
+
+
+@dataclass(frozen=True)
+class AvatarRouterConfig:
+    """Glue between the avatar routes and one application.
+
+    ``model`` is the application's avatar class, ``get_db`` and
+    ``get_current_user`` its FastAPI dependencies. ``can_view(db, viewer,
+    owner_id)`` decides who sees whose picture besides its owner (any signed-in
+    account by default; an application with workspaces admits those who share
+    one). ``user_id_type`` parses the path's user id (``UUID`` or ``int``).
+    ``prefix`` is where the application mounts the router, for the URLs.
+    """
+
+    model: type
+    get_db: Callable[..., Any]
+    get_current_user: Callable[..., Any]
+    can_view: Callable[[AsyncSession, Any, Any], Awaitable[bool]] = _anyone_signed_in
+    user_id_type: type = UUID
+    prefix: str = "/api"
+    uploads_per_minute: int = AVATAR_UPLOADS_PER_MINUTE
+
+
+_UPLOAD_REFUSED = DependencyErrorResponse(
+    422,
+    "Not a JPEG, PNG, WebP or AVIF picture, a crop outside it, or a malformed form",
+    codes=(AVATAR_UNSUPPORTED_TYPE, AVATAR_INVALID_CROP, AVATAR_MALFORMED),
+)
+_NOT_FOUND = DependencyErrorResponse(404, "No such avatar", codes=(AVATAR_NOT_FOUND,))
+
+
+def _number(form: Mapping[str, Any], name: str) -> float:
+    value = form.get(name)
+    if not isinstance(value, str):
+        raise _malformed()
+    try:
+        return float(value)
+    except ValueError as error:
+        raise _malformed() from error
+
+
+async def _read_upload(form: Mapping[str, Any]) -> bytes:
+    upload = form.get("file")
+    if not isinstance(upload, UploadFile):
+        raise _malformed()
+    return await upload.read()
+
+
+def create_avatar_router(cfg: AvatarRouterConfig) -> APIRouter:
+    router = APIRouter(tags=["avatars"])
+    current_user = Depends(cfg.get_current_user)
+    database = Depends(cfg.get_db)
+    model = cfg.model
+    limiter = SlidingWindowRateLimiter(
+        limit=cfg.uploads_per_minute,
+        detail="Too many avatar uploads; retry after the Retry-After delay",
+    )
+
+    @router.put("/auth/avatar", response_model=AvatarOut)
+    @request_body_limit(AVATAR_MAX_UPLOAD_BYTES)
+    async def set_avatar(
+        request: Request, user: Any = current_user, db: AsyncSession = database
+    ) -> dict[str, str]:
+        limiter.check(request)
+        form = await read_multipart_form(
+            request, malformed=_malformed, max_files=1, max_fields=8,
+            max_part_size=64,
+        )
+        try:
+            crop = Crop(*(_number(form, f"crop_{side}") for side in "xywh"))
+            data = await _read_upload(form)
+        finally:
+            await form.close()
+        image = await anyio.to_thread.run_sync(make_avatar, data, crop)
+        digest = sha256(image)
+        row = await db.get(model, user.id)
+        if row is None:
+            db.add(model(user_id=user.id, image=image, sha256=digest))
+        else:
+            row.image = image
+            row.sha256 = digest
+            row.updated_at = datetime.now(UTC)
+        await db.commit()
+        return {"avatar": avatar_url(user.id, digest, prefix=cfg.prefix)}
+
+    @router.delete("/auth/avatar", status_code=204, response_class=Response)
+    async def remove_avatar(user: Any = current_user, db: AsyncSession = database) -> Response:
+        await db.execute(delete(model).where(model.user_id == user.id))
+        await db.commit()
+        return Response(status_code=204)
+
+    @router.get(
+        "/avatars/{user_id}/{version}",
+        response_class=Response,
+        responses={
+            200: {
+                "description": "The picture, a square WebP",
+                "content": {AVATAR_TYPE: {"schema": {"type": "string", "format": "binary"}}},
+            }
+        },
+    )
+    async def get_avatar(
+        user_id: str, version: str, user: Any = current_user, db: AsyncSession = database
+    ) -> Response:
+        try:
+            owner_id = cfg.user_id_type(user_id)
+        except (TypeError, ValueError) as error:
+            raise _not_found() from error
+        if owner_id != user.id and not await cfg.can_view(db, user, owner_id):
+            raise _not_found()
+        row = (
+            await db.execute(
+                select(model.image, model.sha256).where(model.user_id == owner_id)
+            )
+        ).one_or_none()
+        if row is None or avatar_version(row.sha256) != version:
+            raise _not_found()
+        return Response(
+            row.image,
+            media_type=AVATAR_TYPE,
+            headers={**_SERVED_HEADERS, "ETag": f'"{avatar_version(row.sha256)}"'},
+        )
+
+    declare_dependency_error_responses(set_avatar, _UPLOAD_REFUSED)
+    declare_dependency_error_responses(get_avatar, _NOT_FOUND)
+    return router
+
+
+__all__ = [
+    "AVATAR_EDGE",
+    "AVATAR_INVALID_CROP",
+    "AVATAR_MALFORMED",
+    "AVATAR_MAX_STORED_BYTES",
+    "AVATAR_MAX_UPLOAD_BYTES",
+    "AVATAR_MIN_CROP_PIXELS",
+    "AVATAR_NOT_FOUND",
+    "AVATAR_TYPE",
+    "AVATAR_UNSUPPORTED_TYPE",
+    "AvatarOut",
+    "AvatarRouterConfig",
+    "IntegerUserAvatarMixin",
+    "UUIDv7UserAvatarMixin",
+    "avatar_me_extra",
+    "avatar_url",
+    "avatar_urls",
+    "avatar_version",
+    "create_avatar_router",
+    "make_avatar",
+    "square_crop",
+]

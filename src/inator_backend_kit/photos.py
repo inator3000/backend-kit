@@ -423,11 +423,19 @@ class PhotoDecoder:
             quality *= 2
         return max(budget, quality)
 
-    def portrait(self, data: bytes, crop: Crop) -> bytes:
+    def portrait(
+        self,
+        data: bytes,
+        crop: Crop,
+        *,
+        fit: Callable[[Crop, int, int], Crop] | None = None,
+    ) -> bytes:
         """A square portrait (``portrait_edge`` WebP, no metadata) from
         ``crop`` of the upright image, decoded at the smallest scale that
         still gives the crop that many pixels (within the same budget as
-        :meth:`decode`)."""
+        :meth:`decode`). ``fit(crop, width, height)`` gets the upright size
+        once it is known, inside the budget, and returns the crop to cut
+        (e.g. made square in pixels); what it raises goes to the caller."""
 
         # An infinite side made every coordinate infinite and round() raised
         # OverflowError out of the call instead of the refusal.
@@ -447,6 +455,8 @@ class PhotoDecoder:
                 stored_w, stored_h = image.size
                 turned = orientation in {5, 6, 7, 8}
                 upright_w = stored_h if turned else stored_w
+                if fit is not None:
+                    crop = fit(crop, upright_w, stored_w if turned else stored_h)
                 side = max(1.0, crop.w * upright_w)
                 reduction = self._portrait_reduction(stored_w * stored_h, side, image_format)
                 if reduction > 1:
