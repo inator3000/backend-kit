@@ -171,7 +171,7 @@ def _bad_token_cases():
         "a key outside the JWKS": {"sign_with": other_rsa_key()},
         "HS256 with the client id": {
             "sign_with": OctKey.import_key(b"app-client" * 4),
-            "sign_header": {"alg": "HS256", "kid": "fake-1"},
+            "sign_header": {"alg": "HS256"},
         },
     }
 
@@ -187,6 +187,18 @@ async def test_an_id_token_that_fails_a_check_signs_nobody_in(tmp_path, case):
         done = await sso_round_trip(browser, sso.idp, subject="subject-1")
         assert landing(done) == ("/login", {"sso_error": "token_invalid"})
         assert await refreshed_user(browser) is None
+
+
+async def test_a_new_fake_provider_is_not_checked_against_the_last_ones_key(tmp_path):
+    # An app's JWKS cache outlives one test (a module-level app run once per
+    # database leg): the next test's fresh provider at the same issuer must
+    # still sign in, as a real provider's new key comes under a new kid.
+    sso, admin = await _ready(tmp_path)
+    async with sso.client() as http:
+        await link(http, admin, sso.idp, subject="s")
+    sso.idp.key = FakeOidcProvider().key
+    async with sso.client() as browser:
+        assert landing(await sso_round_trip(browser, sso.idp, subject="s"))[0] == "/"
 
 
 async def test_a_rotated_signing_key_is_fetched_again(tmp_path):

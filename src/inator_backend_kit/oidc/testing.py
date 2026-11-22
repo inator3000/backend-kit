@@ -55,11 +55,10 @@ class FakeOidcProvider:
     client_id: str = "app-client"
     client_secret: str | None = None
     algorithms: tuple[str, ...] = ("RS256",)
-    key: RSAKey = field(
-        default_factory=lambda: RSAKey.generate_key(
-            2048, parameters={"kid": "fake-1", "use": "sig", "alg": "RS256"}
-        )
-    )
+    # A kid of its own, as a real provider gives each key: an application's
+    # JWKS cache outlives one test, and a second provider reusing the first's
+    # kid would be checked against the first's cached key.
+    key: RSAKey = field(default_factory=lambda: _signing_key())
     # Changes to every ID token from now on (None deletes the claim).
     id_token_claims: dict[str, Any] = field(default_factory=dict)
     # Sign ID tokens with this key and header instead (bad-signature tests).
@@ -83,9 +82,7 @@ class FakeOidcProvider:
         return KeySet([self.key]).as_dict(private=False)
 
     def rotate_key(self) -> None:
-        self.key = RSAKey.generate_key(
-            2048, parameters={"kid": f"fake-{secrets.token_hex(3)}", "use": "sig", "alg": "RS256"}
-        )
+        self.key = _signing_key()
 
     def authorize(
         self,
@@ -137,7 +134,8 @@ class FakeOidcProvider:
             else:
                 claims[name] = value
         claims = {k: v for k, v in claims.items() if v is not None}
-        header = self.sign_header or {"alg": "RS256", "kid": self.key.kid}
+        # A header without a kid names the provider's own key.
+        header = {"alg": "RS256", "kid": self.key.kid, **(self.sign_header or {})}
         key = self.sign_with if self.sign_with is not None else self.key
         algorithms = [header["alg"]]
         if isinstance(key, OctKey):
@@ -204,8 +202,14 @@ class FakeOidcProvider:
         })
 
 
-def other_rsa_key(kid: str = "fake-1") -> RSAKey:
-    """A key the provider's JWKS does not hold, under a kid it does."""
+def _signing_key() -> RSAKey:
+    return RSAKey.generate_key(
+        2048, parameters={"kid": f"fake-{secrets.token_hex(4)}", "use": "sig", "alg": "RS256"}
+    )
 
-    return RSAKey.generate_key(2048, parameters={"kid": kid, "use": "sig", "alg": "RS256"})
+
+def other_rsa_key() -> RSAKey:
+    """A key the provider's JWKS does not hold; tokens it signs still name the provider's kid."""
+
+    return _signing_key()
 
