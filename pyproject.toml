@@ -30,6 +30,12 @@ push = [
     "http-ece>=1.2.1",
     "httpx>=0.27",
 ]
+# inator_backend_kit.oidc: OpenID Connect sign-in (Authlib's OAuth client and
+# its JOSE library joserfc; no framework integration).
+oidc = [
+    "authlib>=1.6",
+    "httpx>=0.27",
+]
 # inator_backend_kit.testing: test engines, the PostgreSQL switch, ASGI client.
 testing = [
     "aiosqlite>=0.20",
@@ -39,6 +45,7 @@ testing = [
 test = [
     "aiosqlite>=0.20",
     "asyncpg>=0.31",
+    "authlib>=1.6",
     "cryptography>=46",
     "cyclonedx-bom>=7.0,<8.0",
     "http-ece>=1.2.1",

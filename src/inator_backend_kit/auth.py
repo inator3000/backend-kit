@@ -79,6 +79,10 @@ from .kit_settings import (
     read_instance_settings,
     stage_bootstrap_claim,
 )
+from .password_login import (
+    PASSWORD_LOGIN_DISABLED,
+    PasswordLoginPolicy,
+)
 from .rate_limit import (
     ClientKeyResolver,
     SlidingWindowRateLimiter,
@@ -176,6 +180,14 @@ def _password_policy_violation(subject: str) -> HTTPException:
 def _invite_code_invalid() -> HTTPException:
     return _coded_http_error(
         400, INVITE_CODE_INVALID, "Invalid or unavailable invite code"
+    )
+
+
+def _password_login_disabled() -> HTTPException:
+    return _coded_http_error(
+        403,
+        PASSWORD_LOGIN_DISABLED,
+        "Password sign-in is switched off; use single sign-on",
     )
 
 
@@ -416,6 +428,14 @@ class AuthConfig:
                        ``POST /auth/password`` keeps them (it keeps the
                        calling session, and nothing tells which subscription
                        is that browser's).
+    password_login_policy:
+                       a ``PasswordLoginPolicy`` (``password_login``): with it
+                       ``/auth/login`` and ``/auth/register`` answer 403
+                       ``password_login_disabled`` where an admin switched
+                       password sign-in off for the instance, and login does
+                       so for an account whose owner switched it off. An
+                       account without a password (made by single sign-on)
+                       costs a dummy bcrypt like an unknown username.
     """
 
     user_model: type
@@ -452,6 +472,7 @@ class AuthConfig:
     setting_model: type | None = None
     bootstrap: Bootstrap | None = None
     push_subscription_model: type | None = None
+    password_login_policy: PasswordLoginPolicy | None = None
 
 
 _AccessTokenOut = AuthAccessTokenOut
@@ -890,6 +911,12 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             )
         if not _meets_password_policy(payload.password):
             raise _password_policy_violation("The password")
+        if cfg.password_login_policy is not None:
+            password_login_on = await cfg.password_login_policy.instance_enabled(db)
+            await db.rollback()
+            if not password_login_on:
+                # An account made here would have a password nobody may use.
+                raise _password_login_disabled()
         if registration_limiter is not None:
             _check_limit(
                 registration_limiter,
@@ -1068,6 +1095,13 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             _check_limit(
                 login_limiter, request, LOGIN_RATE_LIMITED, "Too many login attempts"
             )
+        policy = cfg.password_login_policy
+        instance_password_login = True
+        if policy is not None:
+            instance_password_login = await policy.instance_enabled(db)
+            await db.rollback()
+            if policy.nobody_may(instance_password_login):
+                raise _password_login_disabled()
         username = _normalize_username(payload.username)
         users = (
             (
@@ -1082,7 +1116,13 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         )
         credentials = (
             (users[0].id, users[0].password_hash, is_account_disabled(users[0]))
-            if len(users) == 1
+            # An account made by single sign-on has no password to match.
+            if len(users) == 1 and users[0].password_hash
+            else None
+        )
+        facts = (
+            policy.facts(users[0])
+            if policy is not None and credentials is not None
             else None
         )
         # SQLAlchemy autobegins a read transaction for the lookup. Copy the
@@ -1108,6 +1148,13 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             raise _coded_http_error(
                 403, ACCOUNT_DISABLED, "This account is disabled; ask an admin"
             )
+        if (
+            policy is not None
+            and facts is not None
+            and not policy.allows(instance_password_login, facts)
+        ):
+            # Also said only to the holder of the right password.
+            raise _password_login_disabled()
         user_id = credentials[0]
         if browser_session is None:
             return _issue_legacy_auth_response(user_id)

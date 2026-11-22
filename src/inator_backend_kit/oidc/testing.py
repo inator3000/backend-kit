@@ -1,0 +1,211 @@
+"""A fake OpenID Connect provider for tests: no network, a local JWKS.
+
+``FakeOidcProvider`` answers discovery, JWKS and the token endpoint through an
+``httpx.MockTransport`` (pass ``provider.transport`` as
+``OidcConfig.transport``) and plays the browser's visit to the authorization
+endpoint with ``authorize``::
+
+    idp = FakeOidcProvider()
+    start = await client.get("/api/auth/oidc/authentik/start")
+    code_url = idp.authorize(start.headers["location"], subject="u-1")
+    done = await client.get(code_url)            # the callback
+
+The token endpoint checks what a real one checks: the code is single-use,
+belongs to this client and redirect URI, and the PKCE verifier matches the
+S256 challenge; with ``client_secret`` set it requires HTTP Basic client
+authentication. ``id_token_claims`` and ``sign_with`` let a test hand out a
+token that must be refused (wrong audience, nonce, key, algorithm...).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import secrets
+import time
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+import httpx
+from joserfc import jwt
+from joserfc.jwk import KeySet, OctKey, RSAKey
+
+DEFAULT_ISSUER = "https://idp.test/application/o/app/"
+
+
+def _s256(verifier: str) -> str:
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+@dataclass
+class _Grant:
+    client_id: str
+    redirect_uri: str
+    challenge: str
+    nonce: str | None
+    claims: dict[str, Any]
+
+
+@dataclass
+class FakeOidcProvider:
+    issuer: str = DEFAULT_ISSUER
+    client_id: str = "app-client"
+    client_secret: str | None = None
+    algorithms: tuple[str, ...] = ("RS256",)
+    key: RSAKey = field(
+        default_factory=lambda: RSAKey.generate_key(
+            2048, parameters={"kid": "fake-1", "use": "sig", "alg": "RS256"}
+        )
+    )
+    # Changes to every ID token from now on (None deletes the claim).
+    id_token_claims: dict[str, Any] = field(default_factory=dict)
+    # Sign ID tokens with this key and header instead (bad-signature tests).
+    sign_with: Any = None
+    sign_header: dict[str, Any] | None = None
+    # Make an endpoint fail: {"discovery": 500, "token": 400, ...}.
+    failures: dict[str, int] = field(default_factory=dict)
+    discovery_overrides: dict[str, Any] = field(default_factory=dict)
+    requests: list[httpx.Request] = field(default_factory=list)
+    _codes: dict[str, _Grant] = field(default_factory=dict)
+
+    @property
+    def base(self) -> str:
+        return self.issuer.rstrip("/")
+
+    @property
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self._handle)
+
+    def jwks(self) -> dict[str, Any]:
+        return KeySet([self.key]).as_dict(private=False)
+
+    def rotate_key(self) -> None:
+        self.key = RSAKey.generate_key(
+            2048, parameters={"kid": f"fake-{secrets.token_hex(3)}", "use": "sig", "alg": "RS256"}
+        )
+
+    def authorize(
+        self,
+        authorization_url: str,
+        *,
+        subject: str = "subject-1",
+        email: str | None = "user@example.org",
+        email_verified: bool = True,
+        preferred_username: str | None = "fake-user",
+        deny: bool = False,
+    ) -> str:
+        """The callback URL a browser would be sent to after signing in here."""
+
+        query = {k: v[0] for k, v in parse_qs(urlsplit(authorization_url).query).items()}
+        assert query.get("response_type") == "code", query
+        assert query.get("code_challenge_method") == "S256", query
+        assert "openid" in query.get("scope", "").split(), query
+        redirect_uri = query["redirect_uri"]
+        if deny:
+            params = {"error": "access_denied", "state": query.get("state", "")}
+            return f"{redirect_uri}?{urlencode(params)}"
+        code = secrets.token_urlsafe(24)
+        claims: dict[str, Any] = {"sub": subject, "preferred_username": preferred_username}
+        if email is not None:
+            claims["email"] = email
+            claims["email_verified"] = email_verified
+        self._codes[code] = _Grant(
+            client_id=query["client_id"],
+            redirect_uri=redirect_uri,
+            challenge=query["code_challenge"],
+            nonce=query.get("nonce"),
+            claims=claims,
+        )
+        return f"{redirect_uri}?{urlencode({'code': code, 'state': query.get('state', '')})}"
+
+    def make_id_token(self, grant: _Grant) -> str:
+        now = int(time.time())
+        claims: dict[str, Any] = {
+            "iss": self.issuer,
+            "aud": grant.client_id,
+            "iat": now,
+            "exp": now + 300,
+            "nonce": grant.nonce,
+            **grant.claims,
+        }
+        for name, value in self.id_token_claims.items():
+            if value is None:
+                claims.pop(name, None)
+            else:
+                claims[name] = value
+        claims = {k: v for k, v in claims.items() if v is not None}
+        header = self.sign_header or {"alg": "RS256", "kid": self.key.kid}
+        key = self.sign_with if self.sign_with is not None else self.key
+        algorithms = [header["alg"]]
+        if isinstance(key, OctKey):
+            from joserfc.jws import JWSRegistry
+
+            return jwt.encode(header, claims, key, algorithms=algorithms,
+                              registry=JWSRegistry(algorithms=algorithms))
+        return jwt.encode(header, claims, key, algorithms=algorithms)
+
+    def _json(self, status: int, body: Any) -> httpx.Response:
+        return httpx.Response(status, content=json.dumps(body).encode(),
+                              headers={"Content-Type": "application/json"})
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        path = request.url.path
+        base_path = urlsplit(self.base).path
+        if path == base_path + "/.well-known/openid-configuration":
+            if "discovery" in self.failures:
+                return self._json(self.failures["discovery"], {"error": "boom"})
+            document = {
+                "issuer": self.issuer,
+                "authorization_endpoint": self.base + "/authorize",
+                "token_endpoint": self.base + "/token",
+                "jwks_uri": self.base + "/jwks",
+                "id_token_signing_alg_values_supported": list(self.algorithms),
+                "response_types_supported": ["code"],
+                "code_challenge_methods_supported": ["S256"],
+                **self.discovery_overrides,
+            }
+            return self._json(200, document)
+        if path == base_path + "/jwks":
+            if "jwks" in self.failures:
+                return self._json(self.failures["jwks"], {"error": "boom"})
+            return self._json(200, self.jwks())
+        if path == base_path + "/token" and request.method == "POST":
+            if "token" in self.failures:
+                return self._json(self.failures["token"], {"error": "server_error"})
+            return self._token(request)
+        return self._json(404, {"error": "not_found"})
+
+    def _token(self, request: httpx.Request) -> httpx.Response:
+        form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+        if form.get("grant_type") != "authorization_code":
+            return self._json(400, {"error": "unsupported_grant_type"})
+        client_id = form.get("client_id")
+        if self.client_secret is not None:
+            expected = base64.b64encode(f"{self.client_id}:{self.client_secret}".encode()).decode()
+            if request.headers.get("authorization") != f"Basic {expected}":
+                return self._json(401, {"error": "invalid_client"})
+            client_id = self.client_id
+        grant = self._codes.pop(form.get("code", ""), None)
+        if grant is None or grant.client_id != client_id:
+            return self._json(400, {"error": "invalid_grant"})
+        if grant.redirect_uri != form.get("redirect_uri"):
+            return self._json(400, {"error": "invalid_grant"})
+        if _s256(form.get("code_verifier", "")) != grant.challenge:
+            return self._json(400, {"error": "invalid_grant"})
+        return self._json(200, {
+            "access_token": secrets.token_urlsafe(16),
+            "token_type": "Bearer",
+            "expires_in": 300,
+            "id_token": self.make_id_token(grant),
+        })
+
+
+def other_rsa_key(kid: str = "fake-1") -> RSAKey:
+    """A key the provider's JWKS does not hold, under a kid it does."""
+
+    return RSAKey.generate_key(2048, parameters={"kid": kid, "use": "sig", "alg": "RS256"})
+

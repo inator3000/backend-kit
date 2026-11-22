@@ -464,6 +464,9 @@ def setup_inator_app(
     if admin_router is not None:
         app.include_router(admin_router, prefix=api_prefix)
         install_admin_error_handler(app)
+    # Single sign-on (create_auth_bundle(oidc=...)): /auth/oidc/... and /admin/sso.
+    for sso_router in getattr(auth, "sso_routers", ()):
+        app.include_router(sso_router, prefix=api_prefix)
 
     _configured_bootstrap_expiry(bootstrap_invite_expires_in)
     bootstrap_check = getattr(auth, "bootstrap_check", None)

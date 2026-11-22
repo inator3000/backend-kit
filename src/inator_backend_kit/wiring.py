@@ -8,6 +8,7 @@ from typing import Any, Callable, Iterable
 
 from pydantic import BaseModel, Field, create_model
 
+from .password_login import PasswordLoginPolicy
 from .auth import (
     AUTH_PROFILE_FIELD_MAX_LENGTHS,
     DEFAULT_INVITE_FAILURE_LIMIT,
@@ -187,6 +188,9 @@ class AuthBundle:
     # ``async (db, log_prefix)``: the startup check ``setup_inator_app`` runs
     # instead of seeding an invite, when the bundle has ``bootstrap``.
     bootstrap_check: Any = None
+    # ``create_auth_bundle(oidc=...)``: the single sign-on routers (``/auth``
+    # and ``/admin``), mounted by ``setup_inator_app``.
+    sso_routers: tuple[Any, ...] = ()
 
 
 def _apply_profile_update(
@@ -305,6 +309,7 @@ def create_auth_bundle(
     delete_user_fn: Callable[[Any, Any], Awaitable[None]] | None = None,
     admin_user_row_fn: Callable[[Any, str], Any] | None = None,
     push_subscription_model: type | None = None,
+    oidc: Any = None,
 ) -> AuthBundle:
     """Create auth, API-token and invite routers with standard profile CRUD.
 
@@ -323,6 +328,12 @@ def create_auth_bundle(
     ``POST /tokens`` no longer asks for the current password (an account
     signed in through OIDC has none), and a ``currentPassword`` an older UI
     kit still sends is ignored. ``POST /auth/password`` still needs it.
+
+    ``oidc=oidc_config_from_env(OidcIdentity)`` (the ``oidc`` extra) adds
+    single sign-on: ``/auth/sign-in-options``, ``/auth/oidc/<slug>/...``,
+    ``/auth/sign-in-methods``, ``/admin/sso`` (``inator_backend_kit.oidc``),
+    and the password sign-in switches of ``password_login``. It needs
+    ``browser_session`` with a public origin and ``setting_model``.
 
     ``token_revoked_on_password_change=True`` makes ``POST /auth/password``
     and ``POST /auth/password-reset`` also delete every API token of the
@@ -428,43 +439,52 @@ def create_auth_bundle(
         and login_rate_limit_per_minute > 0
         else None
     )
-    return AuthBundle(
-        auth_router=create_auth_router(
-            AuthConfig(
-                user_model=user_model,
-                get_db=deps.get_db,
-                get_current_user=deps.get_jwt_user,
-                security=deps.security,
-                user_out_fn=user_out,
-                update_me_schema=UpdateMe,
-                apply_update_fn=apply_update,
-                invite_model=invite_model,
-                id_parser=deps.user_id_parser,
-                after_register_fn=after_register_fn,
-                me_extra_fn=me_extra_fn,
-                me_response_model=MeOut,
-                registration_rate_limit_per_minute=(registration_rate_limit_per_minute),
-                registration_rate_limit_max_clients=(
-                    registration_rate_limit_max_clients
-                ),
-                login_rate_limit_per_minute=login_rate_limit_per_minute,
-                refresh_rate_limit_per_minute=refresh_rate_limit_per_minute,
-                browser_session=browser_session,
-                rate_limit_client_key=rate_limit_client_key,
-                password_work_limiter=resolved_password_work_limiter,
-                login_limiter=shared_login_limiter,
-                invite_failure_limit=invite_failure_limit,
-                invite_failure_window_seconds=invite_failure_window_seconds,
-                token_model=token_model,
-                token_revoked_on_password_change=token_revoked_on_password_change,
-                token_revoked_on_revoke_all=token_revoked_on_revoke_all,
-                invite_code_prefix=invite_code_prefix,
-                setting_model=setting_model,
-                bootstrap=bootstrap,
-                push_subscription_model=push_subscription_model,
-            ),
-            prefix="/auth",
+    password_login_policy = (
+        PasswordLoginPolicy.from_env(setting_model) if oidc is not None else None
+    )
+    auth_config = AuthConfig(
+        user_model=user_model,
+        get_db=deps.get_db,
+        get_current_user=deps.get_jwt_user,
+        security=deps.security,
+        user_out_fn=user_out,
+        update_me_schema=UpdateMe,
+        apply_update_fn=apply_update,
+        invite_model=invite_model,
+        id_parser=deps.user_id_parser,
+        after_register_fn=after_register_fn,
+        me_extra_fn=me_extra_fn,
+        me_response_model=MeOut,
+        registration_rate_limit_per_minute=(registration_rate_limit_per_minute),
+        registration_rate_limit_max_clients=(
+            registration_rate_limit_max_clients
         ),
+        login_rate_limit_per_minute=login_rate_limit_per_minute,
+        refresh_rate_limit_per_minute=refresh_rate_limit_per_minute,
+        browser_session=browser_session,
+        rate_limit_client_key=rate_limit_client_key,
+        password_work_limiter=resolved_password_work_limiter,
+        login_limiter=shared_login_limiter,
+        invite_failure_limit=invite_failure_limit,
+        invite_failure_window_seconds=invite_failure_window_seconds,
+        token_model=token_model,
+        token_revoked_on_password_change=token_revoked_on_password_change,
+        token_revoked_on_revoke_all=token_revoked_on_revoke_all,
+        invite_code_prefix=invite_code_prefix,
+        setting_model=setting_model,
+        bootstrap=bootstrap,
+        push_subscription_model=push_subscription_model,
+        password_login_policy=password_login_policy,
+    )
+    sso_routers: tuple[Any, ...] = ()
+    if oidc is not None:
+        # Imported here: the oidc extra (Authlib) is needed only by its users.
+        from .oidc import create_oidc_routers
+
+        sso_routers = create_oidc_routers(oidc, auth_config)
+    return AuthBundle(
+        auth_router=create_auth_router(auth_config, prefix="/auth"),
+        sso_routers=sso_routers,
         tokens_router=create_tokens_router(
             TokensConfig(
                 token_model=token_model,
