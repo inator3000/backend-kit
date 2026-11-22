@@ -21,12 +21,12 @@ def test_issuer_and_client_id_enable_sso_with_the_button_label():
     settings = sso_settings_from_env(
         {
             "OIDC_ISSUER": ISSUER, "OIDC_CLIENT_ID": "thing", "OIDC_CLIENT_SECRET": " s3cret ",
-            "OIDC_BUTTON_LABEL": "Sign in with Authentik",
+            "OIDC_BUTTON_LABEL": "Authentik",
         }
     )
     provider = settings.provider
     assert (provider.issuer, provider.client_id, provider.label, provider.enabled) == (
-        ISSUER, "thing", "Sign in with Authentik", True,
+        ISSUER, "thing", "Authentik", True,
     )
     assert settings.client_secret == "s3cret"
 

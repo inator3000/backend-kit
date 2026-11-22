@@ -34,7 +34,7 @@ Nothing changes until `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set.
 | `OIDC_ISSUER` | unset | The provider's issuer URL, exactly as its discovery document names it (`https://` only). |
 | `OIDC_CLIENT_ID` | unset | The application's client ID at the provider. |
 | `OIDC_CLIENT_SECRET` | unset | The confidential client's secret. Unset: a public client (PKCE only). Never stored in the database or returned by any route. |
-| `OIDC_BUTTON_LABEL` | `Single sign-on` | The login button's text, e.g. `Sign in with Authentik` (at most 64 characters). |
+| `OIDC_BUTTON_LABEL` | `SSO` | The provider's name on the login button ("Sign in with Authentik" for `Authentik`) and in its notices; at most 64 characters. |
 | `OIDC_ENABLED` | `on` once issuer and client ID are set | `off` hides the button and refuses sign-ins, keeping the other values. |
 | `OIDC_AUTO_REGISTER` | `off` | `on` creates an account on the first sign-in of an identity nobody has linked. |
 | `PASSWORD_LOGIN` | `on` | `off` switches password sign-in off for the whole instance (see the lockout guard). |
@@ -65,7 +65,7 @@ signed with an asymmetric algorithm.
 3. Into the application's environment: `OIDC_ISSUER` is the provider's
    "OpenID Configuration Issuer" (`https://auth.example.org/application/o/<app-slug>/`,
    trailing slash included), `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET` from the
-   provider page, and a `OIDC_BUTTON_LABEL`. Restart.
+   provider page, and `OIDC_BUTTON_LABEL=Authentik`. Restart.
 4. As an admin: Settings → Registration → Single sign-on → **Test**. Then
    Settings → Account → link your own account (current password required).
 

@@ -6,7 +6,8 @@
 - ``OIDC_CLIENT_ID``: the application's client id at the provider.
 - ``OIDC_CLIENT_SECRET``: the confidential client's secret. Unset makes a
   public client that proves itself by PKCE alone. No route returns it.
-- ``OIDC_BUTTON_LABEL``: the login button's text (default ``Single sign-on``).
+- ``OIDC_BUTTON_LABEL``: the provider's name on the login button, "Sign in
+  with <label>" (default ``SSO``), and in the login page's notices.
 - ``OIDC_ENABLED``: single sign-on is on once the issuer and client id are
   set; ``off`` switches it off without removing them.
 - ``OIDC_AUTO_REGISTER``: ``on`` creates an account on the first sign-in of
@@ -36,7 +37,7 @@ AUTO_REGISTER_ENV = "OIDC_AUTO_REGISTER"
 PASSWORD_LOGIN_ENV = "PASSWORD_LOGIN"
 
 DEFAULT_SLUG = "sso"
-DEFAULT_LABEL = "Single sign-on"
+DEFAULT_LABEL = "SSO"
 LABEL_MAX_LENGTH = 64
 ISSUER_MAX_LENGTH = 512
 CLIENT_ID_MAX_LENGTH = 255

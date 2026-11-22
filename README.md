@@ -1680,7 +1680,7 @@ else comes from the environment and is read-only on the admin page:
 | `OIDC_ISSUER` | the provider's issuer URL (`https://`, exactly as its discovery names it) |
 | `OIDC_CLIENT_ID` | the client ID at the provider |
 | `OIDC_CLIENT_SECRET` | the client secret; unset makes a public PKCE client; never stored or returned |
-| `OIDC_BUTTON_LABEL` | the login button's text (default `Single sign-on`) |
+| `OIDC_BUTTON_LABEL` | the provider's name on the button, "Sign in with <label>" (default `SSO`) |
 | `OIDC_ENABLED`, `OIDC_AUTO_REGISTER`, `PASSWORD_LOGIN` | on/off switches: SSO (on once configured), accounts on first sign-in (off), instance password sign-in (on) |
 | `PASSWORD_LOGIN_BREAK_GLASS` | emergency only, off by default: admins may use their password while `PASSWORD_LOGIN=off` |
 
