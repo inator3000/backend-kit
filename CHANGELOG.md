@@ -5,6 +5,12 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 1.18.0 — 2026-11-22
+
+A minor release: global search for the ui-kit shell's "/" dialog, in the new
+`inator_backend_kit.search` module. Nothing changes for an application that
+does not mount the router. No table, no migration; no API removed or renamed.
+
 ### Added
 
 - `inator_backend_kit.search`: global search for the shell's "/" dialog.
