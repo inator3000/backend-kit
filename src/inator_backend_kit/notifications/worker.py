@@ -1,0 +1,178 @@
+"""The outbox worker: takes due delivery rows under a lease, sends each one
+through its channel and closes, retries or skips it.
+
+Run :meth:`DeliveryWorker.run_once` from a
+:class:`~inator_backend_kit.background_workers.PeriodicJob`. Rows are claimed
+``FOR UPDATE SKIP LOCKED`` (PostgreSQL), so a second replica never sends the
+same row; a worker that dies mid-send leaves a lease that expires and the
+row is claimed again.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Protocol
+
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..datetimes import as_utc, iana_timezone
+from ..leases import Lease, LeaseQueue, exponential_backoff
+from .events import Channel
+from .quiet import quiet_until
+from .service import Notifier
+
+LOGGER = logging.getLogger(__name__)
+
+LEASE_SECONDS = 60.0
+MAX_ATTEMPTS = 8
+BATCH = 50
+STALE_AFTER = timedelta(hours=24)
+"""A push not out a day after it was raised is skipped: "due today" a day late is noise."""
+
+
+class PushReportLike(Protocol):
+    @property
+    def delivered(self) -> int: ...
+
+    @property
+    def failed(self) -> int: ...
+
+
+class PushSending(Protocol):
+    """:class:`~inator_backend_kit.push.PushSender`'s ``send``, as the worker uses it."""
+
+    def send(self, user_id: Any, title: str, body: str = "", **options: Any) -> Awaitable[PushReportLike]: ...
+
+
+@dataclass(frozen=True)
+class Outcome:
+    status: str  # sent, skipped, or "retry"
+    error: str | None = None
+
+
+@dataclass
+class DeliveryWorker:
+    """Delivers one application's queued notifications.
+
+    ``sessions`` makes an ``AsyncSession`` (an ``async_sessionmaker``);
+    ``push`` is the application's push sender, ``None`` when it has no VAPID
+    keys (queued pushes are then skipped).
+    """
+
+    notifier: Notifier
+    sessions: Callable[[], AsyncSession]
+    push: PushSending | None = None
+    batch: int = BATCH
+    max_attempts: int = MAX_ATTEMPTS
+    backoff: Callable[[int], float] = exponential_backoff(30.0, 3600.0)
+
+    def __post_init__(self) -> None:
+        self.queue = LeaseQueue(
+            self.notifier.tables.delivery,
+            lease_seconds=LEASE_SECONDS,
+            max_attempts=self.max_attempts,
+            backoff=self.backoff,
+        )
+
+    async def run_once(self, now: datetime | None = None) -> int:
+        """Send what is due; returns how many rows it finished (sent or skipped)."""
+
+        now = now or datetime.now(UTC)
+        async with self.sessions() as session, session.begin():
+            leases = await self.queue.claim(session, limit=self.batch, now=now)
+        finished = 0
+        for lease in leases:
+            try:
+                finished += await self._deliver(lease, now)
+            except Exception:
+                LOGGER.exception("A notification delivery failed unexpectedly")
+                async with self.sessions() as session, session.begin():
+                    await self.queue.fail(session, lease, error="unexpected error", now=now)
+        return finished
+
+    async def _deliver(self, lease: Lease, now: datetime) -> int:
+        tables = self.notifier.tables
+        n, s = tables.notification, tables.settings
+        row = lease.row
+        async with self.sessions() as session:
+            notification = (
+                await session.execute(sa.select(n).where(n.id == row.notification_id))
+            ).scalar_one_or_none()
+            settings = (
+                await session.get(s, notification.user_id) if notification is not None else None
+            )
+            wanted = (
+                await self.notifier.channels_for(session, notification.user_id, notification.event)
+                if notification is not None and notification.event in self.notifier.events
+                else set()
+            )
+        if notification is None:
+            return await self._close(lease, now, Outcome("skipped", "notification gone"))
+        if settings is not None:
+            ends = quiet_until(
+                now, iana_timezone(settings.time_zone), settings.quiet_from, settings.quiet_to
+            )
+            if ends is not None:
+                # Quiet hours set after the row was queued: wait, without spending an attempt.
+                async with self.sessions() as session, session.begin():
+                    await self.queue.fail(
+                        session,
+                        lease,
+                        error="quiet hours",
+                        retry_after=(ends - now).total_seconds(),
+                        count_attempt=False,
+                        now=now,
+                    )
+                return 0
+        if Channel(row.channel) not in wanted:
+            return await self._close(lease, now, Outcome("skipped", "turned off"))
+        if now - as_utc(notification.created_at) > STALE_AFTER:
+            return await self._close(lease, now, Outcome("skipped", "stale"))
+        outcome = await self._send(Channel(row.channel), notification)
+        if outcome.status == "retry":
+            exhausted = (lease.attempts or 0) >= self.max_attempts
+            async with self.sessions() as session, session.begin():
+                await self.queue.fail(
+                    session,
+                    lease,
+                    error=outcome.error,
+                    values={"status": "failed", "finished_at": now} if exhausted else None,
+                    now=now,
+                )
+            return 0
+        return await self._close(lease, now, outcome)
+
+    async def _send(self, channel: Channel, notification: Any) -> Outcome:
+        if channel is Channel.PUSH:
+            if self.push is None:
+                return Outcome("skipped", "push is off on this server")
+            report = await self.push.send(
+                notification.user_id,
+                notification.title,
+                notification.body,
+                tag=notification.tag,
+                url=notification.url,
+                data={"notification": str(notification.id)},
+            )
+            if report.delivered:
+                return Outcome("sent")
+            if report.failed:
+                return Outcome("retry", f"{report.failed} push service(s) did not accept it")
+            return Outcome("skipped", "no devices")
+        return Outcome("skipped", f"no sender for {channel.value}")
+
+    async def _close(self, lease: Lease, now: datetime, outcome: Outcome) -> int:
+        async with self.sessions() as session, session.begin():
+            done = await self.queue.complete(
+                session,
+                lease,
+                values={"status": outcome.status, "finished_at": now, "last_error": outcome.error},
+            )
+        return 1 if done else 0
+
+
+__all__ = ["BATCH", "LEASE_SECONDS", "MAX_ATTEMPTS", "STALE_AFTER", "DeliveryWorker"]

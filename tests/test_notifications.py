@@ -1,0 +1,448 @@
+"""Notifications as a user meets them: what lands in the inbox, what reaches
+a device and when, and what the routes let one user see of another's.
+
+SQLite, one worker; nothing dials out (the push sender is a fake that
+records what it was asked to show).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+import httpx
+import pytest
+import pytest_asyncio
+import sqlalchemy as sa
+from fastapi import FastAPI, Header, HTTPException
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from inator_backend_kit.ids import uuid7
+from inator_backend_kit.notifications import (
+    Channel,
+    DeliveryWorker,
+    EventRegistry,
+    NotificationDeliveryMixin,
+    NotificationEvent,
+    NotificationMixin,
+    NotificationPreferenceMixin,
+    NotificationSettingsMixin,
+    NotificationsRouterConfig,
+    NotificationTables,
+    Notifier,
+    QuietHours,
+    create_notifications_router,
+    quiet_until,
+)
+from inator_backend_kit.testing import sqlite_test_engine
+
+T0 = datetime(2026, 11, 22, 9, 0, tzinfo=UTC)
+KYIV = ZoneInfo("Europe/Kyiv")
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[UUID] = mapped_column(sa.Uuid(as_uuid=True), primary_key=True, default=uuid7)
+
+
+class Workspace(Base):
+    __tablename__ = "workspaces"
+    id: Mapped[UUID] = mapped_column(sa.Uuid(as_uuid=True), primary_key=True, default=uuid7)
+
+
+class Notification(NotificationMixin, Base):
+    __tablename__ = "notifications"
+
+
+class NotificationDelivery(NotificationDeliveryMixin, Base):
+    __tablename__ = "notification_deliveries"
+
+
+class NotificationPreference(NotificationPreferenceMixin, Base):
+    __tablename__ = "notification_preferences"
+
+
+class NotificationSettings(NotificationSettingsMixin, Base):
+    __tablename__ = "notification_settings"
+
+
+EVENTS = EventRegistry(
+    [
+        NotificationEvent("maintenance.due", "Maintenance due", "An entry is due today"),
+        NotificationEvent(
+            "maintenance.digest",
+            "Daily digest",
+            defaults={Channel.INBOX: False, Channel.PUSH: True},
+        ),
+    ]
+)
+TABLES = NotificationTables(Notification, NotificationDelivery, NotificationPreference, NotificationSettings)
+
+
+@dataclass
+class Report:
+    delivered: int = 0
+    failed: int = 0
+
+
+@dataclass
+class FakePush:
+    """Answers each send with the next report (default: one device took it)."""
+
+    answers: list[Report] = field(default_factory=list)
+    shown: list[dict[str, Any]] = field(default_factory=list)
+
+    async def send(self, user_id: Any, title: str, body: str = "", **options: Any) -> Report:
+        self.shown.append({"user": user_id, "title": title, "body": body, **options})
+        return self.answers.pop(0) if self.answers else Report(delivered=1)
+
+
+@pytest_asyncio.fixture
+async def db(tmp_path: Path):
+    engine = sqlite_test_engine(tmp_path / "notifications.db")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    yield sessions
+    await engine.dispose()
+
+
+async def a_user(sessions) -> UUID:
+    async with sessions() as session, session.begin():
+        user = User()
+        session.add(user)
+        await session.flush()
+        return user.id
+
+
+def notifier(*channels: Channel) -> Notifier:
+    return Notifier(EVENTS, TABLES, available=channels or (Channel.INBOX, Channel.PUSH))
+
+
+async def tell(sessions, n: Notifier, user: UUID, key: str = "due:1", **options: Any) -> UUID | None:
+    async with sessions() as session, session.begin():
+        return await n.notify(
+            session,
+            user_id=user,
+            event=options.pop("event", "maintenance.due"),
+            title=options.pop("title", "Change the filter"),
+            dedupe_key=key,
+            now=options.pop("now", T0),
+            **options,
+        )
+
+
+async def deliveries(sessions) -> list[Any]:
+    async with sessions() as session:
+        return list((await session.execute(sa.select(NotificationDelivery))).scalars())
+
+
+# -- the inbox ----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_same_event_told_twice_lands_once(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    assert await tell(db, n, user, "due:1") is not None
+    assert await tell(db, n, user, "due:1") is None
+    async with db() as session:
+        assert await n.unread(session, user) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_event_with_every_channel_off_stores_nothing(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    async with db() as session, session.begin():
+        await n.set_preferences(session, user, {"maintenance.due": {Channel.INBOX: False}})
+    assert await tell(db, n, user) is None
+    async with db() as session:
+        assert (await n.page(session, user)).items == []
+
+
+@pytest.mark.asyncio
+async def test_a_push_only_event_is_stored_read_and_queued_for_the_device(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    await tell(db, n, user, "digest:1", event="maintenance.digest")
+    async with db() as session:
+        assert await n.unread(session, user) == 0
+    [row] = await deliveries(db)
+    assert (row.channel, row.status) == ("push", "pending")
+
+
+@pytest.mark.asyncio
+async def test_push_is_not_queued_on_a_server_without_it(db) -> None:
+    n = notifier(Channel.INBOX)
+    user = await a_user(db)
+    await tell(db, n, user, "digest:1", event="maintenance.digest")
+    assert await deliveries(db) == []
+
+
+@pytest.mark.asyncio
+async def test_a_link_to_another_site_is_refused(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    for url in ("https://evil.example/", "//evil.example", "/\t/evil.example"):
+        with pytest.raises(ValueError, match="url"):
+            await tell(db, n, user, url=url)
+
+
+@pytest.mark.asyncio
+async def test_the_list_pages_newest_first_without_gaps(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    for minute in range(5):
+        await tell(db, n, user, f"due:{minute}", title=f"#{minute}", now=T0 + timedelta(minutes=minute))
+    seen: list[str] = []
+    cursor = None
+    async with db() as session:
+        while True:
+            page = await n.page(session, user, cursor=cursor, limit=2)
+            seen += [row.title for row in page.items]
+            if (cursor := page.next_cursor) is None:
+                break
+    assert seen == ["#4", "#3", "#2", "#1", "#0"]
+
+
+@pytest.mark.asyncio
+async def test_read_all_leaves_what_arrived_after_the_user_looked_unread(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    seen = await tell(db, n, user, "due:1", now=T0)
+    await tell(db, n, user, "due:2", now=T0 + timedelta(minutes=1))
+    async with db() as session, session.begin():
+        assert await n.read_all(session, user, up_to=seen) == 1
+    async with db() as session:
+        assert await n.unread(session, user) == 1
+
+
+@pytest.mark.asyncio
+async def test_retention_lets_old_read_rows_go_and_keeps_recent_ones(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    old = await tell(db, n, user, "due:old", now=T0 - timedelta(days=100))
+    await tell(db, n, user, "due:new", now=T0)
+    async with db() as session, session.begin():
+        await n.mark(session, user, old, read=True)
+    async with db() as session, session.begin():
+        assert await n.prune(session, now=T0) == 1
+    async with db() as session:
+        assert [row.dedupe_key for row in (await n.page(session, user)).items] == ["due:new"]
+
+
+# -- delivery -----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_queued_push_reaches_the_device_once(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    await tell(db, n, user, "digest:1", event="maintenance.digest", url="/maintenance", tag="maintenance:ws")
+    push = FakePush()
+    worker = DeliveryWorker(n, db, push)
+    assert await worker.run_once(T0) == 1
+    assert await worker.run_once(T0 + timedelta(minutes=5)) == 0
+    [shown] = push.shown
+    assert (shown["title"], shown["url"], shown["tag"]) == ("Change the filter", "/maintenance", "maintenance:ws")
+    [row] = await deliveries(db)
+    assert (row.status, row.available_at) == ("sent", None)
+
+
+@pytest.mark.asyncio
+async def test_a_push_service_that_fails_is_tried_again_later_and_then_given_up(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    await tell(db, n, user, "digest:1", event="maintenance.digest")
+    push = FakePush(answers=[Report(failed=1)] * 3)
+    worker = DeliveryWorker(n, db, push, max_attempts=3, backoff=lambda attempts: 60.0)
+    at = T0
+    for _ in range(3):
+        assert await worker.run_once(at) == 0
+        assert await worker.run_once(at + timedelta(seconds=30)) == 0  # not due yet
+        at += timedelta(seconds=61)
+    assert len(push.shown) == 3
+    [row] = await deliveries(db)
+    assert (row.status, row.available_at, row.attempt_count) == ("failed", None, 3)
+
+
+@pytest.mark.asyncio
+async def test_a_user_without_devices_is_skipped_not_retried(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    await tell(db, n, user, "digest:1", event="maintenance.digest")
+    worker = DeliveryWorker(n, db, FakePush(answers=[Report()]))
+    assert await worker.run_once(T0) == 1
+    [row] = await deliveries(db)
+    assert (row.status, row.last_error) == ("skipped", "no devices")
+
+
+@pytest.mark.asyncio
+async def test_a_push_turned_off_after_it_was_queued_is_not_sent(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    await tell(db, n, user, "digest:1", event="maintenance.digest")
+    async with db() as session, session.begin():
+        await n.set_preferences(session, user, {"maintenance.digest": {Channel.PUSH: False}})
+    push = FakePush()
+    await DeliveryWorker(n, db, push).run_once(T0)
+    assert push.shown == []
+
+
+@pytest.mark.asyncio
+async def test_a_push_a_day_late_is_skipped(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    await tell(db, n, user, "digest:1", event="maintenance.digest", now=T0)
+    push = FakePush()
+    await DeliveryWorker(n, db, push).run_once(T0 + timedelta(hours=25))
+    assert push.shown == []
+    [row] = await deliveries(db)
+    assert (row.status, row.last_error) == ("skipped", "stale")
+
+
+@pytest.mark.asyncio
+async def test_quiet_hours_hold_the_push_until_they_end_and_never_the_inbox(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    async with db() as session, session.begin():
+        await n.set_quiet_hours(session, user, QuietHours(time(22, 0), time(7, 0), "Europe/Kyiv"))
+    night = datetime(2026, 11, 22, 23, 30, tzinfo=KYIV)
+    await tell(db, n, user, "due:1", event="maintenance.due", now=night)
+    await tell(db, n, user, "digest:1", event="maintenance.digest", now=night)
+    async with db() as session:
+        assert await n.unread(session, user) == 1
+    push = FakePush()
+    worker = DeliveryWorker(n, db, push)
+    assert await worker.run_once(night + timedelta(hours=1)) == 0
+    morning = datetime(2026, 11, 23, 7, 0, tzinfo=KYIV)
+    assert await worker.run_once(morning) == 1
+    assert len(push.shown) == 1
+
+
+@pytest.mark.asyncio
+async def test_quiet_hours_set_after_queueing_delay_without_spending_attempts(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    night = datetime(2026, 11, 22, 23, 30, tzinfo=KYIV)
+    await tell(db, n, user, "digest:1", event="maintenance.digest", now=night)
+    async with db() as session, session.begin():
+        await n.set_quiet_hours(session, user, QuietHours(time(22, 0), time(7, 0), "Europe/Kyiv"))
+    push = FakePush()
+    worker = DeliveryWorker(n, db, push)
+    assert await worker.run_once(night) == 0
+    [row] = await deliveries(db)
+    assert row.attempt_count == 0
+    assert await worker.run_once(datetime(2026, 11, 23, 7, 0, tzinfo=KYIV)) == 1
+
+
+@pytest.mark.parametrize(
+    ("clock", "window", "ends"),
+    [
+        ("23:30", ("22:00", "07:00"), "2026-11-23 07:00"),
+        ("03:00", ("22:00", "07:00"), "2026-11-22 07:00"),
+        ("07:00", ("22:00", "07:00"), None),
+        ("12:00", ("09:00", "13:00"), "2026-11-22 13:00"),
+        ("12:00", ("13:00", "09:00"), None),
+        ("12:00", ("09:00", "09:00"), None),
+    ],
+)
+def test_quiet_window_ends_on_the_users_clock(clock, window, ends) -> None:
+    now = datetime.fromisoformat(f"2026-11-22 {clock}").replace(tzinfo=KYIV)
+    start, end = (time.fromisoformat(value) for value in window)
+    result = quiet_until(now, KYIV, start, end)
+    expected = datetime.fromisoformat(ends).replace(tzinfo=KYIV) if ends else None
+    assert result == expected
+
+
+# -- the routes ---------------------------------------------------------------
+
+
+def app_for(sessions, n: Notifier) -> FastAPI:
+    async def current_user(x_user: str = Header()) -> Any:
+        try:
+            return type("U", (), {"id": UUID(x_user)})()
+        except ValueError:
+            raise HTTPException(401) from None
+
+    async def get_db():
+        async with sessions() as session:
+            yield session
+
+    app = FastAPI()
+    app.include_router(
+        create_notifications_router(
+            NotificationsRouterConfig(notifier=n, get_db=get_db, get_current_user=current_user)
+        )
+    )
+    return app
+
+
+def client(app: FastAPI, user: UUID) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test", headers={"X-User": str(user)}
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_user_reads_their_inbox_and_cannot_touch_anothers(db) -> None:
+    n = notifier()
+    me, other = await a_user(db), await a_user(db)
+    mine = await tell(db, n, me, "due:1", url="/things/1")
+    theirs = await tell(db, n, other, "due:1")
+    app = app_for(db, n)
+    async with client(app, me) as http:
+        listed = (await http.get("/notifications")).json()
+        assert [item["id"] for item in listed["items"]] == [str(mine)]
+        assert (await http.get("/notifications/unread-count")).json() == {"unread": 1}
+        assert (await http.post(f"/notifications/{theirs}/read")).status_code == 404
+        assert (await http.post(f"/notifications/{mine}/read")).status_code == 204
+        assert (await http.get("/notifications/unread-count")).json() == {"unread": 0}
+    async with client(app, other) as http:
+        assert (await http.get("/notifications/unread-count")).json() == {"unread": 1}
+
+
+@pytest.mark.asyncio
+async def test_preferences_round_trip_with_defaults_and_quiet_hours(db) -> None:
+    n = notifier(Channel.INBOX)
+    me = await a_user(db)
+    async with client(app_for(db, n), me) as http:
+        before = (await http.get("/notifications/preferences")).json()
+        assert before["events"][1]["channels"] == {"inbox": False, "push": True}
+        assert {c["key"]: c["available"] for c in before["channels"]} == {"inbox": True, "push": False}
+        saved = await http.put(
+            "/notifications/preferences",
+            json={
+                "events": {"maintenance.due": {"push": True}},
+                "quiet_hours": {"from": "22:00:00", "to": "07:00:00", "time_zone": "Europe/Kyiv"},
+            },
+        )
+        assert saved.status_code == 200
+        body = saved.json()
+        assert body["events"][0]["channels"] == {"inbox": True, "push": True}
+        assert body["quiet_hours"] == {"from": "22:00:00", "to": "07:00:00", "time_zone": "Europe/Kyiv"}
+        assert (
+            await http.put("/notifications/preferences", json={"events": {"nope.event": {"push": True}}})
+        ).status_code == 422
+        assert (
+            await http.put(
+                "/notifications/preferences",
+                json={"quiet_hours": {"from": "22:00:00", "time_zone": "Europe/Kyiv"}},
+            )
+        ).status_code == 422
+        assert (
+            await http.put(
+                "/notifications/preferences",
+                json={"quiet_hours": {"from": None, "to": None, "time_zone": "Mars/Base"}},
+            )
+        ).status_code == 422

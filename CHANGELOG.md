@@ -5,6 +5,18 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Added
+
+- `inator_backend_kit.notifications` (no new extra): an in-app inbox behind
+  the bell, per-user preferences per event type × channel (`inbox`, `push`),
+  quiet hours on the user's zone, and an outbox delivered by `DeliveryWorker`
+  on `LeaseQueue` (retries with backoff, `SKIP LOCKED`, a day-late push
+  skipped). `Notifier.notify` runs in the producer's transaction and stores a
+  `dedupe_key` once per user. Four model mixins (the application owns the
+  tables and the migration), `create_notifications_router` (list, unread
+  count, read/unread, read-all up to a row, preferences) and a retention
+  `prune`. Draft: the schema awaits review.
+
 ## 2.0.0 — 2026-11-23
 
 A major release: the invite lifetime is `INVITE_TTL_DAYS` and nothing

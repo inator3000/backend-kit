@@ -1842,6 +1842,63 @@ occasional push that leaves no notification on screen; when a site does it
 often, Chrome shows its own "This site has been updated in the background".
 Withdraw is for the notification that became wrong, not a routine message.
 
+## Notifications (inbox, preferences, outbox)
+
+`inator_backend_kit.notifications` stores what an application tells its
+users and delivers it. The bell and Settings → Notifications are the UI kit's
+`NotificationBell` and `NotificationPreferences`.
+
+```python
+from inator_backend_kit.notifications import (
+    Channel, DeliveryWorker, EventRegistry, NotificationEvent, NotificationTables,
+    Notifier, NotificationsRouterConfig, create_notifications_router,
+    NotificationMixin, NotificationDeliveryMixin, NotificationPreferenceMixin,
+    NotificationSettingsMixin,
+)
+
+class Notification(NotificationMixin, Base): __tablename__ = "notifications"
+class NotificationDelivery(NotificationDeliveryMixin, Base): __tablename__ = "notification_deliveries"
+class NotificationPreference(NotificationPreferenceMixin, Base): __tablename__ = "notification_preferences"
+class NotificationSettings(NotificationSettingsMixin, Base): __tablename__ = "notification_settings"
+
+EVENTS = EventRegistry([
+    NotificationEvent("maintenance.due", "Maintenance due",
+                      defaults={Channel.INBOX: True, Channel.PUSH: False}),
+])
+notifier = Notifier(EVENTS, NotificationTables(Notification, NotificationDelivery,
+                    NotificationPreference, NotificationSettings),
+                    available=(Channel.INBOX, Channel.PUSH))  # PUSH only with VAPID keys
+
+# In a producer, inside its own transaction (an outbox):
+await notifier.notify(db, user_id=user.id, event="maintenance.due", title="Oil · Car",
+                      body="Due today", url="/things/1", dedupe_key=f"due:{entry.id}:{day}")
+
+app.include_router(create_notifications_router(NotificationsRouterConfig(
+    notifier=notifier, get_db=get_db, get_current_user=get_current_user)), prefix="/api")
+# Periodic jobs: DeliveryWorker(notifier, sessionmaker, push_sender).run_once (every 10 s)
+# and notifier.prune (daily).
+```
+
+- **Dedupe**: `(user_id, dedupe_key)` is unique; telling the same thing again
+  stores nothing and queues nothing.
+- **Preferences**: no row means the event's default; a choice equal to the
+  default deletes its row. An event with every channel off stores nothing;
+  inbox off but push on stores the row already read (the push's source).
+- **Delivery**: one `notification_deliveries` row per notification × channel,
+  leased (60 s), 8 attempts with 30 s·2ⁿ backoff up to an hour; delivered →
+  `sent`, no devices → `skipped`, every push service failing → retried, a push
+  a day late → `skipped` (`stale`). A channel turned off after queueing is
+  skipped.
+- **Quiet hours**: `from`–`to` on the user's zone (may wrap midnight). A push
+  queued inside waits for the end; quiet hours set after queueing delay it
+  without spending an attempt. The inbox is never held.
+- **Links**: `url` is a path on the application's origin only.
+- **Retention** (`prune`): read rows after 90 days, unread after 180, at most
+  500 per user; closed delivery rows after 14 days.
+- **Secrets**: none here. VAPID keys stay in the environment (`push`). A
+  future external channel stores user URLs with `EncryptedText` and checks
+  them with `OutboundTargetPolicy`.
+
 ## Testing helpers
 
 `inator_backend_kit.testing` (the `testing` extra: pytest, httpx,

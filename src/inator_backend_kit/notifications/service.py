@@ -1,0 +1,374 @@
+"""Telling a user something, and what they read back.
+
+:meth:`Notifier.notify` runs in the producer's own transaction (an outbox):
+the inbox row and one delivery row per channel the user wants commit with
+the change that caused them, or not at all. The worker delivers the rest.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, time, timedelta
+from typing import Any
+from uuid import UUID
+
+import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..datetimes import iana_timezone
+from ..ids import uuid7
+from .events import DELIVERED_CHANNELS, Channel, EventRegistry
+from .models import (
+    DEFAULT_TIME_ZONE,
+    MAX_BODY_LENGTH,
+    MAX_DEDUPE_KEY_LENGTH,
+    MAX_TAG_LENGTH,
+    MAX_TITLE_LENGTH,
+    MAX_URL_LENGTH,
+)
+from .quiet import quiet_until
+
+READ_RETENTION = timedelta(days=90)
+UNREAD_RETENTION = timedelta(days=180)
+DELIVERY_RETENTION = timedelta(days=14)
+MAX_PER_USER = 500
+MAX_PAGE = 50
+
+
+def url_problem(url: str) -> str | None:
+    """Why ``url`` is not a path on the application's own origin, or ``None``.
+
+    The bell and the service worker open it on click, so another site must
+    never pass (the same rule as the push sender's).
+    """
+
+    if len(url) > MAX_URL_LENGTH:
+        return "url is too long"
+    if any(ord(char) <= 0x20 or ord(char) == 0x7F for char in url):
+        return "url must not contain spaces or control characters"
+    if not url.startswith("/") or url.startswith("//") or "\\" in url:
+        return "url must be a path on the application's origin, such as /maintenance"
+    return None
+
+
+def _clip(value: str, limit: int) -> str:
+    value = value.strip()
+    return value if len(value) <= limit else value[: limit - 1].rstrip() + "…"
+
+
+@dataclass(frozen=True)
+class NotificationTables:
+    """The application's four mapped classes (see :mod:`.models`)."""
+
+    notification: Any
+    delivery: Any
+    preference: Any
+    settings: Any
+
+
+@dataclass(frozen=True)
+class QuietHours:
+    quiet_from: time | None
+    quiet_to: time | None
+    time_zone: str = DEFAULT_TIME_ZONE
+
+
+@dataclass(frozen=True)
+class Page:
+    items: Sequence[Any]
+    next_cursor: str | None
+
+
+def _encode_cursor(created_at: datetime, id_: UUID) -> str:
+    raw = f"{created_at.astimezone(UTC).isoformat()}|{id_}".encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, UUID]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        stamp, id_ = raw.split("|", 1)
+        return datetime.fromisoformat(stamp), UUID(id_)
+    except (ValueError, UnicodeDecodeError, binascii.Error):
+        raise ValueError("the cursor is not one this list gave out") from None
+
+
+def _insert(session: AsyncSession, table: Any) -> Any:
+    name = session.get_bind().dialect.name
+    return (postgresql if name == "postgresql" else sqlite).insert(table)
+
+
+@dataclass
+class Notifier:
+    """One application's notifications: its event types, its tables, and
+    the channels this server can deliver (push only with VAPID keys)."""
+
+    events: EventRegistry
+    tables: NotificationTables
+    available: Collection[Channel] = field(default_factory=lambda: (Channel.INBOX,))
+
+    # -- producing ---------------------------------------------------------
+
+    async def notify(
+        self,
+        session: AsyncSession,
+        *,
+        user_id: Any,
+        event: str,
+        title: str,
+        dedupe_key: str,
+        body: str = "",
+        url: str | None = None,
+        tag: str | None = None,
+        workspace_id: UUID | None = None,
+        now: datetime | None = None,
+    ) -> UUID | None:
+        """Store a notification for ``user_id`` and queue its deliveries.
+
+        Returns the new notification's id; ``None`` when the user turned every
+        channel of ``event`` off or ``dedupe_key`` was already told. Nothing
+        is committed: the caller's transaction carries it.
+        """
+
+        declared = self.events[event]
+        if url is not None and (problem := url_problem(url)):
+            raise ValueError(problem)
+        if not dedupe_key or len(dedupe_key) > MAX_DEDUPE_KEY_LENGTH:
+            raise ValueError(f"dedupe_key must be 1 to {MAX_DEDUPE_KEY_LENGTH} characters")
+        if tag is not None and not 0 < len(tag) <= MAX_TAG_LENGTH:
+            raise ValueError(f"tag must be 1 to {MAX_TAG_LENGTH} characters")
+        now = now or datetime.now(UTC)
+        wanted = await self.channels_for(session, user_id, event)
+        if not wanted:
+            return None
+        n = self.tables.notification
+        # The inbox row is the deliveries' source even when the inbox is off;
+        # it is then born read, so the bell never counts it.
+        statement = (
+            _insert(session, n)
+            .values(
+                id=uuid7(),
+                user_id=user_id,
+                workspace_id=workspace_id,
+                event=declared.key,
+                title=_clip(title, MAX_TITLE_LENGTH),
+                body=_clip(body, MAX_BODY_LENGTH),
+                url=url,
+                dedupe_key=dedupe_key,
+                tag=tag,
+                created_at=now,
+                read_at=None if Channel.INBOX in wanted else now,
+            )
+            .on_conflict_do_nothing(index_elements=["user_id", "dedupe_key"])
+            .returning(n.id)
+        )
+        new_id = (await session.execute(statement)).scalar_one_or_none()
+        if new_id is None:
+            return None
+        delivered = [channel for channel in DELIVERED_CHANNELS if channel in wanted]
+        if delivered:
+            quiet = await self.quiet_hours(session, user_id)
+            start = quiet_until(now, iana_timezone(quiet.time_zone), quiet.quiet_from, quiet.quiet_to)
+            for channel in delivered:
+                session.add(
+                    self.tables.delivery(
+                        notification_id=new_id,
+                        channel=channel.value,
+                        status="pending",
+                        available_at=start or now,
+                        attempt_count=0,
+                    )
+                )
+            await session.flush()
+        return new_id
+
+    async def channels_for(self, session: AsyncSession, user_id: Any, event: str) -> set[Channel]:
+        """The channels ``user_id`` gets ``event`` on, here and now."""
+
+        declared = self.events[event]
+        p = self.tables.preference
+        chosen = dict(
+            (
+                await session.execute(
+                    sa.select(p.channel, p.enabled).where(p.user_id == user_id, p.event == event)
+                )
+            ).all()
+        )
+        return {
+            channel
+            for channel in Channel
+            if channel in self.available and chosen.get(channel.value, declared.default(channel))
+        }
+
+    # -- preferences --------------------------------------------------------
+
+    async def preferences(self, session: AsyncSession, user_id: Any) -> dict[str, dict[Channel, bool]]:
+        p = self.tables.preference
+        rows = (
+            await session.execute(
+                sa.select(p.event, p.channel, p.enabled).where(p.user_id == user_id)
+            )
+        ).all()
+        chosen = {(event, channel): enabled for event, channel, enabled in rows}
+        return {
+            event.key: {
+                channel: chosen.get((event.key, channel.value), event.default(channel))
+                for channel in Channel
+            }
+            for event in self.events
+        }
+
+    async def set_preferences(
+        self, session: AsyncSession, user_id: Any, choices: Mapping[str, Mapping[Channel, bool]]
+    ) -> None:
+        """Write ``choices``; a choice equal to the event's default removes
+        the row, so a later change of the default reaches the user."""
+
+        p = self.tables.preference
+        for key, channels in choices.items():
+            declared = self.events[key]
+            for channel, enabled in channels.items():
+                channel = Channel(channel)
+                where = (p.user_id == user_id, p.event == key, p.channel == channel.value)
+                await session.execute(sa.delete(p).where(*where))
+                if enabled != declared.default(channel):
+                    session.add(p(user_id=user_id, event=key, channel=channel.value, enabled=enabled))
+        await session.flush()
+
+    async def quiet_hours(self, session: AsyncSession, user_id: Any) -> QuietHours:
+        row = await session.get(self.tables.settings, user_id)
+        if row is None:
+            return QuietHours(None, None)
+        return QuietHours(row.quiet_from, row.quiet_to, row.time_zone)
+
+    async def set_quiet_hours(self, session: AsyncSession, user_id: Any, quiet: QuietHours) -> None:
+        if (quiet.quiet_from is None) != (quiet.quiet_to is None):
+            raise ValueError("quiet hours need both a start and an end, or neither")
+        iana_timezone(quiet.time_zone)
+        row = await session.get(self.tables.settings, user_id, with_for_update=True)
+        if row is None:
+            row = self.tables.settings(user_id=user_id)
+            session.add(row)
+        row.quiet_from, row.quiet_to, row.time_zone = quiet.quiet_from, quiet.quiet_to, quiet.time_zone
+        row.updated_at = datetime.now(UTC)
+        await session.flush()
+
+    # -- the inbox ----------------------------------------------------------
+
+    async def page(
+        self, session: AsyncSession, user_id: Any, *, cursor: str | None = None, limit: int = 20
+    ) -> Page:
+        n = self.tables.notification
+        limit = max(1, min(limit, MAX_PAGE))
+        query = sa.select(n).where(n.user_id == user_id)
+        if cursor is not None:
+            created_at, id_ = _decode_cursor(cursor)
+            query = query.where(sa.tuple_(n.created_at, n.id) < sa.tuple_(created_at, id_))
+        rows = list(
+            (
+                await session.execute(
+                    query.order_by(n.created_at.desc(), n.id.desc()).limit(limit + 1)
+                )
+            ).scalars()
+        )
+        more = len(rows) > limit
+        rows = rows[:limit]
+        last = rows[-1] if more else None
+        return Page(rows, _encode_cursor(last.created_at, last.id) if last is not None else None)
+
+    async def unread(self, session: AsyncSession, user_id: Any) -> int:
+        n = self.tables.notification
+        return int(
+            await session.scalar(
+                sa.select(sa.func.count()).where(n.user_id == user_id, n.read_at.is_(None))
+            )
+            or 0
+        )
+
+    async def mark(self, session: AsyncSession, user_id: Any, id_: UUID, *, read: bool) -> bool:
+        """Whether ``id_`` is one of ``user_id``'s (another user's is not found)."""
+
+        n = self.tables.notification
+        found = await session.scalar(sa.select(n.id).where(n.id == id_, n.user_id == user_id))
+        if found is None:
+            return False
+        value = sa.func.coalesce(n.read_at, datetime.now(UTC)) if read else None
+        await session.execute(
+            sa.update(n).where(n.id == id_, n.user_id == user_id).values(read_at=value)
+        )
+        return True
+
+    async def read_all(self, session: AsyncSession, user_id: Any, up_to: UUID | None = None) -> int:
+        """Mark read every unread notification, or those no newer than
+        ``up_to`` (what the user saw): one arriving meanwhile stays unread."""
+
+        n = self.tables.notification
+        where = [n.user_id == user_id, n.read_at.is_(None)]
+        if up_to is not None:
+            seen = (
+                await session.execute(
+                    sa.select(n.created_at, n.id).where(n.id == up_to, n.user_id == user_id)
+                )
+            ).one_or_none()
+            if seen is None:
+                return 0
+            where.append(sa.tuple_(n.created_at, n.id) <= sa.tuple_(seen.created_at, seen.id))
+        result = await session.execute(sa.update(n).where(*where).values(read_at=datetime.now(UTC)))
+        return int(result.rowcount or 0)
+
+    # -- retention ----------------------------------------------------------
+
+    async def prune(self, session: AsyncSession, *, now: datetime | None = None) -> int:
+        """Delete what retention lets go; returns the notifications deleted."""
+
+        now = now or datetime.now(UTC)
+        n, d = self.tables.notification, self.tables.delivery
+        deleted = 0
+        result = await session.execute(
+            sa.delete(n).where(
+                sa.or_(
+                    sa.and_(n.read_at.is_not(None), n.created_at < now - READ_RETENTION),
+                    n.created_at < now - UNREAD_RETENTION,
+                )
+            )
+        )
+        deleted += int(result.rowcount or 0)
+        ranked = (
+            sa.select(
+                n.id,
+                sa.func.row_number()
+                .over(partition_by=n.user_id, order_by=(n.created_at.desc(), n.id.desc()))
+                .label("place"),
+            )
+        ).subquery()
+        result = await session.execute(
+            sa.delete(n).where(
+                n.id.in_(sa.select(ranked.c.id).where(ranked.c.place > MAX_PER_USER))
+            )
+        )
+        deleted += int(result.rowcount or 0)
+        await session.execute(
+            sa.delete(d).where(
+                d.available_at.is_(None),
+                sa.func.coalesce(d.finished_at, d.created_at) < now - DELIVERY_RETENTION,
+            )
+        )
+        return deleted
+
+
+__all__ = [
+    "DELIVERY_RETENTION",
+    "MAX_PAGE",
+    "MAX_PER_USER",
+    "READ_RETENTION",
+    "UNREAD_RETENTION",
+    "NotificationTables",
+    "Notifier",
+    "Page",
+    "QuietHours",
+    "url_problem",
+]
