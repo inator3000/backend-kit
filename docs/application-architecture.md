@@ -108,6 +108,16 @@ settings dataclass, and inject that value through the application boundary. A
 pure import of every `application` and `domain` module must succeed in a fresh
 process with no deployment environment configured.
 
+One named exception, in the kit: a value that only the deployment may choose,
+which no application code may override, is read by the kit itself when it
+builds what uses it, and is not a parameter. Today that is `INVITE_TTL_DAYS`
+(read by `create_invites_router` through `invite_ttl_days()`) and
+`PASSWORD_LOGIN_BREAK_GLASS` (read by `password_login_policy_for` through
+`break_glass_from_env()`). Each is read once, at startup; a bad
+`INVITE_TTL_DAYS` stops the application then, never on a request.
+`invite_ttl_days()` takes `environ=` for its own tests; a router test sets the
+variable.
+
 Deployment values themselves (public origin, database URL) never have defaults
 in code: the application has no deployment domain and PostgreSQL is the supported
 database. See [deployment configuration](deployment-configuration.md).

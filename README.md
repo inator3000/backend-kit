@@ -114,7 +114,9 @@ The bootstrap invite is deprecated: a new application passes
 API](#first-account-instance-settings-and-the-admin-api)). For the others:
 the bootstrap invite expires after 7 days (`expires_in=`, or
 `setup_inator_app(..., bootstrap_invite_expires_in=)`; `"never"` keeps it
-until used) and its code is not printed or logged. The operator prints it
+until used) and its code is not printed or logged. This seed is the one
+exception to `INVITE_TTL_DAYS` (see [Invites](#invites)): it keeps its own
+lifetime, `"never"` included, until the deprecated seed itself goes. The operator prints it
 from the database, in the app container, with the interpreter that runs the
 app (the startup log line names it; in the fleet's images the venv one, as
 `docker compose exec` skips the entrypoint and a bare `python` there lacks
@@ -3459,7 +3461,10 @@ anything that is not a whole number stops the application at startup
 `INVITE_TTL_DAYS must be an integer, got 'abc'`). Neither the application's code, an admin nor the request sets it:
 `POST /invites` takes only `note`, and a body that names a lifetime
 (`expiresIn`) gets 422 as an unknown field. The invite model needs an
-`expires_at` column.
+`expires_at` column. The one exception is the deprecated bootstrap invite of
+an application without `bootstrap=` (`ensure_first_invite(expires_in=)`,
+`setup_inator_app(bootstrap_invite_expires_in=)`, 7 days by default, `"never"`
+allowed): it keeps its own lifetime until that seed goes.
 
 | Limit | Default | Effect |
 |-------|---------|--------|

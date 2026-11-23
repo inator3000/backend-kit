@@ -35,6 +35,11 @@ in 3.0; so does the planned `__Host-` cookie rename.
    gone from `AdminSettingsOut`, `AdminSettingsPatch`, `InviteSettingsOut`
    and the invite create body.
 5. Invites created before the upgrade keep their stored `expires_at`.
+6. Not affected: the deprecated bootstrap invite of an application without
+   `bootstrap=` (`ensure_first_invite(expires_in=)`,
+   `setup_inator_app(bootstrap_invite_expires_in=)`). It keeps its own
+   lifetime, 7 days by default and `"never"` allowed, until that seed goes;
+   it is the one invite `INVITE_TTL_DAYS` does not decide.
 
 ### Removed (breaking)
 

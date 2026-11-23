@@ -30,9 +30,9 @@ from __future__ import annotations
 import re
 import secrets
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from collections.abc import Mapping
 from typing import Annotated, Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -87,6 +87,8 @@ def invite_ttl_days(*, environ: Mapping[str, str] | None = None) -> int:
             f"{INVITE_TTL_ENV}={days} reaches past the last date this server can store"
         ) from None
     return days
+
+
 DEFAULT_INVITE_MAX_UNUSED_PER_USER = 5
 
 
