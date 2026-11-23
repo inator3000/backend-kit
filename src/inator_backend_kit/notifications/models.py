@@ -184,7 +184,8 @@ class NotificationPreferenceMixin(_UserOwned):
 
     @declared_attr
     def user_id(cls) -> Mapped[Any]:
-        return _user_fk(cls, primary_key=True)
+        # First in the key, so one user's choices are one range of it.
+        return _user_fk(cls, primary_key=True, sort_order=-1)
 
     event: Mapped[str] = mapped_column(String(MAX_EVENT_KEY_LENGTH), primary_key=True)
     channel: Mapped[str] = mapped_column(String(16), primary_key=True)

@@ -1886,6 +1886,10 @@ app.include_router(create_notifications_router(NotificationsRouterConfig(
 # await notifier.forget(db, user.id, workspace.id).
 ```
 
+A migration creates the four tables as the mixins define them;
+`notification_preferences` is keyed `(user_id, event, channel)`, in that
+order, which the head-schema check compares.
+
 **ntfy** (the `ntfy` extra) delivers to the [ntfy](https://ntfy.sh) phone app,
 which needs no installed PWA. Each user brings their own topic: a topic URL
 (`https://ntfy.sh/<random>` or their own server, `https://ntfy.example.com/things`)
