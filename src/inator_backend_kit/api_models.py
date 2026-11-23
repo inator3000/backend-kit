@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from .ids import EntityId
 
@@ -81,16 +81,6 @@ class InviteSettingsOut(StrictResponseModel):
     """``GET /invites/settings``: what the caller's invite form may do."""
 
     can_create: bool
-    # Deprecated, kept for older clients: both are INVITE_TTL_DAYS ("7d");
-    # a POST cannot ask for longer ("never" and null where invites cannot expire).
-    default_expires_in: str = Field(
-        description="Deprecated: the invite lifetime, INVITE_TTL_DAYS.",
-        json_schema_extra={"deprecated": True},
-    )
-    max_expires_in: str | None = Field(
-        description="Deprecated: the invite lifetime, INVITE_TTL_DAYS.",
-        json_schema_extra={"deprecated": True},
-    )
 
 
 class ApiTokenOut(ExtensibleResponseModel):

@@ -3,17 +3,16 @@
 `create_invites_router(InvitesConfig)` exposes:
 
   GET    /invites           — list (with status derived from used_at / revoked_at / expires_at)
-  POST   /invites           — generate a new invite (optional note + expiresIn)
+  POST   /invites           — generate a new invite (an optional note)
   DELETE /invites/{code}    — revoke (soft, sets revoked_at)
   DELETE /invites/by-id/{id} — revoke by id (for a table that keeps hashes)
-  GET    /invites/settings  — whether the caller may create one, and lifetimes
+  GET    /invites/settings  — whether the caller may create one
                               (with a ``setting_model``)
 
 An invite lasts ``INVITE_TTL_DAYS`` days (1 to 30, 7 when unset), read from
 the environment when the router is built: a value out of range refuses to
-start. Nothing else sets it: not the application's code, not an admin. A
-POST may still send ``expiresIn`` (older UI kits do): a shorter lifetime is
-kept, a longer one or ``never`` is cut to ``INVITE_TTL_DAYS``.
+start. Nothing else sets it: not the application's code, not an admin, not
+the request (a POST that sends a lifetime is refused as an unknown field).
 
 An invite model with ``code_hint`` (``InviteCodeHintMixin``) stores hashes:
 see ``invite_codes``. A list then names each invite by ``id`` and ``hint``,
@@ -22,12 +21,9 @@ and only the POST that creates one answers its code.
 The project's `InviteCode` model must expose:
   code, created_at, used_at, used_by_user_id, created_by_user_id
 
-…and may optionally expose any of: note, expires_at, revoked_at.
-The kit uses them when present and falls back gracefully otherwise, except
-that an invite lifetime needs `expires_at`: the router refuses to build for
-a model without it, unless the application kept its invites from expiring
-(``default_expires_in="never"``, ``max_expires_in=None``, the one use left of
-those two settings).
+…and `expires_at`, which holds INVITE_TTL_DAYS: the router refuses to build
+for a model without it. It may expose note and revoked_at; the kit uses them
+when present.
 """
 from __future__ import annotations
 
@@ -40,15 +36,11 @@ from collections.abc import Mapping
 from typing import Annotated, Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ._lifetimes import (
-    expires_at_after,
-    lifetime_duration,
-    parse_expires_in,
-)
+from ._lifetimes import lifetime_duration
 from .bootstrap_invite import MODULE_COMMAND, operator_command
 from .datetimes import is_expired
 from .dependency_error_responses import (
@@ -71,11 +63,8 @@ from .invite_codes import (
 )
 from .env import env_int
 from .kit_settings import InstanceSettings, read_instance_settings
-from .validation import bounded_string, validate_storable_text
+from .validation import StrictRequestModel, bounded_string, validate_storable_text
 
-
-DEFAULT_INVITE_EXPIRES_IN = "7d"
-DEFAULT_INVITE_MAX_EXPIRES_IN = "30d"
 
 INVITE_TTL_ENV = "INVITE_TTL_DAYS"
 DEFAULT_INVITE_TTL_DAYS = 7
@@ -222,12 +211,6 @@ class InvitesConfig:
     admin_sees_all:   if True, admins (User.is_admin == True) see every invite,
                       not just their own. Defaults to True.
     response_model:   optional replacement for the invite response contract.
-    default_expires_in / max_expires_in:
-                      deprecated and ignored: an invite lasts INVITE_TTL_DAYS
-                      (see the module). A value other than the default warns.
-                      Only ``default_expires_in="never"`` with
-                      ``max_expires_in=None`` still counts, for an invite
-                      model without `expires_at`: its invites never expire.
     max_unused_per_user:
                       how many unused invites (not redeemed, not revoked, not
                       expired) one creator may hold; the next POST gets 409
@@ -238,8 +221,9 @@ class InvitesConfig:
                       (``THING-XXXX-XXXX-XXXX``). ``"WI"`` by default.
     setting_model:    the ``KitSettingMixin`` model. With it
                       ``invites.creators`` decides who may POST (403 for the
-                      others). A stored ``invites.default_expires_in`` is no
-                      longer read.
+                      others).
+
+    An invite lasts INVITE_TTL_DAYS (see the module); nothing here sets it.
     """
     invite_model: type
     user_model: type
@@ -247,17 +231,12 @@ class InvitesConfig:
     get_current_user: Callable[..., Any]
     admin_sees_all: bool = True
     response_model: type[BaseModel] | None = None
-    default_expires_in: str = DEFAULT_INVITE_EXPIRES_IN
-    max_expires_in: str | None = DEFAULT_INVITE_MAX_EXPIRES_IN
     max_unused_per_user: int | None = DEFAULT_INVITE_MAX_UNUSED_PER_USER
     invite_code_prefix: str = DEFAULT_INVITE_CODE_PREFIX
     setting_model: type | None = None
 
 
 # What the invite routes answer when they refuse a request themselves.
-_LIFETIME_REFUSED = DependencyErrorResponse(
-    400, "expires_in is not a lifetime this server accepts for an invite"
-)
 _UNUSED_INVITE_CAP_REACHED = DependencyErrorResponse(
     409, "The user already has the allowed number of unused invites"
 )
@@ -318,13 +297,12 @@ def _status(inv: Any) -> str:
     return "unused"
 
 
-class _GenerateInviteIn(BaseModel):
+class _GenerateInviteIn(StrictRequestModel):
+    # No lifetime: INVITE_TTL_DAYS. An unknown field (an old client's
+    # expiresIn) is refused with 422.
     note: Optional[
         Annotated[str, bounded_string(max_length=128, single_line=True)]
     ] = None
-    expires_in: Optional[str] = Field(default=None, alias="expiresIn")
-
-    model_config = {"populate_by_name": True}
 
 
 def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> APIRouter:
@@ -335,33 +313,12 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
     response_model = cfg.response_model or (HashedInviteOut if hashed else InviteOut)
     prefix = validated_invite_code_prefix(cfg.invite_code_prefix)
     Setting = cfg.setting_model
-    # Invites that never expire: only a model without expires_at that the
-    # application kept that way; everything else lasts INVITE_TTL_DAYS.
-    never_expire = not hasattr(Invite, "expires_at")
-    if never_expire and not (
-        cfg.default_expires_in == "never" and cfg.max_expires_in is None
-    ):
+    if not hasattr(Invite, "expires_at"):
         raise ValueError(
             f"Invites last {INVITE_TTL_ENV} days, which needs an expires_at "
-            f"column on {Invite.__name__}; add one, or set "
-            "default_expires_in='never' and max_expires_in=None to keep invites "
-            "that never expire"
+            f"column on {Invite.__name__}"
         )
-    if not never_expire and (
-        cfg.default_expires_in != DEFAULT_INVITE_EXPIRES_IN
-        or cfg.max_expires_in != DEFAULT_INVITE_MAX_EXPIRES_IN
-    ):
-        warnings.warn(
-            "InvitesConfig.default_expires_in and max_expires_in are ignored: "
-            f"an invite lasts {INVITE_TTL_ENV} days (1 to "
-            f"{MAX_INVITE_TTL_DAYS}, {DEFAULT_INVITE_TTL_DAYS} when unset); "
-            "set it in the server's environment",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    ttl_days = None if never_expire else invite_ttl_days()
-    ttl: Optional[timedelta] = None if ttl_days is None else timedelta(days=ttl_days)
-    lifetime = "never" if ttl_days is None else f"{ttl_days}d"
+    ttl = timedelta(days=invite_ttl_days())
     cap = cfg.max_unused_per_user
     if cap is not None:
         if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
@@ -456,20 +413,6 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
     def _may_create(settings: InstanceSettings, user: Any) -> bool:
         return settings.invite_creators == "all" or bool(getattr(user, "is_admin", False))
 
-    def _lifetime_of(requested: Optional[str]) -> Optional[timedelta]:
-        """INVITE_TTL_DAYS, or a shorter lifetime the POST asked for."""
-
-        if never_expire:
-            if requested not in (None, "", "never"):
-                raise HTTPException(
-                    400, "Invites on this server cannot expire; use never"
-                )
-            return None
-        if requested in (None, ""):
-            return ttl
-        asked = parse_expires_in(requested)
-        return ttl if asked is None or asked > ttl else asked
-
     @router.post("", response_model=response_model)
     async def create_invite(
         payload: _GenerateInviteIn,
@@ -479,10 +422,7 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
         settings = await _settings(db)
         if not _may_create(settings, user):
             raise HTTPException(403, "Only admins may create invites on this instance")
-        chosen = _lifetime_of(payload.expires_in)
-        expires_at: Optional[datetime] = None
-        if chosen is not None:
-            expires_at = expires_at_after(chosen, payload.expires_in)
+        expires_at = datetime.now(timezone.utc) + ttl
         if cap is not None:
             # Serialise this creator's count-then-insert. On PostgreSQL the row
             # lock makes a concurrent POST by the same user wait here until this
@@ -514,8 +454,7 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
             kwargs["code_hint"] = invite_code_hint(code, prefix)
         if hasattr(Invite, "note") and payload.note:
             kwargs["note"] = payload.note.strip()
-        if expires_at is not None:
-            kwargs["expires_at"] = expires_at
+        kwargs["expires_at"] = expires_at
         inv = Invite(**kwargs)
         db.add(inv)
         await db.commit()
@@ -526,12 +465,12 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
             created["code"] = code
         return created
 
-    declare_dependency_error_responses(
-        create_invite,
-        _LIFETIME_REFUSED,
+    refusals = (
         *((_UNUSED_INVITE_CAP_REACHED,) if cap is not None else ()),
         *((_INVITE_CREATION_FORBIDDEN,) if Setting is not None else ()),
     )
+    if refusals:
+        declare_dependency_error_responses(create_invite, *refusals)
 
     if Setting is not None:
 
@@ -541,12 +480,7 @@ def create_invites_router(cfg: InvitesConfig, *, prefix: str = "/invites") -> AP
             db: AsyncSession = Depends(cfg.get_db),
         ) -> dict:
             settings = await _settings(db)
-            return {
-                "can_create": _may_create(settings, user),
-                # Both INVITE_TTL_DAYS (deprecated: there is nothing to choose).
-                "default_expires_in": lifetime,
-                "max_expires_in": None if never_expire else lifetime,
-            }
+            return {"can_create": _may_create(settings, user)}
 
     async def _revoke(db: AsyncSession, user: Any, match: Any) -> dict:
         conditions = [match, Invite.used_at.is_(None)]

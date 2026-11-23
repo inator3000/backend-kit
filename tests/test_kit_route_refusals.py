@@ -349,13 +349,6 @@ async def _revoke_an_unknown_token(deployment: Deployment) -> Response:
         return await tab.delete("/api/tokens/nope", headers=await _sign_in(tab))
 
 
-async def _invite_with_a_lifetime_that_is_none(deployment: Deployment) -> Response:
-    async with _client(deployment) as tab:
-        return await tab.post(
-            "/api/invites", json={"expires_in": "soon"}, headers=await _sign_in(tab)
-        )
-
-
 async def _invite_past_the_cap(deployment: Deployment) -> Response:
     async with _client(deployment) as tab:
         signed_in = await _sign_in(tab)
@@ -530,9 +523,6 @@ _REFUSALS = {
     ),
     "tokens: unknown token": _Refusal(
         "delete", "/api/tokens/{token_id}", 404, _revoke_an_unknown_token
-    ),
-    "invites: lifetime that is none": _Refusal(
-        "post", "/api/invites", 400, _invite_with_a_lifetime_that_is_none
     ),
     "invites: past the cap": _Refusal(
         "post",

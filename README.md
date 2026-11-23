@@ -1526,15 +1526,11 @@ row has the old behaviour as its default:
 | `invite_creators` | `all`, `admins` | `all` | `admins`: `POST /invites` answers 403 to the others |
 
 An invite's lifetime is not a setting: it is `INVITE_TTL_DAYS` (below,
-"Invites"). A `invites.default_expires_in` row an admin stored before is no
-longer read or written; it stays in the table until a later release removes
-the key.
+"Invites").
 
 `GET /auth/registration` (public) answers `{mode, invite_code_prefix}`, with
 `mode: bootstrap` while no account exists, for the sign-up page;
-`GET /invites/settings` answers `{can_create, default_expires_in,
-max_expires_in}` for the invite panel; the two lifetimes are deprecated and
-both `"<INVITE_TTL_DAYS>d"`.
+`GET /invites/settings` answers `{can_create}` for the invite panel.
 
 **The admin API** (`/admin`, admins only; anyone else 403 `admin_required`)
 needs `AdminUserFieldsMixin` on the user: `disabled_at`,
@@ -3105,7 +3101,7 @@ app.include_router(
 
 `expiresIn` on create is `"<n>d"`, `"<n>y"` or `"never"`; omitted, empty or
 null means the 90-day default (since 1.16.0; before, empty or null meant
-`"never"`), as for an invite. Only `"never"` mints a token that never expires.
+`"never"`). Only `"never"` mints a token that never expires.
 Since 0.2.9 a zero lifetime (`"0d"`, which used to mint a token that
 never expired) and one too large to represent get 400 `Invalid expires_in`
 instead of a token or a 500.
@@ -3459,25 +3455,18 @@ admins: `invite_creators`). An invite lasts `INVITE_TTL_DAYS` days, from the
 server's environment: a whole number from 1 to 30, 7 when unset. It is read
 when the routers are built, so a value out of range stops the application
 at startup (`RuntimeError: INVITE_TTL_DAYS must be between 1 and 30, got
-45`). Neither the application's code nor an admin sets it.
-
-`expiresIn` on create is still accepted, for older UI kits that offered a
-lifetime: a shorter one (`"1d"`) is kept, a longer one or `"never"` is cut
-to `INVITE_TTL_DAYS`, and one that is not a lifetime gets 400
-`Invalid expires_in`.
+45`). Neither the application's code, an admin nor the request sets it:
+`POST /invites` takes only `note`, and a body that names a lifetime
+(`expiresIn`) gets 422 as an unknown field. The invite model needs an
+`expires_at` column.
 
 | Limit | Default | Effect |
 |-------|---------|--------|
-| lifetime | `INVITE_TTL_DAYS`, 7 days | every new invite; a shorter `expiresIn` is kept |
+| lifetime | `INVITE_TTL_DAYS`, 7 days | every new invite |
 | unused invites per creator | `5` | the next POST gets 409 `You already have 5 unused invites (limit 5). Revoke one or wait for one to expire.` |
 
 `create_auth_bundle()` takes the cap as `invite_max_unused_per_user`,
 `InvitesConfig` as `max_unused_per_user`; `None` removes it.
-`invite_default_expires_in` / `invite_max_expires_in` (`default_expires_in`
-/ `max_expires_in` on `InvitesConfig`) are deprecated and ignored, with a
-`DeprecationWarning` when they differ from the defaults; they go in 2.0. The
-one case they still decide is an invite model without `expires_at`:
-`"never"` with `None` keeps its invites from expiring.
 
 An invite counts toward its creator's cap while it could still be redeemed:
 not redeemed, not revoked and not expired. Revoking one frees its place.
@@ -3488,14 +3477,9 @@ nobody.
 
 `create_invites_router()` refuses to build, with a `ValueError`, when:
 
-- the invite model has no `expires_at` column and the application did not
-  keep its invites from expiring (`default_expires_in="never"`,
-  `max_expires_in=None`);
+- the invite model has no `expires_at` column;
 - `max_unused_per_user` is not a positive integer, or the model has no
   `created_by_user_id` or `used_at`.
-
-With expiry switched off on a model without `expires_at`, a POST that still
-asks for a lifetime gets 400 instead of a code that silently never expires.
 
 The cap is a count followed by an insert. On PostgreSQL the POST first takes
 `SELECT … FOR NO KEY UPDATE` on the creator's user row, so a parallel POST by

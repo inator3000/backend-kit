@@ -281,11 +281,11 @@ if TYPE_CHECKING:
         read_instance_settings,
         write_instance_settings,
     )
+    from ._lifetimes import parse_expires_in as parse_invite_expires_in
     from .invites import (
         InvitesConfig,
         create_invites_router,
         ensure_first_invite,
-        parse_expires_in as parse_invite_expires_in,
     )
     from .migrations import (
         AlembicMigrationRuntime,
@@ -1595,7 +1595,7 @@ _EXPORTS = {
     for module_name, export_names in _MODULE_EXPORTS.items()
     for export_name in export_names
 }
-_EXPORTS["parse_invite_expires_in"] = ("invites", "parse_expires_in")
+_EXPORTS["parse_invite_expires_in"] = ("_lifetimes", "parse_expires_in")
 
 
 def __getattr__(name: str) -> object:

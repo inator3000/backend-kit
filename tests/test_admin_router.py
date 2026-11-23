@@ -352,48 +352,31 @@ def _days_left(created: dict[str, Any]) -> Any:
     return expires - datetime.now(timezone.utc)
 
 
-# The invite lifetime is INVITE_TTL_DAYS only. An older UI kit still reads the
-# two lifetime fields and may still PATCH one: the answer is the variable,
-# the PATCH is accepted and stores nothing, and a value an admin stored
-# before is no longer read.
+# The invite lifetime is INVITE_TTL_DAYS only: neither settings answer names
+# one, and a PATCH that sends one is refused as an unknown field.
 @pytest.mark.asyncio
-async def test_the_lifetime_setting_is_neither_read_nor_written(deployment: Deployment) -> None:
+async def test_the_settings_name_no_invite_lifetime(deployment: Deployment) -> None:
     from datetime import timedelta
 
-    from sqlalchemy import select
-
-    from _admin_deploy import Setting
-
-    async with deployment.sessions() as db:
-        db.add(Setting(key="invites.default_expires_in", value="2d"))
-        await db.commit()
     async with client(deployment.app) as http:
         admin = await first_admin(http)
         shown = (await http.get("/api/admin/settings", headers=admin)).json()
-        changed = await http.patch(
+        refused = await http.patch(
             "/api/admin/settings",
-            json={"invite_default_expires_in": "1d", "invite_creators": "all"},
+            json={"invite_default_expires_in": "1d"},
             headers=admin,
         )
-        created = (await http.post("/api/invites", json={}, headers=admin)).json()
         view = (await http.get("/api/invites/settings", headers=admin)).json()
-    async with deployment.sessions() as db:
-        stored = (
-            await db.execute(select(Setting.value).where(Setting.key == "invites.default_expires_in"))
-        ).scalar_one()
+        created = (await http.post("/api/invites", json={}, headers=admin)).json()
 
-    lifetime = {"invite_default_expires_in": "7d", "invite_max_expires_in": "7d"}
-    assert {key: shown[key] for key in lifetime} == lifetime
-    assert changed.status_code == 200
-    assert {key: changed.json()[key] for key in lifetime} == lifetime
-    assert changed.json()["invite_creators"] == "all"
-    assert stored == "2d"
+    assert shown == {"registration_mode": "invite", "invite_creators": "admins"}
+    assert refused.status_code == 422
+    assert view == {"can_create": True}
     assert timedelta(days=6, hours=23) < _days_left(created) <= timedelta(days=7)
-    assert (view["default_expires_in"], view["max_expires_in"]) == ("7d", "7d")
 
 
 @pytest.mark.asyncio
-async def test_invite_ttl_days_sets_the_lifetime_the_settings_report(
+async def test_invite_ttl_days_sets_an_invites_lifetime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from datetime import timedelta
@@ -403,12 +386,10 @@ async def test_invite_ttl_days_sets_the_lifetime_the_settings_report(
     try:
         async with running(deployed), client(deployed.app) as http:
             admin = await first_admin(http)
-            shown = (await http.get("/api/admin/settings", headers=admin)).json()
             created = (await http.post("/api/invites", json={}, headers=admin)).json()
     finally:
         await deployed.engine.dispose()
 
-    assert (shown["invite_default_expires_in"], shown["invite_max_expires_in"]) == ("3d", "3d")
     assert timedelta(days=2, hours=23) < _days_left(created) <= timedelta(days=3)
 
 
@@ -421,12 +402,10 @@ async def test_an_invite_ttl_days_out_of_range_stops_the_server_starting(
         await deploy(sqlite_url(tmp_path))
 
 
-def test_the_lifetime_fields_are_marked_deprecated_in_the_schema(deployment: Deployment) -> None:
+def test_the_published_schema_names_no_invite_lifetime(deployment: Deployment) -> None:
     schemas = deployment.app.openapi()["components"]["schemas"]
+    lifetime = {"expiresIn", "expires_in", "default_expires_in", "max_expires_in",
+                "invite_default_expires_in", "invite_max_expires_in"}
 
-    for model, fields in (
-        ("AdminSettingsOut", ("invite_default_expires_in", "invite_max_expires_in")),
-        ("InviteSettingsOut", ("default_expires_in", "max_expires_in")),
-    ):
-        for field in fields:
-            assert schemas[model]["properties"][field].get("deprecated") is True, (model, field)
+    for model in ("AdminSettingsOut", "AdminSettingsPatch", "InviteSettingsOut", "_GenerateInviteIn"):
+        assert not lifetime & set(schemas[model]["properties"]), model

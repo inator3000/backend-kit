@@ -253,48 +253,36 @@ async def invite_api(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("expires_in", ["9999999999d"])
-async def test_expiry_too_large_to_represent_is_a_client_error(
-    tmp_path: Path,
-    expires_in: str,
+async def test_an_invite_lasts_seven_days_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delenv("INVITE_TTL_DAYS", raising=False)
     async with invite_api(tmp_path) as api:
         asuka = await api.add_user("asuka")
+        admin = await api.add_user("misaka", is_admin=True)
 
-        response = await api.create(asuka, expiresIn=expires_in)
-
-        assert response.status_code == 400
-        assert response.json() == {"detail": f"Invalid expires_in: {expires_in}"}
-        assert await api.rows() == []
+        await api.assert_lifetime(asuka, timedelta(days=7))
+        await api.assert_lifetime(admin, timedelta(days=7), note="for rei")
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("expires_in", ["0d", "0y", "00d"])
-async def test_zero_lifetime_is_refused(tmp_path: Path, expires_in: str) -> None:
-    async with invite_api(tmp_path) as api:
-        asuka = await api.add_user("asuka")
-
-        response = await api.create(asuka, expiresIn=expires_in)
-
-        assert response.status_code == 400
-        assert response.json() == {"detail": f"Invalid expires_in: {expires_in}"}
-        assert await api.rows() == []
-
-
+# The request names no lifetime: one that does (an older UI kit's expiresIn,
+# or expires_in) is refused as an unknown field, and nothing is stored.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "body",
-    [{}, {"expiresIn": ""}, {"expiresIn": None}],
-    ids=["omitted", "empty", "null"],
+    [{"expiresIn": "7d"}, {"expiresIn": ""}, {"expires_in": "1d"}],
+    ids=["expiresIn", "empty-expiresIn", "expires_in"],
 )
-async def test_invite_without_a_requested_expiry_lasts_seven_days(
-    tmp_path: Path,
-    body: dict[str, Any],
+async def test_a_request_that_names_a_lifetime_is_refused(
+    tmp_path: Path, body: dict[str, Any]
 ) -> None:
     async with invite_api(tmp_path) as api:
         asuka = await api.add_user("asuka")
 
-        await api.assert_lifetime(asuka, timedelta(days=7), **body)
+        response = await api.create(asuka, **body)
+
+        assert response.status_code == 422
+        assert await api.rows() == []
 
 
 @pytest.mark.asyncio
@@ -311,35 +299,6 @@ async def test_the_lifetime_comes_from_invite_ttl_days(
         await api.assert_lifetime(asuka, timedelta(days=days))
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("expires_in", "days"), [("1d", 1), ("6d", 6), ("7d", 7)])
-async def test_a_shorter_requested_expiry_is_kept(
-    tmp_path: Path,
-    expires_in: str,
-    days: int,
-) -> None:
-    async with invite_api(tmp_path) as api:
-        asuka = await api.add_user("asuka")
-
-        await api.assert_lifetime(asuka, timedelta(days=days), expiresIn=expires_in)
-
-
-# An older UI kit still sends the lifetime its picker offered: anything past
-# INVITE_TTL_DAYS, never included, is cut to it, for admins too.
-@pytest.mark.asyncio
-@pytest.mark.parametrize("expires_in", ["8d", "30d", "1y", "never"])
-async def test_a_longer_requested_expiry_is_cut_to_invite_ttl_days(
-    tmp_path: Path,
-    expires_in: str,
-) -> None:
-    async with invite_api(tmp_path) as api:
-        asuka = await api.add_user("asuka")
-        admin = await api.add_user("misaka", is_admin=True)
-
-        await api.assert_lifetime(asuka, timedelta(days=7), expiresIn=expires_in)
-        await api.assert_lifetime(admin, timedelta(days=7), expiresIn=expires_in)
-
-
 @pytest.mark.parametrize(
     ("value", "message"),
     [
@@ -347,6 +306,7 @@ async def test_a_longer_requested_expiry_is_cut_to_invite_ttl_days(
         ("31", "INVITE_TTL_DAYS must be between 1 and 30, got 31"),
         ("-7", "INVITE_TTL_DAYS must be between 1 and 30, got -7"),
         ("seven", "INVITE_TTL_DAYS must be an integer, got 'seven'"),
+        ("7d", "INVITE_TTL_DAYS must be an integer, got '7d'"),
         ("", "INVITE_TTL_DAYS must be an integer, got ''"),
     ],
 )
@@ -359,68 +319,12 @@ def test_an_invite_ttl_days_out_of_range_refuses_to_start(
     assert str(refused.value) == message
 
 
-@pytest.mark.asyncio
-async def test_lifetimes_in_the_config_are_ignored_with_a_warning(tmp_path: Path) -> None:
-    with pytest.warns(DeprecationWarning, match="INVITE_TTL_DAYS"):
-        async with invite_api(
-            tmp_path, default_expires_in="30d", max_expires_in=None
-        ) as api:
-            asuka = await api.add_user("asuka")
-
-            await api.assert_lifetime(asuka, timedelta(days=7))
-            await api.assert_lifetime(asuka, timedelta(days=7), expiresIn="never")
-
-
-def test_wiring_refuses_a_default_expiry_the_model_cannot_store() -> None:
+def test_wiring_refuses_an_invite_model_without_expires_at() -> None:
     with pytest.raises(
         ValueError,
         match="needs an expires_at column on InviteWithoutExpiry",
     ):
         build_router(InviteWithoutExpiry)
-
-
-@pytest.mark.asyncio
-async def test_model_without_expires_at_serves_invites_once_expiry_is_off(
-    tmp_path: Path,
-) -> None:
-    async with invite_api(
-        tmp_path,
-        invite_model=InviteWithoutExpiry,
-        default_expires_in="never",
-        max_expires_in=None,
-    ) as api:
-        asuka = await api.add_user("asuka")
-
-        omitted = await api.create(asuka)
-        never = await api.create(asuka, expiresIn="never")
-
-        assert (omitted.status_code, never.status_code) == (200, 200)
-        assert omitted.json()["expires"] is None
-        assert never.json()["expires"] is None
-        assert len(await api.rows()) == 2
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("expires_in", ["1d", "30d"])
-async def test_expiry_the_model_cannot_store_is_refused(
-    tmp_path: Path,
-    expires_in: str,
-) -> None:
-    async with invite_api(
-        tmp_path,
-        invite_model=InviteWithoutExpiry,
-        default_expires_in="never",
-        max_expires_in=None,
-    ) as api:
-        asuka = await api.add_user("asuka")
-
-        response = await api.create(asuka, expiresIn=expires_in)
-
-        assert response.status_code == 400
-        assert response.json() == {
-            "detail": "Invites on this server cannot expire; use never"
-        }
-        assert await api.rows() == []
 
 
 CAP_DETAIL = (
@@ -580,26 +484,6 @@ async def test_the_cap_counts_without_a_revoked_at_column(tmp_path: Path) -> Non
         assert len(await api.rows()) == 5
 
 
-@pytest.mark.asyncio
-async def test_the_cap_counts_without_an_expires_at_column(tmp_path: Path) -> None:
-    async with invite_api(
-        tmp_path,
-        invite_model=InviteWithoutExpiry,
-        default_expires_in="never",
-        max_expires_in=None,
-    ) as api:
-        asuka = await api.add_user("asuka")
-        codes = await api.fill(asuka, 5)
-
-        over = await api.create(asuka)
-        await api.revoke(asuka, codes[0])
-        freed = await api.create(asuka)
-
-        assert over.status_code == 409
-        assert over.json() == cap_detail(5, 5)
-        assert freed.status_code == 200
-
-
 @pytest.mark.parametrize("cap", [0, -1, True, 2.5, "5"])
 def test_wiring_refuses_a_cap_that_is_not_a_positive_integer(cap: object) -> None:
     with pytest.raises(ValueError, match="max_unused_per_user=.* must be a positive"):
@@ -691,24 +575,18 @@ async def test_auth_bundle_forwards_the_cap_and_lasts_invite_ttl_days(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("INVITE_TTL_DAYS", "2")
-    with pytest.warns(DeprecationWarning, match="INVITE_TTL_DAYS"):
-        async with bundle_invite_api(
-            tmp_path,
-            invite_default_expires_in="1d",
-            invite_max_expires_in=None,
-            invite_max_unused_per_user=1,
-        ) as (client, sessions, security):
-            asuka = await bundle_user(sessions, security, "asuka")
+    async with bundle_invite_api(
+        tmp_path, invite_max_unused_per_user=1
+    ) as (client, sessions, security):
+        asuka = await bundle_user(sessions, security, "asuka")
 
-            before = datetime.now(timezone.utc)
-            never = await client.post(
-                "/invites", json={"expiresIn": "never"}, headers=asuka
-            )
-            after = datetime.now(timezone.utc)
-            over = await client.post("/invites", json={}, headers=asuka)
+        before = datetime.now(timezone.utc)
+        created = await client.post("/invites", json={}, headers=asuka)
+        after = datetime.now(timezone.utc)
+        over = await client.post("/invites", json={}, headers=asuka)
 
-    assert never.status_code == 200
-    expires = expiry(never.json()["expires"])
+    assert created.status_code == 200
+    expires = expiry(created.json()["expires"])
     assert expires is not None
     assert before + timedelta(days=2) <= expires <= after + timedelta(days=2)
     assert over.status_code == 409

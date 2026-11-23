@@ -5,14 +5,13 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Annotated, Any, Literal, Optional
+from typing import Any, Literal, Optional
 
-from pydantic import Field, StrictBool
+from pydantic import StrictBool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api_models import StrictResponseModel
-from ..invites import DEFAULT_INVITE_EXPIRES_IN, DEFAULT_INVITE_MAX_EXPIRES_IN
-from ..validation import StrictRequestModel, bounded_string
+from ..validation import StrictRequestModel
 
 DEFAULT_PASSWORD_RESET_TTL = timedelta(hours=24)
 
@@ -46,11 +45,6 @@ class AdminConfig:
                      ``user_id``): disabling forgets the account's
                      subscriptions, so its devices are sent nothing.
     delete_user_fn:  ``async (user, db) -> None``; see the package docs.
-    invite_default_expires_in / invite_max_expires_in:
-                     deprecated and ignored: an invite lasts INVITE_TTL_DAYS
-                     (``inator_backend_kit.invites``).
-    invite_has_expiry: False for an invite model without ``expires_at``:
-                     the settings then say its invites never expire.
     password_reset_ttl: how long a reset code lasts (24 hours).
     user_row_fn:     ``(row, admin_id) -> row``: the application's own word
                      on an account row before it is answered. ``row`` is an
@@ -76,9 +70,6 @@ class AdminConfig:
     invite_model: type | None = None
     push_subscription_model: type | None = None
     delete_user_fn: Optional[Callable[[Any, AsyncSession], Awaitable[None]]] = None
-    invite_default_expires_in: str = DEFAULT_INVITE_EXPIRES_IN
-    invite_max_expires_in: str | None = DEFAULT_INVITE_MAX_EXPIRES_IN
-    invite_has_expiry: bool = True
     password_reset_ttl: timedelta = DEFAULT_PASSWORD_RESET_TTL
     user_row_fn: Optional[Callable[["AdminUserRowOut", str], "AdminUserRowOut"]] = None
 
@@ -124,16 +115,6 @@ class PasswordResetOut(StrictResponseModel):
 class AdminSettingsOut(StrictResponseModel):
     registration_mode: Literal["invite", "open", "closed"]
     invite_creators: Literal["admins", "all"]
-    # Deprecated, kept for older clients: both are INVITE_TTL_DAYS ("7d"),
-    # read only ("never" and null where invites cannot expire).
-    invite_default_expires_in: str = Field(
-        description="Deprecated: the invite lifetime, INVITE_TTL_DAYS, read only.",
-        json_schema_extra={"deprecated": True},
-    )
-    invite_max_expires_in: str | None = Field(
-        description="Deprecated: the invite lifetime, INVITE_TTL_DAYS, read only.",
-        json_schema_extra={"deprecated": True},
-    )
 
 
 class AdminUserPatch(StrictRequestModel):
@@ -143,8 +124,3 @@ class AdminUserPatch(StrictRequestModel):
 class AdminSettingsPatch(StrictRequestModel):
     registration_mode: Optional[Literal["invite", "open", "closed"]] = None
     invite_creators: Optional[Literal["admins", "all"]] = None
-    # Deprecated: accepted from an older client and ignored (not stored);
-    # the invite lifetime is INVITE_TTL_DAYS.
-    invite_default_expires_in: Optional[
-        Annotated[str, bounded_string(max_length=16, strip_whitespace=True)]
-    ] = None

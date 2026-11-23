@@ -5,32 +5,42 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
-### Changed
+A breaking change: the invite lifetime is `INVITE_TTL_DAYS` and nothing
+else. No compatibility layer; an application upgrades its code and its UI
+kit together with this release.
 
-- An invite lasts `INVITE_TTL_DAYS` days, from the server's environment (1
-  to 30, 7 when unset; read at startup, a value out of range stops the
-  application with `INVITE_TTL_DAYS must be between 1 and 30, got <n>`).
-  Nothing else sets it any more: the admin setting
-  `invites.default_expires_in` is no longer read or written, and
-  `invite_default_expires_in` / `invite_max_expires_in`
-  (`InvitesConfig.default_expires_in` / `max_expires_in`) are ignored, with
-  a `DeprecationWarning` when they differ from the defaults. An application
-  that passed its own lifetime (thinginator: `"30d"`) sets `INVITE_TTL_DAYS`
-  to keep it.
-- `POST /invites` still takes `expiresIn`: a shorter lifetime is kept, a
-  longer one or `"never"` is cut to `INVITE_TTL_DAYS` (it was 400 `Invites
-  can last at most 30 days`). A value that is not a lifetime is still 400.
+### Removed (breaking)
 
-### Deprecated
+- The per-request lifetime: `POST /invites` takes only `note`; `expiresIn`
+  (or `expires_in`) is an unknown field, 422. The 400 `Invalid expires_in`
+  / `Invites can last at most …` answers are gone from the route.
+- The admin setting: `AdminSettingsOut.invite_default_expires_in` and
+  `invite_max_expires_in`, `AdminSettingsPatch.invite_default_expires_in`
+  (now 422) and `InstanceSettings.invite_default_expires_in`; the
+  `invites.default_expires_in` key is neither read nor written.
+- `InviteSettingsOut.default_expires_in` and `max_expires_in`:
+  `GET /invites/settings` answers `{can_create}`.
+- `create_auth_bundle(invite_default_expires_in=, invite_max_expires_in=)`,
+  `InvitesConfig.default_expires_in` / `max_expires_in`,
+  `AdminConfig.invite_default_expires_in` / `invite_max_expires_in` /
+  `invite_has_expiry`, and the never-expiring mode for an invite model
+  without `expires_at`: the router now refuses such a model. An
+  application that passes one of the removed arguments (thinginator:
+  `invite_default_expires_in="30d"`) fails at import until it drops it and
+  sets `INVITE_TTL_DAYS`.
 
-- `AdminSettingsOut.invite_default_expires_in` and `invite_max_expires_in`,
-  `InviteSettingsOut.default_expires_in` and `max_expires_in`: kept for
-  older UI kits, both `"<INVITE_TTL_DAYS>d"` and marked `deprecated` in the
-  OpenAPI schema. `PATCH /admin/settings` accepts
-  `invite_default_expires_in` and stores nothing.
-- Removal in 2.0: those fields, the two lifetime parameters, and the
-  `invites.default_expires_in` rows left in `kit_settings` (a cleanup
-  migration then; none now).
+### Added
+
+- `INVITE_TTL_DAYS` (1 to 30, 7 when unset): every new invite's lifetime,
+  read when the routers are built; a value out of range or not a whole
+  number stops the application: `INVITE_TTL_DAYS must be between 1 and 30,
+  got 31`, `INVITE_TTL_DAYS must be an integer, got 'seven'`.
+
+### Follow-up
+
+- A data migration deleting the `kit_settings` rows with key
+  `invites.default_expires_in` (a key/value row, not a column; no schema
+  change). Not written yet.
 
 ## 1.18.0 — 2026-11-22
 

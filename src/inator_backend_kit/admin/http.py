@@ -41,7 +41,7 @@ from .errors import (
     USER_DELETION_UNAVAILABLE,
     USER_NOT_FOUND,
 )
-from .service import AdminService, admin_invite_lifetime, check_admin_user_model
+from .service import AdminService, check_admin_user_model
 
 _ADMIN_REQUIRED = DependencyErrorResponse(
     403, "The caller is not an admin", codes=(ADMIN_REQUIRED,)
@@ -54,8 +54,6 @@ def _refusals(*codes: str) -> dict[int | str, dict[str, Any]]:
 
 def create_admin_router(cfg: AdminConfig, *, prefix: str = "/admin") -> APIRouter:
     check_admin_user_model(cfg.user_model)
-    # INVITE_TTL_DAYS, read once: out of range, the server does not start.
-    invite_lifetime = admin_invite_lifetime(cfg)
     router = APIRouter(prefix=prefix, tags=["admin"])
 
     async def require_admin(user: Any = Depends(cfg.get_current_user)) -> Any:
@@ -71,7 +69,7 @@ def create_admin_router(cfg: AdminConfig, *, prefix: str = "/admin") -> APIRoute
         _admin: Any = Depends(require_admin),
         db: AsyncSession = Depends(cfg.get_db),
     ) -> AdminService:
-        return AdminService.for_session(cfg, db, invite_lifetime=invite_lifetime)
+        return AdminService.for_session(cfg, db)
 
     @router.get("/users", response_model=list[AdminUserRowOut])
     async def list_users(

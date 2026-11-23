@@ -20,8 +20,6 @@ from .auth import (
 from ._auth_models import _profile_field_type
 from .deps import _require_browser_session_binding, make_get_current_user
 from .invites import (
-    DEFAULT_INVITE_EXPIRES_IN,
-    DEFAULT_INVITE_MAX_EXPIRES_IN,
     DEFAULT_INVITE_MAX_UNUSED_PER_USER,
     InvitesConfig,
     create_invites_router,
@@ -294,8 +292,6 @@ def create_auth_bundle(
     browser_session: BrowserSessionConfig | None = None,
     rate_limit_client_key: ClientKeyResolver = request_client_host,
     password_work_limiter: PasswordWorkLimiter | None = None,
-    invite_default_expires_in: str = DEFAULT_INVITE_EXPIRES_IN,
-    invite_max_expires_in: str | None = DEFAULT_INVITE_MAX_EXPIRES_IN,
     invite_max_unused_per_user: int | None = DEFAULT_INVITE_MAX_UNUSED_PER_USER,
     token_requires_password: bool = False,
     invite_failure_limit: int | None = DEFAULT_INVITE_FAILURE_LIMIT,
@@ -319,10 +315,8 @@ def create_auth_bundle(
 
     ``invite_max_unused_per_user`` becomes the invites router's
     ``InvitesConfig.max_unused_per_user``. An invite lasts ``INVITE_TTL_DAYS``
-    days from the environment (1 to 30, 7 when unset);
-    ``invite_default_expires_in`` and ``invite_max_expires_in`` are
-    deprecated and ignored (other than the defaults, they warn), except
-    ``"never"`` with ``None`` for an invite model without ``expires_at``. ``invite_failure_limit`` and
+    days from the environment (1 to 30, 7 when unset); nothing in code sets
+    it. ``invite_failure_limit`` and
     ``invite_failure_window_seconds`` cap failed invite redemptions from all
     clients together (``AuthConfig`` describes them and their trade-off).
 
@@ -511,8 +505,6 @@ def create_auth_bundle(
                 get_db=deps.get_db,
                 get_current_user=deps.get_jwt_user,
                 response_model=invite_response_model,
-                default_expires_in=invite_default_expires_in,
-                max_expires_in=invite_max_expires_in,
                 max_unused_per_user=invite_max_unused_per_user,
                 invite_code_prefix=invite_code_prefix,
                 setting_model=setting_model,
@@ -530,9 +522,6 @@ def create_auth_bundle(
                     invite_model=invite_model,
                     push_subscription_model=push_subscription_model,
                     delete_user_fn=delete_user_fn,
-                    invite_default_expires_in=invite_default_expires_in,
-                    invite_max_expires_in=invite_max_expires_in,
-                    invite_has_expiry=hasattr(invite_model, "expires_at"),
                     user_row_fn=admin_user_row_fn,
                 )
             )
