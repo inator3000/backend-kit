@@ -544,3 +544,28 @@ async def test_saving_preferences_answers_what_was_saved_and_a_failure_saves_not
             await http.put("/notifications/preferences", json={"events": {"maintenance.due": {"push": True}}})
         after = (await http.get("/notifications/preferences")).json()
     assert after["events"][0]["channels"]["push"] is False
+
+
+def test_the_preferences_key_is_in_the_order_a_migration_from_the_readme_writes() -> None:
+    # README: `notification_preferences` is keyed (user_id, event, channel). The
+    # head-schema check (MetadataSchemaContract) compares the key's order, so a
+    # migration written that way is refused unless the model has the same order.
+    engine = sa.create_engine("sqlite://")
+    migrated = sa.MetaData()
+    sa.Table("users", migrated, sa.Column("id", sa.Uuid(), primary_key=True))
+    sa.Table(
+        "notification_preferences",
+        migrated,
+        sa.Column("user_id", sa.Uuid(), sa.ForeignKey("users.id"), nullable=False),
+        sa.Column("event", sa.String(64), nullable=False),
+        sa.Column("channel", sa.String(16), nullable=False),
+        sa.PrimaryKeyConstraint("user_id", "event", "channel"),
+    )
+    try:
+        with engine.begin() as connection:
+            migrated.create_all(connection)
+            found = sa.inspect(connection).get_pk_constraint("notification_preferences")
+        expected = [column.name for column in NotificationPreference.__table__.primary_key.columns]
+        assert found["constrained_columns"] == expected == ["user_id", "event", "channel"]
+    finally:
+        engine.dispose()
