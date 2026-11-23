@@ -381,7 +381,7 @@ def test_quiet_window_ends_on_the_users_clock(clock, window, ends) -> None:
 # -- the routes ---------------------------------------------------------------
 
 
-def app_for(sessions, n: Notifier) -> FastAPI:
+def app_for(sessions, n: Notifier, ntfy: Any = None) -> FastAPI:
     async def current_user(x_user: str = Header()) -> Any:
         try:
             return type("U", (), {"id": UUID(x_user)})()
@@ -395,7 +395,9 @@ def app_for(sessions, n: Notifier) -> FastAPI:
     app = FastAPI()
     app.include_router(
         create_notifications_router(
-            NotificationsRouterConfig(notifier=n, get_db=get_db, get_current_user=current_user)
+            NotificationsRouterConfig(
+                notifier=n, get_db=get_db, get_current_user=current_user, ntfy=ntfy
+            )
         )
     )
     return app
@@ -431,8 +433,12 @@ async def test_preferences_round_trip_with_defaults_and_quiet_hours(db) -> None:
     me = await a_user(db)
     async with client(app_for(db, n), me) as http:
         before = (await http.get("/notifications/preferences")).json()
-        assert before["events"][1]["channels"] == {"inbox": False, "push": True}
-        assert {c["key"]: c["available"] for c in before["channels"]} == {"inbox": True, "push": False}
+        assert before["events"][1]["channels"] == {"inbox": False, "push": True, "ntfy": False}
+        assert {c["key"]: c["available"] for c in before["channels"]} == {
+            "inbox": True,
+            "push": False,
+            "ntfy": False,
+        }
         saved = await http.put(
             "/notifications/preferences",
             json={
@@ -442,7 +448,7 @@ async def test_preferences_round_trip_with_defaults_and_quiet_hours(db) -> None:
         )
         assert saved.status_code == 200
         body = saved.json()
-        assert body["events"][0]["channels"] == {"inbox": True, "push": True}
+        assert body["events"][0]["channels"] == {"inbox": True, "push": True, "ntfy": False}
         assert body["quiet_hours"] == {"from": "22:00:00", "to": "07:00:00", "time_zone": "Europe/Kyiv"}
         assert (
             await http.put("/notifications/preferences", json={"events": {"nope.event": {"push": True}}})
@@ -459,3 +465,28 @@ async def test_preferences_round_trip_with_defaults_and_quiet_hours(db) -> None:
                 json={"quiet_hours": {"from": None, "to": None, "time_zone": "Mars/Base"}},
             )
         ).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_leaving_a_workspace_forgets_its_notifications_and_their_deliveries(db) -> None:
+    n = notifier()
+    me, other = await a_user(db), await a_user(db)
+    async with db() as session, session.begin():
+        left, kept = Workspace(), Workspace()
+        session.add_all([left, kept])
+        await session.flush()
+        left_id, kept_id = left.id, kept.id
+    await tell(db, n, me, "digest:left", event="maintenance.digest", workspace_id=left_id)
+    await tell(db, n, me, "due:kept", workspace_id=kept_id)
+    await tell(db, n, me, "due:account")
+    await tell(db, n, other, "digest:left", event="maintenance.digest", workspace_id=left_id)
+    async with db() as session, session.begin():
+        assert await n.forget(session, me, left_id) == 1
+    async with db() as session:
+        mine = (await session.execute(sa.select(Notification.dedupe_key).where(Notification.user_id == me))).scalars()
+        assert sorted(mine) == ["due:account", "due:kept"]
+        theirs = await session.scalar(sa.select(sa.func.count()).where(Notification.user_id == other))
+        assert theirs == 1
+    push = FakePush()
+    await DeliveryWorker(n, db, push).run_once(T0)
+    assert [shown["user"] for shown in push.shown] == [other]
