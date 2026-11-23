@@ -4,6 +4,16 @@
 The browser half is the UI kit's `src/v2/avatars` (`AvatarField` in Settings → Account,
 `AccountAvatar` wherever a person is shown).
 
+**Provisional.** Thinginator3000 is the first application (thinginator3000#337), paired with
+`@inator/ui-kit` 2.1.0, the release that carries `src/v2/avatars` (ui-kit #310). The API may still
+change until Thinginator runs it in production.
+
+The routes make one call each to `AvatarService` (set, remove, the served picture), whose commands
+own their transaction through a unit of work over `SQLAvatars` (which never commits). The picture is
+made before the command starts, so no transaction waits on Pillow. A new picture is one
+`INSERT … ON CONFLICT (user_id) DO UPDATE`, so two first uploads at once (a double submit, two tabs)
+leave one row and both answer 200.
+
 ## Adopting it
 
 1. The table, and its migration:

@@ -18,6 +18,10 @@ Releases before this file existed are described in their
   the upright image and re-encoded as a 256 px WebP without metadata; its own
   bytes are never kept. `avatar_me_extra(model, inner)` adds `avatar` to
   `/auth/me`; `avatar_urls(db, model, ids)` gives a members list its URLs.
+  `AvatarService` / `SQLAvatars`: the routes' commands, each in its own unit
+  of work over a repository that never commits; a new picture is one upsert,
+  so two first uploads at once leave one row. Provisional until
+  Thinginator3000 runs it (`docs/avatars.md`).
   **Migration**: an application that adopts it adds the table.
 - `PhotoDecoder.portrait(..., fit=)`: the crop is adjusted once the upright
   size is known, inside the decode budget.

@@ -39,14 +39,15 @@ from __future__ import annotations
 import math
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, ClassVar
 from uuid import UUID
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, create_model
-from sqlalchemy import CheckConstraint, DateTime, LargeBinary, String, delete, select
+from sqlalchemy import CheckConstraint, DateTime, LargeBinary, String, delete, func, select
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, declared_attr, mapped_column
 from starlette.datastructures import UploadFile
@@ -60,6 +61,7 @@ from .models import integer_foreign_key, timestamp_now, uuid7_foreign_key
 from .photos import Crop, PhotoDecoder, sha256
 from .rate_limit import SlidingWindowRateLimiter
 from .request_body_limits import MiB, read_multipart_form, request_body_limit
+from .uow import SQLAlchemyUnitOfWork
 
 AVATAR_EDGE = 256
 AVATAR_TYPE = "image/webp"
@@ -182,13 +184,8 @@ async def avatar_urls(
     """The avatar URL of each of ``user_ids`` that has one (the pictures
     themselves are not read)."""
 
-    ids = list(dict.fromkeys(user_ids))
-    if not ids:
-        return {}
-    rows = await db.execute(
-        select(model.user_id, model.sha256).where(model.user_id.in_(ids))
-    )
-    return {user_id: avatar_url(user_id, digest, prefix=prefix) for user_id, digest in rows}
+    digests = await SQLAvatars(db, model).digests(user_ids)
+    return {user_id: avatar_url(user_id, digest, prefix=prefix) for user_id, digest in digests.items()}
 
 
 class AvatarOut(StrictResponseModel):
@@ -261,6 +258,99 @@ def make_avatar(data: bytes, crop: Crop) -> bytes:
     if not all(math.isfinite(value) for value in (crop.x, crop.y, crop.w, crop.h)):
         raise _invalid_crop()
     return DECODER.portrait(data, crop, fit=square_crop)
+
+
+# -- storage and commands ------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class StoredAvatar:
+    image: bytes
+    sha256: str
+
+
+class SQLAvatars:
+    """The avatar table in one session. Nothing here commits: the command
+    that entered the unit of work does."""
+
+    def __init__(self, session: AsyncSession, model: type) -> None:
+        self._db = session
+        self._model = model
+
+    async def put(self, user_id: Any, image: bytes, digest: str) -> None:
+        """The account's picture from now on: one statement, so two first
+        uploads at once leave one row instead of a primary-key error."""
+
+        model = self._model
+        dialect = postgresql if self._db.get_bind().dialect.name == "postgresql" else sqlite
+        insert = dialect.insert(model).values(user_id=user_id, image=image, sha256=digest)
+        await self._db.execute(
+            insert.on_conflict_do_update(
+                index_elements=[model.user_id],
+                set_={"image": insert.excluded.image, "sha256": insert.excluded.sha256, "updated_at": func.now()},
+            )
+        )
+
+    async def remove(self, user_id: Any) -> None:
+        await self._db.execute(delete(self._model).where(self._model.user_id == user_id))
+
+    async def picture(self, user_id: Any) -> StoredAvatar | None:
+        model = self._model
+        row = (
+            await self._db.execute(select(model.image, model.sha256).where(model.user_id == user_id))
+        ).one_or_none()
+        return StoredAvatar(row.image, row.sha256) if row is not None else None
+
+    async def digests(self, user_ids: Iterable[Any]) -> dict[Any, str]:
+        ids = list(dict.fromkeys(user_ids))
+        if not ids:
+            return {}
+        model = self._model
+        rows = await self._db.execute(select(model.user_id, model.sha256).where(model.user_id.in_(ids)))
+        return dict(rows.tuples().all())
+
+
+class AvatarService:
+    """The avatar commands and the one query, each in its own unit of work
+    on the request's session. The picture is made (decoded, cut, re-encoded)
+    before a command starts, so no transaction waits on it."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        model: type,
+        can_view: Callable[[AsyncSession, Any, Any], Awaitable[bool]],
+    ) -> None:
+        self._session = session
+        self._model = model
+        self._can_view = can_view
+
+    async def set(self, user_id: Any, image: bytes) -> str:
+        """Store ``image`` (from :func:`make_avatar`); returns its SHA-256."""
+
+        digest = sha256(image)
+        async with SQLAlchemyUnitOfWork(self._session) as uow:
+            await SQLAvatars(uow.session, self._model).put(user_id, image, digest)
+            await uow.commit()
+        return digest
+
+    async def remove(self, user_id: Any) -> None:
+        async with SQLAlchemyUnitOfWork(self._session) as uow:
+            await SQLAvatars(uow.session, self._model).remove(user_id)
+            await uow.commit()
+
+    async def served(self, viewer: Any, owner_id: Any, version: str) -> StoredAvatar | None:
+        """``owner_id``'s picture at ``version`` for ``viewer``; ``None`` when
+        there is none, the version is old, or ``viewer`` may not see it (the
+        three look the same)."""
+
+        async with SQLAlchemyUnitOfWork(self._session) as uow:
+            if owner_id != viewer.id and not await self._can_view(uow.session, viewer, owner_id):
+                return None
+            stored = await SQLAvatars(uow.session, self._model).picture(owner_id)
+        if stored is None or avatar_version(stored.sha256) != version:
+            return None
+        return stored
 
 
 # -- routes ---------------------------------------------------------------------
@@ -342,21 +432,12 @@ def create_avatar_router(cfg: AvatarRouterConfig) -> APIRouter:
         finally:
             await form.close()
         image = await anyio.to_thread.run_sync(make_avatar, data, crop)
-        digest = sha256(image)
-        row = await db.get(model, user.id)
-        if row is None:
-            db.add(model(user_id=user.id, image=image, sha256=digest))
-        else:
-            row.image = image
-            row.sha256 = digest
-            row.updated_at = datetime.now(UTC)
-        await db.commit()
+        digest = await AvatarService(db, model, cfg.can_view).set(user.id, image)
         return {"avatar": avatar_url(user.id, digest, prefix=cfg.prefix)}
 
     @router.delete("/auth/avatar", status_code=204, response_class=Response)
     async def remove_avatar(user: Any = current_user, db: AsyncSession = database) -> Response:
-        await db.execute(delete(model).where(model.user_id == user.id))
-        await db.commit()
+        await AvatarService(db, model, cfg.can_view).remove(user.id)
         return Response(status_code=204)
 
     @router.get(
@@ -376,19 +457,13 @@ def create_avatar_router(cfg: AvatarRouterConfig) -> APIRouter:
             owner_id = cfg.user_id_type(user_id)
         except (TypeError, ValueError) as error:
             raise _not_found() from error
-        if owner_id != user.id and not await cfg.can_view(db, user, owner_id):
-            raise _not_found()
-        row = (
-            await db.execute(
-                select(model.image, model.sha256).where(model.user_id == owner_id)
-            )
-        ).one_or_none()
-        if row is None or avatar_version(row.sha256) != version:
+        stored = await AvatarService(db, model, cfg.can_view).served(user, owner_id, version)
+        if stored is None:
             raise _not_found()
         return Response(
-            row.image,
+            stored.image,
             media_type=AVATAR_TYPE,
-            headers={**_SERVED_HEADERS, "ETag": f'"{avatar_version(row.sha256)}"'},
+            headers={**_SERVED_HEADERS, "ETag": f'"{avatar_version(stored.sha256)}"'},
         )
 
     declare_dependency_error_responses(set_avatar, _UPLOAD_REFUSED)
@@ -408,7 +483,10 @@ __all__ = [
     "AVATAR_UNSUPPORTED_TYPE",
     "AvatarOut",
     "AvatarRouterConfig",
+    "AvatarService",
     "IntegerUserAvatarMixin",
+    "SQLAvatars",
+    "StoredAvatar",
     "UUIDv7UserAvatarMixin",
     "avatar_me_extra",
     "avatar_url",

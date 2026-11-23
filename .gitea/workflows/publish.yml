@@ -221,6 +221,7 @@ jobs:
         tests/test_postgres_release_gate_postgres.py
         tests/test_postgres_release_gate_signature_postgres.py
         tests/test_invite_creation_postgres.py
+        tests/test_avatars_postgres.py
         tests/test_admin_races_postgres.py
         tests/test_engine_session_timeouts_postgres.py
         tests/test_database_busy_postgres.py
