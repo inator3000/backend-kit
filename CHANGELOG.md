@@ -7,15 +7,23 @@ Releases before this file existed are described in their
 
 ### Added
 
-- `inator_backend_kit.notifications` (no new extra): an in-app inbox behind
-  the bell, per-user preferences per event type × channel (`inbox`, `push`),
+- `inator_backend_kit.notifications` (ntfy needs the new `ntfy` extra): an in-app inbox behind
+  the bell, per-user preferences per event type × channel (`inbox`, `push`, `ntfy`),
   quiet hours on the user's zone, and an outbox delivered by `DeliveryWorker`
   on `LeaseQueue` (retries with backoff, `SKIP LOCKED`, a day-late push
   skipped). `Notifier.notify` runs in the producer's transaction and stores a
   `dedupe_key` once per user. Four model mixins (the application owns the
   tables and the migration), `create_notifications_router` (list, unread
   count, read/unread, read-all up to a row, preferences) and a retention
-  `prune`. Draft: the schema awaits review.
+  `prune`. `Notifier.forget(user, workspace)` deletes what a former member
+  was told about a workspace.
+  **Migration**: an application that adopts it adds the four tables.
+- ntfy channel: `NtfySender` publishes to the operator's ntfy server
+  (`NTFY_URL`, `NTFY_TOPIC_SECRET`, optional `NTFY_TOKEN`;
+  `ntfy_config_from_env`) on a per-account topic derived from the secret,
+  so no user URL is stored or dialled. 429/5xx/unreachable retried, other
+  refusals `failed`; stored reasons name no topic or token. The preferences
+  show the caller their topic; `POST /notifications/ntfy/test` sends a test.
 
 ## 2.0.0 — 2026-11-23
 

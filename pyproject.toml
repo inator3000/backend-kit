@@ -30,6 +30,10 @@ push = [
     "http-ece>=1.2.1",
     "httpx>=0.27",
 ]
+# inator_backend_kit.notifications' ntfy channel (NtfySender).
+ntfy = [
+    "httpx>=0.27",
+]
 # inator_backend_kit.oidc: OpenID Connect sign-in (Authlib's protocol helpers
 # and the JOSE library joserfc, imported directly; no framework integration).
 oidc = [

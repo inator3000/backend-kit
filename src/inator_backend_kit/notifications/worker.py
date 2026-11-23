@@ -48,9 +48,23 @@ class PushSending(Protocol):
     def send(self, user_id: Any, title: str, body: str = "", **options: Any) -> Awaitable[PushReportLike]: ...
 
 
+class NtfyResultLike(Protocol):
+    @property
+    def status(self) -> str: ...
+
+    @property
+    def error(self) -> str | None: ...
+
+
+class NtfySending(Protocol):
+    """:class:`~inator_backend_kit.notifications.NtfySender`'s ``send``."""
+
+    def send(self, user_id: Any, title: str, body: str = "", **options: Any) -> Awaitable[NtfyResultLike]: ...
+
+
 @dataclass(frozen=True)
 class Outcome:
-    status: str  # sent, skipped, or "retry"
+    status: str  # sent, skipped, failed, or "retry"
     error: str | None = None
 
 
@@ -60,12 +74,14 @@ class DeliveryWorker:
 
     ``sessions`` makes an ``AsyncSession`` (an ``async_sessionmaker``);
     ``push`` is the application's push sender, ``None`` when it has no VAPID
-    keys (queued pushes are then skipped).
+    keys, and ``ntfy`` its :class:`NtfySender`, ``None`` without ``NTFY_URL``
+    (rows queued for a channel the server lacks are skipped).
     """
 
     notifier: Notifier
     sessions: Callable[[], AsyncSession]
     push: PushSending | None = None
+    ntfy: NtfySending | None = None
     batch: int = BATCH
     max_attempts: int = MAX_ATTEMPTS
     backoff: Callable[[int], float] = exponential_backoff(30.0, 3600.0)
@@ -163,6 +179,13 @@ class DeliveryWorker:
             if report.failed:
                 return Outcome("retry", f"{report.failed} push service(s) did not accept it")
             return Outcome("skipped", "no devices")
+        if channel is Channel.NTFY:
+            if self.ntfy is None:
+                return Outcome("skipped", "ntfy is off on this server")
+            result = await self.ntfy.send(
+                notification.user_id, notification.title, notification.body, url=notification.url
+            )
+            return Outcome(result.status, result.error)
         return Outcome("skipped", f"no sender for {channel.value}")
 
     async def _close(self, lease: Lease, now: datetime, outcome: Outcome) -> int:

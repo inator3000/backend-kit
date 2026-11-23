@@ -21,14 +21,16 @@ class Channel(StrEnum):
     """Where a notification goes.
 
     ``inbox`` is the in-app list behind the bell; every other channel is
-    delivered by the outbox worker.
+    delivered by the outbox worker: ``push`` to the user's browsers (Web
+    Push), ``ntfy`` to the user's topic on the operator's ntfy server.
     """
 
     INBOX = "inbox"
     PUSH = "push"
+    NTFY = "ntfy"
 
 
-DELIVERED_CHANNELS: tuple[Channel, ...] = (Channel.PUSH,)
+DELIVERED_CHANNELS: tuple[Channel, ...] = (Channel.PUSH, Channel.NTFY)
 """Channels the outbox worker delivers (everything but the inbox)."""
 
 

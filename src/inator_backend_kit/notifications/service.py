@@ -320,6 +320,17 @@ class Notifier:
         result = await session.execute(sa.update(n).where(*where).values(read_at=datetime.now(UTC)))
         return int(result.rowcount or 0)
 
+    async def forget(self, session: AsyncSession, user_id: Any, workspace_id: UUID) -> int:
+        """Delete what ``user_id`` was told about ``workspace_id``, with its
+        queued deliveries: call it when their membership ends, so a former
+        member keeps no names from it. Returns the notifications deleted."""
+
+        n = self.tables.notification
+        result = await session.execute(
+            sa.delete(n).where(n.user_id == user_id, n.workspace_id == workspace_id)
+        )
+        return int(result.rowcount or 0)
+
     # -- retention ----------------------------------------------------------
 
     async def prune(self, session: AsyncSession, *, now: datetime | None = None) -> int:

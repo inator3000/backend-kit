@@ -16,11 +16,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api_models import StrictResponseModel
 from ..datetimes import iana_timezone
+from ..rate_limit import SlidingWindowRateLimiter
 from ..validation import StrictRequestModel
 from .events import Channel
+from .ntfy import NtfySender
 from .service import MAX_PAGE, Notifier, QuietHours
 
-CHANNEL_LABELS: dict[Channel, str] = {Channel.INBOX: "In app", Channel.PUSH: "Push"}
+CHANNEL_LABELS: dict[Channel, str] = {
+    Channel.INBOX: "In app",
+    Channel.PUSH: "Push",
+    Channel.NTFY: "ntfy",
+}
 
 
 class NotificationOut(StrictResponseModel):
@@ -78,10 +84,23 @@ class QuietHoursOut(StrictResponseModel):
     time_zone: str
 
 
+class NtfyTopicOut(StrictResponseModel):
+    """The caller's own topic: what they subscribe to in the ntfy app."""
+
+    server: str
+    topic: str
+    subscribe_url: str
+
+
 class PreferencesOut(StrictResponseModel):
     events: list[EventPreferenceOut]
     channels: list[ChannelOut]
     quiet_hours: QuietHoursOut
+    ntfy: NtfyTopicOut | None
+
+
+class NtfyTestOut(StrictResponseModel):
+    sent: bool
 
 
 class PreferencesIn(StrictRequestModel):
@@ -94,12 +113,21 @@ class NotificationsRouterConfig:
     """Glue between the routes and one application. ``get_db`` is the
     application's FastAPI dependency for a request's ``AsyncSession`` (its
     statement timeout and test overrides apply); a route that changes
-    something commits it."""
+    something commits it.
+
+    With ``ntfy`` (the application's :class:`NtfySender`) the preferences
+    show the caller their topic and ``POST {prefix}/ntfy/test`` publishes a
+    test message to it, at most ``ntfy_test_rate_limit_per_minute`` a minute.
+    """
 
     notifier: Notifier
     get_db: Callable[..., Any]
     get_current_user: Callable[..., Any]
     user_id: Callable[[Any], Any] = lambda user: user.id
+    ntfy: NtfySender | None = None
+    ntfy_test_title: str = "ntfy is on"
+    ntfy_test_body: str = "This topic will get your notifications."
+    ntfy_test_rate_limit_per_minute: int = 6
 
 
 def _not_found() -> HTTPException:
@@ -136,6 +164,15 @@ def create_notifications_router(
                 "quiet_to": quiet.quiet_to,
                 "time_zone": quiet.time_zone,
             },
+            "ntfy": (
+                {
+                    "server": cfg.ntfy.config.url,
+                    "topic": cfg.ntfy.config.topic(user_id),
+                    "subscribe_url": cfg.ntfy.config.subscribe_url(user_id),
+                }
+                if cfg.ntfy is not None
+                else None
+            ),
         }
 
     @router.get("", response_model=NotificationPageOut)
@@ -220,6 +257,18 @@ def create_notifications_router(
             )
         await session.commit()
         return await preferences_of(session, user_id)
+
+    ntfy = cfg.ntfy
+    if ntfy is not None:
+        limiter = SlidingWindowRateLimiter(
+            limit=cfg.ntfy_test_rate_limit_per_minute,
+            detail="Too many test messages; retry after the Retry-After delay",
+        )
+
+        @router.post("/ntfy/test", response_model=NtfyTestOut, dependencies=[Depends(limiter)])
+        async def ntfy_test(user: Any = current_user) -> dict[str, bool]:
+            result = await ntfy.send(cfg.user_id(user), cfg.ntfy_test_title, cfg.ntfy_test_body)
+            return {"sent": result.status == "sent"}
 
     return router
 

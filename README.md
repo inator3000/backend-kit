@@ -1875,9 +1875,40 @@ await notifier.notify(db, user_id=user.id, event="maintenance.due", title="Oil Â
 
 app.include_router(create_notifications_router(NotificationsRouterConfig(
     notifier=notifier, get_db=get_db, get_current_user=get_current_user)), prefix="/api")
-# Periodic jobs: DeliveryWorker(notifier, sessionmaker, push_sender).run_once (every 10 s)
-# and notifier.prune (daily).
+# Periodic jobs: DeliveryWorker(notifier, sessionmaker, push_sender, ntfy=ntfy).run_once
+# (every 10 s) and notifier.prune (daily). When a membership ends:
+# await notifier.forget(db, user.id, workspace.id).
 ```
+
+**ntfy** (the `ntfy` extra) delivers to the [ntfy](https://ntfy.sh) phone app,
+which needs no installed PWA. The deployment names the server; each account
+has its own topic, so nothing a user types is ever dialled:
+
+```python
+from inator_backend_kit.notifications import NtfySender, ntfy_config_from_env
+
+config = ntfy_config_from_env(topic_prefix="thinginator", public_origin=session_cfg.public_origin)
+ntfy = NtfySender(config) if config else None   # None: ntfy is off
+notifier = Notifier(EVENTS, tables, available=(Channel.INBOX, Channel.PUSH, Channel.NTFY) if ntfy else ...)
+create_notifications_router(NotificationsRouterConfig(..., ntfy=ntfy))
+```
+
+| variable | |
+|---|---|
+| `NTFY_URL` | the ntfy server, `https://ntfy.sh` or a self-hosted one (https; plain http only on loopback) |
+| `NTFY_TOPIC_SECRET` | at least 32 characters (`openssl rand -hex 32`); each account's topic is `<prefix>-<24 hex>`, an HMAC of its id. Changing it moves every topic |
+| `NTFY_TOKEN` | optional access token (`Authorization: Bearer`) for a server with access control |
+
+Neither `NTFY_URL` nor the secret: ntfy is off. One without the other, a short
+secret or plain http to another host: start-up fails naming the variable,
+never its value. `GET /notifications/preferences` shows the caller their own
+`ntfy: {server, topic, subscribe_url}` (null when off), and
+`POST /notifications/ntfy/test` publishes a test message to it (6 a minute
+per client, `{"sent": bool}`). A publish answered 2xx is `sent`; 429, 5xx or
+no connection is retried; any other answer is `failed` at once. The reason
+stored names the status only, never the topic or the token. Redirects are not
+followed. A topic on a public server is readable by whoever knows its name:
+it is shown only to its owner, and the 96-bit suffix is not guessable.
 
 - **Dedupe**: `(user_id, dedupe_key)` is unique; telling the same thing again
   stores nothing and queues nothing.
@@ -1895,9 +1926,10 @@ app.include_router(create_notifications_router(NotificationsRouterConfig(
 - **Links**: `url` is a path on the application's origin only.
 - **Retention** (`prune`): read rows after 90 days, unread after 180, at most
   500 per user; closed delivery rows after 14 days.
-- **Secrets**: none here. VAPID keys stay in the environment (`push`). A
-  future external channel stores user URLs with `EncryptedText` and checks
-  them with `OutboundTargetPolicy`.
+- **Leaving a workspace**: `forget(user, workspace)` deletes what the user was
+  told about it and its queued deliveries.
+- **Secrets**: none in the tables. VAPID keys (`push`) and the ntfy token and
+  topic secret stay in the environment.
 
 ## Testing helpers
 

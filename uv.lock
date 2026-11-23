@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.14"
 
 [[package]]
@@ -624,6 +624,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+ntfy = [
+    { name = "httpx" },
+]
 oidc = [
     { name = "authlib" },
     { name = "httpx" },
@@ -680,6 +683,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.142" },
     { name = "http-ece", marker = "extra == 'push'", specifier = ">=1.2.1" },
     { name = "http-ece", marker = "extra == 'test'", specifier = ">=1.2.1" },
+    { name = "httpx", marker = "extra == 'ntfy'", specifier = ">=0.27" },
     { name = "httpx", marker = "extra == 'oidc'", specifier = ">=0.27" },
     { name = "httpx", marker = "extra == 'push'", specifier = ">=0.27" },
     { name = "httpx", marker = "extra == 'test'", specifier = ">=0.27" },
@@ -701,7 +705,7 @@ requires-dist = [
     { name = "tzdata", specifier = ">=2025.2" },
     { name = "uvicorn", marker = "extra == 'test'", specifier = ">=0.30" },
 ]
-provides-extras = ["secrets", "photos", "push", "oidc", "testing", "test"]
+provides-extras = ["secrets", "photos", "push", "ntfy", "oidc", "testing", "test"]
 
 [[package]]
 name = "iniconfig"

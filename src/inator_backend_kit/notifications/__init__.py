@@ -1,6 +1,6 @@
 """Notifications for Inator apps: an in-app inbox behind the bell, each
 user's choice of channel per event type, and an outbox worker that delivers
-the rest (Web Push today) with retries, dedupe and quiet hours.
+the rest (Web Push and ntfy) with retries, dedupe and quiet hours.
 
 An application declares its events (:class:`EventRegistry`), maps the four
 tables from :mod:`.models`, calls :meth:`Notifier.notify` from its producers
@@ -16,6 +16,7 @@ from .models import (
     NotificationPreferenceMixin,
     NotificationSettingsMixin,
 )
+from .ntfy import NtfyConfig, NtfyResult, NtfySender, ntfy_config_from_env
 from .quiet import quiet_until
 from .router import NotificationsRouterConfig, create_notifications_router
 from .service import NotificationTables, Notifier, Page, QuietHours, url_problem
@@ -34,9 +35,13 @@ __all__ = [
     "NotificationTables",
     "NotificationsRouterConfig",
     "Notifier",
+    "NtfyConfig",
+    "NtfyResult",
+    "NtfySender",
     "Page",
     "QuietHours",
     "create_notifications_router",
+    "ntfy_config_from_env",
     "quiet_until",
     "url_problem",
 ]
