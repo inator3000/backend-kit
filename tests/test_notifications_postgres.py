@@ -1,5 +1,7 @@
 """Notifications on PostgreSQL: the same event told by two transactions at
-once lands once, and two delivery workers at once show a push once.
+once lands once, two delivery workers at once show a push once, and two
+saves of the same preferences at once (two quick toggles, two tabs) both
+answer.
 Skipped without ``INATOR_TEST_POSTGRES_URL``; CI's PostgreSQL job runs it."""
 
 from __future__ import annotations
@@ -14,7 +16,19 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from inator_backend_kit.notifications import DeliveryWorker
-from test_notifications import T0, Base, FakePush, NotificationDelivery, Report, a_user, notifier
+from test_notifications import (
+    T0,
+    Base,
+    FakePush,
+    NotificationDelivery,
+    NotificationPreference,
+    NotificationSettings,
+    Report,
+    a_user,
+    app_for,
+    client,
+    notifier,
+)
 
 pytest_plugins = ["inator_backend_kit.testing"]
 
@@ -80,3 +94,37 @@ async def test_two_workers_at_once_show_each_push_once(pg) -> None:
     await asyncio.gather(*(drain(worker) for worker in workers))
     titles = [shown["title"] for shown in push.shown]
     assert sorted(titles) == sorted(f"#{index}" for index in range(20))
+
+
+@pytest.mark.asyncio
+async def test_two_saves_of_the_same_preferences_at_once_both_answer(pg) -> None:
+    n = notifier()
+    user = await a_user(pg)
+    async with pg() as session, session.begin():
+        # Each insert waits, so both saves find no row before either commits.
+        await session.execute(
+            sa.text(
+                "CREATE FUNCTION slow_insert() RETURNS trigger LANGUAGE plpgsql "
+                "AS $$ BEGIN PERFORM pg_sleep(0.3); RETURN NEW; END $$"
+            )
+        )
+        for table in ("notification_preferences", "notification_settings"):
+            await session.execute(
+                sa.text(
+                    f"CREATE TRIGGER slow_insert BEFORE INSERT ON {table} "
+                    "FOR EACH ROW EXECUTE FUNCTION slow_insert()"
+                )
+            )
+    body = {
+        "events": {"maintenance.due": {"push": True}},
+        "quiet_hours": {"from": "22:00:00", "to": "07:00:00", "time_zone": "Europe/Kyiv"},
+    }
+    async with client(app_for(pg, n), user) as http:
+        answers = await asyncio.gather(
+            http.put("/notifications/preferences", json=body),
+            http.put("/notifications/preferences", json=body),
+        )
+    assert [answer.status_code for answer in answers] == [200, 200], [a.text for a in answers]
+    async with pg() as session:
+        assert await session.scalar(sa.select(sa.func.count()).select_from(NotificationPreference)) == 1
+        assert await session.scalar(sa.select(sa.func.count()).select_from(NotificationSettings)) == 1

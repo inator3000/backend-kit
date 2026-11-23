@@ -490,3 +490,55 @@ async def test_leaving_a_workspace_forgets_its_notifications_and_their_deliverie
     push = FakePush()
     await DeliveryWorker(n, db, push).run_once(T0)
     assert [shown["user"] for shown in push.shown] == [other]
+
+
+
+@pytest.mark.asyncio
+async def test_a_push_that_raises_on_its_last_attempt_ends_failed(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    await tell(db, n, user, "digest:1", event="maintenance.digest")
+
+    class Broken:
+        async def send(self, *args: Any, **options: Any) -> Report:
+            raise RuntimeError("bug")
+
+    await DeliveryWorker(n, db, Broken(), max_attempts=1).run_once(T0)
+    [row] = await deliveries(db)
+    assert (row.status, row.available_at, row.last_error) == ("failed", None, "unexpected error")
+    assert row.finished_at is not None
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_dies_on_the_last_attempt_leaves_the_row_failed(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    await tell(db, n, user, "digest:1", event="maintenance.digest")
+    worker = DeliveryWorker(n, db, FakePush(), max_attempts=1)
+    async with db() as session, session.begin():
+        await worker.queue.claim(session, limit=1, now=T0)  # and never comes back
+    assert await worker.run_once(T0 + timedelta(minutes=5)) == 0
+    [row] = await deliveries(db)
+    assert (row.status, row.available_at) == ("failed", None)
+    assert row.finished_at is not None
+
+
+@pytest.mark.asyncio
+async def test_saving_preferences_answers_what_was_saved_and_a_failure_saves_nothing(db) -> None:
+    n = notifier()
+    me = await a_user(db)
+    calls = {"n": 0}
+    original = n.preferences
+
+    async def flaky(session, user_id):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("the answer could not be built")
+        return await original(session, user_id)
+
+    n.preferences = flaky  # type: ignore[method-assign]
+    async with client(app_for(db, n), me) as http:
+        with pytest.raises(RuntimeError):
+            await http.put("/notifications/preferences", json={"events": {"maintenance.due": {"push": True}}})
+        after = (await http.get("/notifications/preferences")).json()
+    assert after["events"][0]["channels"]["push"] is False
