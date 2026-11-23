@@ -11,7 +11,7 @@ can therefore be inspected while reviewing a deliberate contract change, while
 SHA-256 digest for diagnostics. Consumer tests should assert public behavior or
 OpenAPI rather than freeze these implementation-derived values.
 
-Deprecated since 0.25.0, removed in 2.0: no application uses it.
+Deprecated since 0.25.0, removed in 3.0: no application uses it.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ except ImportError:  # pragma: no cover - compatibility with older consumers
 
 warnings.warn(
     "inator_backend_kit.fastapi_contracts is deprecated since 0.25.0 and will be "
-    "removed in 2.0: no application uses it; test public behaviour or OpenAPI instead",
+    "removed in 3.0: no application uses it; test public behaviour or OpenAPI instead",
     DeprecationWarning,
     stacklevel=2,
 )

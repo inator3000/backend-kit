@@ -578,7 +578,7 @@ current private file list into those fields.
 `find_http_endpoint_definitions()` and `find_transaction_boundaries()` remain
 useful diagnostic tools (`fastapi_contract_inventory()` and
 `fastapi_contract_snapshot()` are deprecated since 0.25.0 and removed in
-2.0). They help explain a violation or review a deliberate public
+3.0). They help explain a violation or review a deliberate public
 API change. Consumer tests must not freeze their source locations, full tuples,
 route/dependency counts, callable fingerprints or SHA-256 digests. Those values
 are mechanically derived from the implementation and create

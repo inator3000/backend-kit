@@ -128,7 +128,7 @@ async def test_an_app_still_asking_for_the_password_mints_without_it(
     tmp_path: Path,
 ) -> None:
     # Every app passed token_requires_password=True; it is accepted and
-    # ignored until 2.0, and no longer needs a login limit.
+    # ignored until 3.0, and no longer needs a login limit.
     deployment = await deploy(
         tmp_path, token_requires_password=True, login_rate_limit_per_minute=None
     )

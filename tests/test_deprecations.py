@@ -3,7 +3,7 @@
 No application uses ``fastapi_contracts`` or ``workspace_twin_testing``, and
 all of them run browser sessions, so the stateless ``POST /auth/refresh``
 (refresh tokens neither rotated nor revocable) has no user either. Each
-warns with DeprecationWarning since 0.25.0 and goes in 2.0.
+warns with DeprecationWarning since 0.25.0 and goes in 3.0.
 """
 
 from __future__ import annotations

@@ -648,7 +648,7 @@ return stored_file_response(
 | `UnitOfWork` / `SQLAlchemyUnitOfWork` | top-level transaction contract and async-session adapter |
 | `SQLAlchemyUnitOfWorkFactory` / `close_clean_read_transaction` | existing-session UoWs and safe provider-I/O release |
 | architecture testing helpers | canonical HTTP composition, import direction, one-call route, transaction ownership and opt-in typed-ports checks |
-| `fastapi_contract_snapshot` | deprecated (0.25.0, removed in 2.0): diagnostic route/dependency inventory |
+| `fastapi_contract_snapshot` | deprecated (0.25.0, removed in 3.0): diagnostic route/dependency inventory |
 | `IanaTimezoneName` / UTC bounds | strict IANA zones and DST-safe calendar ranges |
 | `BoundedDatetime` / `BoundedAwareDatetime` / `BoundedDate` | user dates that convert to any offset without `OverflowError` |
 | workspace audit guard  | request actor stamping and immutable workspace ownership       |
@@ -704,7 +704,7 @@ catalog. Unregistered/internal errors fail closed to a generic HTTP 500. Only a
 top-level command commits through its UoW; routes and leaf repositories never
 commit.
 
-**Deprecated since 0.25.0, removed in 2.0** (no application uses it;
+**Deprecated since 0.25.0, removed in 3.0** (no application uses it;
 importing `inator_backend_kit.fastapi_contracts` warns).
 `fastapi_contract_snapshot()` is a diagnostic tool for inspecting the composed
 application when reviewing a deliberate public-contract change:
@@ -2631,7 +2631,7 @@ workspace is empty, or a lookup by a natural key (a login, a slug) that finds
 the neighbour's row; and a route that writes first and answers 404 afterwards
 passes a status check. `inator_backend_kit.workspace_twin_testing` holds the
 parts of a route test that does see them. **Deprecated since 0.25.0, removed
-in 2.0** (no application adopted it; importing it warns):
+in 3.0** (no application adopted it; importing it warns):
 
 ```python
 from inator_backend_kit.workspace_testing import ProbeRequest, asgi_probe_client
@@ -3124,7 +3124,7 @@ Compatibility for one release line: `create_auth_bundle(...,
 token_requires_password=...)` and `TokensConfig(require_current_password=...,
 password_work_limiter=..., password_attempt_limiter=...)` are still accepted
 and ignored, and so is a `currentPassword` an older UI kit (`requireCurrentPassword`)
-still sends. All of them go in 2.0; drop them when you next touch the app.
+still sends. All of them go in 3.0; drop them when you next touch the app.
 
 The browser half is `@inator/ui-kit` 1.68.0 (ui-kit #254): its token
 dialog asks for no password and ignores `requireCurrentPassword`. With an
@@ -3590,7 +3590,7 @@ other limits it is counted per process, so N workers allow N budgets.
 
 The default auth contract remains the legacy stateless JSON token pair when
 `browser_session` is omitted. **That mode is deprecated since 0.25.0 and goes
-in 2.0**: its refresh tokens are neither rotated nor revocable, and every
+in 3.0**: its refresh tokens are neither rotated nor revocable, and every
 application runs browser sessions; `create_auth_router` warns without one. Browser applications opt into the stateful
 HttpOnly refresh-cookie contract by passing `BrowserSessionConfig`; the secure
 mode is additive and does not require a compatibility flag in existing apps.
@@ -3684,7 +3684,7 @@ In this mode:
   site's cookies, and no session is swapped. This holds only while the
   browser has its own refresh cookie: a signed-out browser that carries just
   a tossed one is still refreshed into that session. The `__Host-` rename
-  planned for 2.0 closes that; until then, no untrusted host may share the
+  planned for 3.0 closes that; until then, no untrusted host may share the
   parent domain;
 - the server also sets a signed, credential-free HttpOnly family-hint cookie.
   Its default name is `<cookie_name>_family`; it outlives the refresh cookie by

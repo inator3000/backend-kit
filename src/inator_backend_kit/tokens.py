@@ -57,7 +57,7 @@ from .security import PasswordWorkLimiter
 
 # ``detail.code`` of the 429 ``POST /tokens`` gave while minting needed the
 # current password. Nothing answers it since 1.12.0; kept so an import of it
-# still works. Removed in 2.0.
+# still works. Removed in 3.0.
 TOKEN_CREATE_RATE_LIMITED = "token_create_rate_limited"
 
 # What the token routes answer when they refuse a request themselves.
@@ -123,7 +123,7 @@ class TokensConfig:
     create_response_model:
                        optional replacement for the create response.
     require_current_password, password_work_limiter, password_attempt_limiter:
-                       ignored since 1.12.0 and removed in 2.0. Creating a
+                       ignored since 1.12.0 and removed in 3.0. Creating a
                        token no longer asks for the current password (an
                        account signed in through OIDC has none); a
                        ``currentPassword`` an older client still sends is

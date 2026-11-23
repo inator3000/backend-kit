@@ -320,7 +320,7 @@ def create_auth_bundle(
     ``invite_failure_window_seconds`` cap failed invite redemptions from all
     clients together (``AuthConfig`` describes them and their trade-off).
 
-    ``token_requires_password`` is ignored since 1.12.0 and removed in 2.0:
+    ``token_requires_password`` is ignored since 1.12.0 and removed in 3.0:
     ``POST /tokens`` no longer asks for the current password (an account
     signed in through OIDC has none), and a ``currentPassword`` an older UI
     kit still sends is ignored. ``POST /auth/password`` still needs it.
