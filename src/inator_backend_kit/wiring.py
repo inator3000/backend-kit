@@ -317,10 +317,12 @@ def create_auth_bundle(
     provisions the personal workspace, a ``me_extra_fn`` projection, and a
     JWT-only ``get_current_workspace`` dependency for token management.
 
-    ``invite_default_expires_in``, ``invite_max_expires_in`` and
-    ``invite_max_unused_per_user`` become the invites router's
-    ``InvitesConfig.default_expires_in``, ``max_expires_in`` and
-    ``max_unused_per_user``. ``invite_failure_limit`` and
+    ``invite_max_unused_per_user`` becomes the invites router's
+    ``InvitesConfig.max_unused_per_user``. An invite lasts ``INVITE_TTL_DAYS``
+    days from the environment (1 to 30, 7 when unset);
+    ``invite_default_expires_in`` and ``invite_max_expires_in`` are
+    deprecated and ignored (other than the defaults, they warn), except
+    ``"never"`` with ``None`` for an invite model without ``expires_at``. ``invite_failure_limit`` and
     ``invite_failure_window_seconds`` cap failed invite redemptions from all
     clients together (``AuthConfig`` describes them and their trade-off).
 

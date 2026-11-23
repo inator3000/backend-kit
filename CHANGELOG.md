@@ -5,6 +5,33 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Changed
+
+- An invite lasts `INVITE_TTL_DAYS` days, from the server's environment (1
+  to 30, 7 when unset; read at startup, a value out of range stops the
+  application with `INVITE_TTL_DAYS must be between 1 and 30, got <n>`).
+  Nothing else sets it any more: the admin setting
+  `invites.default_expires_in` is no longer read or written, and
+  `invite_default_expires_in` / `invite_max_expires_in`
+  (`InvitesConfig.default_expires_in` / `max_expires_in`) are ignored, with
+  a `DeprecationWarning` when they differ from the defaults. An application
+  that passed its own lifetime (thinginator: `"30d"`) sets `INVITE_TTL_DAYS`
+  to keep it.
+- `POST /invites` still takes `expiresIn`: a shorter lifetime is kept, a
+  longer one or `"never"` is cut to `INVITE_TTL_DAYS` (it was 400 `Invites
+  can last at most 30 days`). A value that is not a lifetime is still 400.
+
+### Deprecated
+
+- `AdminSettingsOut.invite_default_expires_in` and `invite_max_expires_in`,
+  `InviteSettingsOut.default_expires_in` and `max_expires_in`: kept for
+  older UI kits, both `"<INVITE_TTL_DAYS>d"` and marked `deprecated` in the
+  OpenAPI schema. `PATCH /admin/settings` accepts
+  `invite_default_expires_in` and stores nothing.
+- Removal in 2.0: those fields, the two lifetime parameters, and the
+  `invites.default_expires_in` rows left in `kit_settings` (a cleanup
+  migration then; none now).
+
 ## 1.18.0 — 2026-11-22
 
 A minor release: global search for the ui-kit shell's "/" dialog, in the new

@@ -11,14 +11,16 @@ application before it had the table.
   invites) or ``all`` (every user may). An instance that stored ``all``
   keeps it; an application without the table (nobody can choose) lets
   every user create them, as before.
-- ``invites.default_expires_in``: the lifetime of an invite whose request
-  names none, within the application's ``invite_max_expires_in``.
+- ``invites.default_expires_in``: no longer read or written; an invite
+  lasts ``INVITE_TTL_DAYS`` from the environment. Rows an admin stored
+  stay in the table until a later release removes the key.
 - ``bootstrap.claim``: written once, in the transaction that registers the
   first account with ``BOOTSTRAP_CODE``. Its primary key admits one such
   transaction, so two simultaneous first registrations make one admin.
 
 Environment variables stay for infrastructure and secrets
-(``BOOTSTRAP_CODE`` is one); nothing here comes from them.
+(``BOOTSTRAP_CODE`` is one) and for the invite lifetime
+(``INVITE_TTL_DAYS``); nothing here comes from them.
 """
 
 from __future__ import annotations
@@ -42,14 +44,13 @@ BOOTSTRAP_CLAIM_KEY = "bootstrap.claim"
 class InstanceSettings:
     registration_mode: str = "invite"
     invite_creators: str = "admins"
-    # None: the application's InvitesConfig.default_expires_in.
+    # Deprecated: always None, the key is no longer read (INVITE_TTL_DAYS).
     invite_default_expires_in: str | None = None
 
 
 _KEYS = {
     "registration_mode": REGISTRATION_MODE_KEY,
     "invite_creators": INVITE_CREATORS_KEY,
-    "invite_default_expires_in": INVITE_DEFAULT_EXPIRES_IN_KEY,
 }
 _CHOICES: dict[str, tuple[str, ...]] = {
     "registration_mode": REGISTRATION_MODES,

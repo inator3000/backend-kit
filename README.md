@@ -1524,12 +1524,17 @@ row has the old behaviour as its default:
 |---|---|---|---|
 | `registration_mode` | `invite`, `open`, `closed` | `invite` | `open` registers without a code; `closed` answers 403 `registration_closed` |
 | `invite_creators` | `all`, `admins` | `all` | `admins`: `POST /invites` answers 403 to the others |
-| `invite_default_expires_in` | a lifetime | `invite_default_expires_in` | within `invite_max_expires_in` |
+
+An invite's lifetime is not a setting: it is `INVITE_TTL_DAYS` (below,
+"Invites"). A `invites.default_expires_in` row an admin stored before is no
+longer read or written; it stays in the table until a later release removes
+the key.
 
 `GET /auth/registration` (public) answers `{mode, invite_code_prefix}`, with
 `mode: bootstrap` while no account exists, for the sign-up page;
 `GET /invites/settings` answers `{can_create, default_expires_in,
-max_expires_in}` for the invite panel.
+max_expires_in}` for the invite panel; the two lifetimes are deprecated and
+both `"<INVITE_TTL_DAYS>d"`.
 
 **The admin API** (`/admin`, admins only; anyone else 403 `admin_required`)
 needs `AdminUserFieldsMixin` on the user: `disabled_at`,
@@ -3449,23 +3454,30 @@ dependency after `authenticate`.
 
 ## Invites
 
-Any signed-in user may generate invites through `POST /invites`. Since 0.2.9
-the invites router applies three limits to that request, admins included:
+Any signed-in user may generate invites through `POST /invites` (or only
+admins: `invite_creators`). An invite lasts `INVITE_TTL_DAYS` days, from the
+server's environment: a whole number from 1 to 30, 7 when unset. It is read
+when the routers are built, so a value out of range stops the application
+at startup (`RuntimeError: INVITE_TTL_DAYS must be between 1 and 30, got
+45`). Neither the application's code nor an admin sets it.
+
+`expiresIn` on create is still accepted, for older UI kits that offered a
+lifetime: a shorter one (`"1d"`) is kept, a longer one or `"never"` is cut
+to `INVITE_TTL_DAYS`, and one that is not a lifetime gets 400
+`Invalid expires_in`.
 
 | Limit | Default | Effect |
 |-------|---------|--------|
-| default lifetime | `"7d"` | used when `expiresIn` is omitted, empty or null |
-| longest lifetime | `"30d"` | a longer `expiresIn`, `"never"` included, gets 400 `Invites can last at most 30 days` |
+| lifetime | `INVITE_TTL_DAYS`, 7 days | every new invite; a shorter `expiresIn` is kept |
 | unused invites per creator | `5` | the next POST gets 409 `You already have 5 unused invites (limit 5). Revoke one or wait for one to expire.` |
 
-`create_auth_bundle()` takes them as `invite_default_expires_in`,
-`invite_max_expires_in` and `invite_max_unused_per_user`; `InvitesConfig` as
-`default_expires_in`, `max_expires_in` and `max_unused_per_user`. Lifetimes
-are `"<n>d"` or `"<n>y"` with n at least 1. `None` removes the longest
-lifetime or the cap. An application that really wants invites that never
-expire passes
-`invite_max_expires_in=None`, and `invite_default_expires_in="never"` for a
-default that never expires either.
+`create_auth_bundle()` takes the cap as `invite_max_unused_per_user`,
+`InvitesConfig` as `max_unused_per_user`; `None` removes it.
+`invite_default_expires_in` / `invite_max_expires_in` (`default_expires_in`
+/ `max_expires_in` on `InvitesConfig`) are deprecated and ignored, with a
+`DeprecationWarning` when they differ from the defaults; they go in 2.0. The
+one case they still decide is an invite model without `expires_at`:
+`"never"` with `None` keeps its invites from expiring.
 
 An invite counts toward its creator's cap while it could still be redeemed:
 not redeemed, not revoked and not expired. Revoking one frees its place.
@@ -3476,10 +3488,9 @@ nobody.
 
 `create_invites_router()` refuses to build, with a `ValueError`, when:
 
-- `default_expires_in` or `max_expires_in` is not a lifetime (`"never"` is
-  accepted as a default, not as a limit);
-- the default is longer than the limit, or `"never"` under one;
-- an expiry is configured and the invite model has no `expires_at` column;
+- the invite model has no `expires_at` column and the application did not
+  keep its invites from expiring (`default_expires_in="never"`,
+  `max_expires_in=None`);
 - `max_unused_per_user` is not a positive integer, or the model has no
   `created_by_user_id` or `used_at`.
 

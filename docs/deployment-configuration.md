@@ -142,10 +142,17 @@ sends `BOOTSTRAP_CODE` as its invite code and becomes the instance's admin.
 - `.env.example` lists it empty with a comment; it is not a Gitea secret
   that every deploy carries.
 
+## Invite lifetime: `INVITE_TTL_DAYS`
+
+How many days a new invite code works: a whole number from 1 to 30, 7 when
+unset. It is read when the application starts; a value out of range (or not
+a number) stops it: `RuntimeError: INVITE_TTL_DAYS must be between 1 and 30,
+got 45`. There is no setting for it in the application, for an admin or in
+code. `.env.example` lists it commented out, at its default.
+
 Everything else about registration — invite-only, open or closed, who may
-create invites, their default lifetime — is an instance setting an admin
-changes in the application (table `kit_settings`), not an environment
-variable.
+create invites — is an instance setting an admin changes in the application
+(table `kit_settings`), not an environment variable.
 
 ## Summary for a new application
 

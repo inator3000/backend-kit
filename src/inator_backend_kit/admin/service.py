@@ -18,7 +18,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .._account_state import hash_reset_code
-from .._lifetimes import lifetime_duration
+from ..invites import invite_ttl_days
 from ..ids import InvalidEntityId, entity_id_parser_for_model
 from ..kit_settings import InstanceSettings
 from .config import (
@@ -34,7 +34,6 @@ from .errors import (
     AccountDisabled,
     LastAdmin,
     OwnAccount,
-    SettingInvalid,
     UserDeletionRefusedError,
     UserDeletionUnavailable,
     UserNotFound,
@@ -69,6 +68,12 @@ def check_admin_user_model(user_model: type) -> None:
         )
 
 
+def admin_invite_lifetime(cfg: AdminConfig) -> str:
+    """``"<INVITE_TTL_DAYS>d"``, or ``"never"`` for invites that cannot expire."""
+
+    return f"{invite_ttl_days()}d" if cfg.invite_has_expiry else "never"
+
+
 class AdminService:
     """Accounts and instance settings, as the instance admin changes them.
 
@@ -80,23 +85,29 @@ class AdminService:
     """
 
     def __init__(
-        self, cfg: AdminConfig, unit_of_work: Callable[[], AdminUnitOfWork]
+        self,
+        cfg: AdminConfig,
+        unit_of_work: Callable[[], AdminUnitOfWork],
+        *,
+        invite_lifetime: str | None = None,
     ) -> None:
         check_admin_user_model(cfg.user_model)
         self._cfg = cfg
         self._unit_of_work = unit_of_work
         self._parse_user_id = entity_id_parser_for_model(cfg.user_model)
-        self._max_ttl = (
-            None
-            if cfg.invite_max_expires_in is None
-            else lifetime_duration(cfg.invite_max_expires_in)
-        )
+        # What the deprecated lifetime fields answer: INVITE_TTL_DAYS, or
+        # "never" where invites cannot expire. The router reads it once.
+        self._invite_lifetime = invite_lifetime or admin_invite_lifetime(cfg)
 
     @classmethod
-    def for_session(cls, cfg: AdminConfig, session: AsyncSession) -> AdminService:
+    def for_session(
+        cls, cfg: AdminConfig, session: AsyncSession, *, invite_lifetime: str | None = None
+    ) -> AdminService:
         """A service whose commands run in ``session`` (not closed here)."""
 
-        return cls(cfg, lambda: AdminUnitOfWork(session, cfg))
+        return cls(
+            cfg, lambda: AdminUnitOfWork(session, cfg), invite_lifetime=invite_lifetime
+        )
 
     # Queries
 
@@ -215,12 +226,12 @@ class AdminService:
             await uow.commit()
 
     async def update_settings(self, changes: AdminSettingsPatch) -> AdminSettingsOut:
-        values = changes.model_dump(exclude_none=True)
-        lifetime = values.get("invite_default_expires_in")
-        if lifetime is not None:
-            self._check_default_lifetime(lifetime)
+        # invite_default_expires_in is accepted from an older client and not
+        # stored: an invite's lifetime is INVITE_TTL_DAYS.
+        values = changes.model_dump(exclude_none=True, exclude={"invite_default_expires_in"})
         async with self._unit_of_work() as uow:
-            await uow.accounts.write_settings(**values)
+            if values:
+                await uow.accounts.write_settings(**values)
             response = self._settings_out(await uow.accounts.settings())
             await uow.commit()
             return response
@@ -251,18 +262,6 @@ class AdminService:
             return
         if not [admin for admin in admins if admin != target.id]:
             raise LastAdmin()
-
-    def _check_default_lifetime(self, lifetime: str) -> None:
-        try:
-            ttl = lifetime_duration(lifetime)
-        except ValueError:
-            raise SettingInvalid("Use a lifetime such as 7d, 1y or never") from None
-        if ttl is not None and not self._cfg.invite_has_expiry:
-            raise SettingInvalid("Invites on this server cannot expire")
-        if self._max_ttl is not None and (ttl is None or ttl > self._max_ttl):
-            raise SettingInvalid(
-                f"Invites can last at most {self._cfg.invite_max_expires_in}"
-            )
 
     # Answers
 
@@ -299,7 +298,6 @@ class AdminService:
         return AdminSettingsOut(
             registration_mode=settings.registration_mode,
             invite_creators=settings.invite_creators,
-            invite_default_expires_in=settings.invite_default_expires_in
-            or self._cfg.invite_default_expires_in,
-            invite_max_expires_in=self._cfg.invite_max_expires_in,
+            invite_default_expires_in=self._invite_lifetime,
+            invite_max_expires_in=None if self._invite_lifetime == "never" else self._invite_lifetime,
         )
