@@ -114,7 +114,7 @@ class NtfyTestOut(StrictResponseModel):
 
 class NtfyIn(StrictRequestModel):
     """``url``: the topic URL, None or empty to turn ntfy off. ``token``:
-    left out keeps the saved one, None or empty removes it."""
+    None or empty removes it. Either left out keeps what is saved."""
 
     url: str | None = Field(default=None, max_length=MAX_NTFY_URL_LENGTH + 64)
     token: str | None = Field(default=None, max_length=MAX_NTFY_TOKEN_LENGTH)
@@ -239,7 +239,10 @@ def create_notifications_router(
             QuietHours(quiet.quiet_from, quiet.quiet_to, quiet.time_zone) if quiet is not None else None,
             ntfy=ntfy,
             ntfy_update=(
-                NtfyUpdate(given.url, given.token if "token" in given.model_fields_set else KEEP)
+                NtfyUpdate(
+                    given.url if "url" in given.model_fields_set else KEEP,
+                    given.token if "token" in given.model_fields_set else KEEP,
+                )
                 if given is not None
                 else None
             ),

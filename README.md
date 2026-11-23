@@ -1902,8 +1902,8 @@ create_notifications_router(NotificationsRouterConfig(..., ntfy=ntfy))
 
 `GET /notifications/preferences` answers `ntfy: {url, token_set}` (null for an
 application without ntfy); `PUT` takes `ntfy: {url, token}`: `url` null or
-empty turns ntfy off and removes the token; `token` left out keeps the saved
-one, null removes it, a string replaces it. A URL on another server than the
+empty turns ntfy off and removes the token; `token` null removes it, a string
+replaces it; either left out keeps what is saved. A URL on another server than the
 saved one drops a kept token, so one server's token never reaches another.
 No route answers the token; the model keeps it in `ntfy_token`, plain text
 unless the application names `__ntfy_token_type__ = EncryptedText(...)`.
@@ -1917,7 +1917,8 @@ most 512 characters, with no user name, query or fragment. A user chose
 where the backend connects, so the URL goes through an
 `OutboundTargetPolicy`: on save without DNS, and before each publish, where
 the name is resolved once, every address judged and one of those addresses
-dialled (the certificate is still checked against the name). Loopback,
+dialled (the certificate and `Host` still name the host). The sender's own
+client ignores the host's proxy variables, which would dial something else. Loopback,
 private, link-local and metadata addresses are refused; pass
 `NtfySender(policy=OutboundTargetPolicy(allowed_networks=...))` to open a LAN
 server, and only such an address may use plain http. A publish answered 2xx

@@ -87,17 +87,19 @@ KEEP: Any = _Keep()
 
 @dataclass(frozen=True)
 class NtfyUpdate:
-    """What Settings → Notifications sent for ntfy: ``url`` (None or empty
-    removes the topic and its token) and ``token`` (``KEEP``; None or empty
-    removes it; a string replaces it). A URL on another server than the
-    saved one drops a kept token: it was that server's."""
+    """What Settings → Notifications sent for ntfy: ``url`` (``KEEP``; None
+    or empty removes the topic and its token; a string replaces it) and
+    ``token`` (``KEEP``; None or empty removes it; a string replaces it). A
+    URL on another server than the saved one drops a kept token: it was that
+    server's."""
 
-    url: str | None
+    url: Any = KEEP
     token: Any = KEEP
 
     def __repr__(self) -> str:
+        url = "KEEP" if self.url is KEEP else repr(self.url)
         token = "KEEP" if self.token is KEEP else ("set" if self.token else None)
-        return f"NtfyUpdate(url={self.url!r}, token={token})"
+        return f"NtfyUpdate(url={url}, token={token})"
 
 
 @dataclass(frozen=True)
@@ -262,12 +264,15 @@ class Notifier:
     async def set_ntfy(self, session: AsyncSession, user_id: Any, update: NtfyUpdate) -> None:
         """Write a checked ``update`` (see :class:`NtfyUpdate`)."""
 
-        url = (update.url or "").strip() or None
+        saved = await self.ntfy_target(session, user_id)
+        if update.url is KEEP:
+            url = saved.url if saved is not None else None
+        else:
+            url = (update.url or "").strip() or None
         token: str | None
         if url is None:
             token = None
         elif update.token is KEEP:
-            saved = await self.ntfy_target(session, user_id)
             same_server = saved is not None and ntfy_origin(saved.url) == ntfy_origin(url)
             token = saved.token if same_server and saved is not None else None
         else:
@@ -508,11 +513,11 @@ class Notifier:
         if ntfy_update is not None:
             if ntfy is None:
                 raise InvalidNtfySettings("ntfy is not available here")
-            url = (ntfy_update.url or "").strip()
+            url = "" if ntfy_update.url is KEEP else (ntfy_update.url or "").strip()
             if url and (problem := ntfy.url_problem(url)):
                 raise InvalidNtfySettings(problem)
             token = ntfy_update.token
-            if url and isinstance(token, str) and token and (problem := ntfy_token_problem(token)):
+            if isinstance(token, str) and token and (problem := ntfy_token_problem(token)):
                 raise InvalidNtfySettings(problem)
         async with SQLAlchemyUnitOfWork(session) as uow:
             await self.set_preferences(uow.session, user_id, choices)

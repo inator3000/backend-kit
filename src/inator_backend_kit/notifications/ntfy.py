@@ -85,8 +85,11 @@ class NtfySender:
       message has no link.
     - ``resolve``: the policy's resolver, for tests.
 
-    Redirects are not followed. The host's proxy variables apply as for
-    every other outbound call.
+    Redirects are not followed, and the sender's own client ignores the
+    host's proxy variables: the policy judged the address that is dialled,
+    which a proxy would replace with its own (and a CONNECT to that address
+    would lose the name the certificate is checked against). A ``client``
+    passed in is used as it is.
     """
 
     def __init__(
@@ -108,7 +111,9 @@ class NtfySender:
         if self._client is None:
             import httpx
 
-            self._client = httpx.AsyncClient(timeout=self._timeout, follow_redirects=False)
+            self._client = httpx.AsyncClient(
+                timeout=self._timeout, follow_redirects=False, trust_env=False
+            )
         return self._client
 
     async def aclose(self) -> None:
