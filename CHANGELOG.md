@@ -5,6 +5,16 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.1.0 — 2026-11-23
+
+A minor release with two new feature modules, both additive: account
+avatars (`inator_backend_kit.avatars`, the `photos` extra) and
+notifications (`inator_backend_kit.notifications`; ntfy needs the new
+`ntfy` extra), with ntfy per user (each user's own topic URL and token, no
+deployment setting). An application that adopts either adds its tables
+(`user_avatars`; the four notification tables). Pair them with
+`@inator/ui-kit` 2.1.0. Both are provisional until Thinginator3000 runs them.
+
 ### Added
 
 - `inator_backend_kit.avatars` (needs the `photos` extra): one square
