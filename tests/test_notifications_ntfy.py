@@ -8,7 +8,9 @@ the senders here accept loopback only because the test policy names it.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+import ssl
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -75,8 +77,7 @@ class FakeNtfy:
     connections: int = 0
 
 
-@pytest.fixture
-def ntfy_server() -> Iterator[FakeNtfy]:
+def _serve(tls: ssl.SSLContext | None = None) -> Iterator[FakeNtfy]:
     fake = FakeNtfy()
 
     class Handler(BaseHTTPRequestHandler):
@@ -106,8 +107,10 @@ def ntfy_server() -> Iterator[FakeNtfy]:
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    if tls is not None:
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
     fake.port = server.server_address[1]
-    fake.url = f"http://127.0.0.1:{fake.port}"
+    fake.url = f"{'https' if tls else 'http'}://127.0.0.1:{fake.port}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -115,6 +118,59 @@ def ntfy_server() -> Iterator[FakeNtfy]:
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.fixture
+def ntfy_server() -> Iterator[FakeNtfy]:
+    yield from _serve()
+
+
+def _certificate_for(name: str) -> tuple[bytes, bytes]:
+    """A self-signed certificate for ``name`` and its key, as PEM."""
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = dt.datetime.now(dt.UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(minutes=5))
+        .not_valid_after(now + dt.timedelta(hours=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    return (
+        certificate.public_bytes(serialization.Encoding.PEM),
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ),
+    )
+
+
+@pytest.fixture
+def tls_ntfy(tmp_path) -> Iterator[tuple[FakeNtfy, ssl.SSLContext]]:
+    """A fake ntfy on 127.0.0.1 over TLS with a certificate for ``ntfy.test``
+    only, and a client context that trusts that certificate."""
+
+    certificate, key = _certificate_for("ntfy.test")
+    (tmp_path / "cert.pem").write_bytes(certificate)
+    (tmp_path / "key.pem").write_bytes(key)
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(tmp_path / "cert.pem", tmp_path / "key.pem")
+    trusted = ssl.create_default_context(cadata=certificate.decode())
+    for fake in _serve(server):
+        yield fake, trusted
 
 
 def direct() -> httpx.AsyncClient:
@@ -205,6 +261,10 @@ async def test_the_token_is_kept_on_the_server_and_never_answered(db) -> None:  
             json={"ntfy": {"url": "https://ntfy.example.com/other", "token": None}},
         )
         assert removed.json()["ntfy"] == {"url": "https://ntfy.example.com/other", "token_set": False}
+        # A token alone sets the token on the saved topic; it does not erase the topic.
+        token_only = await http.put("/notifications/preferences", json={"ntfy": {"token": "tk_new"}})
+        assert token_only.json()["ntfy"] == {"url": "https://ntfy.example.com/other", "token_set": True}
+        assert "tk_new" not in token_only.text
 
 
 @pytest.mark.asyncio
@@ -366,11 +426,12 @@ async def test_a_name_that_now_resolves_inside_the_network_is_not_dialled(db, nt
 
 
 @pytest.mark.asyncio
-async def test_the_address_judged_is_the_one_dialled(db, ntfy_server) -> None:  # noqa: F811
-    """A name is resolved once, by the policy's resolver, and the address it
-    accepted is dialled: ``ntfy.test`` resolves nowhere else, yet the fake on
-    127.0.0.1 takes the connection."""
+async def test_the_address_judged_is_the_one_dialled_under_its_own_name(db, tls_ntfy) -> None:  # noqa: F811
+    """``ntfy.test`` resolves nowhere but through the policy's resolver, to
+    127.0.0.1; that address is dialled, and the server is still asked for and
+    verified as ``ntfy.test`` (TLS name and ``Host``)."""
 
+    fake, trusted = tls_ntfy
     n = notifier()
     me = await a_user(db)
     asked: list[str] = []
@@ -379,16 +440,43 @@ async def test_the_address_judged_is_the_one_dialled(db, ntfy_server) -> None:  
         asked.append(host)
         return ["127.0.0.1"]
 
-    s = sender(resolve=fake_dns)
-    url = f"https://ntfy.test:{ntfy_server.port}/mine"
-    assert (await set_ntfy(db, n, s, me, url=url)).status_code == 200
+    s = NtfySender(
+        policy=LOOPBACK,
+        resolve=fake_dns,
+        client=httpx.AsyncClient(verify=trusted, trust_env=False, follow_redirects=False),
+    )
+    url = f"https://ntfy.test:{fake.port}/mine"
+    assert (await set_ntfy(db, n, s, me, url=url, token="tk_me")).status_code == 200
     await tell(db, n, me, "due:1")
-    await DeliveryWorker(n, db, ntfy=s, backoff=lambda _: 60.0).run_once(T0)
+    assert await DeliveryWorker(n, db, ntfy=s).run_once(T0) == 1
     assert asked == ["ntfy.test"]
-    assert ntfy_server.connections == 1
-    # The fake speaks plain HTTP, so the TLS handshake it was offered fails.
+    [sent] = fake.received
+    assert (sent["host"], sent["path"], sent["body"]["topic"]) == (f"ntfy.test:{fake.port}", "/", "mine")
+    assert sent["authorization"] == "Bearer tk_me"
     [row] = await rows(db)
-    assert row.last_error == "ntfy unreachable"
+    assert row.status == "sent"
+
+
+@pytest.mark.asyncio
+async def test_the_host_proxy_does_not_carry_ntfy(db, ntfy_server, monkeypatch) -> None:  # noqa: F811
+    """The policy judged the destination; a proxy would dial something else
+    (and a CONNECT to the judged address loses the name), so the sender's
+    own client ignores the host's proxy variables."""
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    n = notifier()
+    me = await a_user(db)
+    s = NtfySender(policy=LOOPBACK)
+    await set_ntfy(db, n, s, me, url=f"{ntfy_server.url}/mine")
+    await tell(db, n, me, "due:1")
+    try:
+        assert await DeliveryWorker(n, db, ntfy=s).run_once(T0) == 1
+    finally:
+        await s.aclose()
+    assert [sent["body"]["topic"] for sent in ntfy_server.received] == ["mine"]
 
 
 def test_plain_http_is_only_for_an_address_the_policy_lets_in() -> None:

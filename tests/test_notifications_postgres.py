@@ -1,7 +1,7 @@
 """Notifications on PostgreSQL: the same event told by two transactions at
 once lands once, two delivery workers at once show a push once, and two
-saves of the same preferences at once (two quick toggles, two tabs) both
-answer.
+saves of the same part of the preferences at once (two quick toggles, two
+tabs) both answer, for each table they write.
 Skipped without ``INATOR_TEST_POSTGRES_URL``; CI's PostgreSQL job runs it."""
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from inator_backend_kit.notifications import DeliveryWorker
+from inator_backend_kit.notifications import DeliveryWorker, NtfySender
 from test_notifications import (
     T0,
     Base,
@@ -97,34 +97,45 @@ async def test_two_workers_at_once_show_each_push_once(pg) -> None:
 
 
 @pytest.mark.asyncio
-async def test_two_saves_of_the_same_preferences_at_once_both_answer(pg) -> None:
+@pytest.mark.parametrize(
+    ("table", "body"),
+    [
+        ("notification_preferences", {"events": {"maintenance.due": {"push": True}}}),
+        (
+            "notification_settings",
+            {"quiet_hours": {"from": "22:00:00", "to": "07:00:00", "time_zone": "Europe/Kyiv"}},
+        ),
+        ("notification_settings", {"ntfy": {"url": "https://ntfy.sh/mine", "token": "tk_mine"}}),
+    ],
+    ids=["events", "quiet_hours", "ntfy"],
+)
+async def test_two_saves_of_one_part_of_the_preferences_at_once_both_answer(pg, table, body) -> None:
+    """Two quick toggles or two tabs: each save writes one table only, so
+    each table's own write must take a concurrent first insert."""
+
     n = notifier()
     user = await a_user(pg)
     async with pg() as session, session.begin():
         # Each insert waits, so both saves find no row before either commits.
         await session.execute(
             sa.text(
-                "CREATE FUNCTION slow_insert() RETURNS trigger LANGUAGE plpgsql "
+                "CREATE OR REPLACE FUNCTION slow_insert() RETURNS trigger LANGUAGE plpgsql "
                 "AS $$ BEGIN PERFORM pg_sleep(0.3); RETURN NEW; END $$"
             )
         )
-        for table in ("notification_preferences", "notification_settings"):
-            await session.execute(
-                sa.text(
-                    f"CREATE TRIGGER slow_insert BEFORE INSERT ON {table} "
-                    "FOR EACH ROW EXECUTE FUNCTION slow_insert()"
-                )
+        await session.execute(
+            sa.text(
+                f"CREATE TRIGGER slow_insert BEFORE INSERT ON {table} "
+                "FOR EACH ROW EXECUTE FUNCTION slow_insert()"
             )
-    body = {
-        "events": {"maintenance.due": {"push": True}},
-        "quiet_hours": {"from": "22:00:00", "to": "07:00:00", "time_zone": "Europe/Kyiv"},
-    }
-    async with client(app_for(pg, n), user) as http:
+        )
+    async with client(app_for(pg, n, ntfy=NtfySender()), user) as http:
         answers = await asyncio.gather(
             http.put("/notifications/preferences", json=body),
             http.put("/notifications/preferences", json=body),
         )
     assert [answer.status_code for answer in answers] == [200, 200], [a.text for a in answers]
+    model = NotificationPreference if table == "notification_preferences" else NotificationSettings
     async with pg() as session:
-        assert await session.scalar(sa.select(sa.func.count()).select_from(NotificationPreference)) == 1
-        assert await session.scalar(sa.select(sa.func.count()).select_from(NotificationSettings)) == 1
+        count = sa.select(sa.func.count()).select_from(model).where(model.user_id == user)
+        assert await session.scalar(count) == 1
