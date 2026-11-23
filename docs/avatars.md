@@ -5,7 +5,8 @@ The browser half is the UI kit's `src/v2/avatars` (`AvatarField` in Settings →
 `AccountAvatar` wherever a person is shown).
 
 **Provisional.** Thinginator3000 is the first application (thinginator3000#337), paired with
-`@inator/ui-kit` 2.1.0, the release that carries `src/v2/avatars` (ui-kit #310). The API may still
+`@inator/ui-kit` 2.1.0, the release that carries `src/v2/avatars` (ui-kit #310; ui-kit 2.0.0 is
+out, so #310 ships in its next minor, cut after this module is merged). The API may still
 change until Thinginator runs it in production.
 
 The routes make one call each to `AvatarService` (set, remove, the served picture), whose commands
