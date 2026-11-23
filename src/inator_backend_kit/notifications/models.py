@@ -13,6 +13,16 @@ mapped classes and their Alembic migration, as with ``push_subscriptions``::
     class NotificationSettings(NotificationSettingsMixin, Base):
         __tablename__ = "notification_settings"
 
+``NotificationSettings`` also holds the user's ntfy topic URL and access
+token. The token column is plain text unless the class names its type, as
+``EncryptedText`` for an application with a keyring (the ``secrets`` extra)::
+
+    class NotificationSettings(NotificationSettingsMixin, Base):
+        __tablename__ = "notification_settings"
+        __ntfy_token_type__ = EncryptedText("notifications.ntfy_token", keyring=KeyringFile.load)
+
+No route answers the token either way.
+
 ``__user_table__`` (default ``users``) and ``__user_id_type__`` (``"uuid"``
 or ``"integer"``) say whose rows they are; ``__workspace_table__`` (default
 ``workspaces``; ``None`` for an application without workspaces) where a
@@ -27,6 +37,7 @@ from uuid import UUID
 
 from sqlalchemy import (
     Boolean,
+    Text,
     CheckConstraint,
     DateTime,
     Index,
@@ -38,6 +49,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.orm import Mapped, declared_attr, mapped_column
+from sqlalchemy.types import TypeEngine
 
 from ..models import (
     CreatedAtMixin,
@@ -47,6 +59,7 @@ from ..models import (
     uuid7_foreign_key,
 )
 from .events import DELIVERED_CHANNELS, MAX_EVENT_KEY_LENGTH, Channel
+from .ntfy import MAX_NTFY_URL_LENGTH
 
 MAX_TITLE_LENGTH = 200
 MAX_BODY_LENGTH = 1000
@@ -188,7 +201,10 @@ class NotificationPreferenceMixin(_UserOwned):
 
 class NotificationSettingsMixin(_UserOwned):
     """A user's quiet hours on their own zone's clock; both ends or neither.
-    A window may wrap midnight (22:00–07:00)."""
+    A window may wrap midnight (22:00–07:00). Their ntfy topic URL (none: no
+    ntfy for them) and its access token, never without the URL."""
+
+    __ntfy_token_type__: ClassVar[TypeEngine[Any] | None] = None
 
     @declared_attr
     def user_id(cls) -> Mapped[Any]:
@@ -199,6 +215,12 @@ class NotificationSettingsMixin(_UserOwned):
     time_zone: Mapped[str] = mapped_column(
         String(64), nullable=False, default=DEFAULT_TIME_ZONE, server_default=DEFAULT_TIME_ZONE
     )
+    ntfy_url: Mapped[str | None] = mapped_column(String(MAX_NTFY_URL_LENGTH), nullable=True)
+
+    @declared_attr
+    def ntfy_token(cls) -> Mapped[str | None]:
+        return mapped_column(cls.__ntfy_token_type__ or Text(), nullable=True)
+
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=timestamp_now()
     )
@@ -209,6 +231,10 @@ class NotificationSettingsMixin(_UserOwned):
             CheckConstraint(
                 "(quiet_from IS NULL) = (quiet_to IS NULL)",
                 name=f"ck_{cls.__tablename__}_quiet_pair",
+            ),
+            CheckConstraint(
+                "ntfy_token IS NULL OR ntfy_url IS NOT NULL",
+                name=f"ck_{cls.__tablename__}_ntfy_token_url",
             ),
         )
 

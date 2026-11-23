@@ -1,155 +1,108 @@
-"""The ntfy channel: one HTTPS POST per notification to the ntfy server the
-operator configured, on a topic of the user's own.
+"""The ntfy channel: one HTTPS POST per notification to the topic URL the
+user set in Settings → Notifications, with their access token if they gave
+one.
 
-The server comes from the deployment (``NTFY_URL``, optional ``NTFY_TOKEN``),
-never from a user, so nothing user-typed is dialled. Each account's topic is
-``<prefix>-<24 hex>``, an HMAC of its id under ``NTFY_TOPIC_SECRET``: stable,
-not guessable from the id, and nothing to store. The user subscribes to it
-in the ntfy app (Settings → Notifications shows it to them, and only them).
-Changing the secret moves every topic; users subscribe again.
+Nothing comes from the deployment: a user without a topic URL simply gets no
+ntfy. A topic URL is ``https://<server>/<topic>`` (``https://ntfy.sh/…`` or
+the user's own server, under a path prefix if it sits behind one). Because a
+user chose where the backend connects, every URL goes through an
+:class:`~inator_backend_kit.outbound_targets.OutboundTargetPolicy`: when it is
+saved (without DNS) and again right before each publish, where the name is
+resolved once, every address judged, and one of those addresses dialled, so
+a name cannot answer the check and the dial differently. Plain http is only
+for an IP address the policy lets in (a LAN server an operator opened with
+``allowed_networks``); the default policy takes public addresses only.
 
 Needs ``httpx`` (the ``ntfy`` extra).
 """
 
 from __future__ import annotations
 
-import hashlib
-import hmac
-import ipaddress
-import os
 import re
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
-NTFY_URL_ENV = "NTFY_URL"
-NTFY_TOKEN_ENV = "NTFY_TOKEN"
-NTFY_TOPIC_SECRET_ENV = "NTFY_TOPIC_SECRET"
-MIN_SECRET_LENGTH = 32
+from ..outbound_targets import AddressResolver, OutboundTargetPolicy, parse_ip_literal
+
+MAX_NTFY_URL_LENGTH = 512
+MAX_NTFY_TOKEN_LENGTH = 256
 MAX_MESSAGE_LENGTH = 4000
-_PREFIX = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
-_TOPIC_DIGITS = 24
+NTFY_PUBLIC_SERVER = "https://ntfy.sh"
+# ntfy's own topic rule; the segments before it are a reverse proxy's prefix.
+_TOPIC = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SEGMENT = re.compile(r"^[A-Za-z0-9._~-]+$")
+_TOKEN = re.compile(r"^[\x21-\x7e]+$")
 
 
-def _is_loopback(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+def ntfy_token_problem(token: str) -> str | None:
+    """Why ``token`` cannot be an ntfy access token, or None. Never quotes it."""
+
+    if not 0 < len(token) <= MAX_NTFY_TOKEN_LENGTH:
+        return f"The access token must be 1 to {MAX_NTFY_TOKEN_LENGTH} characters"
+    if not _TOKEN.fullmatch(token):
+        return "The access token must not contain spaces or control characters"
+    return None
 
 
-def _check_url(url: str) -> str:
+def ntfy_origin(url: str) -> str:
+    """The server part of a topic URL (scheme, host, port), lower-cased: a
+    token belongs to one server and is not sent to another."""
+
     parts = urlsplit(url)
-    if parts.scheme not in {"http", "https"} or not parts.hostname:
-        raise ValueError("must be the ntfy server's address, such as https://ntfy.sh")
-    if parts.username or parts.password or parts.query or parts.fragment:
-        raise ValueError("must not carry credentials, a query or a fragment")
-    if parts.scheme == "http" and not _is_loopback(parts.hostname):
-        raise ValueError("must use https (plain http only on this machine)")
-    return url.rstrip("/")
+    return f"{parts.scheme.lower()}://{(parts.netloc.rpartition('@')[2]).lower()}"
 
 
 @dataclass(frozen=True)
-class NtfyConfig:
-    """Where notifications are published and how a user's topic is named.
-
-    ``public_origin`` (the application's own ``https://…``) makes a
-    notification's link a click target in the ntfy app; without it the
-    message has no link.
-    """
+class NtfyTarget:
+    """Where one user's notifications go. The token is never in ``repr``."""
 
     url: str
-    topic_secret: str
-    topic_prefix: str
     token: str | None = None
-    public_origin: str | None = None
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "url", _check_url(self.url))
-        if len(self.topic_secret) < MIN_SECRET_LENGTH:
-            raise ValueError(f"the topic secret needs at least {MIN_SECRET_LENGTH} characters")
-        if not _PREFIX.fullmatch(self.topic_prefix):
-            raise ValueError("the topic prefix is 1 to 31 lower-case letters, digits or '-'")
-        if self.public_origin is not None:
-            object.__setattr__(self, "public_origin", self.public_origin.rstrip("/"))
-
-    def topic(self, user_id: Any) -> str:
-        digest = hmac.new(
-            self.topic_secret.encode(), f"ntfy-topic:{user_id}".encode(), hashlib.sha256
-        ).hexdigest()
-        return f"{self.topic_prefix}-{digest[:_TOPIC_DIGITS]}"
-
-    def subscribe_url(self, user_id: Any) -> str:
-        return f"{self.url}/{self.topic(user_id)}"
 
     def __repr__(self) -> str:
-        return f"NtfyConfig(url={self.url!r}, topic_prefix={self.topic_prefix!r})"
-
-
-def ntfy_config_from_env(
-    environ: Mapping[str, str] | None = None,
-    *,
-    topic_prefix: str,
-    public_origin: str | None = None,
-) -> NtfyConfig | None:
-    """ntfy from ``NTFY_URL``, ``NTFY_TOPIC_SECRET`` and optional ``NTFY_TOKEN``.
-
-    Neither of the first two set: ``None`` (ntfy is off). One without the
-    other or a malformed value: ``RuntimeError`` naming the variable, at
-    start-up; the message never contains the secret or the token.
-    """
-
-    source = os.environ if environ is None else environ
-    url = source.get(NTFY_URL_ENV, "").strip()
-    secret = source.get(NTFY_TOPIC_SECRET_ENV, "").strip()
-    token = source.get(NTFY_TOKEN_ENV, "").strip() or None
-    if not url and not secret:
-        if token:
-            raise RuntimeError(f"{NTFY_TOKEN_ENV} is set without {NTFY_URL_ENV}")
-        return None
-    if not url:
-        raise RuntimeError(f"{NTFY_URL_ENV} is required when {NTFY_TOPIC_SECRET_ENV} is set")
-    if not secret:
-        raise RuntimeError(f"{NTFY_TOPIC_SECRET_ENV} is required when {NTFY_URL_ENV} is set")
-    try:
-        _check_url(url)
-    except ValueError as error:
-        raise RuntimeError(f"{NTFY_URL_ENV} {error}") from None
-    if len(secret) < MIN_SECRET_LENGTH:
-        raise RuntimeError(
-            f"{NTFY_TOPIC_SECRET_ENV} needs at least {MIN_SECRET_LENGTH} characters "
-            "(for example: openssl rand -hex 32)"
-        )
-    return NtfyConfig(
-        url=url,
-        topic_secret=secret,
-        topic_prefix=topic_prefix,
-        token=token,
-        public_origin=public_origin,
-    )
+        return f"NtfyTarget(url=<{len(self.url)} chars>, token={'set' if self.token else None})"
 
 
 @dataclass(frozen=True)
 class NtfyResult:
     """``sent``; ``retry`` (the server is down, busy or unreachable); or
-    ``failed`` (it refused, which a retry will not change). ``error`` is a
-    short reason that names no topic and no token."""
+    ``failed`` (it refused, or the URL is not one the backend may dial, which
+    a retry will not change). ``error`` is a short reason that names no topic
+    and no token."""
 
     status: Literal["sent", "retry", "failed"]
     error: str | None = None
 
 
 class NtfySender:
-    """Publishes to ntfy's JSON endpoint. Redirects are not followed; the
-    host's proxy variables apply as for every other outbound call."""
+    """Publishes to ntfy's JSON endpoint on each user's own server.
 
-    def __init__(self, config: NtfyConfig, *, client: Any = None, timeout: float = 10.0) -> None:
-        self.config = config
+    - ``policy``: which addresses a topic URL may reach (public ones only by
+      default).
+    - ``public_origin`` (the application's own ``https://…``) makes a
+      notification's link a click target in the ntfy app; without it the
+      message has no link.
+    - ``resolve``: the policy's resolver, for tests.
+
+    Redirects are not followed. The host's proxy variables apply as for
+    every other outbound call.
+    """
+
+    def __init__(
+        self,
+        policy: OutboundTargetPolicy | None = None,
+        *,
+        public_origin: str | None = None,
+        client: Any = None,
+        timeout: float = 10.0,
+        resolve: AddressResolver | None = None,
+    ) -> None:
+        self.policy = policy or OutboundTargetPolicy()
+        self.public_origin = public_origin.rstrip("/") if public_origin else None
         self._client = client
         self._timeout = timeout
+        self._resolve = resolve
 
     def _http(self) -> Any:
         if self._client is None:
@@ -162,24 +115,76 @@ class NtfySender:
         if self._client is not None:
             await self._client.aclose()
 
+    def url_problem(self, url: str) -> str | None:
+        """Why ``url`` cannot be a topic URL, judged without DNS, or None.
+        The sentence names the host at most, never the topic."""
+
+        if len(url) > MAX_NTFY_URL_LENGTH:
+            return f"The topic URL must be at most {MAX_NTFY_URL_LENGTH} characters"
+        try:
+            parts = urlsplit(url)
+            parts.port  # noqa: B018  (raises on a malformed port)
+        except ValueError:
+            return "The topic URL cannot be read"
+        scheme = parts.scheme.lower()
+        if scheme not in {"http", "https"} or not parts.hostname:
+            return "The topic URL must look like https://ntfy.sh/your-topic"
+        if parts.username is not None or parts.password is not None:
+            return "The topic URL must not carry a user name or password; use the access token"
+        if parts.query or parts.fragment:
+            return "The topic URL must not have a query or a fragment"
+        segments = parts.path.split("/")[1:]
+        if not segments or not _TOPIC.fullmatch(segments[-1]):
+            return "The topic URL must end in a topic: letters, digits, '-' or '_', up to 64"
+        if any(not _SEGMENT.fullmatch(s) or s in {".", ".."} for s in segments[:-1]):
+            return "The topic URL's path cannot be read"
+        problem = self.policy.url_problem(url)
+        if problem is not None:
+            return f"The backend may not connect there: {problem}"
+        if scheme == "http":
+            address = parse_ip_literal(parts.hostname)
+            if address is None or address.is_global:
+                return "The topic URL must use https"
+        return None
+
     async def send(
         self,
-        user_id: Any,
+        target: NtfyTarget,
         title: str,
         body: str = "",
         *,
         url: str | None = None,
-        **_options: Any,
     ) -> NtfyResult:
         import httpx
 
+        problem = self.url_problem(target.url)
+        if problem is not None:
+            return NtfyResult("failed", problem)
+        checked = await self.policy.checked_url(target.url, resolve=self._resolve)
+        if checked.problem is not None:
+            return NtfyResult("failed", f"The backend may not connect there: {checked.problem}")
+        if not checked.addresses:
+            return NtfyResult("retry", "ntfy unreachable")
+        parts = urlsplit(target.url)
+        base, _, topic = parts.path.rpartition("/")
+        address = checked.addresses[0]
+        literal = f"[{address}]" if address.version == 6 else str(address)
+        dialled = urlunsplit((parts.scheme.lower(), f"{literal}:{checked.port}", f"{base}/", "", ""))
         message = (body.strip() or title.strip())[:MAX_MESSAGE_LENGTH]
-        payload: dict[str, Any] = {"topic": self.config.topic(user_id), "title": title, "message": message}
-        if url is not None and self.config.public_origin is not None:
-            payload["click"] = f"{self.config.public_origin}{url}"
-        headers = {"Authorization": f"Bearer {self.config.token}"} if self.config.token else {}
+        payload: dict[str, Any] = {"topic": topic, "title": title, "message": message}
+        if url is not None and self.public_origin is not None:
+            payload["click"] = f"{self.public_origin}{url}"
+        headers = {"Host": parts.netloc.rpartition("@")[2]}
+        if target.token:
+            headers["Authorization"] = f"Bearer {target.token}"
         try:
-            answer = await self._http().post(f"{self.config.url}/", json=payload, headers=headers)
+            answer = await self._http().post(
+                dialled,
+                json=payload,
+                headers=headers,
+                # The certificate is checked against the name, not the address.
+                extensions={"sni_hostname": checked.host},
+            )
         except httpx.HTTPError:
             return NtfyResult("retry", "ntfy unreachable")
         if 200 <= answer.status_code < 300:
@@ -190,11 +195,12 @@ class NtfySender:
 
 
 __all__ = [
-    "NTFY_TOKEN_ENV",
-    "NTFY_TOPIC_SECRET_ENV",
-    "NTFY_URL_ENV",
-    "NtfyConfig",
+    "MAX_NTFY_TOKEN_LENGTH",
+    "MAX_NTFY_URL_LENGTH",
+    "NTFY_PUBLIC_SERVER",
     "NtfyResult",
     "NtfySender",
-    "ntfy_config_from_env",
+    "NtfyTarget",
+    "ntfy_origin",
+    "ntfy_token_problem",
 ]

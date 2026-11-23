@@ -12,8 +12,10 @@ jobs. README "Notifications" has the wiring.
 from .errors import (
     NOTIFICATION_ERROR_CATALOG,
     NOTIFICATION_INVALID_CURSOR,
+    NOTIFICATION_INVALID_NTFY,
     NOTIFICATION_INVALID_QUIET_HOURS,
     NOTIFICATION_NOT_FOUND,
+    NOTIFICATION_NTFY_NOT_SET,
     NOTIFICATION_UNKNOWN_CHANNEL,
     NOTIFICATION_UNKNOWN_EVENT,
     NotificationError,
@@ -25,19 +27,32 @@ from .models import (
     NotificationPreferenceMixin,
     NotificationSettingsMixin,
 )
-from .ntfy import NtfyConfig, NtfyResult, NtfySender, ntfy_config_from_env
+from .ntfy import (
+    MAX_NTFY_TOKEN_LENGTH,
+    MAX_NTFY_URL_LENGTH,
+    NTFY_PUBLIC_SERVER,
+    NtfyResult,
+    NtfySender,
+    NtfyTarget,
+)
 from .quiet import quiet_until
 from .router import NotificationsRouterConfig, create_notifications_router
-from .service import NotificationTables, Notifier, Page, QuietHours, url_problem
+from .service import KEEP, NotificationTables, Notifier, NtfyUpdate, Page, QuietHours, url_problem
 from .worker import DeliveryWorker
 
 __all__ = [
     "CHANNEL_LABELS",
     "DELIVERED_CHANNELS",
+    "KEEP",
+    "MAX_NTFY_TOKEN_LENGTH",
+    "MAX_NTFY_URL_LENGTH",
     "NOTIFICATION_ERROR_CATALOG",
     "NOTIFICATION_INVALID_CURSOR",
+    "NOTIFICATION_INVALID_NTFY",
     "NOTIFICATION_INVALID_QUIET_HOURS",
     "NOTIFICATION_NOT_FOUND",
+    "NOTIFICATION_NTFY_NOT_SET",
+    "NTFY_PUBLIC_SERVER",
     "NOTIFICATION_UNKNOWN_CHANNEL",
     "NOTIFICATION_UNKNOWN_EVENT",
     "Channel",
@@ -52,13 +67,13 @@ __all__ = [
     "NotificationTables",
     "NotificationsRouterConfig",
     "Notifier",
-    "NtfyConfig",
     "NtfyResult",
     "NtfySender",
+    "NtfyTarget",
+    "NtfyUpdate",
     "Page",
     "QuietHours",
     "create_notifications_router",
-    "ntfy_config_from_env",
     "quiet_until",
     "url_problem",
 ]

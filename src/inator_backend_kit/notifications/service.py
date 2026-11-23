@@ -26,11 +26,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..datetimes import iana_timezone
 from ..ids import uuid7
-from ..uow import SQLAlchemyUnitOfWork
+from ..uow import SQLAlchemyUnitOfWork, close_clean_read_transaction
 from .errors import (
     InvalidCursor,
+    InvalidNtfySettings,
     InvalidQuietHours,
     NotificationNotFound,
+    NtfyNotSet,
     UnknownChannel,
     UnknownEvent,
 )
@@ -43,6 +45,7 @@ from .models import (
     MAX_TITLE_LENGTH,
     MAX_URL_LENGTH,
 )
+from .ntfy import NtfyResult, NtfySender, NtfyTarget, ntfy_origin, ntfy_token_problem
 from .quiet import quiet_until
 
 READ_RETENTION = timedelta(days=90)
@@ -71,6 +74,30 @@ def url_problem(url: str) -> str | None:
 def _clip(value: str, limit: int) -> str:
     value = value.strip()
     return value if len(value) <= limit else value[: limit - 1].rstrip() + "…"
+
+
+class _Keep:
+    def __repr__(self) -> str:
+        return "KEEP"
+
+
+KEEP: Any = _Keep()
+"""``NtfyUpdate.token`` when the request left the token out: keep it."""
+
+
+@dataclass(frozen=True)
+class NtfyUpdate:
+    """What Settings → Notifications sent for ntfy: ``url`` (None or empty
+    removes the topic and its token) and ``token`` (``KEEP``; None or empty
+    removes it; a string replaces it). A URL on another server than the
+    saved one drops a kept token: it was that server's."""
+
+    url: str | None
+    token: Any = KEEP
+
+    def __repr__(self) -> str:
+        token = "KEEP" if self.token is KEEP else ("set" if self.token else None)
+        return f"NtfyUpdate(url={self.url!r}, token={token})"
 
 
 @dataclass(frozen=True)
@@ -211,11 +238,47 @@ class Notifier:
                 )
             ).all()
         )
-        return {
+        wanted = {
             channel
             for channel in Channel
             if channel in self.available and chosen.get(channel.value, declared.default(channel))
         }
+        if Channel.NTFY in wanted and await self.ntfy_target(session, user_id) is None:
+            # No topic URL: ntfy is simply off for this user.
+            wanted.discard(Channel.NTFY)
+        return wanted
+
+    async def ntfy_target(self, session: AsyncSession, user_id: Any) -> NtfyTarget | None:
+        """Where ``user_id``'s ntfy goes, or None when they set no topic URL."""
+
+        s = self.tables.settings
+        row = (
+            await session.execute(sa.select(s.ntfy_url, s.ntfy_token).where(s.user_id == user_id))
+        ).one_or_none()
+        if row is None or not row.ntfy_url:
+            return None
+        return NtfyTarget(row.ntfy_url, row.ntfy_token or None)
+
+    async def set_ntfy(self, session: AsyncSession, user_id: Any, update: NtfyUpdate) -> None:
+        """Write a checked ``update`` (see :class:`NtfyUpdate`)."""
+
+        url = (update.url or "").strip() or None
+        token: str | None
+        if url is None:
+            token = None
+        elif update.token is KEEP:
+            saved = await self.ntfy_target(session, user_id)
+            same_server = saved is not None and ntfy_origin(saved.url) == ntfy_origin(url)
+            token = saved.token if same_server and saved is not None else None
+        else:
+            token = update.token or None
+        values = {"ntfy_url": url, "ntfy_token": token}
+        insert = _insert(session, self.tables.settings).values(user_id=user_id, **values)
+        await session.execute(
+            insert.on_conflict_do_update(
+                index_elements=["user_id"], set_={**values, "updated_at": sa.func.now()}
+            )
+        )
 
     # -- preferences --------------------------------------------------------
 
@@ -367,14 +430,16 @@ class Notifier:
         return updated
 
     async def preferences_view(
-        self, session: AsyncSession, user_id: Any, *, ntfy: Any = None
+        self, session: AsyncSession, user_id: Any, *, ntfy: NtfySender | None = None
     ) -> dict[str, Any]:
         """Settings → Notifications for ``user_id``: each event's channels,
-        the channels this server delivers, the quiet hours and, with
-        ``ntfy`` (an ``NtfyConfig``), the caller's own topic."""
+        the channels this server delivers, the quiet hours and, where the
+        application has ``ntfy``, the caller's topic URL and whether a token
+        is set (never the token)."""
 
         chosen = await self.preferences(session, user_id)
         quiet = await self.quiet_hours(session, user_id)
+        target = await self.ntfy_target(session, user_id) if ntfy is not None else None
         return {
             "events": [
                 {
@@ -400,9 +465,8 @@ class Notifier:
             },
             "ntfy": (
                 {
-                    "server": ntfy.url,
-                    "topic": ntfy.topic(user_id),
-                    "subscribe_url": ntfy.subscribe_url(user_id),
+                    "url": target.url if target is not None else None,
+                    "token_set": bool(target is not None and target.token),
                 }
                 if ntfy is not None
                 else None
@@ -416,11 +480,13 @@ class Notifier:
         events: Mapping[str, Mapping[str, bool]],
         quiet: QuietHours | None = None,
         *,
-        ntfy: Any = None,
+        ntfy: NtfySender | None = None,
+        ntfy_update: NtfyUpdate | None = None,
     ) -> dict[str, Any]:
         """Save what Settings → Notifications sent and answer the saved view,
         built before the commit: an answer that cannot be built saves
-        nothing."""
+        nothing. ``ntfy_update`` is checked against ``ntfy``'s policy (no
+        DNS here; the sender checks again before each publish)."""
 
         choices: dict[str, dict[Channel, bool]] = {}
         for key, channels in events.items():
@@ -439,13 +505,38 @@ class Notifier:
                 iana_timezone(quiet.time_zone)
             except ValueError:
                 raise InvalidQuietHours("Unknown time zone") from None
+        if ntfy_update is not None:
+            if ntfy is None:
+                raise InvalidNtfySettings("ntfy is not available here")
+            url = (ntfy_update.url or "").strip()
+            if url and (problem := ntfy.url_problem(url)):
+                raise InvalidNtfySettings(problem)
+            token = ntfy_update.token
+            if url and isinstance(token, str) and token and (problem := ntfy_token_problem(token)):
+                raise InvalidNtfySettings(problem)
         async with SQLAlchemyUnitOfWork(session) as uow:
             await self.set_preferences(uow.session, user_id, choices)
             if quiet is not None:
                 await self.set_quiet_hours(uow.session, user_id, quiet)
+            if ntfy_update is not None:
+                await self.set_ntfy(uow.session, user_id, ntfy_update)
             view = await self.preferences_view(uow.session, user_id, ntfy=ntfy)
             await uow.commit()
         return view
+
+    async def send_ntfy_test(
+        self, session: AsyncSession, user_id: Any, ntfy: NtfySender, title: str, body: str
+    ) -> NtfyResult:
+        """Publish a test message to the caller's saved topic URL;
+        ``NtfyNotSet`` without one."""
+
+        target = await self.ntfy_target(session, user_id)
+        # Up to the sender's timeout on the user's server: not inside the
+        # read transaction signing in opened, nor holding its connection.
+        await close_clean_read_transaction(session)
+        if target is None:
+            raise NtfyNotSet()
+        return await ntfy.send(target, title, body)
 
     async def forget(self, session: AsyncSession, user_id: Any, workspace_id: UUID) -> int:
         """Delete what ``user_id`` was told about ``workspace_id``, with its
@@ -500,12 +591,14 @@ class Notifier:
 
 __all__ = [
     "DELIVERY_RETENTION",
+    "KEEP",
     "MAX_PAGE",
     "MAX_PER_USER",
     "READ_RETENTION",
     "UNREAD_RETENTION",
     "NotificationTables",
     "Notifier",
+    "NtfyUpdate",
     "Page",
     "QuietHours",
     "url_problem",

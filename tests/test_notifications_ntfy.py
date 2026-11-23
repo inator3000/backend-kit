@@ -170,8 +170,8 @@ async def test_a_url_that_is_not_a_public_https_topic_is_refused_and_not_kept(db
     n = notifier()
     me = await a_user(db)
     answer = await set_ntfy(db, n, NtfySender(), me, url=url, token="tk_mine")
-    assert answer.status_code == 422
-    assert answer.json()["code"] == "notification.invalid_ntfy"
+    assert answer.status_code == 400
+    assert answer.json()["detail"]["code"] == "notification.invalid_ntfy"
     assert "tk_mine" not in answer.text
     async with client(app_for(db, n, ntfy=NtfySender()), me) as http:
         assert (await http.get("/notifications/preferences")).json()["ntfy"] == {
@@ -227,7 +227,7 @@ async def test_ntfy_settings_are_absent_where_the_application_has_no_ntfy(db) ->
         refused = await http.put(
             "/notifications/preferences", json={"ntfy": {"url": "https://ntfy.sh/my-topic"}}
         )
-        assert refused.status_code == 422
+        assert refused.json()["detail"]["code"] == "notification.invalid_ntfy"
 
 
 # -- delivery -----------------------------------------------------------------
@@ -429,7 +429,7 @@ async def test_a_test_message_without_a_topic_says_so(db, ntfy_server) -> None: 
     me = await a_user(db)
     async with client(app_for(db, n, ntfy=sender()), me) as http:
         answer = await http.post("/notifications/ntfy/test")
-    assert answer.status_code == 409 and answer.json()["code"] == "notification.ntfy_not_set"
+    assert answer.status_code == 409 and answer.json()["detail"]["code"] == "notification.ntfy_not_set"
     assert ntfy_server.received == []
 
 

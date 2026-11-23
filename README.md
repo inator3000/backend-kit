@@ -1886,34 +1886,46 @@ app.include_router(create_notifications_router(NotificationsRouterConfig(
 ```
 
 **ntfy** (the `ntfy` extra) delivers to the [ntfy](https://ntfy.sh) phone app,
-which needs no installed PWA. The deployment names the server; each account
-has its own topic, so nothing a user types is ever dialled:
+which needs no installed PWA. Each user brings their own topic: a topic URL
+(`https://ntfy.sh/<random>` or their own server, `https://ntfy.example.com/things`)
+and, for a server with access control, an access token. The deployment sets
+nothing; a user without a topic URL simply gets no ntfy:
 
 ```python
-from inator_backend_kit.notifications import NtfySender, ntfy_config_from_env
+from inator_backend_kit.notifications import NtfySender
 
-config = ntfy_config_from_env(topic_prefix="thinginator", public_origin=session_cfg.public_origin)
-ntfy = NtfySender(config) if config else None   # None: ntfy is off
-notifier = Notifier(EVENTS, tables, available=(Channel.INBOX, Channel.PUSH, Channel.NTFY) if ntfy else ...)
+ntfy = NtfySender(public_origin=session_cfg.public_origin)  # public addresses only
+notifier = Notifier(EVENTS, tables, available=(Channel.INBOX, Channel.PUSH, Channel.NTFY))
 create_notifications_router(NotificationsRouterConfig(..., ntfy=ntfy))
+# DeliveryWorker(notifier, sessionmaker, push_sender, ntfy=ntfy)
 ```
 
-| variable | |
-|---|---|
-| `NTFY_URL` | the ntfy server, `https://ntfy.sh` or a self-hosted one (https; plain http only on loopback) |
-| `NTFY_TOPIC_SECRET` | at least 32 characters (`openssl rand -hex 32`); each account's topic is `<prefix>-<24 hex>`, an HMAC of its id. Changing it moves every topic |
-| `NTFY_TOKEN` | optional access token (`Authorization: Bearer`) for a server with access control |
+`GET /notifications/preferences` answers `ntfy: {url, token_set}` (null for an
+application without ntfy); `PUT` takes `ntfy: {url, token}`: `url` null or
+empty turns ntfy off and removes the token; `token` left out keeps the saved
+one, null removes it, a string replaces it. A URL on another server than the
+saved one drops a kept token, so one server's token never reaches another.
+No route answers the token; the model keeps it in `ntfy_token`, plain text
+unless the application names `__ntfy_token_type__ = EncryptedText(...)`.
+`POST /notifications/ntfy/test` publishes a test message to the saved topic
+(6 a minute per client, `{"sent": bool, "error": str | null}`; 409
+`notification.ntfy_not_set` without a topic URL).
 
-Neither `NTFY_URL` nor the secret: ntfy is off. One without the other, a short
-secret or plain http to another host: start-up fails naming the variable,
-never its value. `GET /notifications/preferences` shows the caller their own
-`ntfy: {server, topic, subscribe_url}` (null when off), and
-`POST /notifications/ntfy/test` publishes a test message to it (6 a minute
-per client, `{"sent": bool}`). A publish answered 2xx is `sent`; 429, 5xx or
-no connection is retried; any other answer is `failed` at once. The reason
-stored names the status only, never the topic or the token. Redirects are not
-followed. A topic on a public server is readable by whoever knows its name:
-it is shown only to its owner, and the 96-bit suffix is not guessable.
+A topic URL is refused (400 `notification.invalid_ntfy`) unless it is
+`https://<host>[:port][/prefix]/<topic>` with ntfy's topic characters, at
+most 512 characters, with no user name, query or fragment. A user chose
+where the backend connects, so the URL goes through an
+`OutboundTargetPolicy`: on save without DNS, and before each publish, where
+the name is resolved once, every address judged and one of those addresses
+dialled (the certificate is still checked against the name). Loopback,
+private, link-local and metadata addresses are refused; pass
+`NtfySender(policy=OutboundTargetPolicy(allowed_networks=...))` to open a LAN
+server, and only such an address may use plain http. A publish answered 2xx
+is `sent`; 429, 5xx or no connection is retried; any other answer, a redirect
+(never followed) or a refused address is `failed` at once. The reason stored
+names the status or the host only, never the topic or the token. A topic on
+a public server is readable by whoever knows its name: Settings →
+Notifications offers a random 24-character one.
 
 - **Dedupe**: `(user_id, dedupe_key)` is unique; telling the same thing again
   stores nothing and queues nothing.
@@ -1944,8 +1956,9 @@ it is shown only to its owner, and the 96-bit suffix is not guessable.
   500 per user; closed delivery rows after 14 days.
 - **Leaving a workspace**: `forget(user, workspace)` deletes what the user was
   told about it and its queued deliveries.
-- **Secrets**: none in the tables. VAPID keys (`push`) and the ntfy token and
-  topic secret stay in the environment.
+- **Secrets**: VAPID keys (`push`) stay in the environment. A user's ntfy
+  token is the one secret in the tables (`notification_settings.ntfy_token`),
+  write-only over HTTP and sealed where the application has a keyring.
 
 ## Testing helpers
 

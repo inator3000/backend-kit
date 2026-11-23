@@ -17,19 +17,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..api_models import StrictResponseModel
 from ..http_error_responses import application_error_responses
 from ..rate_limit import SlidingWindowRateLimiter
-from ..uow import close_clean_read_transaction
 from ..validation import StrictRequestModel
 from .errors import (
     NOTIFICATION_ERROR_CATALOG,
     NOTIFICATION_INVALID_CURSOR,
+    NOTIFICATION_INVALID_NTFY,
     NOTIFICATION_INVALID_QUIET_HOURS,
     NOTIFICATION_NOT_FOUND,
+    NOTIFICATION_NTFY_NOT_SET,
     NOTIFICATION_UNKNOWN_CHANNEL,
     NOTIFICATION_UNKNOWN_EVENT,
     NotificationErrorRoute,
 )
-from .ntfy import NtfySender
-from .service import MAX_PAGE, Notifier, QuietHours
+from .ntfy import MAX_NTFY_TOKEN_LENGTH, MAX_NTFY_URL_LENGTH, NtfySender
+from .service import KEEP, MAX_PAGE, Notifier, NtfyUpdate, QuietHours
 
 
 def _responses(*codes: str) -> dict[int | str, dict[str, Any]]:
@@ -91,28 +92,38 @@ class QuietHoursOut(StrictResponseModel):
     time_zone: str
 
 
-class NtfyTopicOut(StrictResponseModel):
-    """The caller's own topic: what they subscribe to in the ntfy app."""
+class NtfySettingsOut(StrictResponseModel):
+    """The caller's topic URL (None: no ntfy for them) and whether an access
+    token is set. The token itself is never answered."""
 
-    server: str
-    topic: str
-    subscribe_url: str
+    url: str | None
+    token_set: bool
 
 
 class PreferencesOut(StrictResponseModel):
     events: list[EventPreferenceOut]
     channels: list[ChannelOut]
     quiet_hours: QuietHoursOut
-    ntfy: NtfyTopicOut | None
+    ntfy: NtfySettingsOut | None
 
 
 class NtfyTestOut(StrictResponseModel):
     sent: bool
+    error: str | None
+
+
+class NtfyIn(StrictRequestModel):
+    """``url``: the topic URL, None or empty to turn ntfy off. ``token``:
+    left out keeps the saved one, None or empty removes it."""
+
+    url: str | None = Field(default=None, max_length=MAX_NTFY_URL_LENGTH + 64)
+    token: str | None = Field(default=None, max_length=MAX_NTFY_TOKEN_LENGTH)
 
 
 class PreferencesIn(StrictRequestModel):
     events: dict[str, dict[str, bool]] = Field(default_factory=dict)
     quiet_hours: QuietHoursModel | None = None
+    ntfy: NtfyIn | None = None
 
 
 @dataclass(frozen=True)
@@ -122,9 +133,10 @@ class NotificationsRouterConfig:
     statement timeout and test overrides apply); a route that changes
     something commits it.
 
-    With ``ntfy`` (the application's :class:`NtfySender`) the preferences
-    show the caller their topic and ``POST {prefix}/ntfy/test`` publishes a
-    test message to it, at most ``ntfy_test_rate_limit_per_minute`` a minute.
+    With ``ntfy`` (the application's :class:`NtfySender`) each user sets their
+    own topic URL and access token in the preferences, and
+    ``POST {prefix}/ntfy/test`` publishes a test message to the saved topic,
+    at most ``ntfy_test_rate_limit_per_minute`` a minute.
     """
 
     notifier: Notifier
@@ -148,7 +160,7 @@ def create_notifications_router(
     current_user = Depends(cfg.get_current_user)
     database = Depends(cfg.get_db)
     notifier = cfg.notifier
-    ntfy_config = cfg.ntfy.config if cfg.ntfy is not None else None
+    ntfy = cfg.ntfy
 
     @router.get("", response_model=NotificationPageOut, responses=_responses(NOTIFICATION_INVALID_CURSOR))
     async def list_notifications(
@@ -203,42 +215,54 @@ def create_notifications_router(
     async def get_preferences(
         user: Any = current_user, session: AsyncSession = database
     ) -> dict[str, Any]:
-        return await notifier.preferences_view(session, cfg.user_id(user), ntfy=ntfy_config)
+        return await notifier.preferences_view(session, cfg.user_id(user), ntfy=ntfy)
 
     @router.put(
         "/preferences",
         response_model=PreferencesOut,
         responses=_responses(
-            NOTIFICATION_UNKNOWN_EVENT, NOTIFICATION_UNKNOWN_CHANNEL, NOTIFICATION_INVALID_QUIET_HOURS
+            NOTIFICATION_UNKNOWN_EVENT,
+            NOTIFICATION_UNKNOWN_CHANNEL,
+            NOTIFICATION_INVALID_QUIET_HOURS,
+            NOTIFICATION_INVALID_NTFY,
         ),
     )
     async def put_preferences(
         payload: PreferencesIn, user: Any = current_user, session: AsyncSession = database
     ) -> dict[str, Any]:
         quiet = payload.quiet_hours
+        given = payload.ntfy
         return await notifier.save_preferences(
             session,
             cfg.user_id(user),
             payload.events,
             QuietHours(quiet.quiet_from, quiet.quiet_to, quiet.time_zone) if quiet is not None else None,
-            ntfy=ntfy_config,
+            ntfy=ntfy,
+            ntfy_update=(
+                NtfyUpdate(given.url, given.token if "token" in given.model_fields_set else KEEP)
+                if given is not None
+                else None
+            ),
         )
 
-    ntfy = cfg.ntfy
     if ntfy is not None:
         limiter = SlidingWindowRateLimiter(
             limit=cfg.ntfy_test_rate_limit_per_minute,
             detail="Too many test messages; retry after the Retry-After delay",
         )
 
-        @router.post("/ntfy/test", response_model=NtfyTestOut, dependencies=[Depends(limiter)])
-        async def ntfy_test(user: Any = current_user, session: AsyncSession = database) -> dict[str, bool]:
-            user_id = cfg.user_id(user)
-            # Up to the sender's timeout on the ntfy server: not inside the
-            # read transaction signing in opened, nor holding its connection.
-            await close_clean_read_transaction(session)
-            result = await ntfy.send(user_id, cfg.ntfy_test_title, cfg.ntfy_test_body)
-            return {"sent": result.status == "sent"}
+        @router.post(
+            "/ntfy/test",
+            response_model=NtfyTestOut,
+            dependencies=[Depends(limiter)],
+            responses=_responses(NOTIFICATION_NTFY_NOT_SET),
+        )
+        async def ntfy_test(user: Any = current_user, session: AsyncSession = database) -> dict[str, Any]:
+            result = await notifier.send_ntfy_test(
+                session, cfg.user_id(user), ntfy, cfg.ntfy_test_title, cfg.ntfy_test_body
+            )
+            sent = result.status == "sent"
+            return {"sent": sent, "error": None if sent else result.error}
 
     return router
 

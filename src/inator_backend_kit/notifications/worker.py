@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..datetimes import as_utc, iana_timezone
 from ..leases import Lease, LeaseQueue, exponential_backoff
 from .events import Channel
+from .ntfy import NtfyTarget
 from .quiet import quiet_until
 from .service import Notifier
 
@@ -59,7 +60,9 @@ class NtfyResultLike(Protocol):
 class NtfySending(Protocol):
     """:class:`~inator_backend_kit.notifications.NtfySender`'s ``send``."""
 
-    def send(self, user_id: Any, title: str, body: str = "", **options: Any) -> Awaitable[NtfyResultLike]: ...
+    def send(
+        self, target: NtfyTarget, title: str, body: str = "", *, url: str | None = None
+    ) -> Awaitable[NtfyResultLike]: ...
 
 
 def _failed(now: datetime) -> dict[str, Any]:
@@ -80,8 +83,9 @@ class DeliveryWorker:
 
     ``sessions`` makes an ``AsyncSession`` (an ``async_sessionmaker``);
     ``push`` is the application's push sender, ``None`` when it has no VAPID
-    keys, and ``ntfy`` its :class:`NtfySender`, ``None`` without ``NTFY_URL``
-    (rows queued for a channel the server lacks are skipped).
+    keys, and ``ntfy`` its :class:`NtfySender`, ``None`` for an application
+    without ntfy (rows queued for a channel the server lacks are skipped).
+    Each ntfy row goes to its user's topic URL as it is when it is sent.
     """
 
     notifier: Notifier
@@ -162,7 +166,12 @@ class DeliveryWorker:
             return await self._close(lease, now, Outcome("skipped", "turned off"))
         if now - as_utc(notification.created_at) > STALE_AFTER:
             return await self._close(lease, now, Outcome("skipped", "stale"))
-        outcome = await self._send(Channel(row.channel), notification)
+        target = (
+            NtfyTarget(settings.ntfy_url, settings.ntfy_token or None)
+            if settings is not None and settings.ntfy_url
+            else None
+        )
+        outcome = await self._send(Channel(row.channel), notification, target)
         if outcome.status == "retry":
             exhausted = (lease.attempts or 0) >= self.max_attempts
             async with self.sessions() as session, session.begin():
@@ -176,7 +185,7 @@ class DeliveryWorker:
             return 0
         return await self._close(lease, now, outcome)
 
-    async def _send(self, channel: Channel, notification: Any) -> Outcome:
+    async def _send(self, channel: Channel, notification: Any, ntfy: NtfyTarget | None) -> Outcome:
         if channel is Channel.PUSH:
             if self.push is None:
                 return Outcome("skipped", "push is off on this server")
@@ -196,8 +205,10 @@ class DeliveryWorker:
         if channel is Channel.NTFY:
             if self.ntfy is None:
                 return Outcome("skipped", "ntfy is off on this server")
+            if ntfy is None:
+                return Outcome("skipped", "no ntfy topic")
             result = await self.ntfy.send(
-                notification.user_id, notification.title, notification.body, url=notification.url
+                ntfy, notification.title, notification.body, url=notification.url
             )
             return Outcome(result.status, result.error)
         return Outcome("skipped", f"no sender for {channel.value}")

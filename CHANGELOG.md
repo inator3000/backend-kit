@@ -23,12 +23,19 @@ Releases before this file existed are described in their
   refusals are `NotificationError` codes (`NOTIFICATION_ERROR_CATALOG`),
   rendered by the routes. Provisional until Thinginator3000 runs it.
   **Migration**: an application that adopts it adds the four tables.
-- ntfy channel: `NtfySender` publishes to the operator's ntfy server
-  (`NTFY_URL`, `NTFY_TOPIC_SECRET`, optional `NTFY_TOKEN`;
-  `ntfy_config_from_env`) on a per-account topic derived from the secret,
-  so no user URL is stored or dialled. 429/5xx/unreachable retried, other
-  refusals `failed`; stored reasons name no topic or token. The preferences
-  show the caller their topic; `POST /notifications/ntfy/test` sends a test.
+- ntfy channel, per user: each user sets their own topic URL
+  (`https://ntfy.sh/<topic>` or their own server) and an optional access
+  token in the preferences (`ntfy: {url, token}`; answered as
+  `{url, token_set}`, the token never). No deployment setting; no topic URL,
+  no ntfy for that user. `NtfySender(policy=, public_origin=)` checks each
+  URL with `OutboundTargetPolicy` on save and before each publish, dials the
+  address it judged, and refuses private, loopback, link-local and metadata
+  targets unless the policy opens them; plain http only for such an opened
+  address. 429/5xx/unreachable retried, other refusals and redirects
+  `failed`; stored reasons name no topic or token. A token is not carried to
+  another server. `POST /notifications/ntfy/test` sends a test to the saved
+  topic. `NotificationSettingsMixin` gains `ntfy_url` and `ntfy_token`
+  (`__ntfy_token_type__` for `EncryptedText`).
 
 ## 2.0.0 — 2026-11-23
 
