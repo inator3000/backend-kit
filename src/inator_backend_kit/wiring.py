@@ -315,7 +315,7 @@ def create_auth_bundle(
 
     ``invite_max_unused_per_user`` becomes the invites router's
     ``InvitesConfig.max_unused_per_user``. An invite lasts ``INVITE_TTL_DAYS``
-    days from the environment (1 to 30, 7 when unset); nothing in code sets
+    days from the environment (at least 1, 7 when unset); nothing in code sets
     it. ``invite_failure_limit`` and
     ``invite_failure_window_seconds`` cap failed invite redemptions from all
     clients together (``AuthConfig`` describes them and their trade-off).

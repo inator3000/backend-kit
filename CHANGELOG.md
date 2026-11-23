@@ -31,10 +31,12 @@ kit together with this release.
 
 ### Added
 
-- `INVITE_TTL_DAYS` (1 to 30, 7 when unset): every new invite's lifetime,
-  read when the routers are built; a value out of range or not a whole
-  number stops the application: `INVITE_TTL_DAYS must be between 1 and 30,
-  got 31`, `INVITE_TTL_DAYS must be an integer, got 'seven'`.
+- `INVITE_TTL_DAYS` (a whole number, at least 1, no upper limit; 7 when
+  unset): every new invite's lifetime, read when the routers are built; 0,
+  a negative number or anything that is not a whole number stops the
+  application: `INVITE_TTL_DAYS must be at least 1, got 0`,
+  `INVITE_TTL_DAYS must be an integer, got 'abc'`. (A lifetime past year
+  9999, which no datetime holds, is refused the same way.)
 
 ### Follow-up
 

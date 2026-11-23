@@ -286,7 +286,7 @@ async def test_a_request_that_names_a_lifetime_is_refused(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("days", [1, 30])
+@pytest.mark.parametrize("days", [1, 30, 90, 3650])
 async def test_the_lifetime_comes_from_invite_ttl_days(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -302,15 +302,16 @@ async def test_the_lifetime_comes_from_invite_ttl_days(
 @pytest.mark.parametrize(
     ("value", "message"),
     [
-        ("0", "INVITE_TTL_DAYS must be between 1 and 30, got 0"),
-        ("31", "INVITE_TTL_DAYS must be between 1 and 30, got 31"),
-        ("-7", "INVITE_TTL_DAYS must be between 1 and 30, got -7"),
-        ("seven", "INVITE_TTL_DAYS must be an integer, got 'seven'"),
+        ("0", "INVITE_TTL_DAYS must be at least 1, got 0"),
+        ("-1", "INVITE_TTL_DAYS must be at least 1, got -1"),
+        ("abc", "INVITE_TTL_DAYS must be an integer, got 'abc'"),
+        ("2.5", "INVITE_TTL_DAYS must be an integer, got '2.5'"),
         ("7d", "INVITE_TTL_DAYS must be an integer, got '7d'"),
         ("", "INVITE_TTL_DAYS must be an integer, got ''"),
+        ("99999999", "INVITE_TTL_DAYS=99999999 reaches past the last date this server can store"),
     ],
 )
-def test_an_invite_ttl_days_out_of_range_refuses_to_start(
+def test_an_invite_ttl_days_that_is_not_a_positive_whole_number_refuses_to_start(
     monkeypatch: pytest.MonkeyPatch, value: str, message: str
 ) -> None:
     monkeypatch.setenv("INVITE_TTL_DAYS", value)

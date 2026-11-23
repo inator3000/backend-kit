@@ -144,10 +144,11 @@ sends `BOOTSTRAP_CODE` as its invite code and becomes the instance's admin.
 
 ## Invite lifetime: `INVITE_TTL_DAYS`
 
-How many days a new invite code works: a whole number from 1 to 30, 7 when
-unset. It is read when the application starts; a value out of range (or not
-a number) stops it: `RuntimeError: INVITE_TTL_DAYS must be between 1 and 30,
-got 45`. There is no setting for it in the application, for an admin, in
+How many days a new invite code works: a whole number, at least 1, 7 when
+unset; there is no upper limit (`90`, `365` are fine). It is read when the
+application starts; 0, a negative number or anything that is not a whole
+number stops it: `RuntimeError: INVITE_TTL_DAYS must be at least 1, got 0`,
+`RuntimeError: INVITE_TTL_DAYS must be an integer, got 'abc'`. There is no setting for it in the application, for an admin, in
 code or in the invite request. `.env.example` lists it commented out, at its
 default.
 

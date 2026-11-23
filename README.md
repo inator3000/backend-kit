@@ -3452,10 +3452,11 @@ dependency after `authenticate`.
 
 Any signed-in user may generate invites through `POST /invites` (or only
 admins: `invite_creators`). An invite lasts `INVITE_TTL_DAYS` days, from the
-server's environment: a whole number from 1 to 30, 7 when unset. It is read
-when the routers are built, so a value out of range stops the application
-at startup (`RuntimeError: INVITE_TTL_DAYS must be between 1 and 30, got
-45`). Neither the application's code, an admin nor the request sets it:
+server's environment: a whole number, at least 1 (no upper limit), 7 when
+unset. It is read when the routers are built, so 0, a negative number or
+anything that is not a whole number stops the application at startup
+(`RuntimeError: INVITE_TTL_DAYS must be at least 1, got 0`,
+`INVITE_TTL_DAYS must be an integer, got 'abc'`). Neither the application's code, an admin nor the request sets it:
 `POST /invites` takes only `note`, and a body that names a lifetime
 (`expiresIn`) gets 422 as an unknown field. The invite model needs an
 `expires_at` column.

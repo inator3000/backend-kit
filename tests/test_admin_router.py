@@ -381,7 +381,7 @@ async def test_invite_ttl_days_sets_an_invites_lifetime(
 ) -> None:
     from datetime import timedelta
 
-    monkeypatch.setenv("INVITE_TTL_DAYS", "3")
+    monkeypatch.setenv("INVITE_TTL_DAYS", "90")
     deployed = await deploy(sqlite_url(tmp_path))
     try:
         async with running(deployed), client(deployed.app) as http:
@@ -390,15 +390,15 @@ async def test_invite_ttl_days_sets_an_invites_lifetime(
     finally:
         await deployed.engine.dispose()
 
-    assert timedelta(days=2, hours=23) < _days_left(created) <= timedelta(days=3)
+    assert timedelta(days=89, hours=23) < _days_left(created) <= timedelta(days=90)
 
 
 @pytest.mark.asyncio
 async def test_an_invite_ttl_days_out_of_range_stops_the_server_starting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("INVITE_TTL_DAYS", "45")
-    with pytest.raises(RuntimeError, match=r"^INVITE_TTL_DAYS must be between 1 and 30, got 45$"):
+    monkeypatch.setenv("INVITE_TTL_DAYS", "0")
+    with pytest.raises(RuntimeError, match=r"^INVITE_TTL_DAYS must be at least 1, got 0$"):
         await deploy(sqlite_url(tmp_path))
 
 

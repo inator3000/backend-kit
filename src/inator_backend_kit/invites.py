@@ -9,9 +9,9 @@
   GET    /invites/settings  — whether the caller may create one
                               (with a ``setting_model``)
 
-An invite lasts ``INVITE_TTL_DAYS`` days (1 to 30, 7 when unset), read from
-the environment when the router is built: a value out of range refuses to
-start. Nothing else sets it: not the application's code, not an admin, not
+An invite lasts ``INVITE_TTL_DAYS`` days (a whole number, at least 1; 7 when
+unset), read from the environment when the router is built: 0, a negative
+number or anything that is not a whole number refuses to start. Nothing else sets it: not the application's code, not an admin, not
 the request (a POST that sends a lifetime is refused as an unknown field).
 
 An invite model with ``code_hint`` (``InviteCodeHintMixin``) stores hashes:
@@ -68,23 +68,25 @@ from .validation import StrictRequestModel, bounded_string, validate_storable_te
 
 INVITE_TTL_ENV = "INVITE_TTL_DAYS"
 DEFAULT_INVITE_TTL_DAYS = 7
-MAX_INVITE_TTL_DAYS = 30
 
 
 def invite_ttl_days(*, environ: Mapping[str, str] | None = None) -> int:
-    """How many days a new invite lasts: ``INVITE_TTL_DAYS``, 1 to 30, 7 when unset.
+    """How many days a new invite lasts: ``INVITE_TTL_DAYS``, at least 1, 7 when unset.
 
-    A value that is not a whole number in range raises ``RuntimeError``
-    naming the variable, so the server does not start with it.
+    0, a negative number or a value that is not a whole number raises
+    ``RuntimeError`` naming the variable, so the server does not start with
+    it. There is no upper limit but the calendar's: a lifetime that reaches
+    past the last date a datetime holds (year 9999) is refused the same way.
     """
 
-    return env_int(
-        INVITE_TTL_ENV,
-        DEFAULT_INVITE_TTL_DAYS,
-        minimum=1,
-        maximum=MAX_INVITE_TTL_DAYS,
-        environ=environ,
-    )
+    days = env_int(INVITE_TTL_ENV, DEFAULT_INVITE_TTL_DAYS, minimum=1, environ=environ)
+    try:
+        datetime.now(timezone.utc) + timedelta(days=days)
+    except OverflowError:
+        raise RuntimeError(
+            f"{INVITE_TTL_ENV}={days} reaches past the last date this server can store"
+        ) from None
+    return days
 DEFAULT_INVITE_MAX_UNUSED_PER_USER = 5
 
 
