@@ -14,8 +14,9 @@ Releases before this file existed are described in their
   `(event, channel, user_id)`. A migration written as the README shows was
   refused by the head-schema check ("primary key differs from the runtime
   contract"), and one user's choices were not one range of the key. An
-  application that already created the table under 2.1.0 orders its key the
-  same way in a migration.
+  application that already created the table under 2.1.0 must drop and
+  re-create its primary key as `(user_id, event, channel)` in a migration
+  before the 2.1.1 head-schema check accepts it.
 
 ## 2.1.0 — 2026-11-23
 

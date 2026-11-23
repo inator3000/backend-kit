@@ -22,6 +22,7 @@ from fastapi import FastAPI, Header, HTTPException
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from inator_backend_kit import MetadataSchemaContract
 from inator_backend_kit.ids import uuid7
 from inator_backend_kit.notifications import (
     Channel,
@@ -546,26 +547,38 @@ async def test_saving_preferences_answers_what_was_saved_and_a_failure_saves_not
     assert after["events"][0]["channels"]["push"] is False
 
 
-def test_the_preferences_key_is_in_the_order_a_migration_from_the_readme_writes() -> None:
-    # README: `notification_preferences` is keyed (user_id, event, channel). The
-    # head-schema check (MetadataSchemaContract) compares the key's order, so a
-    # migration written that way is refused unless the model has the same order.
-    engine = sa.create_engine("sqlite://")
+@pytest.mark.parametrize(
+    ("key", "accepted"),
+    [(("user_id", "event", "channel"), True), (("event", "channel", "user_id"), False)],
+    ids=["the README's order", "2.1.0's order"],
+)
+def test_the_head_schema_check_takes_a_migration_keyed_as_the_readme_says(
+    key: tuple[str, ...], accepted: bool
+) -> None:
+    # README: notification_preferences is keyed (user_id, event, channel). A
+    # migration is the model's table with its key written out in some order.
+    runtime = sa.MetaData()
+    User.__table__.to_metadata(runtime)
+    NotificationPreference.__table__.to_metadata(runtime)
     migrated = sa.MetaData()
-    sa.Table("users", migrated, sa.Column("id", sa.Uuid(), primary_key=True))
-    sa.Table(
-        "notification_preferences",
-        migrated,
-        sa.Column("user_id", sa.Uuid(), sa.ForeignKey("users.id"), nullable=False),
-        sa.Column("event", sa.String(64), nullable=False),
-        sa.Column("channel", sa.String(16), nullable=False),
-        sa.PrimaryKeyConstraint("user_id", "event", "channel"),
+    User.__table__.to_metadata(migrated)
+    NotificationPreference.__table__.to_metadata(migrated).append_constraint(
+        sa.PrimaryKeyConstraint(*key)
     )
+    engine = sa.create_engine("sqlite://")
     try:
         with engine.begin() as connection:
             migrated.create_all(connection)
-            found = sa.inspect(connection).get_pk_constraint("notification_preferences")
-        expected = [column.name for column in NotificationPreference.__table__.primary_key.columns]
-        assert found["constrained_columns"] == expected == ["user_id", "event", "channel"]
+            connection.exec_driver_sql(
+                "CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)"
+            )
+            connection.exec_driver_sql("INSERT INTO alembic_version VALUES ('head1')")
+        with engine.connect() as connection:
+            check = MetadataSchemaContract.build(runtime)
+            if accepted:
+                check(connection, "head1")
+            else:
+                with pytest.raises(RuntimeError, match="primary key differs"):
+                    check(connection, "head1")
     finally:
         engine.dispose()
