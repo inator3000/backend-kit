@@ -1846,7 +1846,12 @@ Withdraw is for the notification that became wrong, not a routine message.
 
 `inator_backend_kit.notifications` stores what an application tells its
 users and delivers it. The bell and Settings → Notifications are the UI kit's
-`NotificationBell` and `NotificationPreferences`.
+`NotificationBell` and `NotificationPreferences` (`@inator/ui-kit` 2.1.0,
+ui-kit #311).
+
+**Provisional** until Thinginator3000 (thinginator3000#342), the first
+application, runs it with that UI kit release: the module may change in a
+minor release until then.
 
 ```python
 from inator_backend_kit.notifications import (
@@ -1913,13 +1918,24 @@ it is shown only to its owner, and the 96-bit suffix is not guessable.
 - **Dedupe**: `(user_id, dedupe_key)` is unique; telling the same thing again
   stores nothing and queues nothing.
 - **Preferences**: no row means the event's default; a choice equal to the
-  default deletes its row. An event with every channel off stores nothing;
-  inbox off but push on stores the row already read (the push's source).
+  default deletes its row, any other is one upsert (two saves at once both
+  land). An event with every channel off stores nothing; inbox off but push
+  or ntfy on stores the row already read, as the delivery's source: the bell
+  never counts it, and its list shows it among the read ones (a record of
+  what was sent).
+- **Routes**: each makes one call to the `Notifier`, whose commands
+  (`set_read`, `mark_all_read`, `save_preferences`) own their transaction and
+  build the answer before the commit. Refusals are `NotificationError` codes
+  the routes render themselves (`NOTIFICATION_ERROR_CATALOG`): 404
+  `notification.not_found` (another account's looks the same), 400
+  `notification.unknown_event` / `unknown_channel` / `invalid_quiet_hours` /
+  `invalid_cursor`.
 - **Delivery**: one `notification_deliveries` row per notification × channel,
   leased (60 s), 8 attempts with 30 s·2ⁿ backoff up to an hour; delivered →
   `sent`, no devices → `skipped`, every push service failing → retried, a push
   a day late → `skipped` (`stale`). A channel turned off after queueing is
-  skipped.
+  skipped. A row whose attempts are spent ends `failed`, whether the sender
+  kept failing, raised, or the worker died holding its last lease.
 - **Quiet hours**: `from`–`to` on the user's zone (may wrap midnight). A push
   queued inside waits for the end; quiet hours set after queueing delay it
   without spending an attempt. The inbox is never held.

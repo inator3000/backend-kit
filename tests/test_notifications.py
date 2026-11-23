@@ -450,21 +450,23 @@ async def test_preferences_round_trip_with_defaults_and_quiet_hours(db) -> None:
         body = saved.json()
         assert body["events"][0]["channels"] == {"inbox": True, "push": True, "ntfy": False}
         assert body["quiet_hours"] == {"from": "22:00:00", "to": "07:00:00", "time_zone": "Europe/Kyiv"}
-        assert (
-            await http.put("/notifications/preferences", json={"events": {"nope.event": {"push": True}}})
-        ).status_code == 422
-        assert (
-            await http.put(
-                "/notifications/preferences",
-                json={"quiet_hours": {"from": "22:00:00", "time_zone": "Europe/Kyiv"}},
+        refusals = [
+            await http.put("/notifications/preferences", json=body)
+            for body in (
+                {"events": {"nope.event": {"push": True}}},
+                {"events": {"maintenance.due": {"pigeon": True}}},
+                {"quiet_hours": {"from": "22:00:00", "time_zone": "Europe/Kyiv"}},
+                {"quiet_hours": {"from": None, "to": None, "time_zone": "Mars/Base"}},
             )
-        ).status_code == 422
-        assert (
-            await http.put(
-                "/notifications/preferences",
-                json={"quiet_hours": {"from": None, "to": None, "time_zone": "Mars/Base"}},
-            )
-        ).status_code == 422
+        ]
+        assert [(r.status_code, r.json()["detail"]["code"]) for r in refusals] == [
+            (400, "notification.unknown_event"),
+            (400, "notification.unknown_channel"),
+            (400, "notification.invalid_quiet_hours"),
+            (400, "notification.invalid_quiet_hours"),
+        ]
+        # Nothing of a refused save was kept.
+        assert (await http.get("/notifications/preferences")).json() == body
 
 
 @pytest.mark.asyncio

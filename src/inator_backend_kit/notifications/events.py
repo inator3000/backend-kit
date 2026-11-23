@@ -33,6 +33,12 @@ class Channel(StrEnum):
 DELIVERED_CHANNELS: tuple[Channel, ...] = (Channel.PUSH, Channel.NTFY)
 """Channels the outbox worker delivers (everything but the inbox)."""
 
+CHANNEL_LABELS: dict[Channel, str] = {
+    Channel.INBOX: "In app",
+    Channel.PUSH: "Push",
+    Channel.NTFY: "ntfy",
+}
+
 
 @dataclass(frozen=True)
 class NotificationEvent:
@@ -84,6 +90,7 @@ class EventRegistry:
 
 
 __all__ = [
+    "CHANNEL_LABELS",
     "DELIVERED_CHANNELS",
     "MAX_EVENT_KEY_LENGTH",
     "Channel",

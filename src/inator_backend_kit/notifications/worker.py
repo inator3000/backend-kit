@@ -62,6 +62,12 @@ class NtfySending(Protocol):
     def send(self, user_id: Any, title: str, body: str = "", **options: Any) -> Awaitable[NtfyResultLike]: ...
 
 
+def _failed(now: datetime) -> dict[str, Any]:
+    """What closes a row whose attempts are spent, however they were spent."""
+
+    return {"status": "failed", "finished_at": now}
+
+
 @dataclass(frozen=True)
 class Outcome:
     status: str  # sent, skipped, failed, or "retry"
@@ -92,6 +98,7 @@ class DeliveryWorker:
             lease_seconds=LEASE_SECONDS,
             max_attempts=self.max_attempts,
             backoff=self.backoff,
+            exhausted_values=_failed,
         )
 
     async def run_once(self, now: datetime | None = None) -> int:
@@ -106,8 +113,15 @@ class DeliveryWorker:
                 finished += await self._deliver(lease, now)
             except Exception:
                 LOGGER.exception("A notification delivery failed unexpectedly")
+                exhausted = (lease.attempts or 0) >= self.max_attempts
                 async with self.sessions() as session, session.begin():
-                    await self.queue.fail(session, lease, error="unexpected error", now=now)
+                    await self.queue.fail(
+                        session,
+                        lease,
+                        error="unexpected error",
+                        values=_failed(now) if exhausted else None,
+                        now=now,
+                    )
         return finished
 
     async def _deliver(self, lease: Lease, now: datetime) -> int:
@@ -156,7 +170,7 @@ class DeliveryWorker:
                     session,
                     lease,
                     error=outcome.error,
-                    values={"status": "failed", "finished_at": now} if exhausted else None,
+                    values=_failed(now) if exhausted else None,
                     now=now,
                 )
             return 0

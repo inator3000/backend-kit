@@ -3,6 +3,11 @@
 :meth:`Notifier.notify` runs in the producer's own transaction (an outbox):
 the inbox row and one delivery row per channel the user wants commit with
 the change that caused them, or not at all. The worker delivers the rest.
+
+The routes' commands (:meth:`Notifier.set_read`, :meth:`Notifier.mark_all_read`,
+:meth:`Notifier.save_preferences`) each own their transaction through a unit
+of work and build their answer before it commits; the other methods never
+commit.
 """
 
 from __future__ import annotations
@@ -21,7 +26,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..datetimes import iana_timezone
 from ..ids import uuid7
-from .events import DELIVERED_CHANNELS, Channel, EventRegistry
+from ..uow import SQLAlchemyUnitOfWork
+from .errors import (
+    InvalidCursor,
+    InvalidQuietHours,
+    NotificationNotFound,
+    UnknownChannel,
+    UnknownEvent,
+)
+from .events import CHANNEL_LABELS, DELIVERED_CHANNELS, Channel, EventRegistry
 from .models import (
     DEFAULT_TIME_ZONE,
     MAX_BODY_LENGTH,
@@ -94,7 +107,7 @@ def _decode_cursor(cursor: str) -> tuple[datetime, UUID]:
         stamp, id_ = raw.split("|", 1)
         return datetime.fromisoformat(stamp), UUID(id_)
     except (ValueError, UnicodeDecodeError, binascii.Error):
-        raise ValueError("the cursor is not one this list gave out") from None
+        raise InvalidCursor() from None
 
 
 def _insert(session: AsyncSession, table: Any) -> Any:
@@ -233,11 +246,23 @@ class Notifier:
             declared = self.events[key]
             for channel, enabled in channels.items():
                 channel = Channel(channel)
-                where = (p.user_id == user_id, p.event == key, p.channel == channel.value)
-                await session.execute(sa.delete(p).where(*where))
-                if enabled != declared.default(channel):
-                    session.add(p(user_id=user_id, event=key, channel=channel.value, enabled=enabled))
-        await session.flush()
+                if enabled == declared.default(channel):
+                    await session.execute(
+                        sa.delete(p).where(
+                            p.user_id == user_id, p.event == key, p.channel == channel.value
+                        )
+                    )
+                    continue
+                # One statement: two saves at once both land, the later one wins.
+                insert = _insert(session, p).values(
+                    user_id=user_id, event=key, channel=channel.value, enabled=enabled
+                )
+                await session.execute(
+                    insert.on_conflict_do_update(
+                        index_elements=["user_id", "event", "channel"],
+                        set_={"enabled": insert.excluded.enabled, "updated_at": sa.func.now()},
+                    )
+                )
 
     async def quiet_hours(self, session: AsyncSession, user_id: Any) -> QuietHours:
         row = await session.get(self.tables.settings, user_id)
@@ -249,13 +274,17 @@ class Notifier:
         if (quiet.quiet_from is None) != (quiet.quiet_to is None):
             raise ValueError("quiet hours need both a start and an end, or neither")
         iana_timezone(quiet.time_zone)
-        row = await session.get(self.tables.settings, user_id, with_for_update=True)
-        if row is None:
-            row = self.tables.settings(user_id=user_id)
-            session.add(row)
-        row.quiet_from, row.quiet_to, row.time_zone = quiet.quiet_from, quiet.quiet_to, quiet.time_zone
-        row.updated_at = datetime.now(UTC)
-        await session.flush()
+        values = {
+            "quiet_from": quiet.quiet_from,
+            "quiet_to": quiet.quiet_to,
+            "time_zone": quiet.time_zone,
+        }
+        insert = _insert(session, self.tables.settings).values(user_id=user_id, **values)
+        await session.execute(
+            insert.on_conflict_do_update(
+                index_elements=["user_id"], set_={**values, "updated_at": sa.func.now()}
+            )
+        )
 
     # -- the inbox ----------------------------------------------------------
 
@@ -319,6 +348,104 @@ class Notifier:
             where.append(sa.tuple_(n.created_at, n.id) <= sa.tuple_(seen.created_at, seen.id))
         result = await session.execute(sa.update(n).where(*where).values(read_at=datetime.now(UTC)))
         return int(result.rowcount or 0)
+
+    # -- the routes' commands -------------------------------------------------
+
+    async def set_read(self, session: AsyncSession, user_id: Any, id_: UUID, *, read: bool) -> None:
+        """Mark one of ``user_id``'s notifications read or unread;
+        :class:`NotificationNotFound` for another account's or none."""
+
+        async with SQLAlchemyUnitOfWork(session) as uow:
+            if not await self.mark(uow.session, user_id, id_, read=read):
+                raise NotificationNotFound()
+            await uow.commit()
+
+    async def mark_all_read(self, session: AsyncSession, user_id: Any, up_to: UUID | None) -> int:
+        async with SQLAlchemyUnitOfWork(session) as uow:
+            updated = await self.read_all(uow.session, user_id, up_to)
+            await uow.commit()
+        return updated
+
+    async def preferences_view(
+        self, session: AsyncSession, user_id: Any, *, ntfy: Any = None
+    ) -> dict[str, Any]:
+        """Settings → Notifications for ``user_id``: each event's channels,
+        the channels this server delivers, the quiet hours and, with
+        ``ntfy`` (an ``NtfyConfig``), the caller's own topic."""
+
+        chosen = await self.preferences(session, user_id)
+        quiet = await self.quiet_hours(session, user_id)
+        return {
+            "events": [
+                {
+                    "key": event.key,
+                    "label": event.label,
+                    "description": event.description,
+                    "channels": {channel.value: on for channel, on in chosen[event.key].items()},
+                }
+                for event in self.events
+            ],
+            "channels": [
+                {
+                    "key": channel.value,
+                    "label": CHANNEL_LABELS[channel],
+                    "available": channel in self.available,
+                }
+                for channel in Channel
+            ],
+            "quiet_hours": {
+                "quiet_from": quiet.quiet_from,
+                "quiet_to": quiet.quiet_to,
+                "time_zone": quiet.time_zone,
+            },
+            "ntfy": (
+                {
+                    "server": ntfy.url,
+                    "topic": ntfy.topic(user_id),
+                    "subscribe_url": ntfy.subscribe_url(user_id),
+                }
+                if ntfy is not None
+                else None
+            ),
+        }
+
+    async def save_preferences(
+        self,
+        session: AsyncSession,
+        user_id: Any,
+        events: Mapping[str, Mapping[str, bool]],
+        quiet: QuietHours | None = None,
+        *,
+        ntfy: Any = None,
+    ) -> dict[str, Any]:
+        """Save what Settings → Notifications sent and answer the saved view,
+        built before the commit: an answer that cannot be built saves
+        nothing."""
+
+        choices: dict[str, dict[Channel, bool]] = {}
+        for key, channels in events.items():
+            if key not in self.events:
+                raise UnknownEvent(key)
+            choices[key] = {}
+            for name, on in channels.items():
+                try:
+                    choices[key][Channel(name)] = on
+                except ValueError:
+                    raise UnknownChannel(name) from None
+        if quiet is not None:
+            if (quiet.quiet_from is None) != (quiet.quiet_to is None):
+                raise InvalidQuietHours("Quiet hours need both a start and an end, or neither")
+            try:
+                iana_timezone(quiet.time_zone)
+            except ValueError:
+                raise InvalidQuietHours("Unknown time zone") from None
+        async with SQLAlchemyUnitOfWork(session) as uow:
+            await self.set_preferences(uow.session, user_id, choices)
+            if quiet is not None:
+                await self.set_quiet_hours(uow.session, user_id, quiet)
+            view = await self.preferences_view(uow.session, user_id, ntfy=ntfy)
+            await uow.commit()
+        return view
 
     async def forget(self, session: AsyncSession, user_id: Any, workspace_id: UUID) -> int:
         """Delete what ``user_id`` was told about ``workspace_id``, with its

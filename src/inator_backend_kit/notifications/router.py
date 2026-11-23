@@ -10,23 +10,30 @@ from datetime import datetime, time
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api_models import StrictResponseModel
-from ..datetimes import iana_timezone
+from ..http_error_responses import application_error_responses
 from ..rate_limit import SlidingWindowRateLimiter
+from ..uow import close_clean_read_transaction
 from ..validation import StrictRequestModel
-from .events import Channel
+from .errors import (
+    NOTIFICATION_ERROR_CATALOG,
+    NOTIFICATION_INVALID_CURSOR,
+    NOTIFICATION_INVALID_QUIET_HOURS,
+    NOTIFICATION_NOT_FOUND,
+    NOTIFICATION_UNKNOWN_CHANNEL,
+    NOTIFICATION_UNKNOWN_EVENT,
+    NotificationErrorRoute,
+)
 from .ntfy import NtfySender
 from .service import MAX_PAGE, Notifier, QuietHours
 
-CHANNEL_LABELS: dict[Channel, str] = {
-    Channel.INBOX: "In app",
-    Channel.PUSH: "Push",
-    Channel.NTFY: "ntfy",
-}
+
+def _responses(*codes: str) -> dict[int | str, dict[str, Any]]:
+    return application_error_responses(NOTIFICATION_ERROR_CATALOG, *codes)
 
 
 class NotificationOut(StrictResponseModel):
@@ -130,62 +137,27 @@ class NotificationsRouterConfig:
     ntfy_test_rate_limit_per_minute: int = 6
 
 
-def _not_found() -> HTTPException:
-    return HTTPException(404, "No such notification")
-
-
 def create_notifications_router(
     cfg: NotificationsRouterConfig, *, prefix: str = "/notifications"
 ) -> APIRouter:
-    router = APIRouter(prefix=prefix, tags=["notifications"])
+    """Each route parses, makes one awaited call to the :class:`Notifier`
+    (whose commands own their transaction) and answers. Refusals are
+    :class:`NotificationError` codes, rendered by the routes themselves."""
+
+    router = APIRouter(prefix=prefix, tags=["notifications"], route_class=NotificationErrorRoute)
     current_user = Depends(cfg.get_current_user)
     database = Depends(cfg.get_db)
     notifier = cfg.notifier
+    ntfy_config = cfg.ntfy.config if cfg.ntfy is not None else None
 
-    async def preferences_of(session: AsyncSession, user_id: Any) -> dict[str, Any]:
-        chosen = await notifier.preferences(session, user_id)
-        quiet = await notifier.quiet_hours(session, user_id)
-        return {
-            "events": [
-                {
-                    "key": event.key,
-                    "label": event.label,
-                    "description": event.description,
-                    "channels": {channel.value: on for channel, on in chosen[event.key].items()},
-                }
-                for event in notifier.events
-            ],
-            "channels": [
-                {"key": channel.value, "label": CHANNEL_LABELS[channel], "available": channel in notifier.available}
-                for channel in Channel
-            ],
-            "quiet_hours": {
-                "quiet_from": quiet.quiet_from,
-                "quiet_to": quiet.quiet_to,
-                "time_zone": quiet.time_zone,
-            },
-            "ntfy": (
-                {
-                    "server": cfg.ntfy.config.url,
-                    "topic": cfg.ntfy.config.topic(user_id),
-                    "subscribe_url": cfg.ntfy.config.subscribe_url(user_id),
-                }
-                if cfg.ntfy is not None
-                else None
-            ),
-        }
-
-    @router.get("", response_model=NotificationPageOut)
+    @router.get("", response_model=NotificationPageOut, responses=_responses(NOTIFICATION_INVALID_CURSOR))
     async def list_notifications(
         cursor: Annotated[str | None, Query(max_length=200)] = None,
         limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 20,
         user: Any = current_user,
         session: AsyncSession = database,
     ) -> dict[str, Any]:
-        try:
-            page = await notifier.page(session, cfg.user_id(user), cursor=cursor, limit=limit)
-        except ValueError as error:
-            raise HTTPException(422, str(error)) from None
+        page = await notifier.page(session, cfg.user_id(user), cursor=cursor, limit=limit)
         return {
             "items": [NotificationOut.model_validate(row, from_attributes=True) for row in page.items],
             "next_cursor": page.next_cursor,
@@ -197,66 +169,60 @@ def create_notifications_router(
     ) -> dict[str, int]:
         return {"unread": await notifier.unread(session, cfg.user_id(user))}
 
-    async def _mark(session: AsyncSession, id_: UUID, user: Any, *, read: bool) -> Response:
-        if not await notifier.mark(session, cfg.user_id(user), id_, read=read):
-            raise _not_found()
-        await session.commit()
-        return Response(status_code=204)
-
-    @router.post("/{notification_id}/read", status_code=204, response_class=Response)
+    @router.post(
+        "/{notification_id}/read",
+        status_code=204,
+        response_class=Response,
+        responses=_responses(NOTIFICATION_NOT_FOUND),
+    )
     async def mark_read(
         notification_id: UUID, user: Any = current_user, session: AsyncSession = database
     ) -> Response:
-        return await _mark(session, notification_id, user, read=True)
+        await notifier.set_read(session, cfg.user_id(user), notification_id, read=True)
+        return Response(status_code=204)
 
-    @router.post("/{notification_id}/unread", status_code=204, response_class=Response)
+    @router.post(
+        "/{notification_id}/unread",
+        status_code=204,
+        response_class=Response,
+        responses=_responses(NOTIFICATION_NOT_FOUND),
+    )
     async def mark_unread(
         notification_id: UUID, user: Any = current_user, session: AsyncSession = database
     ) -> Response:
-        return await _mark(session, notification_id, user, read=False)
+        await notifier.set_read(session, cfg.user_id(user), notification_id, read=False)
+        return Response(status_code=204)
 
     @router.post("/read-all", response_model=ReadAllOut)
     async def read_all(
         payload: ReadAllIn, user: Any = current_user, session: AsyncSession = database
     ) -> dict[str, int]:
-        updated = await notifier.read_all(session, cfg.user_id(user), payload.up_to)
-        await session.commit()
-        return {"updated": updated}
+        return {"updated": await notifier.mark_all_read(session, cfg.user_id(user), payload.up_to)}
 
     @router.get("/preferences", response_model=PreferencesOut)
     async def get_preferences(
         user: Any = current_user, session: AsyncSession = database
     ) -> dict[str, Any]:
-        return await preferences_of(session, cfg.user_id(user))
+        return await notifier.preferences_view(session, cfg.user_id(user), ntfy=ntfy_config)
 
-    @router.put("/preferences", response_model=PreferencesOut)
+    @router.put(
+        "/preferences",
+        response_model=PreferencesOut,
+        responses=_responses(
+            NOTIFICATION_UNKNOWN_EVENT, NOTIFICATION_UNKNOWN_CHANNEL, NOTIFICATION_INVALID_QUIET_HOURS
+        ),
+    )
     async def put_preferences(
         payload: PreferencesIn, user: Any = current_user, session: AsyncSession = database
     ) -> dict[str, Any]:
-        choices: dict[str, dict[Channel, bool]] = {}
-        for key, channels in payload.events.items():
-            if key not in notifier.events:
-                raise HTTPException(422, f"No notification event {key}")
-            try:
-                choices[key] = {Channel(name): on for name, on in channels.items()}
-            except ValueError:
-                raise HTTPException(422, "Unknown channel") from None
         quiet = payload.quiet_hours
-        if quiet is not None:
-            if (quiet.quiet_from is None) != (quiet.quiet_to is None):
-                raise HTTPException(422, "Quiet hours need both a start and an end, or neither")
-            try:
-                iana_timezone(quiet.time_zone)
-            except ValueError:
-                raise HTTPException(422, "Unknown time zone") from None
-        user_id = cfg.user_id(user)
-        await notifier.set_preferences(session, user_id, choices)
-        if quiet is not None:
-            await notifier.set_quiet_hours(
-                session, user_id, QuietHours(quiet.quiet_from, quiet.quiet_to, quiet.time_zone)
-            )
-        await session.commit()
-        return await preferences_of(session, user_id)
+        return await notifier.save_preferences(
+            session,
+            cfg.user_id(user),
+            payload.events,
+            QuietHours(quiet.quiet_from, quiet.quiet_to, quiet.time_zone) if quiet is not None else None,
+            ntfy=ntfy_config,
+        )
 
     ntfy = cfg.ntfy
     if ntfy is not None:
@@ -266,8 +232,12 @@ def create_notifications_router(
         )
 
         @router.post("/ntfy/test", response_model=NtfyTestOut, dependencies=[Depends(limiter)])
-        async def ntfy_test(user: Any = current_user) -> dict[str, bool]:
-            result = await ntfy.send(cfg.user_id(user), cfg.ntfy_test_title, cfg.ntfy_test_body)
+        async def ntfy_test(user: Any = current_user, session: AsyncSession = database) -> dict[str, bool]:
+            user_id = cfg.user_id(user)
+            # Up to the sender's timeout on the ntfy server: not inside the
+            # read transaction signing in opened, nor holding its connection.
+            await close_clean_read_transaction(session)
+            result = await ntfy.send(user_id, cfg.ntfy_test_title, cfg.ntfy_test_body)
             return {"sent": result.status == "sent"}
 
     return router

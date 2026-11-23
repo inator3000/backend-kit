@@ -16,7 +16,8 @@ worker died was never claimed again and never marked failed, and a stale
   expiry ``lease_seconds`` ahead and one more attempt. A lease that expired
   is claimed again like any available row: that is the reclaim of a worker
   that died. With ``max_attempts``, a row whose lease expired on its last
-  attempt is closed instead, with ``last_error`` saying so.
+  attempt is closed instead, with ``last_error`` saying so and
+  ``exhausted_values(now)`` (a status, a finish time) written with it.
 - :meth:`LeaseQueue.complete`, :meth:`LeaseQueue.fail` and
   :meth:`LeaseQueue.extend` act only while the token still matches. They
   answer False when the lease was lost (expired and claimed by another
@@ -109,8 +110,12 @@ class LeaseQueue:
         max_attempts: int | None = None,
         backoff: Callable[[int], float] = exponential_backoff(),
         error_limit: int = 2000,
+        exhausted_values: Callable[[datetime], Mapping[str, Any]] | None = None,
     ) -> None:
         self.table: sa.Table = getattr(table, "__table__", table)
+        # Written with a row closed because its last attempt's lease ran
+        # out (a status column, a finish time), as ``fail(values=)`` is.
+        self.exhausted_values = exhausted_values
         primary_key = list(self.table.primary_key.columns)
         if len(primary_key) != 1:
             raise ValueError(f"{self.table.name} needs a single-column primary key")
@@ -254,6 +259,7 @@ class LeaseQueue:
                     self._expires_at.name: None,
                     self._available_at.name: None,
                     **self._error(EXPIRED_ON_LAST_ATTEMPT),
+                    **dict(self.exhausted_values(now) if self.exhausted_values else {}),
                 }
             )
         )

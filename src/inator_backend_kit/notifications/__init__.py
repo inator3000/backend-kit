@@ -9,7 +9,16 @@ runs :meth:`DeliveryWorker.run_once` and :meth:`Notifier.prune` as periodic
 jobs. README "Notifications" has the wiring.
 """
 
-from .events import DELIVERED_CHANNELS, Channel, EventRegistry, NotificationEvent
+from .errors import (
+    NOTIFICATION_ERROR_CATALOG,
+    NOTIFICATION_INVALID_CURSOR,
+    NOTIFICATION_INVALID_QUIET_HOURS,
+    NOTIFICATION_NOT_FOUND,
+    NOTIFICATION_UNKNOWN_CHANNEL,
+    NOTIFICATION_UNKNOWN_EVENT,
+    NotificationError,
+)
+from .events import CHANNEL_LABELS, DELIVERED_CHANNELS, Channel, EventRegistry, NotificationEvent
 from .models import (
     NotificationDeliveryMixin,
     NotificationMixin,
@@ -23,11 +32,19 @@ from .service import NotificationTables, Notifier, Page, QuietHours, url_problem
 from .worker import DeliveryWorker
 
 __all__ = [
+    "CHANNEL_LABELS",
     "DELIVERED_CHANNELS",
+    "NOTIFICATION_ERROR_CATALOG",
+    "NOTIFICATION_INVALID_CURSOR",
+    "NOTIFICATION_INVALID_QUIET_HOURS",
+    "NOTIFICATION_NOT_FOUND",
+    "NOTIFICATION_UNKNOWN_CHANNEL",
+    "NOTIFICATION_UNKNOWN_EVENT",
     "Channel",
     "DeliveryWorker",
     "EventRegistry",
     "NotificationDeliveryMixin",
+    "NotificationError",
     "NotificationEvent",
     "NotificationMixin",
     "NotificationPreferenceMixin",
