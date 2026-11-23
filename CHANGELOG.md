@@ -5,9 +5,36 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
-A breaking change: the invite lifetime is `INVITE_TTL_DAYS` and nothing
+## 2.0.0 — 2026-11-23
+
+A major release: the invite lifetime is `INVITE_TTL_DAYS` and nothing
 else. No compatibility layer; an application upgrades its code and its UI
-kit together with this release.
+kit (`@inator/ui-kit` 2.0.0) together with this release. Nothing else is
+removed: the deprecations announced for "2.0" (`fastapi_contracts`'
+inventory and snapshot, `workspace_twin_testing`, `create_auth_router`
+without `browser_session`, `token_requires_password` and the ignored
+`currentPassword` of `POST /tokens`) keep working, still warn, and now go
+in 3.0; so does the planned `__Host-` cookie rename.
+
+### Upgrading from 1.x
+
+1. Drop `invite_default_expires_in=` and `invite_max_expires_in=` from
+   `create_auth_bundle(...)` (and `default_expires_in` / `max_expires_in`
+   from an `InvitesConfig`, `invite_default_expires_in` /
+   `invite_max_expires_in` / `invite_has_expiry` from an `AdminConfig`).
+   Left in, they are a `TypeError` at import.
+2. Set `INVITE_TTL_DAYS` in the environment if 7 days is not the lifetime
+   you want (a whole number, at least 1). The value an admin picked in
+   Settings (`invites.default_expires_in`) is no longer read: an instance
+   that relied on it gets 7 days until `INVITE_TTL_DAYS` is set.
+3. An invite model without `expires_at` (never-expiring invites) is
+   refused when the router is built: add the column.
+4. Upgrade `@inator/ui-kit` to 2.0.0 in the same PR: a 1.x kit sends
+   `expiresIn`, now an unknown field (422), and reads the removed settings
+   fields. Regenerate a typed client from OpenAPI: the fields below are
+   gone from `AdminSettingsOut`, `AdminSettingsPatch`, `InviteSettingsOut`
+   and the invite create body.
+5. Invites created before the upgrade keep their stored `expires_at`.
 
 ### Removed (breaking)
 
