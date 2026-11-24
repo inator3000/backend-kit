@@ -56,7 +56,7 @@ leave one row and both answer 200.
 
    ```python
    async def can_view(db, viewer, owner_id):
-       return viewer.is_admin or await shares_a_workspace(db, viewer.id, owner_id)
+       return viewer.is_admin or await shares_a_workspace(db, viewer, owner_id)
    ```
 
 ## Routes
