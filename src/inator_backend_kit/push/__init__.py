@@ -7,6 +7,16 @@ the UI kit's service worker and ``usePushNotifications``; README "Web Push"
 has the wiring and the platform limits.
 """
 
+from .installation import (
+    LOCAL_VAPID_SUBJECT,
+    VAPID_KEY_FILE_ENV,
+    VAPID_KEY_FILE_NAME,
+    InstallationPush,
+    ensure_vapid_key_file,
+    push_for_installation,
+    vapid_config_for_installation,
+    vapid_key_path,
+)
 from .models import (
     DEFAULT_MAX_SUBSCRIPTIONS_PER_USER,
     IntegerPushSubscriptionMixin,
@@ -46,6 +56,14 @@ from .vapid import (
 )
 
 __all__ = [
+    "vapid_key_path",
+    "vapid_config_for_installation",
+    "push_for_installation",
+    "ensure_vapid_key_file",
+    "InstallationPush",
+    "VAPID_KEY_FILE_NAME",
+    "VAPID_KEY_FILE_ENV",
+    "LOCAL_VAPID_SUBJECT",
     "DEFAULT_MAX_SUBSCRIPTIONS_PER_USER",
     "DEFAULT_TTL_SECONDS",
     "DEFAULT_WITHDRAW_TTL_SECONDS",

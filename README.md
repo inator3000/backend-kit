@@ -1714,34 +1714,43 @@ and `registerPushServiceWorker`, `usePushNotifications` and
 
 ### Keys
 
-Generate the installation's VAPID key pair once and keep the private half
-with the deployment's other secrets:
+The VAPID key pair is installation state: each subscription is bound to the
+public key it was made with, so a new key strands every stored subscription
+until the browser subscribes again (the UI kit does this on its own when it
+sees the served key change). The kit keeps it for the installation:
 
-```bash
-python -m inator_backend_kit.push generate-vapid-keys --subject mailto:ops@example.org
-# WEB_PUSH_VAPID_PRIVATE_KEY=...   (secret)
-# WEB_PUSH_VAPID_SUBJECT=mailto:ops@example.org
-```
+- `ensure_vapid_key_file()`, called once at the API's start before the app is
+  imported (the entrypoint's `start_application`, next to `get_keyring()`),
+  creates `web-push-vapid.key` beside `DATA_ENCRYPTION_KEYRING_FILE` (on the
+  `data-secrets` volume, backed up with the keyring) unless it exists: mode
+  0600, written to a temporary file and hard-linked into place, never
+  rewritten. `WEB_PUSH_VAPID_KEY_FILE` names another path. It refuses to start
+  when no variable names a file or the file cannot be made.
+- `vapid_config_for_installation()` reads it. `WEB_PUSH_VAPID_PRIVATE_KEY`
+  (and `WEB_PUSH_VAPID_SUBJECT`) win when set; the subject defaults to
+  `BROWSER_SESSION_PUBLIC_ORIGIN` (`mailto:push@localhost.localdomain` off
+  https). With no key at all (a local run, the OpenAPI export) the process
+  signs with a key of its own and logs a warning: push stays on, its
+  subscriptions renew against the next key.
 
-`vapid_config_from_env()` reads `WEB_PUSH_VAPID_PRIVATE_KEY` (the raw 32-byte
-P-256 key, base64url, as `web-push generate-vapid-keys` prints it too) and
-`WEB_PUSH_VAPID_SUBJECT` (a `mailto:` address or an `https:` URL push
-services may contact). Neither set: `None`, push is off. One without the
-other or a malformed value refuses to start, naming the variable and never
-the key. Each subscription is bound to the public key it was made with: a new
-key strands every stored subscription until the browser subscribes again
-(the UI kit does this on its own when it sees the served key change).
+Nothing prints or logs the private key; a malformed one refuses to start
+naming the variable, never the key. Back up the key file with the keyring.
+`python -m inator_backend_kit.push vapid-public-key` prints the public key
+the routes serve (never the private one, never creates one).
+
+The older env-only path stays: `vapid_config_from_env()` reads
+`WEB_PUSH_VAPID_PRIVATE_KEY` (the raw 32-byte P-256 key, base64url, as
+`web-push generate-vapid-keys` prints it too) and `WEB_PUSH_VAPID_SUBJECT`;
+neither set is `None`. `python -m inator_backend_kit.push generate-vapid-keys
+--subject mailto:ops@example.org` prints a new pair as environment lines.
 
 ### Wiring
 
 ```python
 from inator_backend_kit.push import (
     IntegerPushSubscriptionMixin,
-    PushRouterConfig,
-    PushSender,
-    SqlAlchemyPushSubscriptionStore,
-    create_push_router,
-    vapid_config_from_env,
+    ensure_vapid_key_file,
+    push_for_installation,
 )
 
 
@@ -1749,24 +1758,18 @@ class PushSubscription(Base, IntegerPushSubscriptionMixin):  # or UUIDv7PushSubs
     __tablename__ = "push_subscriptions"  # the app writes the Alembic migration
 
 
-VAPID = vapid_config_from_env()
-push_store = SqlAlchemyPushSubscriptionStore(async_session, PushSubscription)
-push = PushSender(VAPID, push_store) if VAPID else None
+# scripts/entrypoint.py, before the app is imported:
+ensure_vapid_key_file()
 
-if VAPID:
-    app.include_router(
-        create_push_router(
-            PushRouterConfig(
-                vapid=VAPID,
-                store=push_store,
-                get_current_user=get_current_user,
-                sender=push,  # optional: POST /push/test
-            )
-        ),
-        prefix="/api",
-    )
-# close the sender's HTTP client at shutdown: await push.aclose()
+# the app: key, store and sender (an async_sessionmaker, or a callable a test can repoint)
+push = push_for_installation(async_session, PushSubscription)
+api.include_router(push.router(get_current_user, test_body="Coffee news for this device."))
+# shutdown: await push.aclose()   (the notifications wiring below does it for you)
 ```
+
+`push.vapid`, `push.store` and `push.sender` are the parts
+(`PushRouterConfig` + `create_push_router`, `SqlAlchemyPushSubscriptionStore`
+and `PushSender` stay public for an application that wires them itself).
 
 The routes, all for the signed-in user:
 
@@ -1895,6 +1898,26 @@ app.include_router(create_notifications_router(NotificationsRouterConfig(
 # Periodic jobs: DeliveryWorker(notifier, sessionmaker, push_sender, ntfy=ntfy).run_once
 # (every 10 s) and notifier.prune (daily). When a membership ends:
 # await notifier.forget(db, user.id, workspace.id).
+```
+
+`notifications_for_installation` wires the rest from what the installation
+has (inbox always, push with `push=`, ntfy unless `ntfy=False`, its sender
+from `ntfy_sender_from_env()`: `NTFY_ALLOWED_NETWORKS`,
+`NTFY_BLOCKED_NETWORKS`, links to `BROWSER_SESSION_PUBLIC_ORIGIN`):
+
+```python
+push = push_for_installation(async_session, PushSubscription)
+notifications = notifications_for_installation(EVENTS, TABLES, async_session, push=push)
+notifier = notifications.notifier  # for the producers
+
+api.include_router(notifications.router(get_db, get_current_user))
+api.include_router(push.router(get_current_user, test_body="..."))
+
+# lifespan: the delivery worker (every 10 s) and the daily prune
+await workers.start({**app_jobs, **notifications.periodic_jobs()})
+...
+await workers.stop()
+await notifications.aclose()  # closes the push and ntfy senders' clients
 ```
 
 A migration creates the four tables as the mixins define them;

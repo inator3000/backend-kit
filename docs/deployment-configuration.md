@@ -195,11 +195,14 @@ Do not list the Docker network the database and its siblings live on.
 - an application with a file store reads `DISK_RESERVE_BYTES` through
   `disk_reserve_bytes_from_env()` and wires a `DiskSpaceGuard` into its writes
   and readiness;
-- an application with Web Push reads `WEB_PUSH_VAPID_PRIVATE_KEY` (a secret)
-  and `WEB_PUSH_VAPID_SUBJECT` through `vapid_config_from_env()`; both unset
-  turns push off (README "Web Push notifications");
-- an application with ntfy builds its sender from `ntfy_policy_from_env()` at
-  start-up and passes `NTFY_ALLOWED_NETWORKS` / `NTFY_BLOCKED_NETWORKS` (and
+- an application with Web Push calls `ensure_vapid_key_file()` in its
+  entrypoint and reads `vapid_config_for_installation()`: the key is
+  `web-push-vapid.key` beside the keyring on the `data-secrets` volume,
+  created once and backed up with it; `WEB_PUSH_VAPID_PRIVATE_KEY` (a secret),
+  `WEB_PUSH_VAPID_SUBJECT` and `WEB_PUSH_VAPID_KEY_FILE` override it, and no
+  variable needs setting (README "Web Push notifications");
+- an application with ntfy builds its sender with `ntfy_sender_from_env()`
+  (or `ntfy_policy_from_env()`) at start-up and passes `NTFY_ALLOWED_NETWORKS` / `NTFY_BLOCKED_NETWORKS` (and
   `NTFY_NAT64_NETWORKS` where the deployment runs its own NAT64 prefix)
   through its compose file;
 - `.env.example` lists every required variable with a placeholder, not a real

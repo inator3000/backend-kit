@@ -6,7 +6,8 @@ An application declares its events (:class:`EventRegistry`), maps the four
 tables from :mod:`.models`, calls :meth:`Notifier.notify` from its producers
 inside their own transaction, mounts :func:`create_notifications_router` and
 runs :meth:`DeliveryWorker.run_once` and :meth:`Notifier.prune` as periodic
-jobs. README "Notifications" has the wiring.
+jobs; :func:`notifications_for_installation` wires all of that from what the
+installation has configured. README "Notifications" has the wiring.
 """
 
 from .errors import (
@@ -27,6 +28,15 @@ from .models import (
     NotificationPreferenceMixin,
     NotificationSettingsMixin,
 )
+from .installation import (
+    DEFAULT_DELIVERY_INTERVAL_SECONDS,
+    DEFAULT_PRUNE_INTERVAL_SECONDS,
+    DELIVERY_JOB,
+    PRUNE_JOB,
+    InstallationNotifications,
+    notifications_for_installation,
+    ntfy_sender_from_env,
+)
 from .ntfy import (
     MAX_NTFY_TOKEN_LENGTH,
     MAX_NTFY_URL_LENGTH,
@@ -42,6 +52,13 @@ from .service import KEEP, NotificationTables, Notifier, NtfyUpdate, Page, Quiet
 from .worker import DeliveryWorker
 
 __all__ = [
+    "ntfy_sender_from_env",
+    "notifications_for_installation",
+    "InstallationNotifications",
+    "PRUNE_JOB",
+    "DELIVERY_JOB",
+    "DEFAULT_PRUNE_INTERVAL_SECONDS",
+    "DEFAULT_DELIVERY_INTERVAL_SECONDS",
     "CHANNEL_LABELS",
     "DELIVERED_CHANNELS",
     "KEEP",
