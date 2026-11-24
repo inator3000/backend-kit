@@ -15,6 +15,7 @@ from inator_backend_kit.admin import (
     LAST_ADMIN_REASON,
     NO_DELETION_REASON,
     OWN_ACCOUNT_REASON,
+    OWN_PASSWORD_RESET_REASON,
     AdminUserOut,
     AdminUserReasonsOut,
     AdminUserRowOut,
@@ -102,13 +103,13 @@ async def test_each_row_says_what_the_admin_may_do_to_it_and_why_not(
         "can_disable": False,
         "can_delete": False,
         "can_change_admin": False,
-        "can_reset_password": True,
+        "can_reset_password": False,
         "reasons": {
             "disable": OWN_ACCOUNT_REASON,
             # No delete_user_fn: nobody is deleted, whoever it is.
             "delete": NO_DELETION_REASON,
             "change_admin": OWN_ACCOUNT_REASON,
-            "reset_password": None,
+            "reset_password": OWN_PASSWORD_RESET_REASON,
         },
     }
     assert flags(listed["rei"]) == {
@@ -291,12 +292,12 @@ async def test_the_hook_cannot_offer_what_the_kit_refuses_and_flags_follow_reaso
         "can_disable": False,
         "can_delete": False,
         "can_change_admin": False,
-        "can_reset_password": True,
+        "can_reset_password": False,
         "reasons": {
             "disable": OWN_ACCOUNT_REASON,
             "delete": OWN_ACCOUNT_REASON,
             "change_admin": OWN_ACCOUNT_REASON,
-            "reset_password": None,
+            "reset_password": OWN_PASSWORD_RESET_REASON,
         },
     }
     # A reason the hook gives is a refusal: the flag says so too.

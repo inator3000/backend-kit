@@ -176,6 +176,54 @@ async def test_an_admin_cannot_disable_themselves(deployment: Deployment) -> Non
 
 
 @pytest.mark.asyncio
+async def test_an_admin_gets_a_reset_code_for_others_but_not_for_themselves(
+    deployment: Deployment,
+) -> None:
+    """A reset code for one's own account would sign one out everywhere and
+    lean on a code that may get lost before it is used: an admin changes
+    their own password under Account. For anyone else a code is issued."""
+
+    async with client(deployment.app) as http:
+        admin = await first_admin(http)
+        await invited_user(deployment, admin, "rei")
+        misaka_id = await user_id(deployment, admin, "misaka")
+        rei_id = await user_id(deployment, admin, "rei")
+        own = await http.post(f"/api/admin/users/{misaka_id}/password-reset", headers=admin)
+        others = await http.post(f"/api/admin/users/{rei_id}/password-reset", headers=admin)
+        still_signed_in = await http.get("/api/auth/me", headers=admin)
+        own_password = await login(http, "misaka")
+
+    assert own.status_code == 409, own.text
+    assert own.json()["detail"]["code"] == "own_password_reset"
+    assert "Account" in own.json()["detail"]["message"]
+    assert "Change password" in own.json()["detail"]["message"]
+    assert others.status_code == 200, others.text
+    assert others.json()["code"]
+    assert still_signed_in.status_code == 200
+    assert own_password.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_reset_code_leaves_the_current_password_working_until_it_is_used(
+    deployment: Deployment,
+) -> None:
+    """Issuing a code changes nothing yet: a code that is never used, or
+    lost, leaves the account as it was."""
+
+    async with client(deployment.app) as http:
+        admin = await first_admin(http)
+        rei = await invited_user(deployment, admin, "rei")
+        rei_id = await user_id(deployment, admin, "rei")
+        issued = await http.post(f"/api/admin/users/{rei_id}/password-reset", headers=admin)
+        session = await http.get("/api/auth/me", headers=rei)
+        password = await login(http, "rei")
+
+    assert issued.status_code == 200
+    assert session.status_code == 200
+    assert password.status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_a_reset_code_sets_a_new_password_once(deployment: Deployment) -> None:
     async with client(deployment.app) as http:
         admin = await first_admin(http)

@@ -10,7 +10,7 @@ from uuid import UUID
 
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from inator_backend_kit import (
@@ -86,6 +86,7 @@ class SsoApp:
     app: FastAPI
     idp: FakeOidcProvider
     sessions: async_sessionmaker
+    engine: AsyncEngine | None = None
 
     def client(self, address: str = "203.0.113.10") -> AsyncClient:
         return AsyncClient(
@@ -104,8 +105,10 @@ async def deploy(
     enabled: bool = True,
     registration: bool = False,
     password_login: bool = True,
+    database_url: str | None = None,
 ) -> SsoApp:
-    """The application as the environment would configure it (``settings``)."""
+    """The application as the environment would configure it (``settings``),
+    on SQLite in ``tmp_path`` unless ``database_url`` names another database."""
 
     idp = idp or FakeOidcProvider(client_secret=client_secret)
     provider = (
@@ -116,7 +119,7 @@ async def deploy(
         if configured
         else None
     )
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'app.db'}")
+    engine = create_async_engine(database_url or f"sqlite+aiosqlite:///{tmp_path / 'app.db'}")
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
@@ -150,7 +153,7 @@ async def deploy(
         app, auth=bundle, get_db=dependencies.get_db, invite_model=Invite,
         log_prefix="[test]", static_dir="/nonexistent",
     )
-    return SsoApp(app=app, idp=idp, sessions=sessions)
+    return SsoApp(app=app, idp=idp, sessions=sessions, engine=engine)
 
 
 def bearer(response: Response) -> dict[str, str]:
