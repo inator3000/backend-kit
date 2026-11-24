@@ -5,10 +5,14 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
-## 2.2.1 — 2026-11-24
+## 2.3.0 — 2026-11-24
 
-A fix release: lockout protection for admins. Nothing changes for an
-application but the reset-code route's new refusal; no schema change.
+A minor release: lockout protection for admins. It fixes two ways an admin
+or an account could lock itself out and adds the names that come with it
+(`OWN_PASSWORD_RESET`, `OWN_PASSWORD_RESET_REASON`,
+`issue_password_reset(actor_id=)`), so an application that uses them needs
+`>=2.3.0`. Nothing else changes for an application but the reset-code
+route's new refusal; no schema change.
 
 ### Fixed
 
