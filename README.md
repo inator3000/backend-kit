@@ -1577,7 +1577,9 @@ before the count (`SELECT … FOR UPDATE` on PostgreSQL), so two admins
 demoting each other at once leave one.
 
 Every account the routes answer (the list, disable, enable, the role) is an
-`AdminUserRowOut`: the account with `can_disable` (Enable too, for a
+`AdminUserRowOut`: the account (with `avatar`, its picture's URL, when
+`create_auth_bundle(avatar_model=UserAvatar)` names the avatars table; null
+otherwise) with `can_disable` (Enable too, for a
 disabled one), `can_delete`, `can_change_admin`, `can_reset_password` and
 `reasons` (`{disable, delete, change_admin, reset_password}`, null where the
 action is on), so the page offers only what the server allows

@@ -7,7 +7,7 @@ command that entered it.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -15,6 +15,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..audit import INCLUDE_ALL_WORKSPACES_OPTION
+from ..avatars import avatar_urls
 from .._account_state import (
     delete_user_api_tokens,
     delete_user_push_subscriptions,
@@ -41,6 +42,14 @@ class SQLAdminAccounts:
         self._token = cfg.token_model
         self._push = cfg.push_subscription_model
         self._invite = cfg.invite_model
+        self._avatar = cfg.avatar_model
+
+    async def avatars(self, user_ids: Iterable[Any]) -> dict[Any, str]:
+        """Each of ``user_ids``' avatar URL that has one; none without ``avatar_model``."""
+
+        if self._avatar is None:
+            return {}
+        return await avatar_urls(self._db, self._avatar, user_ids)
 
     async def users(self) -> Sequence[Any]:
         U = self._user

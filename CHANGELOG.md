@@ -5,6 +5,22 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.4.0 — 2026-11-24
+
+A minor release: the admin's account rows carry each account's picture, so
+the Users page shows the faces Members shows. Additive: an application
+names its avatars table to get them; without it every row answers
+`avatar: null`. No schema change.
+
+### Added
+
+- `/admin/users` rows carry `avatar`: `AdminUserOut.avatar`, the account's
+  picture URL (`/api/avatars/<user id>/<version>`) when the application names
+  its avatars table with `create_auth_bundle(avatar_model=UserAvatar)`
+  (`AdminConfig.avatar_model`), null without a picture or without the
+  table. The row a change answers (disable, enable, admin role) has it too.
+  Additive: an application that names no table answers `avatar: null`.
+
 ## 2.3.0 — 2026-11-24
 
 A minor release: lockout protection for admins. It fixes two ways an admin

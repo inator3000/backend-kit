@@ -72,6 +72,9 @@ class AdminConfig:
     delete_user_fn: Optional[Callable[[Any, AsyncSession], Awaitable[None]]] = None
     password_reset_ttl: timedelta = DEFAULT_PASSWORD_RESET_TTL
     user_row_fn: Optional[Callable[["AdminUserRowOut", str], "AdminUserRowOut"]] = None
+    # The application's avatars table (``inator_backend_kit.avatars``): each
+    # row of ``/admin/users`` then carries its account's ``avatar`` URL.
+    avatar_model: type | None = None
 
 
 class AdminUserOut(StrictResponseModel):
@@ -81,6 +84,9 @@ class AdminUserOut(StrictResponseModel):
     last_seen: str | None
     is_admin: bool
     disabled: bool
+    # ``/api/avatars/<user id>/<version>`` with ``AdminConfig.avatar_model``;
+    # null without a picture or without the model (the initials stand in).
+    avatar: str | None = None
 
 
 class AdminUserReasonsOut(StrictResponseModel):

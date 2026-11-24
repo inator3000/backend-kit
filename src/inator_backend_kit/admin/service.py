@@ -98,8 +98,9 @@ class AdminService:
         async with self._unit_of_work() as uow:
             users = await uow.accounts.users()
             seen = await uow.accounts.last_seen()
+            avatars = await uow.accounts.avatars([user.id for user in users])
             return admin_user_rows(
-                [self._user_out(user, seen) for user in users],
+                [self._user_out(user, seen, avatars) for user in users],
                 actor_id=actor_id,
                 deletes=self._cfg.delete_user_fn is not None,
                 user_row_fn=self._cfg.user_row_fn,
@@ -262,7 +263,7 @@ class AdminService:
         """The changed account's row, before the commit: a hook that fails rolls it back."""
 
         await uow.accounts.reload(user)
-        out = self._user_out(user, await uow.accounts.last_seen())
+        out = self._user_out(user, await uow.accounts.last_seen(), await uow.accounts.avatars([user.id]))
         # The admins as this command leaves them (its own change flushed),
         # read without a lock: it only words the row (see enabled_admins).
         admins = await uow.accounts.enabled_admins()
@@ -275,7 +276,7 @@ class AdminService:
         )
 
     @staticmethod
-    def _user_out(user: Any, seen: dict[Any, datetime]) -> AdminUserOut:
+    def _user_out(user: Any, seen: dict[Any, datetime], avatars: dict[Any, str]) -> AdminUserOut:
         return AdminUserOut(
             id=str(user.id),
             username=user.username,
@@ -283,6 +284,7 @@ class AdminService:
             last_seen=_iso(seen.get(user.id)),
             is_admin=bool(user.is_admin),
             disabled=user.disabled_at is not None,
+            avatar=avatars.get(user.id),
         )
 
     def _settings_out(self, settings: InstanceSettings) -> AdminSettingsOut:

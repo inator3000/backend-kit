@@ -304,6 +304,7 @@ def create_auth_bundle(
     bootstrap: Bootstrap | None = None,
     delete_user_fn: Callable[[Any, Any], Awaitable[None]] | None = None,
     admin_user_row_fn: Callable[[Any, str], Any] | None = None,
+    avatar_model: type | None = None,
     push_subscription_model: type | None = None,
     oidc: Any = None,
 ) -> AuthBundle:
@@ -357,7 +358,9 @@ def create_auth_bundle(
     which needs ``AdminUserFieldsMixin`` on the user); ``delete_user_fn`` is
     its deletion policy and ``admin_user_row_fn`` (``(row, admin_id) -> row``)
     the application's own word on each account row's ``can_*`` flags and
-    reasons (see ``admin``). ``bootstrap=bootstrap_from_env()``
+    reasons (see ``admin``); ``avatar_model`` (the application's
+    ``inator_backend_kit.avatars`` table) gives each account row its
+    ``avatar`` URL. ``bootstrap=bootstrap_from_env()``
     registers the first account with ``BOOTSTRAP_CODE`` and makes it the
     admin; ``setup_inator_app`` then refuses to start an install with no
     user and no code (see ``bootstrap``).
@@ -366,6 +369,8 @@ def create_auth_bundle(
         raise ValueError("delete_user_fn needs setting_model, which builds the admin router")
     if admin_user_row_fn is not None and setting_model is None:
         raise ValueError("admin_user_row_fn needs setting_model, which builds the admin router")
+    if avatar_model is not None and setting_model is None:
+        raise ValueError("avatar_model needs setting_model, which builds the admin router")
     fields = tuple(profile_fields)
     nullable = frozenset(
         {"avatar_url", "email"}.intersection(fields)
@@ -523,6 +528,7 @@ def create_auth_bundle(
                     push_subscription_model=push_subscription_model,
                     delete_user_fn=delete_user_fn,
                     user_row_fn=admin_user_row_fn,
+                    avatar_model=avatar_model,
                 )
             )
             if setting_model is not None
