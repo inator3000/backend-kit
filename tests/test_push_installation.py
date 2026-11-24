@@ -203,6 +203,23 @@ def test_a_key_path_linking_to_nothing_refuses_to_start(tmp_path, monkeypatch, c
     assert "link to nothing" in capsys.readouterr().err
 
 
+def test_a_directory_at_the_key_path_refuses_to_start(tmp_path, monkeypatch, capsys) -> None:
+    # What Docker leaves when a bind-mounted key file is missing on the host.
+    (tmp_path / "web-push-vapid.key").mkdir()
+    environ = installation(tmp_path)
+
+    assert ensure_vapid_key_file(environ) is False
+    with pytest.raises(RuntimeError, match="cannot be read"):
+        vapid_config_for_installation(environ)
+
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("WEB_PUSH_VAPID_PRIVATE_KEY", raising=False)
+    monkeypatch.delenv("WEB_PUSH_VAPID_KEY_FILE", raising=False)
+    assert push_cli(["vapid-public-key"]) == 1
+    assert "cannot be read" in capsys.readouterr().err
+
+
 def test_a_temporary_file_a_killed_start_left_does_not_block_the_next(tmp_path) -> None:
     # A container's API has the same PID on every start.
     for leftover in (f".web-push-vapid.key.{os.getpid()}.tmp", ".web-push-vapid.key-stale.tmp"):
