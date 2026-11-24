@@ -3470,8 +3470,9 @@ key (`id`, or `user_id` as in the kit's `notification_settings`):
   values to write alongside.
 - `lock_secret_tables` fences writers on PostgreSQL (`ACCESS EXCLUSIVE`,
   5 s lock timeout) for a rotation.
-- `verify_keyring_sample` authenticates the oldest and newest value of each
-  column: a cheap startup proof that the keyring belongs to this database.
+- `verify_keyring_sample` authenticates the first and the last non-NULL value
+  of each column by the table's primary key: a cheap startup proof that the
+  keyring belongs to this database.
 - `encryption_revision_reached(connection, scripts, encryption_revision=...)`
   and `ensure_database_keyring(connection, scripts, path, format,
   encryption_revision=..., verify=...)` gate on the migration that encrypted

@@ -216,8 +216,9 @@ def verify_keyring_sample(
 ) -> int:
     """Prove cheaply that this keyring belongs to this database.
 
-    Authenticates the oldest and the newest non-NULL cell (by ``id``) of every
-    listed column that exists in the database: at most two decryptions per
+    Authenticates the first and the last non-NULL cell by the table's primary
+    key of every listed column that exists in the database (with a UUIDv7
+    ``id``, the oldest and the newest): at most two decryptions per
     column, whatever the table sizes. A keyring from another installation,
     or one that lost a still-used key, fails here instead of on the first
     read, and before anything is written under the wrong key. Read-only.
