@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,12 +85,14 @@ def _write_new_key(path: Path) -> None:
 
     The key goes into a temporary file that is hard-linked into place, so a
     reader never sees a half-written key and of two starts at once only the
-    first one's key is kept.
+    first one's key is kept. The temporary name is unique per attempt
+    (``mkstemp``, 0600), so one a killed start left behind never blocks the
+    next start.
     """
 
     private_key, _public_key = generate_vapid_keys()
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    descriptor, name = tempfile.mkstemp(prefix=f".{path.name}-", suffix=".tmp", dir=path.parent)
+    temporary = Path(name)
     try:
         with os.fdopen(descriptor, "w", encoding="ascii") as stream:
             stream.write(private_key + "\n")
@@ -137,25 +140,34 @@ def ensure_vapid_key_file(environ: Mapping[str, str] | None = None) -> bool:
 
 
 def _read_key(path: Path) -> str | None:
+    """The key in ``path``; ``None`` only when there is no file. An empty file
+    is refused: it would otherwise sign with a new key on every start, which
+    ``ensure_vapid_key_file`` (seeing the file) never repairs."""
+
     try:
-        return path.read_text(encoding="ascii").strip() or None
+        key = path.read_text(encoding="ascii").strip()
     except FileNotFoundError:
         return None
+    if not key:
+        raise RuntimeError(f"{VAPID_KEY_FILE_ENV}: the VAPID key file is empty")
+    return key
 
 
 def vapid_config_for_installation(environ: Mapping[str, str] | None = None) -> VapidConfig:
     """The installation's VAPID config (see the module's docstring).
 
     Never ``None``: push is on for every installation. A malformed key, in
-    the environment or the file, refuses to start with a message naming the
-    variable and never the key.
+    the environment or the file, or an empty or unreadable key file, refuses
+    to start with a message naming the variable and never the key; only an
+    installation with no key file at all signs with a key of the process.
     """
 
     source = _source(environ)
     subject = _subject(source)
     if source.get(VAPID_PRIVATE_KEY_ENV, "").strip():
         configured = vapid_config_from_env({**source, VAPID_SUBJECT_ENV: subject})
-        assert configured is not None
+        if configured is None:  # unreachable: the private key is set
+            raise RuntimeError(f"{VAPID_PRIVATE_KEY_ENV} is required")
         return configured
     path = vapid_key_path(source)
     private_key = None

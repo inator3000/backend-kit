@@ -5,6 +5,7 @@ and an ephemeral key of the process when nothing is provisioned."""
 from __future__ import annotations
 
 import logging
+import os
 import stat
 from pathlib import Path
 
@@ -164,6 +165,36 @@ def test_a_malformed_key_file_refuses_to_start_without_quoting_it(tmp_path) -> N
 
     assert "WEB_PUSH_VAPID_KEY_FILE" in str(refused.value)
     assert "secret-looking" not in str(refused.value)
+
+
+def test_an_empty_key_file_refuses_to_start(tmp_path, monkeypatch, capsys) -> None:
+    # The file exists, so ensure_vapid_key_file never rewrites it: signing
+    # with a new key on every start instead would strand every subscription.
+    (tmp_path / "web-push-vapid.key").write_text("  \n")
+    environ = installation(tmp_path)
+
+    assert ensure_vapid_key_file(environ) is False
+    with pytest.raises(RuntimeError, match="WEB_PUSH_VAPID_KEY_FILE.*empty"):
+        vapid_config_for_installation(environ)
+
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("WEB_PUSH_VAPID_PRIVATE_KEY", raising=False)
+    monkeypatch.delenv("WEB_PUSH_VAPID_KEY_FILE", raising=False)
+    assert push_cli(["vapid-public-key"]) == 1
+    assert capsys.readouterr().out == ""
+
+
+def test_a_temporary_file_a_killed_start_left_does_not_block_the_next(tmp_path) -> None:
+    # A container's API has the same PID on every start.
+    for leftover in (f".web-push-vapid.key.{os.getpid()}.tmp", ".web-push-vapid.key-stale.tmp"):
+        (tmp_path / leftover).write_text("half")
+    environ = installation(tmp_path)
+
+    assert ensure_vapid_key_file(environ) is True
+
+    assert vapid_config_for_installation(environ).private_key == stored_key(tmp_path)
+    assert stat.S_IMODE((tmp_path / "web-push-vapid.key").stat().st_mode) == 0o600
 
 
 def test_without_a_provisioned_key_the_process_signs_with_its_own(tmp_path, caplog) -> None:
