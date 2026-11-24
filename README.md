@@ -1733,7 +1733,7 @@ sees the served key change). The kit keeps it for the installation:
   signs with a key of its own and logs a warning: push stays on, its
   subscriptions renew against the next key.
 
-Nothing prints or logs the private key; a malformed one refuses to start
+Nothing prints or logs the private key; an empty or malformed one refuses to start
 naming the variable, never the key. Back up the key file with the keyring.
 `python -m inator_backend_kit.push vapid-public-key` prints the public key
 the routes serve (never the private one, never creates one).
@@ -2016,7 +2016,8 @@ Notifications offers a random 24-character one.
   500 per user; closed delivery rows after 14 days.
 - **Leaving a workspace**: `forget(user, workspace)` deletes what the user was
   told about it and its queued deliveries.
-- **Secrets**: VAPID keys (`push`) stay in the environment. A user's ntfy
+- **Secrets**: the VAPID key (`push`) lives in the installation's key file
+  beside the keyring (or `WEB_PUSH_VAPID_PRIVATE_KEY`). A user's ntfy
   token is the one secret in the tables (`notification_settings.ntfy_token`),
   write-only over HTTP and sealed where the application has a keyring.
 
