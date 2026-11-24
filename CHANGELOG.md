@@ -14,6 +14,15 @@ or an account could lock itself out and adds the names that come with it
 `>=2.3.0`. Nothing else changes for an application but the reset-code
 route's new refusal; no schema change.
 
+### Added
+
+- `OWN_PASSWORD_RESET` (`inator_backend_kit.admin`): the code of the
+  reset-code route's refusal for one's own account.
+- `OWN_PASSWORD_RESET_REASON` (`inator_backend_kit.admin`): the own row's
+  `reasons.reset_password`.
+- `AdminService.issue_password_reset(user_id, actor_id=...)`: refuses a code
+  for the actor's own account.
+
 ### Fixed
 
 - An admin no longer gets a reset code for their own account: `POST
