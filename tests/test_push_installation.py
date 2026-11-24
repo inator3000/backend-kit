@@ -185,7 +185,7 @@ def test_an_empty_key_file_refuses_to_start(tmp_path, monkeypatch, capsys) -> No
     assert capsys.readouterr().out == ""
 
 
-def test_a_key_path_linking_to_nothing_refuses_to_start(tmp_path) -> None:
+def test_a_key_path_linking_to_nothing_refuses_to_start(tmp_path, monkeypatch, capsys) -> None:
     (tmp_path / "web-push-vapid.key").symlink_to(tmp_path / "gone")
     environ = installation(tmp_path)
 
@@ -194,6 +194,13 @@ def test_a_key_path_linking_to_nothing_refuses_to_start(tmp_path) -> None:
     with pytest.raises(RuntimeError, match="link to nothing"):
         vapid_config_for_installation(environ)
     assert not (tmp_path / "gone").exists()
+
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("WEB_PUSH_VAPID_PRIVATE_KEY", raising=False)
+    monkeypatch.delenv("WEB_PUSH_VAPID_KEY_FILE", raising=False)
+    assert push_cli(["vapid-public-key"]) == 1
+    assert "link to nothing" in capsys.readouterr().err
 
 
 def test_a_temporary_file_a_killed_start_left_does_not_block_the_next(tmp_path) -> None:

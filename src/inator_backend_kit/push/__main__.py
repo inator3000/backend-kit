@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
 def _public_key() -> int:
     path = vapid_key_path()
     provisioned = bool(os.environ.get(VAPID_PRIVATE_KEY_ENV, "").strip()) or (
-        path is not None and path.is_file()
+        path is not None and (path.is_file() or path.is_symlink())
     )
     if not provisioned:
         sys.stderr.write("No Web Push key is provisioned for this installation\n")
