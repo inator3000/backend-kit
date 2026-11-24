@@ -16,6 +16,7 @@ from inator_backend_kit import UserDeletionRefused
 from _admin_deploy import (
     PASSWORD,
     Deployment,
+    UserAvatar,
     bearer,
     client,
     deploy,
@@ -457,3 +458,44 @@ def test_the_published_schema_names_no_invite_lifetime(deployment: Deployment) -
 
     for model in ("AdminSettingsOut", "AdminSettingsPatch", "InviteSettingsOut", "_GenerateInviteIn"):
         assert not lifetime & set(schemas[model]["properties"]), model
+
+
+# Each account row says where its picture is, as /auth/me and a workspace's
+# members do, so the admin's Users page shows the same faces: with the
+# application's avatars table (``avatar_model``) a row with a picture has
+# its URL, one without has null; without the table every row has null.
+@pytest.mark.asyncio
+async def test_account_rows_carry_their_avatar_url_with_the_avatars_table(tmp_path: Path) -> None:
+    from uuid import UUID
+
+    from inator_backend_kit.avatars import avatar_url
+
+    deployed = await deploy(sqlite_url(tmp_path), avatar_model=UserAvatar)
+    try:
+        async with running(deployed), client(deployed.app) as http:
+            admin = await first_admin(http)
+            await invited_user(deployed, admin, "rei")
+            rei_id = await user_id(deployed, admin, "rei")
+            digest = "ab" * 32
+            async with deployed.sessions() as session:
+                session.add(UserAvatar(user_id=UUID(rei_id), image=b"webp", sha256=digest))
+                await session.commit()
+
+            rows = {row["username"]: row for row in (await http.get("/api/admin/users", headers=admin)).json()}
+            changed = await http.patch(f"/api/admin/users/{rei_id}", json={"is_admin": True}, headers=admin)
+    finally:
+        await deployed.engine.dispose()
+
+    assert rows["rei"]["avatar"] == avatar_url(rei_id, digest)
+    assert rows["misaka"]["avatar"] is None
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["avatar"] == avatar_url(rei_id, digest), "a changed row keeps its picture"
+
+
+@pytest.mark.asyncio
+async def test_account_rows_have_a_null_avatar_without_the_avatars_table(deployment: Deployment) -> None:
+    async with client(deployment.app) as http:
+        admin = await first_admin(http)
+        users = (await http.get("/api/admin/users", headers=admin)).json()
+    assert [user["avatar"] for user in users] == [None]
+

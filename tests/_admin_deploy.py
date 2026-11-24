@@ -17,6 +17,7 @@ from sqlalchemy import DateTime, String
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from inator_backend_kit.avatars import UUIDv7UserAvatarMixin
 from inator_backend_kit import (
     AdminUserFieldsMixin,
     Bootstrap,
@@ -54,6 +55,10 @@ class Invite(UUIDv7InviteCodeMixin, InviteCodeHintMixin, Base):
 
 class Setting(KitSettingMixin, Base):
     __tablename__ = "kit_settings"
+
+
+class UserAvatar(UUIDv7UserAvatarMixin, Base):
+    __tablename__ = "user_avatars"
 
 
 class ApiToken(UUIDv7PrimaryKeyMixin, CreatedAtMixin, Base):
