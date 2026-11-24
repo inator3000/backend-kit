@@ -3154,7 +3154,10 @@ address the translator dials, also when an operator lists the prefix in
 `64:ff9b::/96` and the local-use block `64:ff9b:1::/48`) names the prefixes;
 add the deployment's own translator prefix there. The longest matching prefix
 decides where the IPv4 address sits (RFC 6052); in the local-use block without
-a longer prefix every layout a carved prefix could use must pass.
+a longer prefix every layout a carved prefix could use must pass. A NAT64
+address also counts against an IPv6 `denied_networks` entry, so denying the
+translator's prefix refuses everything behind it; an IPv4-mapped address never
+leaves as IPv6 and is judged by its IPv4 address alone.
 
 `outbound_policy_from_env(prefix)` builds a policy from
 `<PREFIX>_ALLOWED_NETWORKS`, `<PREFIX>_BLOCKED_NETWORKS` and

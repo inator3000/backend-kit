@@ -39,6 +39,9 @@ sender with `ntfy_policy_from_env()`.
   DNS64 bypass of Homebox GHSA-r9pf-rg22-655m). A NAT64 address of a public
   IPv4 server is now accepted like that server, and one of an allowed LAN
   address like that address.
+  A NAT64 address also counts against an IPv6 `denied_networks` entry
+  (denying the translator's prefix refuses all of it); an IPv4-mapped
+  address is still judged by its IPv4 address alone.
 - `transform_secret_rows` and `verify_keyring_sample` walk a table by its
   single-column primary key instead of a column named `id`, so the kit's own
   `notification_settings` (keyed by `user_id`) can have its `ntfy_token`

@@ -631,6 +631,18 @@ def test_an_ipv4_mapped_address_reaches_its_ipv4_address_even_inside_an_allowed_
     assert "loopback" in (policy.address_problem(_address("::ffff:127.0.0.1")) or "")
 
 
+def test_an_ipv4_mapped_address_ignores_ipv6_denied_networks() -> None:
+    # Denying all of IPv6 (as a gateway policy does with the complement of
+    # its own networks) leaves ::ffff:192.168.1.5 what 192.168.1.5 is.
+    policy = OutboundTargetPolicy(
+        allowed_networks=parse_networks("192.168.0.0/16"), denied_networks=parse_networks("::/0")
+    )
+
+    assert policy.address_problem(_address("192.168.1.5")) is None
+    assert policy.address_problem(_address("::ffff:192.168.1.5")) is None
+    assert "denied" in (policy.address_problem(_address("64:ff9b::c0a8:105")) or "")
+
+
 def test_loopback_is_allowed_only_by_a_network_that_covers_it() -> None:
     lan = OutboundTargetPolicy(allowed_networks=parse_networks("192.168.1.0/24, 10.0.0.0/8"))
     loopback = OutboundTargetPolicy(allowed_networks=parse_networks("127.0.0.0/8, ::1"))

@@ -199,7 +199,8 @@ Do not list the Docker network the database and its siblings live on.
   and `WEB_PUSH_VAPID_SUBJECT` through `vapid_config_from_env()`; both unset
   turns push off (README "Web Push notifications");
 - an application with ntfy builds its sender from `ntfy_policy_from_env()` at
-  start-up and passes `NTFY_ALLOWED_NETWORKS` / `NTFY_BLOCKED_NETWORKS`
+  start-up and passes `NTFY_ALLOWED_NETWORKS` / `NTFY_BLOCKED_NETWORKS` (and
+  `NTFY_NAT64_NETWORKS` where the deployment runs its own NAT64 prefix)
   through its compose file;
 - `.env.example` lists every required variable with a placeholder, not a real
   value;

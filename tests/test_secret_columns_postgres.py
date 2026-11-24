@@ -234,3 +234,38 @@ async def test_the_command_verifies_read_only_and_re_encrypts(
         await connection.exec_driver_sql("UPDATE accounts SET token = 'plain' WHERE id = 2")
     assert command("verify") == 1
     assert "plain" not in capsys.readouterr().out
+
+
+async def test_a_table_keyed_by_user_id_is_encrypted_and_sampled(engine: AsyncEngine) -> None:
+    # The kit's notification_settings has user_id, not id, as its key.
+    columns = {"notification_settings": {"ntfy_token": "notifications.ntfy_token"}}
+    async with engine.begin() as connection:
+        await connection.exec_driver_sql(
+            "CREATE TABLE notification_settings (user_id uuid PRIMARY KEY, ntfy_token text)"
+        )
+        await connection.exec_driver_sql(
+            "INSERT INTO notification_settings "
+            "SELECT gen_random_uuid(), CASE WHEN i % 3 = 0 THEN NULL ELSE 'tok-' || i END "
+            "FROM generate_series(1, 230) AS i"
+        )
+        count = await connection.run_sync(
+            lambda sync: transform_secret_rows(
+                sync, _Holder.keyring, columns, legacy_plaintext=True
+            )
+        )
+        assert count == 230 - 76
+        # A start-up verification authenticates every encrypted cell.
+        assert await connection.run_sync(
+            lambda sync: transform_secret_rows(sync, _Holder.keyring, columns, verify_only=True)
+        ) == count
+        assert await connection.run_sync(
+            lambda sync: verify_keyring_sample(sync, _Holder.keyring, columns)
+        ) == 2
+        tokens = (
+            await connection.exec_driver_sql(
+                "SELECT ntfy_token FROM notification_settings WHERE ntfy_token IS NOT NULL"
+            )
+        ).scalars().all()
+    assert len(tokens) == count
+    decrypted = {_Holder.keyring.decrypt(token, "notifications.ntfy_token") for token in tokens}
+    assert decrypted == {f"tok-{i}" for i in range(1, 231) if i % 3}

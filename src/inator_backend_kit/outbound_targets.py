@@ -342,7 +342,14 @@ class OutboundTargetPolicy:
     def _address_verdict(self, address: IPAddress) -> tuple[IPAddress, str] | None:
         """The address a dial really reaches and why it is refused, or None."""
         judged_addresses = _judged_addresses(address, self.nat64_networks)
-        if address.version == 6 and address not in judged_addresses:
+        # A NAT64 address also counts against an IPv6 denied network (an
+        # operator may deny the translator's prefix); an IPv4-mapped one is
+        # never sent as IPv6 and is judged by its IPv4 address alone.
+        if (
+            address.version == 6
+            and address.ipv4_mapped is None
+            and address not in judged_addresses
+        ):
             for network in self.denied_networks:
                 if network.version == 6 and address in network:
                     return address, "an address in a denied network"
