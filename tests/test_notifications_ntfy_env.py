@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
-from inator_backend_kit.notifications import NtfySender, ntfy_policy_from_env
-from inator_backend_kit.outbound_targets import outbound_policy_from_env
+from inator_backend_kit.notifications import NtfyResult, NtfySender, NtfyTarget, ntfy_policy_from_env
+from inator_backend_kit.outbound_targets import (
+    OutboundTargetPolicy,
+    outbound_policy_from_env,
+    parse_networks,
+)
 
 pytest.importorskip("httpx")
 
@@ -104,3 +110,74 @@ def test_the_generic_helper_reads_its_own_prefix_and_keeps_the_schemes() -> None
     assert policy.url_problem("https://10.1.2.3/hook") is None
     assert policy.url_problem("https://192.168.1.1/hook") is not None
     assert policy.url_problem("http://10.1.2.3/hook") is not None
+
+
+def test_plain_http_is_refused_for_a_private_address_no_allowed_network_names() -> None:
+    # allow_private lets 172.16.0.9 in over https, but plain http carries the
+    # token in the clear and is only for a network the operator named.
+    sender = NtfySender(
+        OutboundTargetPolicy(allow_private=True, allowed_networks=parse_networks("192.168.1.0/24"))
+    )
+
+    assert sender.url_problem("https://172.16.0.9/things") is None
+    assert "https" in (sender.url_problem("http://172.16.0.9/things") or "")
+    assert sender.url_problem("http://192.168.1.50/things") is None
+
+
+def test_plain_http_is_refused_for_a_name_even_when_it_would_resolve_into_the_lan() -> None:
+    sender = _sender(NTFY_ALLOWED_NETWORKS="192.168.1.0/24")
+
+    assert "https" in (sender.url_problem("http://ntfy.lan/things") or "")
+    assert sender.url_problem("https://ntfy.lan/things") is None
+
+
+def test_plain_http_follows_the_ipv4_address_a_mapped_or_nat64_literal_reaches() -> None:
+    sender = _sender(NTFY_ALLOWED_NETWORKS="192.168.1.0/24")
+
+    assert sender.url_problem("http://[::ffff:192.168.1.50]/things") is None
+    assert sender.url_problem("http://[64:ff9b::c0a8:132]/things") is None  # 192.168.1.50
+    assert sender.url_problem("http://[::ffff:192.168.2.50]/things") is not None
+    assert "loopback" in (sender.url_problem("http://[::ffff:127.0.0.1]/things") or "")
+
+
+def test_a_wide_allowed_network_does_not_open_loopback_or_the_unspecified_address() -> None:
+    sender = _sender(NTFY_ALLOWED_NETWORKS="0.0.0.0/0, ::/0")
+
+    assert sender.url_problem("http://8.8.8.8/things") is None
+    assert "loopback" in (sender.url_problem("http://127.0.0.1/things") or "")
+    assert "loopback" in (sender.url_problem("http://[::1]/things") or "")
+    assert "unspecified" in (sender.url_problem("http://0.0.0.0/things") or "")
+    assert "unspecified" in (sender.url_problem("http://[::]/things") or "")
+    assert "metadata" in (sender.url_problem("http://169.254.169.254/things") or "")
+
+
+def test_listing_the_unspecified_address_does_not_open_it() -> None:
+    sender = _sender(NTFY_ALLOWED_NETWORKS="0.0.0.0/8, 127.0.0.0/8")
+
+    assert "unspecified" in (sender.url_problem("http://0.0.0.0/things") or "")
+
+
+def test_a_name_that_resolves_to_metadata_inside_an_allowed_network_is_refused_at_send() -> None:
+    async def lan_dns(host: str, port: int) -> list[str]:
+        return ["169.254.169.254"]
+
+    policy = ntfy_policy_from_env({"NTFY_ALLOWED_NETWORKS": "169.254.0.0/16"})
+    sender = NtfySender(policy, resolve=lan_dns)
+
+    async def send() -> NtfyResult:
+        try:
+            return await sender.send(NtfyTarget("https://ntfy.lan/things"), "title")
+        finally:
+            await sender.aclose()
+
+    result = asyncio.run(send())
+
+    assert result.status == "failed" and "metadata" in (result.error or "")
+
+
+def test_a_bad_entry_says_what_the_variable_should_look_like() -> None:
+    with pytest.raises(RuntimeError) as raised:
+        ntfy_policy_from_env({"NTFY_ALLOWED_NETWORKS": "192.168.1.0/24, lan"})
+
+    message = str(raised.value)
+    assert "NTFY_ALLOWED_NETWORKS" in message and "'lan'" in message and "192.168.1.0/24" in message

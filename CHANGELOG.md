@@ -23,6 +23,9 @@ sender with `ntfy_policy_from_env()`.
   only when `127.0.0.0/8` or `::1` is listed; cloud metadata never.
 - `OutboundTargetPolicy(nat64_networks=...)` and `DEFAULT_NAT64_NETWORKS`
   (`64:ff9b::/96`, `64:ff9b:1::/48`).
+- `OutboundTargetPolicy.allowed_network_covers(address)`: whether an
+  operator-named network, not public reachability or `allow_private`, lets
+  the address in.
 - `parse_networks` also splits on semicolons.
 
 ### Fixed
@@ -42,8 +45,17 @@ sender with `ntfy_policy_from_env()`.
   encrypted in a migration and verified at start-up. A table without a
   single-column key is refused with `SecretStorageError`; tables keyed by
   `id` are walked as before.
-- The README said loopback is refused always; an `allowed_networks` entry
-  that covers it opens it (unchanged behaviour, now documented and tested).
+- Loopback is opened only by an `allowed_networks` entry that is loopback
+  itself (`127.0.0.0/8` or part of it, `::1`). A wide entry such as
+  `0.0.0.0/0` that merely covers it used to open it; it no longer does. The
+  README said loopback is refused always, which was not so either.
+- The unspecified addresses (`0.0.0.0`, `::`), which a dial on Linux takes to
+  the host itself, are refused inside any `allowed_networks` entry, like
+  cloud metadata.
+- `NtfySender` allows plain http only to an IP address an `allowed_networks`
+  entry names (`OutboundTargetPolicy.allowed_network_covers`, new). A private
+  address let in by `allow_private=True` alone used to be accepted over http
+  as well, sending the token in the clear; it now needs https.
 
 ## 2.1.1 — 2026-11-23
 

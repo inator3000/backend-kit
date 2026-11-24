@@ -21,11 +21,10 @@ Needs ``httpx`` (the ``ntfy`` extra).
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
-
-from collections.abc import Mapping
 
 from ..outbound_targets import (
     AddressResolver,
@@ -174,9 +173,15 @@ class NtfySender:
         if problem is not None:
             return f"The backend may not connect there: {problem}"
         if scheme == "http":
+            # Plain http only for an address in a network the operator named
+            # (NTFY_ALLOWED_NETWORKS): not a name, whose answer can change, and
+            # not a private address let in by allow_private alone.
             address = parse_ip_literal(parts.hostname)
-            if address is None or address.is_global:
-                return "The topic URL must use https"
+            if address is None or not self.policy.allowed_network_covers(address):
+                return (
+                    "The topic URL must use https; plain http is only for an IP address "
+                    "in a network the operator allowed"
+                )
         return None
 
     async def send(

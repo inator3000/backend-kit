@@ -233,6 +233,12 @@ def _judged_addresses(
     return tuple(embedded)
 
 
+def _unscoped(address: IPAddress) -> IPAddress:
+    if address.version == 6 and address.scope_id is not None:
+        return ipaddress.IPv6Address(int(address))
+    return address
+
+
 async def _system_addresses(host: str, port: int) -> list[str]:
     # Bytes, so the name looked up is exactly the ASCII name a client sends:
     # a str would go through Python's IDNA 2003 codec first.
@@ -288,9 +294,12 @@ class OutboundTargetPolicy:
       prefix adds it. A NAT64 address itself counts only against
       ``denied_networks``.
 
-    Loopback is refused unless an ``allowed_networks`` entry covers it
-    (``127.0.0.0/8``, ``::1``); the names ``localhost`` and ``*.localhost``
-    stay refused even then, so such an operator writes the address.
+    Loopback is refused unless an ``allowed_networks`` entry that is itself
+    loopback covers it (``127.0.0.0/8`` or part of it, ``::1``): a wide
+    entry such as ``0.0.0.0/0`` does not open it. The names ``localhost``
+    and ``*.localhost`` stay refused even then, so such an operator writes
+    the address. The unspecified addresses (``0.0.0.0``, ``::``) are
+    refused always: a dial to them reaches the host itself.
     """
 
     schemes: frozenset[str] = HTTP_SCHEMES
@@ -344,16 +353,18 @@ class OutboundTargetPolicy:
         return None
 
     def _single_address_problem(self, address: IPAddress) -> str | None:
-        if address.version == 6 and address.scope_id is not None:
-            address = ipaddress.IPv6Address(int(address))
+        address = _unscoped(address)
         if address in METADATA_ADDRESSES:
             return "a cloud metadata address"
+        # A dial to 0.0.0.0 or :: reaches the host itself on Linux, so no
+        # allowed network (0.0.0.0/0 included) opens it.
+        if address.is_unspecified:
+            return "the unspecified address"
         for network in self.denied_networks:
             if address.version == network.version and address in network:
                 return "an address in a denied network"
-        for network in self.allowed_networks:
-            if address.version == network.version and address in network:
-                return None
+        if self._in_allowed_network(address):
+            return None
         if address.is_loopback:
             return "a loopback address"
         if address.is_link_local:
@@ -371,6 +382,30 @@ class OutboundTargetPolicy:
         if not address.is_global and not self.allow_private:
             return "a private or special-purpose address"
         return None
+
+    def _in_allowed_network(self, address: IPAddress) -> bool:
+        for network in self.allowed_networks:
+            if address.version != network.version or address not in network:
+                continue
+            # Loopback is opened only by an entry that is loopback itself
+            # (127.0.0.0/8 or part of it, ::1), never by a wide one such as
+            # 0.0.0.0/0 that merely covers it.
+            if address.is_loopback and not network.is_loopback:
+                continue
+            return True
+        return False
+
+    def allowed_network_covers(self, address: IPAddress) -> bool:
+        """Whether every address a dial to ``address`` reaches is accepted
+        because an ``allowed_networks`` entry names it, not because it is
+        public or ``allow_private`` is on. For a caller that relaxes
+        something else (plain http) only for a network an operator named."""
+        if self._address_verdict(address) is not None:
+            return False
+        return all(
+            self._in_allowed_network(_unscoped(judged))
+            for judged in _judged_addresses(address, self.nat64_networks)
+        )
 
     def host_problem(self, host: str) -> str | None:
         """Why ``host`` may not be dialled, judged without DNS, or None."""

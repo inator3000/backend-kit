@@ -3123,9 +3123,12 @@ await proxy_targets.require_resolved_url(proxy_url, code="mail.proxy_refused")
 
 What it refuses, unless the policy says otherwise:
 
-- loopback addresses unless an `allowed_networks` entry covers them
-  (`127.0.0.0/8`, `::1`); `localhost` / `*.localhost` names, always;
-- link-local, multicast, unspecified and reserved addresses unless inside
+- loopback addresses unless an `allowed_networks` entry that is loopback
+  itself covers them (`127.0.0.0/8` or part of it, `::1`; `0.0.0.0/0` does
+  not); `localhost` / `*.localhost` names, always;
+- the unspecified addresses `0.0.0.0` and `::` (a dial reaches the host
+  itself), always;
+- link-local, multicast and reserved addresses unless inside
   `allowed_networks`;
 - private and special-purpose addresses (RFC 1918, CGNAT `100.64.0.0/10`,
   IPv6 unique-local, documentation ranges) unless `allow_private=True` or the
