@@ -305,6 +305,7 @@ def create_auth_bundle(
     delete_user_fn: Callable[[Any, Any], Awaitable[None]] | None = None,
     admin_user_row_fn: Callable[[Any, str], Any] | None = None,
     avatar_model: type | None = None,
+    avatar_prefix: str = "/api",
     push_subscription_model: type | None = None,
     oidc: Any = None,
 ) -> AuthBundle:
@@ -360,7 +361,8 @@ def create_auth_bundle(
     the application's own word on each account row's ``can_*`` flags and
     reasons (see ``admin``); ``avatar_model`` (the application's
     ``inator_backend_kit.avatars`` table) gives each account row its
-    ``avatar`` URL. ``bootstrap=bootstrap_from_env()``
+    ``avatar`` URL, under ``avatar_prefix`` (``/api``: where the avatar
+    routes are mounted). ``bootstrap=bootstrap_from_env()``
     registers the first account with ``BOOTSTRAP_CODE`` and makes it the
     admin; ``setup_inator_app`` then refuses to start an install with no
     user and no code (see ``bootstrap``).
@@ -529,6 +531,7 @@ def create_auth_bundle(
                     delete_user_fn=delete_user_fn,
                     user_row_fn=admin_user_row_fn,
                     avatar_model=avatar_model,
+                    avatar_prefix=avatar_prefix,
                 )
             )
             if setting_model is not None

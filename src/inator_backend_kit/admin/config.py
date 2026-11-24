@@ -73,8 +73,10 @@ class AdminConfig:
     password_reset_ttl: timedelta = DEFAULT_PASSWORD_RESET_TTL
     user_row_fn: Optional[Callable[["AdminUserRowOut", str], "AdminUserRowOut"]] = None
     # The application's avatars table (``inator_backend_kit.avatars``): each
-    # row of ``/admin/users`` then carries its account's ``avatar`` URL.
+    # row of ``/admin/users`` then carries its account's ``avatar`` URL, under
+    # ``avatar_prefix`` (the API prefix the avatar routes are mounted under).
     avatar_model: type | None = None
+    avatar_prefix: str = "/api"
 
 
 class AdminUserOut(StrictResponseModel):

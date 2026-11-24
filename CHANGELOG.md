@@ -19,6 +19,9 @@ names its avatars table to get them; without it every row answers
   its avatars table with `create_auth_bundle(avatar_model=UserAvatar)`
   (`AdminConfig.avatar_model`), null without a picture or without the
   table. The row a change answers (disable, enable, admin role) has it too.
+  `avatar_prefix` (`/api`) is where the avatar routes are mounted. The
+  avatar router's `can_view` has to admit admins for the URLs to load
+  (`docs/avatars.md` step 5).
   Additive: an application that names no table answers `avatar: null`.
 
 ## 2.3.0 — 2026-11-24

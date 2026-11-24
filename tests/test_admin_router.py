@@ -499,3 +499,25 @@ async def test_account_rows_have_a_null_avatar_without_the_avatars_table(deploym
         users = (await http.get("/api/admin/users", headers=admin)).json()
     assert [user["avatar"] for user in users] == [None]
 
+
+@pytest.mark.asyncio
+async def test_account_rows_take_the_avatar_routes_prefix(tmp_path: Path) -> None:
+    from uuid import UUID
+
+    from inator_backend_kit.avatars import avatar_url
+
+    deployed = await deploy(sqlite_url(tmp_path), avatar_model=UserAvatar, avatar_prefix="/v2")
+    try:
+        async with running(deployed), client(deployed.app) as http:
+            admin = await first_admin(http)
+            misaka_id = await user_id(deployed, admin, "misaka")
+            digest = "cd" * 32
+            async with deployed.sessions() as session:
+                session.add(UserAvatar(user_id=UUID(misaka_id), image=b"webp", sha256=digest))
+                await session.commit()
+            users = (await http.get("/api/admin/users", headers=admin)).json()
+    finally:
+        await deployed.engine.dispose()
+
+    assert [user["avatar"] for user in users] == [avatar_url(misaka_id, digest, prefix="/v2")]
+

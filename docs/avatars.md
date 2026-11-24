@@ -49,7 +49,15 @@ leave one row and both answer 200.
 3. `/auth/me`: `create_auth_bundle(..., me_extra_fn=avatar_me_extra(UserAvatar, workspace_me_extra))`.
 4. Lists of people: `await avatar_urls(db, UserAvatar, user_ids)` → `{user_id: url}`; put it in each row as `avatar`.
 5. The admin's Users page: `create_auth_bundle(..., setting_model=KitSetting, avatar_model=UserAvatar)`; each
-   `/admin/users` row (and the row a change answers) has `avatar`, null without a picture.
+   `/admin/users` row (and the row a change answers) has `avatar`, null without a picture. `avatar_prefix` is the
+   prefix the avatar routes are mounted under (`/api` by default, as in step 2). The admin fetches every row's
+   picture, so `can_view` must admit an admin, or the rows of accounts the admin shares no workspace with answer
+   404 (the page then shows their initials):
+
+   ```python
+   async def can_view(db, viewer, owner_id):
+       return viewer.is_admin or await shares_a_workspace(db, viewer.id, owner_id)
+   ```
 
 ## Routes
 

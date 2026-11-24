@@ -43,13 +43,14 @@ class SQLAdminAccounts:
         self._push = cfg.push_subscription_model
         self._invite = cfg.invite_model
         self._avatar = cfg.avatar_model
+        self._avatar_prefix = cfg.avatar_prefix
 
     async def avatars(self, user_ids: Iterable[Any]) -> dict[Any, str]:
         """Each of ``user_ids``' avatar URL that has one; none without ``avatar_model``."""
 
         if self._avatar is None:
             return {}
-        return await avatar_urls(self._db, self._avatar, user_ids)
+        return await avatar_urls(self._db, self._avatar, user_ids, prefix=self._avatar_prefix)
 
     async def users(self) -> Sequence[Any]:
         U = self._user
