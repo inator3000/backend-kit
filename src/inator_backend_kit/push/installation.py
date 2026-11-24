@@ -129,6 +129,8 @@ def ensure_vapid_key_file(environ: Mapping[str, str] | None = None) -> bool:
         )
     if path.exists():
         return False
+    if path.is_symlink():
+        raise RuntimeError(f"{VAPID_KEY_FILE_ENV}: the VAPID key file is a link to nothing")
     try:
         _write_new_key(path)
     except OSError as error:
@@ -147,6 +149,10 @@ def _read_key(path: Path) -> str | None:
     try:
         key = path.read_text(encoding="ascii").strip()
     except FileNotFoundError:
+        if path.is_symlink():
+            raise RuntimeError(
+                f"{VAPID_KEY_FILE_ENV}: the VAPID key file is a link to nothing"
+            ) from None
         return None
     if not key:
         raise RuntimeError(f"{VAPID_KEY_FILE_ENV}: the VAPID key file is empty")

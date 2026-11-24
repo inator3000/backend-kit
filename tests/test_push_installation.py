@@ -185,6 +185,17 @@ def test_an_empty_key_file_refuses_to_start(tmp_path, monkeypatch, capsys) -> No
     assert capsys.readouterr().out == ""
 
 
+def test_a_key_path_linking_to_nothing_refuses_to_start(tmp_path) -> None:
+    (tmp_path / "web-push-vapid.key").symlink_to(tmp_path / "gone")
+    environ = installation(tmp_path)
+
+    with pytest.raises(RuntimeError, match="link to nothing"):
+        ensure_vapid_key_file(environ)
+    with pytest.raises(RuntimeError, match="link to nothing"):
+        vapid_config_for_installation(environ)
+    assert not (tmp_path / "gone").exists()
+
+
 def test_a_temporary_file_a_killed_start_left_does_not_block_the_next(tmp_path) -> None:
     # A container's API has the same PID on every start.
     for leftover in (f".web-push-vapid.key.{os.getpid()}.tmp", ".web-push-vapid.key-stale.tmp"):
