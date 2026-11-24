@@ -38,6 +38,7 @@ from inator_backend_kit.notifications import (
     Notifier,
     QuietHours,
     create_notifications_router,
+    next_quiet_start,
     quiet_until,
 )
 from inator_backend_kit.testing import sqlite_test_engine
@@ -125,8 +126,8 @@ async def a_user(sessions) -> UUID:
         return user.id
 
 
-def notifier(*channels: Channel) -> Notifier:
-    return Notifier(EVENTS, TABLES, available=channels or (Channel.INBOX, Channel.PUSH))
+def notifier(*channels: Channel, **options: Any) -> Notifier:
+    return Notifier(EVENTS, TABLES, available=channels or (Channel.INBOX, Channel.PUSH), **options)
 
 
 async def tell(sessions, n: Notifier, user: UUID, key: str = "due:1", **options: Any) -> UUID | None:
@@ -379,6 +380,27 @@ def test_quiet_window_ends_on_the_users_clock(clock, window, ends) -> None:
     assert result == expected
 
 
+@pytest.mark.parametrize(
+    ("clock", "window", "starts"),
+    [
+        ("12:00", ("22:00", "07:00"), "2026-11-22 22:00"),
+        ("23:30", ("22:00", "07:00"), "2026-11-23 22:00"),
+        ("22:00", ("22:00", "07:00"), "2026-11-23 22:00"),
+        ("03:00", ("22:00", "07:00"), "2026-11-22 22:00"),
+        ("08:00", ("09:00", "13:00"), "2026-11-22 09:00"),
+        ("14:00", ("09:00", "13:00"), "2026-11-23 09:00"),
+        ("12:00", ("09:00", "09:00"), None),
+    ],
+)
+def test_the_next_quiet_window_starts_on_the_users_clock(clock, window, starts) -> None:
+    now = datetime.fromisoformat(f"2026-11-22 {clock}").replace(tzinfo=KYIV)
+    start, end = (time.fromisoformat(value) for value in window)
+    result = next_quiet_start(now, KYIV, start, end)
+    expected = datetime.fromisoformat(starts).replace(tzinfo=KYIV) if starts else None
+    assert result == expected
+    assert result is None or result.tzinfo is UTC
+
+
 # -- the routes ---------------------------------------------------------------
 
 
@@ -429,8 +451,57 @@ async def test_a_user_reads_their_inbox_and_cannot_touch_anothers(db) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("clock", "window", "until", "starts"),
+    [
+        # Kyiv is UTC+2 in November.
+        ("2026-11-22 23:30", ("22:00", "07:00"), "2026-11-23 05:00", "2026-11-23 20:00"),
+        ("2026-11-23 03:00", ("22:00", "07:00"), "2026-11-23 05:00", "2026-11-23 20:00"),
+        ("2026-11-22 12:00", ("09:00", "13:00"), "2026-11-22 11:00", "2026-11-23 07:00"),
+        ("2026-11-22 12:00", ("22:00", "07:00"), None, "2026-11-22 20:00"),
+        ("2026-11-22 07:00", ("22:00", "07:00"), None, "2026-11-22 20:00"),
+        ("2026-11-22 12:00", (None, None), None, None),
+    ],
+)
+async def test_preferences_say_until_when_quiet_hours_hold_what_is_sent(
+    db, clock, window, until, starts
+) -> None:
+    now = datetime.fromisoformat(clock).replace(tzinfo=KYIV)
+    n = notifier(clock=lambda: now)
+    me = await a_user(db)
+    start, end = window
+    quiet = {"from": start, "to": end, "time_zone": "Europe/Kyiv"}
+    async with client(app_for(db, n), me) as http:
+        saved = (await http.put("/notifications/preferences", json={"quiet_hours": quiet})).json()
+        shown = (await http.get("/notifications/preferences")).json()
+
+    def utc(value: str | None) -> datetime | None:
+        return datetime.fromisoformat(value).replace(tzinfo=UTC) if value else None
+
+    for body in (saved, shown):
+        answered = body["quiet_hours"]
+        assert {key: answered[key] for key in ("from", "to", "time_zone")} == {
+            "from": f"{start}:00" if start else None,
+            "to": f"{end}:00" if end else None,
+            "time_zone": "Europe/Kyiv",
+        }
+        active_until = answered["active_until"]
+        next_start = answered["next_start"]
+        assert (datetime.fromisoformat(active_until) if active_until else None) == utc(until)
+        assert (datetime.fromisoformat(next_start) if next_start else None) == utc(starts)
+
+    # What the page says is when a push told now goes out.
+    await tell(db, n, me, "digest:1", event="maintenance.digest", now=now)
+    worker = DeliveryWorker(n, db, FakePush())
+    goes = utc(until) or now
+    assert await worker.run_once(goes - timedelta(seconds=1)) == 0
+    assert await worker.run_once(goes) == 1
+
+
+@pytest.mark.asyncio
 async def test_preferences_round_trip_with_defaults_and_quiet_hours(db) -> None:
-    n = notifier(Channel.INBOX)
+    noon = datetime(2026, 11, 22, 12, 0, tzinfo=KYIV)
+    n = notifier(Channel.INBOX, clock=lambda: noon)
     me = await a_user(db)
     async with client(app_for(db, n), me) as http:
         before = (await http.get("/notifications/preferences")).json()
@@ -450,7 +521,13 @@ async def test_preferences_round_trip_with_defaults_and_quiet_hours(db) -> None:
         assert saved.status_code == 200
         body = saved.json()
         assert body["events"][0]["channels"] == {"inbox": True, "push": True, "ntfy": False}
-        assert body["quiet_hours"] == {"from": "22:00:00", "to": "07:00:00", "time_zone": "Europe/Kyiv"}
+        assert body["quiet_hours"] == {
+            "from": "22:00:00",
+            "to": "07:00:00",
+            "time_zone": "Europe/Kyiv",
+            "active_until": None,
+            "next_start": "2026-11-22T20:00:00Z",
+        }
         refusals = [
             await http.put("/notifications/preferences", json=body)
             for body in (
