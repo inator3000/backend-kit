@@ -36,4 +36,23 @@ def quiet_until(
     return datetime.combine(end_day, quiet_to, tzinfo=zone).astimezone(UTC)
 
 
-__all__ = ["quiet_until"]
+def next_quiet_start(
+    now: datetime, zone: ZoneInfo, quiet_from: time | None, quiet_to: time | None
+) -> datetime | None:
+    """The UTC instant after ``now`` at which the window next begins, or
+    ``None`` when there is no window (see :func:`quiet_until`). Inside a
+    window, that is the next one's start, not the current one's.
+    """
+
+    if quiet_from is None or quiet_to is None or quiet_from == quiet_to:
+        return None
+    instant = now.astimezone(UTC)
+    day = now.astimezone(zone).date()
+    for offset in range(3):
+        start = datetime.combine(day + timedelta(days=offset), quiet_from, tzinfo=zone).astimezone(UTC)
+        if start > instant:
+            return start
+    return None  # pragma: no cover - a day's start is always within two days
+
+
+__all__ = ["next_quiet_start", "quiet_until"]

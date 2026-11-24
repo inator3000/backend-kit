@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
@@ -46,7 +46,7 @@ from .models import (
     MAX_URL_LENGTH,
 )
 from .ntfy import NtfyResult, NtfySender, NtfyTarget, ntfy_origin, ntfy_token_problem
-from .quiet import quiet_until
+from .quiet import next_quiet_start, quiet_until
 
 READ_RETENTION = timedelta(days=90)
 UNREAD_RETENTION = timedelta(days=180)
@@ -147,11 +147,13 @@ def _insert(session: AsyncSession, table: Any) -> Any:
 @dataclass
 class Notifier:
     """One application's notifications: its event types, its tables, and
-    the channels this server can deliver (push only with VAPID keys)."""
+    the channels this server can deliver (push only with VAPID keys).
+    ``clock`` is the time a call given no ``now`` runs at."""
 
     events: EventRegistry
     tables: NotificationTables
     available: Collection[Channel] = field(default_factory=lambda: (Channel.INBOX,))
+    clock: Callable[[], datetime] = field(default=lambda: datetime.now(UTC), repr=False)
 
     # -- producing ---------------------------------------------------------
 
@@ -183,7 +185,7 @@ class Notifier:
             raise ValueError(f"dedupe_key must be 1 to {MAX_DEDUPE_KEY_LENGTH} characters")
         if tag is not None and not 0 < len(tag) <= MAX_TAG_LENGTH:
             raise ValueError(f"tag must be 1 to {MAX_TAG_LENGTH} characters")
-        now = now or datetime.now(UTC)
+        now = now or self.clock()
         wanted = await self.channels_for(session, user_id, event)
         if not wanted:
             return None
@@ -438,12 +440,16 @@ class Notifier:
         self, session: AsyncSession, user_id: Any, *, ntfy: NtfySender | None = None
     ) -> dict[str, Any]:
         """Settings → Notifications for ``user_id``: each event's channels,
-        the channels this server delivers, the quiet hours and, where the
-        application has ``ntfy``, the caller's topic URL and whether a token
-        is set (never the token)."""
+        the channels this server delivers, the quiet hours (with, at the
+        notifier's ``clock``, when the window holding deliveries now ends,
+        ``active_until``, and when the next one starts, ``next_start``) and,
+        where the application has ``ntfy``, the caller's topic URL and
+        whether a token is set (never the token)."""
 
         chosen = await self.preferences(session, user_id)
         quiet = await self.quiet_hours(session, user_id)
+        now = self.clock()
+        zone = iana_timezone(quiet.time_zone)
         target = await self.ntfy_target(session, user_id) if ntfy is not None else None
         return {
             "events": [
@@ -467,6 +473,10 @@ class Notifier:
                 "quiet_from": quiet.quiet_from,
                 "quiet_to": quiet.quiet_to,
                 "time_zone": quiet.time_zone,
+                # The rule a delivery is held by (notify, the worker), so the
+                # page says what the server does.
+                "active_until": quiet_until(now, zone, quiet.quiet_from, quiet.quiet_to),
+                "next_start": next_quiet_start(now, zone, quiet.quiet_from, quiet.quiet_to),
             },
             "ntfy": (
                 {

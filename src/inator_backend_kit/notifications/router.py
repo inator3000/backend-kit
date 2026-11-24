@@ -87,9 +87,15 @@ class QuietHoursModel(StrictRequestModel):
 
 
 class QuietHoursOut(StrictResponseModel):
+    """``active_until``: when the window push and ntfy wait in now ends
+    (None: not in one); ``next_start``: when the next one begins (None: no
+    window). UTC instants, by the rule the deliveries are held by."""
+
     quiet_from: time | None = Field(serialization_alias="from")
     quiet_to: time | None = Field(serialization_alias="to")
     time_zone: str
+    active_until: datetime | None = None
+    next_start: datetime | None = None
 
 
 class NtfySettingsOut(StrictResponseModel):

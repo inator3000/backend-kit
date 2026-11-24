@@ -2010,7 +2010,12 @@ Notifications offers a random 24-character one.
   kept failing, raised, or the worker died holding its last lease.
 - **Quiet hours**: `from`–`to` on the user's zone (may wrap midnight). A push
   queued inside waits for the end; quiet hours set after queueing delay it
-  without spending an attempt. The inbox is never held.
+  without spending an attempt. The inbox is never held. The preferences
+  answer `quiet_hours.active_until` (when the window holding push and ntfy
+  now ends, null outside one) and `next_start` (when the next begins, null
+  without a window), UTC, by the same rule (`quiet_until`,
+  `next_quiet_start`) at the `Notifier`'s `clock`: a page can say "Paused
+  until 08:00" and look again at either instant.
 - **Links**: `url` is a path on the application's origin only.
 - **Retention** (`prune`): read rows after 90 days, unread after 180, at most
   500 per user; closed delivery rows after 14 days.

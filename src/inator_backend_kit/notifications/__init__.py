@@ -46,7 +46,7 @@ from .ntfy import (
     NtfyTarget,
     ntfy_policy_from_env,
 )
-from .quiet import quiet_until
+from .quiet import next_quiet_start, quiet_until
 from .router import NotificationsRouterConfig, create_notifications_router
 from .service import KEEP, NotificationTables, Notifier, NtfyUpdate, Page, QuietHours, url_problem
 from .worker import DeliveryWorker
@@ -92,6 +92,7 @@ __all__ = [
     "Page",
     "QuietHours",
     "create_notifications_router",
+    "next_quiet_start",
     "ntfy_policy_from_env",
     "quiet_until",
     "url_problem",
