@@ -5,6 +5,23 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.6.0 — 2026-11-24
+
+A minor release: Settings → Notifications can say that push and ntfy are
+paused by quiet hours, and until when. Additive: the preferences answer
+gains two fields; nothing an application calls changes. No schema change.
+
+### Added
+
+- `GET`/`PUT {prefix}/preferences`: `quiet_hours.active_until`, the UTC
+  instant the quiet window push and ntfy now wait in ends (null outside
+  one), and `quiet_hours.next_start`, when the next window begins (null
+  without one). Both come from the rule the deliveries are held by.
+- `next_quiet_start(now, zone, quiet_from, quiet_to)`
+  (`inator_backend_kit.notifications`), beside `quiet_until`.
+- `Notifier.clock`: the time `notify` (given no `now`) and the preferences
+  view run at; default the current UTC time.
+
 ## 2.5.0 — 2026-11-24
 
 A minor release: the notification wiring every application wrote by hand
