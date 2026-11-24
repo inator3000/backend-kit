@@ -33,6 +33,7 @@ from ..http_errors import (
 ADMIN_REQUIRED = "admin_required"
 LAST_ADMIN = "last_admin"
 OWN_ACCOUNT = "own_account"
+OWN_PASSWORD_RESET = "own_password_reset"
 USER_NOT_FOUND = "user_not_found"
 USER_DELETION_UNAVAILABLE = "user_deletion_unavailable"
 USER_DELETION_REFUSED = "user_deletion_refused"
@@ -59,6 +60,23 @@ class LastAdmin(AdminError, ConflictError):
 class OwnAccount(AdminError, ConflictError):
     def __init__(self, message: str) -> None:
         super().__init__(OWN_ACCOUNT, message)
+
+
+class OwnPasswordReset(AdminError, ConflictError):
+    """An admin asked for a reset code for their own account.
+
+    Not a permission question: it keeps an admin from locking themselves
+    out. The code would end every session of theirs at once and depend on a
+    code that may be lost before it is used; their own password changes
+    under Account, with the current one.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            OWN_PASSWORD_RESET,
+            "Change your own password under Account → Change password; "
+            "a reset code is for someone else's account",
+        )
 
 
 class AccountDisabled(AdminError, ConflictError):
@@ -96,6 +114,7 @@ ADMIN_ERROR_CATALOG: Mapping[str, ApplicationErrorHttpSpec] = MappingProxyType(
         USER_NOT_FOUND: application_error_http_spec(ErrorKind.NOT_FOUND),
         LAST_ADMIN: application_error_http_spec(ErrorKind.CONFLICT),
         OWN_ACCOUNT: application_error_http_spec(ErrorKind.CONFLICT),
+        OWN_PASSWORD_RESET: application_error_http_spec(ErrorKind.CONFLICT),
         ACCOUNT_DISABLED: application_error_http_spec(ErrorKind.CONFLICT),
         USER_DELETION_UNAVAILABLE: application_error_http_spec(ErrorKind.CONFLICT),
         USER_DELETION_REFUSED: application_error_http_spec(ErrorKind.CONFLICT),

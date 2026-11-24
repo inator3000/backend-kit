@@ -11,6 +11,9 @@ request, so a page offers only what the server allows:
   role (409 ``last_admin``);
 - without ``delete_user_fn`` no account is deleted
   (409 ``user_deletion_unavailable``);
+- an admin gets no reset code for their own account: they change their
+  password under Account (409 ``own_password_reset``), so a code that goes
+  astray cannot lock them out;
 - a disabled account gets no reset code until it is enabled again.
 
 The application's ``user_row_fn`` (``AdminConfig``, ``create_auth_bundle``'s
@@ -35,6 +38,7 @@ from .config import AdminUserOut, AdminUserReasonsOut, AdminUserRowOut
 _ACTIONS = ("disable", "delete", "change_admin", "reset_password")
 
 OWN_ACCOUNT_REASON = "That’s you: another admin can do this"
+OWN_PASSWORD_RESET_REASON = "Your own password: change it under Account → Change password"
 LAST_ADMIN_REASON = "The instance’s last admin: make another account an admin first"
 NO_DELETION_REASON = "This application doesn’t delete accounts: disable it instead"
 DISABLED_REASON = "Enable the account first"
@@ -75,7 +79,10 @@ def admin_user_row(
         disable=_first(own, last),
         delete=_first(None if deletes else NO_DELETION_REASON, own, last),
         change_admin=_first(own, last),
-        reset_password=DISABLED_REASON if user.disabled else None,
+        reset_password=_first(
+            OWN_PASSWORD_RESET_REASON if own else None,
+            DISABLED_REASON if user.disabled else None,
+        ),
     )
     row = _row(user, reasons)
     if user_row_fn is None:
@@ -120,6 +127,7 @@ __all__ = [
     "LAST_ADMIN_REASON",
     "NO_DELETION_REASON",
     "OWN_ACCOUNT_REASON",
+    "OWN_PASSWORD_RESET_REASON",
     "admin_user_row",
     "admin_user_rows",
 ]

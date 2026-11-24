@@ -36,6 +36,7 @@ from .errors import (
     ADMIN_REQUIRED,
     LAST_ADMIN,
     OWN_ACCOUNT,
+    OWN_PASSWORD_RESET,
     SETTING_INVALID,
     USER_DELETION_REFUSED,
     USER_DELETION_UNAVAILABLE,
@@ -105,13 +106,14 @@ def create_admin_router(cfg: AdminConfig, *, prefix: str = "/admin") -> APIRoute
     @router.post(
         "/users/{user_id}/password-reset",
         response_model=PasswordResetOut,
-        responses=_refusals(USER_NOT_FOUND, ACCOUNT_DISABLED),
+        responses=_refusals(USER_NOT_FOUND, ACCOUNT_DISABLED, OWN_PASSWORD_RESET),
     )
     async def issue_password_reset(
         user_id: str,
+        admin: Any = Depends(require_admin),
         service: AdminService = Depends(admin_service),
     ) -> PasswordResetOut:
-        return await service.issue_password_reset(user_id)
+        return await service.issue_password_reset(user_id, actor_id=str(admin.id))
 
     @router.patch(
         "/users/{user_id}",

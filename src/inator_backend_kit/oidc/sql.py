@@ -25,8 +25,21 @@ class SQLOidcAccounts:
         self._user = user_model
         self._identity = identity_model
 
-    async def user(self, user_id: Any) -> Any | None:
-        return await self._db.get(self._user, user_id)
+    async def user(self, user_id: Any, *, for_update: bool = False) -> Any | None:
+        """The account; ``for_update`` locks its row until the unit of work
+        ends, so two changes to its sign-in methods take turns."""
+
+        if not for_update:
+            return await self._db.get(self._user, user_id)
+        U = self._user
+        return (
+            await self._db.execute(
+                select(U)
+                .where(U.id == user_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
 
     async def any_user(self) -> bool:
         return await has_users(self._db, self._user)

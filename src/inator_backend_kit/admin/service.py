@@ -33,6 +33,7 @@ from .errors import (
     AccountDisabled,
     LastAdmin,
     OwnAccount,
+    OwnPasswordReset,
     UserDeletionRefusedError,
     UserDeletionUnavailable,
     UserNotFound,
@@ -140,11 +141,22 @@ class AdminService:
             await uow.commit()
             return response
 
-    async def issue_password_reset(self, user_id: str) -> PasswordResetOut:
-        """A one-time code, answered once; the row keeps only its SHA-256."""
+    async def issue_password_reset(
+        self, user_id: str, *, actor_id: Any = None
+    ) -> PasswordResetOut:
+        """A one-time code, answered once; the row keeps only its SHA-256.
+
+        With ``actor_id`` (the routes always pass it) an admin gets no code
+        for their own account (409 ``own_password_reset``): they change
+        their password under Account, so they cannot lock themselves out
+        with a code that goes astray. Issuing changes nothing else: the
+        current password and sessions last until the code is used.
+        """
 
         async with self._unit_of_work() as uow:
             target = await self._target(uow, user_id, for_update=True)
+            if actor_id is not None and str(target.id) == str(actor_id):
+                raise OwnPasswordReset()
             if target.disabled_at is not None:
                 raise AccountDisabled()
             code = secrets.token_urlsafe(24)

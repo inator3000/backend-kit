@@ -30,7 +30,9 @@ The instance keeps at least one admin who can sign in: revoking, disabling
 or deleting the last enabled admin answers 409 ``last_admin``. The admin
 rows are locked first, so two admins demoting each other at once leave one.
 An admin cannot disable or delete their own account, nor take their own
-admin role (409 ``own_account``): another admin does.
+admin role (409 ``own_account``): another admin does. Nor do they get a
+reset code for their own account (409 ``own_password_reset``): they change
+their password under Account, so a lost code cannot lock them out.
 
 Every account the routes answer (the list, disable, enable, the role) is an
 :class:`AdminUserRowOut`: with ``can_disable``, ``can_delete``,
@@ -71,6 +73,7 @@ from .errors import (
     ADMIN_REQUIRED,
     LAST_ADMIN,
     OWN_ACCOUNT,
+    OWN_PASSWORD_RESET,
     SETTING_INVALID,
     USER_DELETION_REFUSED,
     USER_DELETION_UNAVAILABLE,
@@ -84,6 +87,7 @@ from .rows import (
     LAST_ADMIN_REASON,
     NO_DELETION_REASON,
     OWN_ACCOUNT_REASON,
+    OWN_PASSWORD_RESET_REASON,
     admin_user_row,
     admin_user_rows,
 )
@@ -110,6 +114,8 @@ __all__ = [
     "NO_DELETION_REASON",
     "OWN_ACCOUNT",
     "OWN_ACCOUNT_REASON",
+    "OWN_PASSWORD_RESET",
+    "OWN_PASSWORD_RESET_REASON",
     "PasswordResetOut",
     "SETTING_INVALID",
     "SQLAdminAccounts",

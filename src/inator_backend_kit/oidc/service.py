@@ -185,8 +185,8 @@ class OidcService:
         if not valid:
             raise CurrentPasswordInvalid()
 
-    async def _user(self, uow: OidcUnitOfWork, user_id: Any) -> Any:
-        user = await uow.accounts.user(user_id)
+    async def _user(self, uow: OidcUnitOfWork, user_id: Any, *, for_update: bool = False) -> Any:
+        user = await uow.accounts.user(user_id, for_update=for_update)
         if user is None:
             raise IdentityNotFound()
         return user
@@ -292,7 +292,9 @@ class OidcService:
         except Exception:
             raise IdentityNotFound() from None
         async with self._unit_of_work() as uow:
-            user = await self._user(uow, user_id)
+            # Locked first: an unlink and a password removal at once would
+            # each count the other's method and leave the account no way in.
+            user = await self._user(uow, user_id, for_update=True)
             identities = await uow.accounts.identities_of(user.id)
             target = next((i for i in identities if i.id == parsed), None)
             if target is None:
@@ -313,7 +315,8 @@ class OidcService:
 
         await self._verify_password(user_id, password)
         async with self._unit_of_work() as uow:
-            user = await self._user(uow, user_id)
+            # Locked first, as in unlink: the identity counted here stays.
+            user = await self._user(uow, user_id, for_update=True)
             _, sso = self._ways_in(
                 user, await uow.accounts.identities_of(user.id), self._cfg.enabled_provider(),
                 instance_password=True,

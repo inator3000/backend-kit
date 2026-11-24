@@ -94,12 +94,14 @@ signed with an asymmetric algorithm.
   left. The first account still registers with `BOOTSTRAP_CODE`.
 - Account owners link and unlink in Settings → Account (current password
   required) and, once linked, may remove their password. An admin's reset code
-  gives such an account a password again.
+  gives such an account a password again; for an admin's own account another
+  admin issues it (409 `own_password_reset` for one's own).
 - `PASSWORD_LOGIN=off` takes effect only while SSO is enabled **and** an
   enabled admin has linked their own account at its issuer; until then
   passwords keep working and the admin page says why.
 - An account's own actions never leave it without a way in: unlinking the
-  last identity or removing the password then is refused (409). The instance
+  last identity or removing the password then is refused (409), also when both
+  are asked for at once (the account's row is locked first). The instance
   switch is the admin's decision: it shuts out every account not yet linked,
   which the admin page counts.
 

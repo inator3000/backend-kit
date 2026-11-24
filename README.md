@@ -1553,7 +1553,12 @@ needs `AdminUserFieldsMixin` on the user: `disabled_at`,
   (24 hours); the user row keeps only its SHA-256, nothing logs it. The user
   sets a password with `POST /auth/password-reset {code, new_password}`,
   which spends the code and ends their browser sessions (and their API
-  tokens with `token_revoked_on_password_change=True`).
+  tokens with `token_revoked_on_password_change=True`). Issuing a code
+  changes nothing else: the current password and sessions last until the
+  code is used. An admin gets no code for their own account (409
+  `own_password_reset`, "Change your own password under Account → Change
+  password; …"): spending it would sign them out everywhere and a lost code
+  could lock them out.
 - `PATCH /admin/users/{id} {"is_admin": bool}`; not one's own role (409
   `own_account`): another admin takes it. Taking the role while only admins
   may invite (`invite_creators: "admins"`) revokes the unused invites the
@@ -1577,7 +1582,9 @@ disabled one), `can_delete`, `can_change_admin`, `can_reset_password` and
 `reasons` (`{disable, delete, change_admin, reset_password}`, null where the
 action is on), so the page offers only what the server allows
 (`@inator/ui-kit` `SettingsUsersPage`). The kit's own flags are its rules
-above: one's own account ("That’s you: another admin can do this"), the last
+above: one's own account ("That’s you: another admin can do this"; for
+the reset code "Your own password: change it under Account → Change
+password"), the last
 enabled admin, no `delete_user_fn` ("This application doesn’t delete
 accounts: disable it instead"), a disabled account's reset code ("Enable the
 account first"). `admin_user_row_fn=(row, admin_id) -> row` has the
