@@ -5,6 +5,35 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.2.1 — 2026-11-24
+
+A fix release: lockout protection for admins. Nothing changes for an
+application but the reset-code route's new refusal; no schema change.
+
+### Fixed
+
+- An admin no longer gets a reset code for their own account: `POST
+  /admin/users/{id}/password-reset` for oneself answers 409
+  `own_password_reset` ("Change your own password under Account → Change
+  password; a reset code is for someone else's account"), so a code that
+  goes astray cannot lock its admin out. Codes for other accounts are
+  issued as before. The own row says so ahead of the request:
+  `can_reset_password: false` with `OWN_PASSWORD_RESET_REASON`.
+  `AdminService.issue_password_reset(user_id, actor_id=...)` applies the
+  rule when given the actor; without one (a CLI) it issues as before.
+- Removing one's password and unlinking one's last identity at the same
+  time (two tabs) no longer leaves the account with no way in: both lock
+  the account's row first, so the second counts what the first left and is
+  refused (409 `last_sign_in_method`).
+
+### Notes
+
+- Issuing a reset code never touched the current password or sessions; it
+  still doesn't, now covered by a test.
+- A code an admin issued for their own account before this release stays
+  redeemable until it expires (24 hours) or a newer code replaces it: the
+  row stores no issuer, so redemption cannot tell it apart.
+
 ## 2.2.0 — 2026-11-24
 
 A minor release: a self-hoster opens ntfy to their LAN from the environment,
