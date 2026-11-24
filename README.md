@@ -626,6 +626,7 @@ return stored_file_response(
 | `RequestBodyLimits` / `request_body_limit` | default-on 413/408 request-body caps enforced before parsing and auth |
 | `read_multipart_form` | parses a route's own multipart form, keeping the 413/408 instead of calling it a malformed form |
 | `OutboundTargetPolicy` | refuses loopback, private, link-local, metadata and other internal targets for user-supplied URLs and hosts (SSRF) |
+| `outbound_policy_from_env` / `ntfy_policy_from_env` | an `OutboundTargetPolicy` an operator widens with `<PREFIX>_ALLOWED_NETWORKS`, narrows with `<PREFIX>_BLOCKED_NETWORKS` (NTFY for ntfy topic URLs) |
 | `CheckedTarget` | what `OutboundTargetPolicy.checked_url` / `checked_host` return: the addresses judged in one resolution, for a dial pinned to them |
 | `DiskSpaceGuard` / `disk_reserve_bytes_from_env` | 507 on writes and 503 readiness while a file store's disk is below `DISK_RESERVE_BYTES` |
 | `NotReady` | readiness contributor result that puts a public reason in the 503 body |
@@ -1897,9 +1898,10 @@ and, for a server with access control, an access token. The deployment sets
 nothing; a user without a topic URL simply gets no ntfy:
 
 ```python
-from inator_backend_kit.notifications import NtfySender
+from inator_backend_kit.notifications import NtfySender, ntfy_policy_from_env
 
-ntfy = NtfySender(public_origin=session_cfg.public_origin)  # public addresses only
+# at start-up: a bad NTFY_* entry fails here, naming the variable
+ntfy = NtfySender(ntfy_policy_from_env(), public_origin=session_cfg.public_origin)
 notifier = Notifier(EVENTS, tables, available=(Channel.INBOX, Channel.PUSH, Channel.NTFY))
 create_notifications_router(NotificationsRouterConfig(..., ntfy=ntfy))
 # DeliveryWorker(notifier, sessionmaker, push_sender, ntfy=ntfy)
@@ -1924,9 +1926,28 @@ where the backend connects, so the URL goes through an
 the name is resolved once, every address judged and one of those addresses
 dialled (the certificate and `Host` still name the host). The sender's own
 client ignores the host's proxy variables, which would dial something else. Loopback,
-private, link-local and metadata addresses are refused; pass
-`NtfySender(policy=OutboundTargetPolicy(allowed_networks=...))` to open a LAN
-server, and only such an address may use plain http. A publish answered 2xx
+private, link-local and metadata addresses are refused; the operator opens a
+self-hosted server on the LAN with the environment `ntfy_policy_from_env()`
+reads, and only an IP address so opened may use plain http (a name needs https):
+
+| Variable | Meaning |
+|---|---|
+| `NTFY_ALLOWED_NETWORKS` | CIDRs or addresses, comma- or semicolon-separated, accepted besides the public addresses whatever their class. Loopback only when `127.0.0.0/8` or `::1` is listed; cloud metadata never. |
+| `NTFY_BLOCKED_NETWORKS` | refused whatever else says, public addresses included |
+| `NTFY_NAT64_NETWORKS` | the deployment's own NAT64 prefixes (RFC 6052 lengths), judged by the IPv4 address they carry; `64:ff9b::/96` and `64:ff9b:1::/48` always are |
+
+Unset or blank, they leave the default: public addresses only. For a home
+LAN whose ntfy listens on `192.168.1.50`:
+
+```env
+NTFY_ALLOWED_NETWORKS=192.168.1.0/24
+# keep the router's admin page out of reach
+NTFY_BLOCKED_NETWORKS=192.168.1.1/32
+```
+
+and a user saves `http://192.168.1.50/things`. Inside a container, loopback
+is the container itself, not the host: reach a server on the Docker host by
+its LAN address. Do not list the Docker network the database lives on. A publish answered 2xx
 is `sent`; 429, 5xx or no connection is retried; any other answer, a redirect
 (never followed) or a refused address is `failed` at once. The reason stored
 names the status or the host only, never the topic or the token. A topic on
@@ -3102,8 +3123,10 @@ await proxy_targets.require_resolved_url(proxy_url, code="mail.proxy_refused")
 
 What it refuses, unless the policy says otherwise:
 
-- loopback, link-local, multicast, unspecified and reserved addresses, and
-  `localhost` / `*.localhost` names, always;
+- loopback addresses unless an `allowed_networks` entry covers them
+  (`127.0.0.0/8`, `::1`); `localhost` / `*.localhost` names, always;
+- link-local, multicast, unspecified and reserved addresses unless inside
+  `allowed_networks`;
 - private and special-purpose addresses (RFC 1918, CGNAT `100.64.0.0/10`,
   IPv6 unique-local, documentation ranges) unless `allow_private=True` or the
   address is inside `allowed_networks`;
@@ -3119,7 +3142,21 @@ What it refuses, unless the policy says otherwise:
   the check could look up another name than the one dialled. The `xn--`
   form means the same to both.
 
-An IPv4-mapped or 6to4 IPv6 address is judged by the IPv4 address it reaches.
+An IPv6 address that carries an IPv4 one is judged by the IPv4 address it
+reaches: IPv4-mapped (`::ffff:a.b.c.d`) and NAT64 by that address alone, 6to4
+(`2002::/16`) by both. On an IPv6-only host behind DNS64 every IPv4-only name
+resolves into `64:ff9b::/96`, so `64:ff9b::7f00:1` is refused as the loopback
+address the translator dials, also when an operator lists the prefix in
+`allowed_networks`. `nat64_networks` (default `DEFAULT_NAT64_NETWORKS`:
+`64:ff9b::/96` and the local-use block `64:ff9b:1::/48`) names the prefixes;
+add the deployment's own translator prefix there. The longest matching prefix
+decides where the IPv4 address sits (RFC 6052); in the local-use block without
+a longer prefix every layout a carved prefix could use must pass.
+
+`outbound_policy_from_env(prefix)` builds a policy from
+`<PREFIX>_ALLOWED_NETWORKS`, `<PREFIX>_BLOCKED_NETWORKS` and
+`<PREFIX>_NAT64_NETWORKS` (blank or unset: none), raising `RuntimeError` that
+names the variable for a bad entry; `ntfy_policy_from_env()` is it for `NTFY`.
 A problem is a sentence that names the host and never the URL, because proxy
 URLs carry credentials. It repeats an address the user typed, but for a name
 only the kind of address it resolves to: telling an editor where `postgres`
@@ -3415,7 +3452,8 @@ KEYRING.load().lookup_digest(url, domain="steaminator:proxy-url:v1")
   a value raises.
 
 Database operations work on `encrypted_columns(Base.metadata)`, a
-`{table: {column: purpose}}` map; each table needs an `id` key:
+`{table: {column: purpose}}` map; each table needs a single-column primary
+key (`id`, or `user_id` as in the kit's `notification_settings`):
 
 - `transform_secret_rows(connection, keyring, columns, legacy_plaintext=...,
   verify_only=..., check_cell=...)` encrypts pre-encryption plaintext (only

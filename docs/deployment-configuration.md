@@ -156,6 +156,37 @@ Everything else about registration — invite-only, open or closed, who may
 create invites — is an instance setting an admin changes in the application
 (table `kit_settings`), not an environment variable.
 
+## A self-hosted ntfy on the LAN: `NTFY_ALLOWED_NETWORKS`
+
+Each user sets their own ntfy topic URL, and the backend dials only public
+addresses unless the operator opens more. An application with ntfy builds its
+sender with `NtfySender(ntfy_policy_from_env(), ...)` at start-up, which reads:
+
+- `NTFY_ALLOWED_NETWORKS`: CIDRs or addresses, separated by commas or
+  semicolons, accepted in addition to public addresses whatever their class.
+  Plain http is allowed to an IP address in them; a name still needs https.
+  Loopback is not opened by a LAN entry: list `127.0.0.0/8` or `::1` for it
+  (inside a container that is the container, not the Docker host). Cloud
+  metadata endpoints (`169.254.169.254`, ...) stay refused inside any entry.
+- `NTFY_BLOCKED_NETWORKS`: refused whatever else says.
+- `NTFY_NAT64_NETWORKS`: only for an IPv6-only host with its own NAT64
+  prefix; `64:ff9b::/96` and `64:ff9b:1::/48` are always judged by the IPv4
+  address they carry.
+
+Unset or blank means none. A bad entry stops the start:
+`RuntimeError: NTFY_ALLOWED_NETWORKS must list IP networks separated by commas
+or semicolons (for example 192.168.1.0/24, 10.0.0.0/8): 'lan' is not an IP network`.
+
+A home LAN whose ntfy listens on `192.168.1.50`, with the router kept out:
+
+```env
+NTFY_ALLOWED_NETWORKS=192.168.1.0/24
+NTFY_BLOCKED_NETWORKS=192.168.1.1/32
+```
+
+A user then saves `http://192.168.1.50/things` in Settings → Notifications.
+Do not list the Docker network the database and its siblings live on.
+
 ## Summary for a new application
 
 - `config.py` reads `DATABASE_URL` and `BROWSER_SESSION_PUBLIC_ORIGIN` (plus any
@@ -167,6 +198,9 @@ create invites — is an instance setting an admin changes in the application
 - an application with Web Push reads `WEB_PUSH_VAPID_PRIVATE_KEY` (a secret)
   and `WEB_PUSH_VAPID_SUBJECT` through `vapid_config_from_env()`; both unset
   turns push off (README "Web Push notifications");
+- an application with ntfy builds its sender from `ntfy_policy_from_env()` at
+  start-up and passes `NTFY_ALLOWED_NETWORKS` / `NTFY_BLOCKED_NETWORKS`
+  through its compose file;
 - `.env.example` lists every required variable with a placeholder, not a real
   value;
 - the repository contains no deployment domain;

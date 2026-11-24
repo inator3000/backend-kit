@@ -34,6 +34,7 @@ from .ntfy import (
     NtfyResult,
     NtfySender,
     NtfyTarget,
+    ntfy_policy_from_env,
 )
 from .quiet import quiet_until
 from .router import NotificationsRouterConfig, create_notifications_router
@@ -74,6 +75,7 @@ __all__ = [
     "Page",
     "QuietHours",
     "create_notifications_router",
+    "ntfy_policy_from_env",
     "quiet_until",
     "url_problem",
 ]

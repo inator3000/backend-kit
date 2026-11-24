@@ -27,6 +27,13 @@ never resolved again.
 A name that does not resolve at all is let through by the ``resolved_*``
 checks: the dial fails on its own with the client's usual error.
 
+An IPv6 address that carries an IPv4 one is judged by the IPv4 address it
+reaches: IPv4-mapped (``::ffff:a.b.c.d``) and NAT64 (``64:ff9b::/96``,
+``64:ff9b:1::/48`` and any ``nat64_networks``) by that address alone, 6to4
+(``2002::/16``) by both. On an IPv6-only host behind DNS64 every IPv4-only
+name resolves into the NAT64 prefix, so ``64:ff9b::7f00:1`` must be the
+loopback address it is translated to, not a public IPv6 address.
+
 Problems are sentences that name the host, never the URL, because proxy URLs
 carry credentials. For a name they say what kind of address it resolves to,
 not which: where an internal name lives is itself what must not leak.
@@ -36,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import os
 import socket
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -77,6 +85,17 @@ METADATA_ADDRESSES: frozenset[IPAddress] = frozenset(
     )
 )
 _PROC_NET_ROUTE = "/proc/net/route"
+# RFC 6052's well-known prefix and RFC 8215's local-use block. Python counts
+# both reserved (they sit in ::/8), which hides the IPv4 address they carry.
+DEFAULT_NAT64_NETWORKS: tuple[ipaddress.IPv6Network, ...] = (
+    ipaddress.IPv6Network("64:ff9b::/96"),
+    ipaddress.IPv6Network("64:ff9b:1::/48"),
+)
+# Prefix lengths RFC 6052 defines an IPv4 embedding for, the usual one first.
+_NAT64_PREFIX_LENGTHS = (96, 64, 56, 48, 40, 32)
+# RFC 8215 hands out this /48 as a block to carve a NAT64 prefix from, so its
+# layout is unknown until the deployment names its own prefix.
+_NAT64_LOCAL_USE_BLOCK = ipaddress.IPv6Network("64:ff9b:1::/48")
 
 
 def parse_ip_literal(value: str | None) -> IPAddress | None:
@@ -107,14 +126,14 @@ def _host_address(host: str) -> IPAddress | None:
 
 
 def parse_networks(value: str | None) -> tuple[IPNetwork, ...]:
-    """Networks from a comma- or space-separated list of CIDRs or addresses.
+    """Networks from a comma-, semicolon- or space-separated list of CIDRs or addresses.
 
     Meant for operator settings such as an allow-list of LAN proxy networks.
     Host bits are ignored (``10.1.2.3/8`` is ``10.0.0.0/8``). An entry that
     is not a network raises ``ValueError`` naming it.
     """
     networks: list[IPNetwork] = []
-    for entry in (value or "").replace(",", " ").split():
+    for entry in (value or "").replace(",", " ").replace(";", " ").split():
         try:
             networks.append(ipaddress.ip_network(entry, strict=False))
         except ValueError as exc:
@@ -159,12 +178,55 @@ def connected_ipv4_networks(route_table: str | None = None) -> tuple[IPNetwork, 
     return tuple(networks)
 
 
-def _judged_addresses(address: IPAddress) -> tuple[IPAddress, ...]:
+def _nat64_embedded(
+    address: ipaddress.IPv6Address, prefix_length: int
+) -> ipaddress.IPv4Address:
+    # RFC 6052 section 2.2: bits 64-71 are the zero "u" octet and never hold
+    # IPv4 bits; drop them and the IPv4 address starts right after the prefix.
+    value = int(address)
+    packed = ((value >> 64) << 56) | (value & ((1 << 56) - 1))
+    start = prefix_length if prefix_length <= 64 else prefix_length - 8
+    return ipaddress.IPv4Address((packed >> (120 - start - 32)) & 0xFFFFFFFF)
+
+
+def _nat64_candidates(
+    address: ipaddress.IPv6Address, nat64_networks: Sequence[ipaddress.IPv6Network]
+) -> tuple[ipaddress.IPv4Address, ...]:
+    """Every IPv4 address ``address`` may be translated to, or () if it is not NAT64.
+
+    The longest NAT64 prefix that holds the address decides where the IPv4
+    address sits. In the local-use block (``64:ff9b:1::/48``) without a
+    longer prefix of the deployment's, every embedding a prefix carved from
+    it could use is a candidate, and each must pass.
+    """
+    containing = [network for network in nat64_networks if address in network]
+    if not containing:
+        return ()
+    prefix = max(containing, key=lambda network: network.prefixlen)
+    if prefix == _NAT64_LOCAL_USE_BLOCK:
+        lengths = tuple(n for n in _NAT64_PREFIX_LENGTHS if n >= prefix.prefixlen)
+    else:
+        lengths = (prefix.prefixlen,)
+    candidates: list[ipaddress.IPv4Address] = []
+    for length in lengths:
+        embedded = _nat64_embedded(address, length)
+        if embedded not in candidates:
+            candidates.append(embedded)
+    return tuple(candidates)
+
+
+def _judged_addresses(
+    address: IPAddress,
+    nat64_networks: Sequence[ipaddress.IPv6Network] = DEFAULT_NAT64_NETWORKS,
+) -> tuple[IPAddress, ...]:
     """The addresses a dial to ``address`` really reaches."""
     if isinstance(address, ipaddress.IPv4Address):
         return (address,)
     if address.ipv4_mapped is not None:
         return (address.ipv4_mapped,)
+    nat64 = _nat64_candidates(address, nat64_networks)
+    if nat64:
+        return nat64
     embedded: list[IPAddress] = [address]
     if address.sixtofour is not None:
         embedded.append(address.sixtofour)
@@ -219,6 +281,16 @@ class OutboundTargetPolicy:
       refused even inside them.
     - ``denied_networks``: networks refused whatever else says, for example
       ``connected_ipv4_networks()`` when private targets are allowed.
+    - ``nat64_networks``: IPv6 prefixes (/32, /40, /48, /56, /64 or /96,
+      RFC 6052) whose addresses are judged by the IPv4 address they embed,
+      never as IPv6 addresses of their own. Defaults to the well-known
+      prefix and the local-use block; a deployment with its own translator
+      prefix adds it. A NAT64 address itself counts only against
+      ``denied_networks``.
+
+    Loopback is refused unless an ``allowed_networks`` entry covers it
+    (``127.0.0.0/8``, ``::1``); the names ``localhost`` and ``*.localhost``
+    stay refused even then, so such an operator writes the address.
     """
 
     schemes: frozenset[str] = HTTP_SCHEMES
@@ -226,6 +298,7 @@ class OutboundTargetPolicy:
     allow_private: bool = False
     allowed_networks: tuple[IPNetwork, ...] = ()
     denied_networks: tuple[IPNetwork, ...] = ()
+    nat64_networks: tuple[ipaddress.IPv6Network, ...] = DEFAULT_NAT64_NETWORKS
     default_ports: Mapping[str, int] = field(default=DEFAULT_PORTS_BY_SCHEME)
     resolve_timeout_seconds: float = DEFAULT_RESOLVE_TIMEOUT_SECONDS
 
@@ -235,6 +308,13 @@ class OutboundTargetPolicy:
             object.__setattr__(self, "ports", frozenset(self.ports))
         object.__setattr__(self, "allowed_networks", tuple(self.allowed_networks))
         object.__setattr__(self, "denied_networks", tuple(self.denied_networks))
+        object.__setattr__(self, "nat64_networks", tuple(self.nat64_networks))
+        for network in self.nat64_networks:
+            if network.version != 6 or network.prefixlen not in _NAT64_PREFIX_LENGTHS:
+                raise ValueError(
+                    f"{network} cannot be a NAT64 prefix: "
+                    "it must be IPv6 /32, /40, /48, /56, /64 or /96"
+                )
         object.__setattr__(
             self,
             "default_ports",
@@ -252,7 +332,12 @@ class OutboundTargetPolicy:
 
     def _address_verdict(self, address: IPAddress) -> tuple[IPAddress, str] | None:
         """The address a dial really reaches and why it is refused, or None."""
-        for judged in _judged_addresses(address):
+        judged_addresses = _judged_addresses(address, self.nat64_networks)
+        if address.version == 6 and address not in judged_addresses:
+            for network in self.denied_networks:
+                if network.version == 6 and address in network:
+                    return address, "an address in a denied network"
+        for judged in judged_addresses:
             problem = self._single_address_problem(judged)
             if problem is not None:
                 return judged, problem
@@ -457,15 +542,71 @@ class OutboundTargetPolicy:
         return target
 
 
+def _env_networks(environ: Mapping[str, str], name: str) -> tuple[IPNetwork, ...]:
+    try:
+        return parse_networks(environ.get(name))
+    except ValueError as exc:
+        raise RuntimeError(
+            f"{name} must list IP networks separated by commas or semicolons "
+            f"(for example 192.168.1.0/24, 10.0.0.0/8): {exc}"
+        ) from None
+
+
+def outbound_policy_from_env(
+    prefix: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    schemes: frozenset[str] = HTTP_SCHEMES,
+    ports: frozenset[int] | None = None,
+) -> OutboundTargetPolicy:
+    """An `OutboundTargetPolicy` an operator widens or narrows from the environment.
+
+    - ``<PREFIX>_ALLOWED_NETWORKS``: CIDRs or addresses added to the public
+      ones and accepted whatever their class (a home LAN). Loopback only
+      when listed (``127.0.0.0/8``, ``::1``); metadata endpoints never.
+    - ``<PREFIX>_BLOCKED_NETWORKS``: refused whatever else says.
+    - ``<PREFIX>_NAT64_NETWORKS``: the deployment's own NAT64 prefixes,
+      judged by the IPv4 address they embed in addition to the well-known
+      ``64:ff9b::/96`` and ``64:ff9b:1::/48``.
+
+    Lists take commas, semicolons or spaces; unset or blank is an empty
+    list, so the default stays public addresses only. A bad entry raises
+    ``RuntimeError`` naming the variable: call this at start-up. ``schemes``
+    and ``ports`` are the policy's own.
+    """
+    values = os.environ if environ is None else environ
+    allowed = _env_networks(values, f"{prefix}_ALLOWED_NETWORKS")
+    blocked = _env_networks(values, f"{prefix}_BLOCKED_NETWORKS")
+    nat64_name = f"{prefix}_NAT64_NETWORKS"
+    nat64: list[ipaddress.IPv6Network] = []
+    for network in _env_networks(values, nat64_name):
+        if network.version != 6 or network.prefixlen not in _NAT64_PREFIX_LENGTHS:
+            raise RuntimeError(
+                f"{nat64_name}: {network} cannot be a NAT64 prefix; "
+                "it must be IPv6 /32, /40, /48, /56, /64 or /96"
+            )
+        nat64.append(network)
+    return OutboundTargetPolicy(
+        schemes=schemes,
+        ports=ports,
+        allowed_networks=allowed,
+        denied_networks=blocked,
+        nat64_networks=DEFAULT_NAT64_NETWORKS
+        + tuple(n for n in nat64 if n not in DEFAULT_NAT64_NETWORKS),
+    )
+
+
 __all__ = [
     "AddressResolver",
     "CheckedTarget",
+    "DEFAULT_NAT64_NETWORKS",
     "DEFAULT_PORTS_BY_SCHEME",
     "DEFAULT_RESOLVE_TIMEOUT_SECONDS",
     "HTTP_SCHEMES",
     "METADATA_ADDRESSES",
     "OutboundTargetPolicy",
     "connected_ipv4_networks",
+    "outbound_policy_from_env",
     "parse_ip_literal",
     "parse_networks",
 ]

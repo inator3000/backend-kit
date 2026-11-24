@@ -5,6 +5,46 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.2.0 — 2026-11-24
+
+A minor release: a self-hoster opens ntfy to their LAN from the environment,
+and the outbound-target policy judges NAT64 addresses by the IPv4 address
+they carry. Additive; an application adopts the ntfy settings by building its
+sender with `ntfy_policy_from_env()`.
+
+### Added
+
+- `ntfy_policy_from_env()` (`inator_backend_kit.notifications`) and
+  `outbound_policy_from_env(prefix)`: an `OutboundTargetPolicy` from
+  `NTFY_ALLOWED_NETWORKS` (accepted besides public addresses, http allowed to
+  an IP address in them), `NTFY_BLOCKED_NETWORKS` (refused whatever else says)
+  and `NTFY_NAT64_NETWORKS`. Unset or blank keeps public addresses only; a
+  bad entry raises `RuntimeError` naming the variable at start-up. Loopback
+  only when `127.0.0.0/8` or `::1` is listed; cloud metadata never.
+- `OutboundTargetPolicy(nat64_networks=...)` and `DEFAULT_NAT64_NETWORKS`
+  (`64:ff9b::/96`, `64:ff9b:1::/48`).
+- `parse_networks` also splits on semicolons.
+
+### Fixed
+
+- A NAT64 address is judged by the IPv4 address its translator dials
+  (RFC 6052), like an IPv4-mapped one. Python counts `64:ff9b::/96` reserved,
+  so such addresses were refused by default but judged as nothing else: an
+  operator who listed the prefix in `allowed_networks` for an IPv6-only host
+  behind DNS64 let `64:ff9b::7f00:1` (loopback) and `64:ff9b::a9fe:a9fe`
+  (cloud metadata) through, for ntfy, webhooks and proxies alike (the
+  DNS64 bypass of Homebox GHSA-r9pf-rg22-655m). A NAT64 address of a public
+  IPv4 server is now accepted like that server, and one of an allowed LAN
+  address like that address.
+- `transform_secret_rows` and `verify_keyring_sample` walk a table by its
+  single-column primary key instead of a column named `id`, so the kit's own
+  `notification_settings` (keyed by `user_id`) can have its `ntfy_token`
+  encrypted in a migration and verified at start-up. A table without a
+  single-column key is refused with `SecretStorageError`; tables keyed by
+  `id` are walked as before.
+- The README said loopback is refused always; an `allowed_networks` entry
+  that covers it opens it (unchanged behaviour, now documented and tested).
+
 ## 2.1.1 — 2026-11-23
 
 ### Fixed

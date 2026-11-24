@@ -722,3 +722,63 @@ def test_the_command_refuses_an_unsafe_keyring_file(
     before = path.read_bytes()
     assert _command(tmp_path, path, "add-key", "--offline") == 1
     assert path.read_bytes() == before
+
+
+# -- tables keyed by another column -------------------------------------------
+
+NTFY_COLUMNS = {"notification_settings": {"ntfy_token": "notifications.ntfy_token"}}
+
+
+def _keyed_by_user(tmp_path: Path, rows: int) -> sa.Engine:
+    # The kit's own notification_settings is keyed by user_id, without an id.
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'keyed.db'}")
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TABLE notification_settings "
+            "(user_id VARCHAR(36) PRIMARY KEY, ntfy_url TEXT, ntfy_token TEXT)"
+        )
+        for index in range(rows):
+            connection.exec_driver_sql(
+                "INSERT INTO notification_settings VALUES (?, ?, ?)",
+                (f"user-{index:04d}", "https://ntfy.sh/t", None if index % 4 == 0 else f"tk-{index}"),
+            )
+    return engine
+
+
+def test_a_table_keyed_by_another_column_is_encrypted_verified_and_sampled(
+    tmp_path: Path, keyring: Keyring
+) -> None:
+    engine = _keyed_by_user(tmp_path, 250)  # more than two batches
+    tokens = sum(1 for index in range(250) if index % 4)
+    try:
+        with engine.begin() as connection:
+            assert transform_secret_rows(connection, keyring, NTFY_COLUMNS, legacy_plaintext=True) == tokens
+        with engine.begin() as connection:
+            stored = connection.exec_driver_sql(
+                "SELECT user_id, ntfy_token FROM notification_settings ORDER BY user_id"
+            ).all()
+            assert transform_secret_rows(connection, keyring, NTFY_COLUMNS, verify_only=True) == tokens
+            assert verify_keyring_sample(connection, keyring, NTFY_COLUMNS) == 2
+    finally:
+        engine.dispose()
+    for user_id, token in stored:
+        index = int(user_id.removeprefix("user-"))
+        if index % 4 == 0:
+            assert token is None
+        else:
+            assert not token.startswith("tk-")
+            assert keyring.decrypt(token, "notifications.ntfy_token") == f"tk-{index}"
+
+
+def test_a_table_without_a_single_column_key_is_refused(tmp_path: Path, keyring: Keyring) -> None:
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'pair.db'}")
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TABLE pairs (a INTEGER, b INTEGER, secret TEXT, PRIMARY KEY (a, b))"
+        )
+        connection.exec_driver_sql("INSERT INTO pairs VALUES (1, 2, 'x')")
+    try:
+        with engine.begin() as connection, pytest.raises(SecretStorageError, match="primary key"):
+            transform_secret_rows(connection, keyring, {"pairs": {"secret": "p"}}, legacy_plaintext=True)
+    finally:
+        engine.dispose()

@@ -12,6 +12,8 @@ resolved once, every address judged, and one of those addresses dialled, so
 a name cannot answer the check and the dial differently. Plain http is only
 for an IP address the policy lets in (a LAN server an operator opened with
 ``allowed_networks``); the default policy takes public addresses only.
+``ntfy_policy_from_env`` reads that widening from ``NTFY_ALLOWED_NETWORKS``,
+``NTFY_BLOCKED_NETWORKS`` and ``NTFY_NAT64_NETWORKS``.
 
 Needs ``httpx`` (the ``ntfy`` extra).
 """
@@ -23,7 +25,14 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
-from ..outbound_targets import AddressResolver, OutboundTargetPolicy, parse_ip_literal
+from collections.abc import Mapping
+
+from ..outbound_targets import (
+    AddressResolver,
+    OutboundTargetPolicy,
+    outbound_policy_from_env,
+    parse_ip_literal,
+)
 
 MAX_NTFY_URL_LENGTH = 512
 MAX_NTFY_TOKEN_LENGTH = 256
@@ -43,6 +52,24 @@ def ntfy_token_problem(token: str) -> str | None:
     if not _TOKEN.fullmatch(token):
         return "The access token must not contain spaces or control characters"
     return None
+
+
+def ntfy_policy_from_env(environ: Mapping[str, str] | None = None) -> OutboundTargetPolicy:
+    """The topic-URL policy an operator sets with ``NTFY_*`` variables.
+
+    Unset, it is the default policy: public addresses only. A self-hoster
+    whose ntfy runs on the LAN lists that network::
+
+        NTFY_ALLOWED_NETWORKS=192.168.1.0/24
+
+    and ``http://192.168.1.50/things`` is accepted; ``NTFY_BLOCKED_NETWORKS``
+    carves addresses back out. Loopback needs ``127.0.0.0/8`` or ``::1``
+    listed, cloud metadata endpoints stay refused. A bad entry raises
+    ``RuntimeError`` naming the variable, so build the sender at start-up.
+    See `outbound_policy_from_env`.
+    """
+
+    return outbound_policy_from_env("NTFY", environ=environ)
 
 
 def ntfy_origin(url: str) -> str:
@@ -207,5 +234,6 @@ __all__ = [
     "NtfySender",
     "NtfyTarget",
     "ntfy_origin",
+    "ntfy_policy_from_env",
     "ntfy_token_problem",
 ]

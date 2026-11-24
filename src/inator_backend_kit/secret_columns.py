@@ -6,9 +6,9 @@ callable the application passes in, typically ``KeyringFile.load``, so
 importing the models never reads a key file.
 
 The database helpers work on a column map ``{table: {column: purpose}}``, as
-`encrypted_columns` builds from the models. Each table needs an ``id`` primary
-key; rows are walked in ``id`` order, 100 at a time, inside the caller's
-transaction. Nothing here commits, logs a value, a row identity or a driver
+`encrypted_columns` builds from the models. Each table needs a single-column
+primary key (``id``, or ``user_id`` as in ``notification_settings``); rows
+are walked in its order, 100 at a time, inside the caller's transaction. Nothing here commits, logs a value, a row identity or a driver
 error.
 """
 
@@ -39,6 +39,17 @@ SecretColumns = Mapping[str, Mapping[str, str]]
 """``{table name: {column name: purpose}}`` of the encrypted columns."""
 
 _BATCH_SIZE = 100
+
+
+def _row_key(table: sa.Table) -> sa.Column[Any]:
+    """The column rows are walked and updated by: the single-column primary key."""
+
+    key = list(table.primary_key.columns)
+    if len(key) == 1:
+        return key[0]
+    if not key and "id" in table.c:
+        return table.c.id
+    raise SecretStorageError(f"Encrypted table {table.name} needs a single-column primary key")
 
 
 class EncryptedText(TypeDecorator[str]):
@@ -109,7 +120,7 @@ class SecretCell:
 
     connection: sa.Connection
     table: sa.Table
-    row_id: Any
+    row_id: Any  # the row's primary key value
     column: str
     purpose: str
     plaintext: str
@@ -149,15 +160,16 @@ def transform_secret_rows(
         if not purposes:
             continue
         table = sa.Table(table_name, sa.MetaData(), autoload_with=connection)
+        row_key = _row_key(table)
         last_id = None
         while True:
             statement = (
-                sa.select(table.c.id, *(table.c[name] for name in purposes))
-                .order_by(table.c.id)
+                sa.select(row_key.label("id"), *(table.c[name] for name in purposes))
+                .order_by(row_key)
                 .limit(_BATCH_SIZE)
             )
             if last_id is not None:
-                statement = statement.where(table.c.id > last_id)
+                statement = statement.where(row_key > last_id)
             rows = connection.execute(statement).mappings().all()
             if not rows:
                 break
@@ -189,7 +201,7 @@ def transform_secret_rows(
                             changes.update(extra)
                 if changes:
                     connection.execute(
-                        sa.update(table).where(table.c.id == row["id"]).values(**changes)
+                        sa.update(table).where(row_key == row["id"]).values(**changes)
                     )
             last_id = rows[-1]["id"]
     return checked
@@ -220,13 +232,14 @@ def verify_keyring_sample(
             continue
         existing = {str(column["name"]) for column in inspector.get_columns(table_name)}
         table = sa.Table(table_name, sa.MetaData(), autoload_with=connection)
+        row_key = _row_key(table)
         for name, purpose in purposes.items():
             if name not in existing:
                 continue
             column = table.c[name]
-            for order in (table.c.id.asc(), table.c.id.desc()):
+            for order in (row_key.asc(), row_key.desc()):
                 row = connection.execute(
-                    sa.select(table.c.id, column)
+                    sa.select(row_key, column)
                     .where(column.is_not(None))
                     .order_by(order)
                     .limit(1)

@@ -10,6 +10,7 @@ import pytest
 
 from inator_backend_kit import InvalidInputError, OutboundTargetPolicy
 from inator_backend_kit.outbound_targets import (
+    DEFAULT_NAT64_NETWORKS,
     connected_ipv4_networks,
     parse_networks,
 )
@@ -67,7 +68,8 @@ def test_public_addresses_pass(address: str) -> None:
         ("::ffff:169.254.169.254", "metadata"),
         ("::ffff:0.0.0.0", "unspecified"),
         ("2002:7f00:1::", "loopback"),
-        ("64:ff9b::a00:1", "reserved"),
+        ("64:ff9b::7f00:1", "loopback"),
+        ("64:ff9b::a9fe:a9fe", "metadata"),
     ],
 )
 def test_an_ipv6_wrapper_is_judged_by_the_ipv4_address_it_reaches(address: str, reason: str) -> None:
@@ -526,3 +528,121 @@ def test_a_percent_encoded_host_is_refused_before_any_resolution(url: str) -> No
 
     assert problem is not None and "percent" in problem
     assert resolved is not None and "percent" in resolved
+
+
+# NAT64 (RFC 6052): on an IPv6-only host behind DNS64 an IPv4-only name
+# resolves into 64:ff9b::/96 and the translator dials the IPv4 address it
+# carries, so that address is what the policy must judge.
+
+
+@pytest.mark.parametrize(
+    ("address", "reason"),
+    [
+        ("64:ff9b::7f00:1", "loopback"),  # 127.0.0.1
+        ("64:ff9b::a9fe:a9fe", "metadata"),  # 169.254.169.254
+        ("64:ff9b::c0a8:132", "private"),  # 192.168.1.50
+        ("64:ff9b:1::7f00:1", "loopback"),  # local-use block, /96 prefix carved from it
+    ],
+)
+def test_a_nat64_address_is_named_by_the_ipv4_address_it_is_translated_to(
+    address: str, reason: str
+) -> None:
+    problem = STRICT.host_problem(address)
+
+    assert problem is not None and reason in problem
+
+
+def test_allowing_the_nat64_prefix_does_not_let_the_embedded_loopback_or_metadata_through() -> None:
+    policy = OutboundTargetPolicy(allowed_networks=parse_networks("64:ff9b::/96; 64:ff9b:1::/48"))
+
+    assert "loopback" in (policy.address_problem(_address("64:ff9b::7f00:1")) or "")
+    assert "metadata" in (policy.address_problem(_address("64:ff9b::a9fe:a9fe")) or "")
+    assert "loopback" in (policy.address_problem(_address("64:ff9b:1::7f00:1")) or "")
+
+
+def test_a_nat64_address_of_a_public_ipv4_server_is_dialable_like_that_server() -> None:
+    assert STRICT.address_problem(_address("64:ff9b::808:808")) is None
+
+
+def test_a_nat64_address_of_an_allowed_lan_server_is_dialable() -> None:
+    policy = OutboundTargetPolicy(allowed_networks=parse_networks("192.168.1.0/24"))
+
+    assert policy.address_problem(_address("64:ff9b::c0a8:132")) is None
+    assert policy.address_problem(_address("64:ff9b::c0a8:232")) is not None
+
+
+def test_a_name_that_dns64_maps_onto_loopback_is_refused_at_dial_time() -> None:
+    async def dns64(host: str, port: int) -> list[str]:
+        return ["64:ff9b::7f00:1"]
+
+    problem = asyncio.run(STRICT.resolved_url_problem("https://ntfy.example/t", resolve=dns64))
+
+    assert problem == "ntfy.example resolves to a loopback address"
+
+
+def test_a_deployment_nat64_prefix_is_judged_by_its_embedded_address() -> None:
+    custom = parse_networks("2001:67c:64::/96")
+    policy = OutboundTargetPolicy(nat64_networks=custom)
+
+    assert STRICT.address_problem(_address("2001:67c:64::7f00:1")) is None
+    assert "loopback" in (policy.address_problem(_address("2001:67c:64::7f00:1")) or "")
+    assert policy.address_problem(_address("2001:67c:64::808:808")) is None
+
+
+def test_a_denied_nat64_prefix_is_refused_whatever_it_carries() -> None:
+    policy = OutboundTargetPolicy(denied_networks=parse_networks("64:ff9b::/96"))
+
+    assert "denied" in (policy.address_problem(_address("64:ff9b::808:808")) or "")
+
+
+def test_a_local_use_nat64_prefix_is_judged_by_every_layout_until_the_deployment_names_it() -> None:
+    # Carved as 64:ff9b:1:abcd::/96, this carries 127.0.0.1; read as the /48
+    # it would be the public 171.205.0.0.
+    address = _address("64:ff9b:1:abcd::7f00:1")
+    public = _address("64:ff9b:1:abcd::808:808")
+    named = OutboundTargetPolicy(
+        nat64_networks=(*DEFAULT_NAT64_NETWORKS, ipaddress.IPv6Network("64:ff9b:1:abcd::/96"))
+    )
+
+    assert "loopback" in (STRICT.address_problem(address) or "")
+    assert STRICT.address_problem(public) is not None
+    assert "loopback" in (named.address_problem(address) or "")
+    assert named.address_problem(public) is None
+
+
+def test_a_short_nat64_prefix_carries_the_ipv4_address_around_the_u_octet() -> None:
+    # RFC 6052 /48: 127.0 in bits 48-63, bits 64-71 zero, 0.1 in bits 72-87.
+    policy = OutboundTargetPolicy(nat64_networks=parse_networks("2001:67c:64::/48"))  # type: ignore[arg-type]
+
+    assert "127.0.0.1" in (policy.host_problem("2001:67c:64:7f00:0:100::") or "")
+    assert policy.address_problem(_address("2001:67c:64:808:8:800::")) is None
+
+
+@pytest.mark.parametrize("prefix", ["10.0.0.0/8", "2001:67c:64::/120", "2001:67c:64::/50"])
+def test_a_nat64_prefix_must_be_ipv6_and_at_most_96_bits(prefix: str) -> None:
+    with pytest.raises(ValueError, match="NAT64"):
+        OutboundTargetPolicy(nat64_networks=parse_networks(prefix))  # type: ignore[arg-type]
+
+
+def test_an_ipv4_mapped_address_reaches_its_ipv4_address_even_inside_an_allowed_lan() -> None:
+    policy = OutboundTargetPolicy(allowed_networks=parse_networks("192.168.1.0/24"))
+
+    assert policy.address_problem(_address("::ffff:192.168.1.50")) is None
+    assert "loopback" in (policy.address_problem(_address("::ffff:127.0.0.1")) or "")
+
+
+def test_loopback_is_allowed_only_by_a_network_that_covers_it() -> None:
+    lan = OutboundTargetPolicy(allowed_networks=parse_networks("192.168.1.0/24, 10.0.0.0/8"))
+    loopback = OutboundTargetPolicy(allowed_networks=parse_networks("127.0.0.0/8, ::1"))
+
+    assert "loopback" in (lan.address_problem(_address("127.0.0.1")) or "")
+    assert loopback.address_problem(_address("127.0.0.1")) is None
+    assert loopback.address_problem(_address("::1")) is None
+    assert "loopback name" in (loopback.host_problem("localhost") or "")
+
+
+def test_parse_networks_also_reads_semicolon_lists() -> None:
+    assert parse_networks("192.168.1.0/24;10.0.0.0/8") == (
+        ipaddress.ip_network("192.168.1.0/24"),
+        ipaddress.ip_network("10.0.0.0/8"),
+    )

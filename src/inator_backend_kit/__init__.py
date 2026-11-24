@@ -331,10 +331,12 @@ if TYPE_CHECKING:
         uuid7_foreign_key,
     )
     from .outbound_targets import (
+        DEFAULT_NAT64_NETWORKS,
         METADATA_ADDRESSES,
         CheckedTarget,
         OutboundTargetPolicy,
         connected_ipv4_networks,
+        outbound_policy_from_env,
         parse_networks,
     )
     from .pagination import (
@@ -780,10 +782,12 @@ __all__ = [
     "inator_spa_delivery",
     "install_delivery_hardening",
     "production_spa_delivery",
+    "DEFAULT_NAT64_NETWORKS",
     "METADATA_ADDRESSES",
     "CheckedTarget",
     "OutboundTargetPolicy",
     "connected_ipv4_networks",
+    "outbound_policy_from_env",
     "parse_networks",
     "DEFAULT_MAX_TOKEN_LENGTH",
     "ISSUED_SECRET_LENGTH",
@@ -1356,10 +1360,12 @@ _MODULE_EXPORTS = {
         "production_spa_delivery",
     ),
     "outbound_targets": (
+        "DEFAULT_NAT64_NETWORKS",
         "METADATA_ADDRESSES",
         "CheckedTarget",
         "OutboundTargetPolicy",
         "connected_ipv4_networks",
+        "outbound_policy_from_env",
         "parse_networks",
     ),
     "agent_credentials": (
