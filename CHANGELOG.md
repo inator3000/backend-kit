@@ -5,6 +5,51 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.5.0 — 2026-11-24
+
+A minor release: the notification wiring every application wrote by hand
+moves into the kit. The VAPID key becomes installation state the kit keeps
+(a file beside the keyring, made once), and one call each wires Web Push and
+notifications from what the installation has. Additive: nothing changes for
+an application that keeps its own wiring; one that uses the new names needs
+`>=2.5.0`. No schema change.
+
+### Added
+
+- `ensure_vapid_key_file()` (`inator_backend_kit.push`): at the API's start,
+  creates `web-push-vapid.key` (0600) beside `DATA_ENCRYPTION_KEYRING_FILE`
+  unless it exists, or at `WEB_PUSH_VAPID_KEY_FILE`; never rewrites it.
+- `vapid_config_for_installation()`: the installation's VAPID config.
+  `WEB_PUSH_VAPID_PRIVATE_KEY` / `WEB_PUSH_VAPID_SUBJECT` win, then the key
+  file; the subject defaults to `BROWSER_SESSION_PUBLIC_ORIGIN`. With no key
+  provisioned the process signs with its own and logs a warning. Never
+  prints or logs the private key.
+- `vapid_key_path()`, `VAPID_KEY_FILE_ENV`, `VAPID_KEY_FILE_NAME`,
+  `LOCAL_VAPID_SUBJECT`: where the key lives and the subject off https.
+- `push_for_installation(sessions, subscription_model)` and
+  `InstallationPush` (`vapid`, `store`, `sender`, `router(get_current_user,
+  ...)`, `aclose()`).
+- `python -m inator_backend_kit.push vapid-public-key`: the public key the
+  routes serve, from the provisioned key (never the private one).
+- `notifications_for_installation(events, tables, sessions, push=, ntfy=)`
+  and `InstallationNotifications` (`notifier`, `delivery_worker`,
+  `deliver()`, `prune()`, `periodic_jobs()`, `router(get_db,
+  get_current_user)`, `aclose()`) (`inator_backend_kit.notifications`): the
+  channels follow what is configured (inbox always, push with `push=`, ntfy
+  unless `ntfy=False`).
+- `ntfy_sender_from_env()`: `NtfySender` with `ntfy_policy_from_env()` whose
+  links open `BROWSER_SESSION_PUBLIC_ORIGIN`.
+- `DELIVERY_JOB`, `PRUNE_JOB`, `DEFAULT_DELIVERY_INTERVAL_SECONDS`,
+  `DEFAULT_PRUNE_INTERVAL_SECONDS`: the periodic jobs' names and intervals.
+
+### Upgrading (optional)
+
+Replace the app's VAPID loading with `ensure_vapid_key_file()` in the
+entrypoint and `push_for_installation(...)`. An application that kept its
+key in `web-push-vapid.key` beside the keyring (Cookinator) keeps it: the
+kit reads the same file, byte for byte. One that read only the environment
+and had none set (push off) gets a key on its next start.
+
 ## 2.4.0 — 2026-11-24
 
 A minor release: the admin's account rows carry each account's picture, so
