@@ -69,7 +69,7 @@ from .dependency_error_responses import DependencyErrorResponse, declare_depende
 from .ids import InvalidEntityId, entity_id_parser_for_model
 from .models import uuid7_foreign_key
 from .photos import Crop, sha256
-from .rate_limit import SlidingWindowRateLimiter
+from .rate_limit import RATE_LIMITED, SlidingWindowRateLimiter
 from .request_auth import get_request_auth_context
 from .request_body_limits import read_multipart_form, request_body_limit
 from .uow import SQLAlchemyUnitOfWork
@@ -127,6 +127,13 @@ def _workspace_not_found() -> HTTPException:
     return _workspace_error(404, "workspace_not_found", "Workspace not found")
 
 
+def _role_invalid() -> HTTPException:
+    # As ``WorkspaceContext.role`` answers a membership role the kit does not know.
+    return _workspace_error(
+        403, "workspace_role_invalid", "Workspace membership role is invalid"
+    )
+
+
 def _read_only() -> HTTPException:
     return _workspace_error(
         403, "workspace_read_only", "Workspace role does not permit this operation"
@@ -167,7 +174,7 @@ class WorkspaceAvatarService:
         try:
             known = WorkspaceRole(role)
         except ValueError as error:
-            raise _read_only() from error
+            raise _role_invalid() from error
         if known not in self._write_roles:
             raise _read_only()
 
@@ -238,8 +245,9 @@ _CHANGE_REFUSALS = (
     ),
     DependencyErrorResponse(
         403,
-        "The caller is a viewer of the workspace, or the API token is bound to another workspace",
-        codes=("workspace_read_only", "workspace_mismatch"),
+        "The caller is a viewer of the workspace (or holds a role the kit does not know), "
+        "or the API token is bound to another workspace",
+        codes=("workspace_read_only", "workspace_role_invalid", "workspace_mismatch"),
     ),
     DependencyErrorResponse(
         404,
@@ -356,7 +364,9 @@ def create_workspace_avatar_router(cfg: WorkspaceAvatarRouterConfig) -> APIRoute
             headers={**_SERVED_HEADERS, "ETag": f'"{avatar_version(stored.sha256)}"'},
         )
 
-    declare_dependency_error_responses(set_workspace_avatar, _UPLOAD_REFUSED, *_CHANGE_REFUSALS)
+    declare_dependency_error_responses(
+        set_workspace_avatar, _UPLOAD_REFUSED, RATE_LIMITED, *_CHANGE_REFUSALS
+    )
     declare_dependency_error_responses(remove_workspace_avatar, *_CHANGE_REFUSALS)
     declare_dependency_error_responses(get_workspace_avatar, *_SERVED_REFUSALS)
     return router

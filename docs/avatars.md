@@ -78,8 +78,10 @@ file carried are gone. Replacing it updates the row; removing it deletes the row
 
 `inator_backend_kit.workspace_avatars` gives every workspace one square picture the same way: the same decoding,
 crop, 256 px WebP without metadata, limits and refusals. Its owners and editors change and remove it; every member
-sees it; to anyone else the workspace does not exist. The browser half is the UI kit's `AvatarField kind="workspace"`
-on Settings → Workspace → General and `WorkspaceAvatar` in the workspace switcher and chip.
+sees it; to anyone else the workspace does not exist. The browser half ships in UI kit 2.8.0 (ui-kit #336, not merged
+yet): `AvatarField kind="workspace"` on Settings → Workspace → General and `WorkspaceAvatar` in the workspace switcher
+and chip. Until then an application passes `upload` (`useAvatarUpload` with `path: "/workspaces/<id>/avatar"`) and
+`url` to the existing `AvatarField`.
 
 1. The table, and its migration:
 
@@ -117,7 +119,8 @@ on Settings → Workspace → General and `WorkspaceAvatar` in the workspace swi
 
 - `PUT /workspaces/{workspace_id}/avatar` — the same form as `PUT /auth/avatar`.
   → `{"avatar": "/api/workspaces/<id>/avatar/<version>"}`. 403 `workspace_read_only` for a viewer, 404
-  `workspace_not_found` for a workspace the caller is not a member of (or none), both before the upload is read;
+  `workspace_not_found` for a workspace the caller is not a member of (or none), both before the upload is read
+  (403 `workspace_role_invalid` for a membership role the kit does not know, as on the workspace dependency);
   413, 422 and 429 as for an account's picture.
 - `DELETE /workspaces/{workspace_id}/avatar` — 204, also without a picture; 403 and 404 as above.
 - `GET /workspaces/{workspace_id}/avatar/{version}` — `image/webp`, `immutable`, to any member; 404

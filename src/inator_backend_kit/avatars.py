@@ -59,7 +59,7 @@ from .dependency_error_responses import (
 )
 from .models import integer_foreign_key, timestamp_now, uuid7_foreign_key
 from .photos import Crop, PhotoDecoder, sha256
-from .rate_limit import SlidingWindowRateLimiter
+from .rate_limit import RATE_LIMITED, SlidingWindowRateLimiter
 from .request_body_limits import MiB, read_multipart_form, request_body_limit
 from .uow import SQLAlchemyUnitOfWork
 
@@ -471,7 +471,7 @@ def create_avatar_router(cfg: AvatarRouterConfig) -> APIRouter:
             headers={**_SERVED_HEADERS, "ETag": f'"{avatar_version(stored.sha256)}"'},
         )
 
-    declare_dependency_error_responses(set_avatar, _UPLOAD_REFUSED)
+    declare_dependency_error_responses(set_avatar, _UPLOAD_REFUSED, RATE_LIMITED)
     declare_dependency_error_responses(get_avatar, _NOT_FOUND)
     return router
 
