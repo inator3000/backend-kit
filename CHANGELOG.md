@@ -5,6 +5,30 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.7.0 — 2026-11-25
+
+A minor release: a workspace gets a picture of its own, as an account has.
+Additive: nothing changes for an application that does not mount the new
+routes; one that does adds a `workspace_avatars` table (its migration is in
+`docs/avatars.md`) and needs `>=2.7.0`.
+
+### Added
+
+- `inator_backend_kit.workspace_avatars` (the `photos` extra):
+  `WorkspaceAvatarMixin`, `create_workspace_avatar_router`
+  (`PUT`/`DELETE /workspaces/{id}/avatar`, `GET
+  /workspaces/{id}/avatar/{version}`) and `workspace_avatar_urls`. Owners
+  and editors change the picture, every member sees it, a viewer's change
+  is `403 workspace_read_only`, a non-member's `404 workspace_not_found`;
+  the upload rules and refusals are the account picture's.
+- `WorkspaceOut.avatar` (`/auth/me` and `GET /workspaces`): the workspace's
+  picture URL, null without one. Filled when the application passes
+  `workspace_avatar_model=` to `create_workspace_dependency_bundle` (or
+  `avatar_model=` to `WorkspaceConfig` / `make_workspace_me_extra`);
+  without it the rows are unchanged.
+- `SQLAvatars(..., key=)`: the column a picture belongs by
+  (`user_id` by default).
+
 ## 2.6.0 — 2026-11-25
 
 A minor release: Settings → Notifications can say that push and ntfy are
