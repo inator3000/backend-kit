@@ -223,6 +223,7 @@ jobs:
         tests/test_invite_creation_postgres.py
         tests/test_workspace_avatars_postgres.py
         tests/test_avatars_postgres.py
+        tests/test_preferences_postgres.py
         tests/test_admin_races_postgres.py
         tests/test_oidc_races_postgres.py
         tests/test_engine_session_timeouts_postgres.py
