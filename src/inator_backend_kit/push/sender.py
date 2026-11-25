@@ -34,6 +34,7 @@ import json
 import logging
 import time
 from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Literal
@@ -272,11 +273,14 @@ class PushSender[UserIdT]:
         renotify: bool | None = None,
         require_interaction: bool = False,
         silent: bool = False,
+        endpoint: str | None = None,
     ) -> PushReport:
         """Show a notification on each of the user's devices.
 
         With a ``tag`` it replaces a visible notification of that tag and
         alerts again (``renotify`` defaults to true for a tagged message).
+        ``endpoint`` sends to that one of the user's subscriptions only; an
+        endpoint the user does not have gets nothing (an empty report).
         """
 
         tag = _check_tag(tag, required=False)
@@ -310,6 +314,7 @@ class PushSender[UserIdT]:
             urgency=_check_urgency(urgency),
             tag=tag,
             withdraw=False,
+            endpoint=endpoint,
         )
 
     async def replace(
@@ -357,8 +362,11 @@ class PushSender[UserIdT]:
         urgency: str,
         tag: str | None,
         withdraw: bool,
+        endpoint: str | None = None,
     ) -> PushReport:
         subscriptions = list(await self._store.for_user(user_id))
+        if endpoint is not None:
+            subscriptions = [item for item in subscriptions if item.endpoint == endpoint]
         gate = asyncio.Semaphore(self._concurrency)
 
         async def one(subscription: PushSubscriptionInfo) -> PushResult:
@@ -377,7 +385,27 @@ class PushSender[UserIdT]:
                     return PushResult(host, PushOutcome.FAILED)
 
         results = await asyncio.gather(*(one(item) for item in subscriptions))
+        if not withdraw:
+            await self._mark_sent(
+                [
+                    subscription.endpoint
+                    for subscription, result in zip(subscriptions, results, strict=True)
+                    if result.outcome is PushOutcome.DELIVERED
+                ]
+            )
         return PushReport(tuple(results))
+
+    async def _mark_sent(self, endpoints: list[str]) -> None:
+        # A device list's "last sent"; a store without one has nothing to do.
+        mark_sent = getattr(self._store, "mark_sent", None)
+        if mark_sent is None or not endpoints:
+            return
+        try:
+            await mark_sent(endpoints, datetime.now(UTC))
+        except Exception as error:
+            # The messages went out; a caller that retried on an exception
+            # would send them again.
+            logger.warning("push: recording the send failed (%s)", type(error).__name__)
 
     async def _post(
         self,

@@ -5,6 +5,44 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+A minor release: a user's push devices. The test notification reaches the
+browser it was asked from, not every device of the user, and the push routes
+list the user's devices with a name, when each was added and last sent to,
+a test each, rename and remove. An application on the push mixins adds three
+nullable columns to its subscriptions table (README "Web Push notifications",
+the migration is there) and the UI kit 2.15.0 for the device list.
+
+### Fixed
+
+- `POST /push/test` takes the browser's `{"endpoint"}` and sends to that
+  subscription alone, 404 `push_device_not_found` when it is not the caller's
+  (nothing is sent). It sent the test to every device of the user, so "Send a
+  test" on one phone rang all of them. Without a body (a UI kit before
+  2.15.0) it still goes to every device.
+
+### Added
+
+- The device list (`inator_backend_kit.push`): `GET /push/devices`
+  (`id`, `name`, `created_at`, `last_sent_at`, `endpoint_sha256`; never the
+  endpoint or keys), `PATCH /push/devices/{id}` (`{"name"}`, 1–64
+  characters on one line), `DELETE /push/devices/{id}` and
+  `POST /push/devices/{id}/test`, each 404 `push_device_not_found` for a
+  device that is not the caller's. Mounted for a `PushDeviceStore`; the
+  reference `SqlAlchemyPushSubscriptionStore` is one.
+- `POST /push/subscribe` takes `name` (what the browser calls itself, kept
+  until the user renames the device) and `resume` (the page re-sending what
+  it holds): a removed device's `resume` is refused once with 409
+  `push_subscription_removed`, so it does not come back on its next visit;
+  a subscribe without `resume` adds it again.
+- `PushSender.send(..., endpoint=)` sends to one of the user's
+  subscriptions; a sent `send` or `replace` records `last_sent_at` through
+  the store's `mark_sent` (a failure there is logged, never raised).
+- The mixins' `name` (`String(64)`), `last_sent_at` and `removed_at`
+  columns, all nullable. `PushDevice`, `PushDeviceStore`,
+  `PUSH_DEVICE_NOT_FOUND`, `PUSH_SUBSCRIPTION_REMOVED`,
+  `MAX_DEVICE_NAME_LENGTH`, `clean_device_name` and `endpoint_digest` are
+  exported from `inator_backend_kit.push`.
+
 ### Docs
 
 - `docs/application-architecture.md` «One action over many rows» gains

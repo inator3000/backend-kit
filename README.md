@@ -1792,14 +1792,51 @@ The routes, all for the signed-in user:
 | `GET /push/vapid-public-key` | `{"public_key": "<base64url>"}`, the browser's `applicationServerKey` |
 | `POST /push/subscribe` | 204; body is `PushSubscription.toJSON()`. 422 `push_subscription_invalid` for an endpoint that is not HTTPS at a known push service, or malformed keys |
 | `POST /push/unsubscribe` | 204; body `{"endpoint"}`. Forgets the endpoint only if it is the caller's; idempotent |
-| `POST /push/test` | with a `sender`: a test notification to the caller, `{"delivered", "failed"}`; 6 a minute per client |
+| `POST /push/test` | with a `sender`: a test notification to the device whose `{"endpoint"}` it is given (the browser the page runs in), `{"delivered", "failed"}`; 404 `push_device_not_found` when the endpoint is not the caller's; 6 a minute per client. Without a body (a UI kit before 2.15.0) every device of the caller |
+| `GET /push/devices` | the caller's devices, newest first: `id`, `name`, `created_at`, `last_sent_at`, `endpoint_sha256` (never the endpoint or the keys) |
+| `PATCH /push/devices/{id}` | body `{"name"}` (trimmed, one line, 1–64 characters, else 422): the renamed device |
+| `DELETE /push/devices/{id}` | 204; stops sending to the device whether or not it is online |
+| `POST /push/devices/{id}/test` | with a `sender`: a test notification to that device alone, as `POST /push/test` |
+
+The device routes are mounted for a store that keeps devices
+(`PushDeviceStore`; the reference store does), and every one of them answers
+404 `push_device_not_found` for a device that is not the caller's, another
+user's included.
+
+A device is named at subscribe time: the UI kit sends what the browser makes
+of itself (`"name": "Chrome · Android"`), and the store keeps it only while
+the device has no name, so the user's rename survives the page re-sending its
+subscription. `last_sent_at` moves when the push service takes a notification
+for the device (`send` and `replace`, not `withdraw`). The page finds its own
+row by hashing the endpoint it holds (SHA-256, hex, `endpoint_sha256`).
+
+A device removed from the list keeps only its endpoint's digest
+(`removed_at` set, endpoint and keys blanked). The page on that device
+re-sends its subscription with `"resume": true` on its next visit, and that
+one is refused once with 409 `push_subscription_removed`: the UI kit then
+drops the browser's subscription, so the device stays off. Turning
+notifications on there again (a subscribe without `resume`) adds it as a new
+device. A subscription forgotten any other way (sign out everywhere, a
+pruned endpoint) still comes back on the page's next visit. Removed devices
+do not count against `max_per_user`.
 
 An endpoint belongs to one user: subscribing an endpoint another user had
 moves it (the device now signs in as someone else). The reference store keeps
 at most 10 subscriptions a user (`max_per_user=`) and forgets the least
 recently saved. An application with its own persistence implements
 `PushSubscriptionStore` (`save`, `remove`, `for_user`, `prune`; each its own
-transaction) instead.
+transaction) instead, and `PushDeviceStore` (`save_device`, `devices`,
+`rename_device`, `remove_device`, `mark_sent`) for the device routes.
+
+The mixins' table, from 2.9.0, also has three nullable columns for the
+device list. An application on an older kit adds them in a migration before
+it moves to 2.9.0 (the head-schema check compares them):
+
+```python
+op.add_column("push_subscriptions", sa.Column("name", sa.String(64), nullable=True))
+op.add_column("push_subscriptions", sa.Column("last_sent_at", sa.DateTime(timezone=True), nullable=True))
+op.add_column("push_subscriptions", sa.Column("removed_at", sa.DateTime(timezone=True), nullable=True))
+```
 
 When a session ends: pass the model to `create_auth_bundle(...,
 push_subscription_model=PushSubscription)` (or `AuthConfig` and
