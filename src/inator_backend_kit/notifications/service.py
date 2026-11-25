@@ -141,6 +141,10 @@ def _decode_cursor(cursor: str) -> tuple[datetime, UUID]:
         raise InvalidCursor() from None
 
 
+class _Text(str):
+    """An application's text in a template: written as it is, never parsed."""
+
+
 class _DateTemplate(string.Formatter):
     def __init__(self, formatter: DateTimeFormatter) -> None:
         self._formatter = formatter
@@ -150,16 +154,30 @@ class _DateTemplate(string.Formatter):
         return kwargs[field_name], field_name
 
     def format_field(self, value: Any, format_spec: str) -> str:
+        if isinstance(value, _Text):
+            if format_spec:
+                raise ValueError("a text field takes no spec")
+            return str(value)
         return self._formatter.format(value, format_spec)
 
     def convert_field(self, value: Any, conversion: str | None) -> Any:
         if conversion is not None:
-            raise ValueError("a date field takes no conversion")
+            raise ValueError("a template field takes no conversion")
         return value
 
 
-def _render(template: str, dates: Mapping[str, date | datetime], formatter: DateTimeFormatter) -> str:
-    return _DateTemplate(formatter).vformat(template, (), dict(dates))
+def _render(
+    template: str,
+    dates: Mapping[str, date | datetime],
+    texts: Mapping[str, str],
+    formatter: DateTimeFormatter,
+) -> str:
+    shared = set(dates) & set(texts)
+    if shared:
+        raise ValueError(f"a name is either a date or a text: {sorted(shared)}")
+    fields: dict[str, Any] = {name: _Text(value) for name, value in texts.items()}
+    fields.update(dates)
+    return _DateTemplate(formatter).vformat(template, (), fields)
 
 
 def _insert(session: AsyncSession, table: Any) -> Any:
@@ -198,6 +216,7 @@ class Notifier:
         workspace_id: UUID | None = None,
         now: datetime | None = None,
         dates: Mapping[str, date | datetime] | None = None,
+        texts: Mapping[str, str] | None = None,
     ) -> UUID | None:
         """Store a notification for ``user_id`` and queue its deliveries.
 
@@ -211,6 +230,13 @@ class Notifier:
         the recipient wants it (:meth:`formatter_for`), once, so the inbox,
         push and ntfy say the same. An instant is an aware ``datetime``; a
         ``date`` is a calendar day. A name ``dates`` lacks raises ``KeyError``.
+
+        Text the application did not write itself (an item's name, a user's
+        note) goes in ``texts`` and is named as ``{item}``: it is written as
+        it is, braces and all, never read as template. Never put it into
+        ``title`` or ``body`` themselves: a ``{`` or ``}`` in a name would
+        then raise (``KeyError``/``ValueError``) and fail the caller's
+        transaction. A text takes no spec; a name is a date or a text.
         """
 
         declared = self.events[event]
@@ -224,10 +250,10 @@ class Notifier:
         wanted = await self.channels_for(session, user_id, event)
         if not wanted:
             return None
-        if dates is not None:
+        if dates is not None or texts is not None:
             formatter = await self.formatter_for(session, user_id)
-            title = _render(title, dates, formatter)
-            body = _render(body, dates, formatter)
+            title = _render(title, dates or {}, texts or {}, formatter)
+            body = _render(body, dates or {}, texts or {}, formatter)
         n = self.tables.notification
         # The inbox row is the deliveries' source even when the inbox is off;
         # it is then born read, so the bell never counts it.

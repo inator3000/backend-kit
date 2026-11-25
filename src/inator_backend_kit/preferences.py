@@ -44,7 +44,7 @@ from typing import Annotated, Any, ClassVar, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, StringConstraints, create_model, field_validator
+from pydantic import BaseModel, StringConstraints, create_model, field_validator
 from sqlalchemy import CheckConstraint, DateTime, String, func, select
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -54,6 +54,7 @@ from .api_models import StrictResponseModel
 from .datetimes import IanaTimezoneName, canonical_timezone_name, iana_timezone
 from .models import integer_foreign_key, timestamp_now, uuid7_foreign_key
 from .uow import SQLAlchemyUnitOfWork
+from .validation import StrictRequestModel
 
 DATE_FORMATS: tuple[str, ...] = ("auto", "named", "dotted", "iso")
 CLOCKS: tuple[str, ...] = ("auto", "24h", "12h")
@@ -418,10 +419,8 @@ class PreferencesOut(StrictResponseModel):
     detected_locale: str | None
 
 
-class PreferencesIn(BaseModel):
+class PreferencesIn(StrictRequestModel):
     """The fields to change; a field left out stays as it is."""
-
-    model_config = ConfigDict(extra="forbid")
 
     date_format: DateFormat | None = None
     clock: Clock | None = None

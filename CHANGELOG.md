@@ -31,7 +31,10 @@ one that does adds a `user_preferences` table (its migration is in
   name (`{due:date}`, `{slot:time}`, `{slot:datetime}`, `{due:weekday}`) in
   the recipient's format and zone; `Notifier.formatter_for(session,
   user_id)` gives that formatter (the quiet hours' zone stands in for an
-  account without one). Without `dates` the text is stored as written.
+  account without one). `notify(..., texts=)` carries the application's
+  own text (a thing's name) as a value named `{thing}`, never parsed, so a
+  brace in it cannot fail the transaction. Without `dates` or `texts` the
+  text is stored as written.
 
 ## 2.7.0 — 2026-11-25
 

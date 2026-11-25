@@ -83,11 +83,18 @@ inbox, push and ntfy say the same:
 ```python
 await notifier.notify(
     db, user_id=member.id, event="maintenance.due", dedupe_key=f"due:{entry.id}",
-    title="Filter due {due:date}", body="Booked for {slot:datetime}",
+    title="{thing} due {due:date}", body="Booked for {slot:datetime}",
     dates={"due": entry.scheduled_on, "slot": entry.booked_at},
+    texts={"thing": entry.thing_name},
 )
 ```
 
 The specs are `date`, `weekday` (`Sat, 24 Oct 2026`), `time` and `datetime` (an instant's
-default; a day's is `date`). `{{` and `}}` are braces. Without `dates` the text is stored as it
-was written. A name `dates` lacks raises `KeyError`.
+default; a day's is `date`). `{{` and `}}` are braces. Without `dates` or `texts` the text is
+stored as it was written. A name the template uses but neither mapping has raises `KeyError`.
+
+With `dates` or `texts`, `title` and `body` are templates, so never build them with an f-string
+around text a user wrote: a thing called `Buy {milk}` would raise `KeyError` and fail the
+caller's transaction (and a scheduler sweep, every run, while the name exists). Pass such text in
+`texts` and name it as `{thing}`: it is written as it is, braces and all, and never parsed. A text
+takes no spec, and a name is either a date or a text (both raise `ValueError`).
