@@ -23,6 +23,7 @@ from inator_backend_kit.avatars import (
     avatar_urls,
     create_avatar_router,
 )
+from inator_backend_kit.dependency_error_responses import install_dependency_error_responses
 from inator_backend_kit.models import UUIDv7PrimaryKeyMixin
 from inator_backend_kit.request_body_limits import install_request_body_limits
 from inator_backend_kit.testing import asgi_client, sqlite_test_engine
@@ -262,3 +263,13 @@ async def test_the_picture_goes_with_the_account(app):
         await db.delete(await db.get(User, ALICE))
         await db.commit()
         assert await db.get(UserAvatar, ALICE) is None
+
+
+@pytest.mark.asyncio
+async def test_the_openapi_document_names_the_upload_rate_limit(app):
+    install_dependency_error_responses(app)
+    async with client(app, ALICE) as http:
+        document = (await http.get("/openapi.json")).json()
+    put = document["paths"]["/api/auth/avatar"]["put"]["responses"]
+    assert "429" in put
+    assert "Retry-After" in put["429"].get("headers", {})

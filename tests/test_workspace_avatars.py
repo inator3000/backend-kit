@@ -340,7 +340,7 @@ async def test_the_openapi_document_names_the_refusals(app):
     async with client(app, OWNER) as http:
         document = (await http.get("/openapi.json")).json()
     put = document["paths"]["/api/workspaces/{workspace_id}/avatar"]["put"]["responses"]
-    assert {"403", "404", "422"} <= set(put)
+    assert {"403", "404", "422", "429"} <= set(put)
     served = document["paths"]["/api/workspaces/{workspace_id}/avatar/{version}"]["get"]["responses"]
     assert "404" in served
     listed = document["components"]["schemas"]["WorkspaceOut"]["properties"]
@@ -378,3 +378,17 @@ async def test_a_member_demoted_while_the_picture_is_made_cannot_write_it(app, m
         assert response.status_code == 403
         assert response.json()["detail"]["code"] == "workspace_read_only"
         assert await listed_avatar(http) is None
+
+
+@pytest.mark.asyncio
+async def test_a_role_the_kit_does_not_know_is_refused_as_the_workspace_dependency_refuses_it(app):
+    async with app.state.sessions() as db:
+        membership = await db.get(Membership, (HOME, EDITOR))
+        membership.role = "admin"
+        await db.commit()
+    async with client(app, EDITOR) as http:
+        changed = await upload(http, jpeg())
+        removed = await http.delete(f"/api/workspaces/{HOME}/avatar")
+    for refused in (changed, removed):
+        assert refused.status_code == 403
+        assert refused.json()["detail"]["code"] == "workspace_role_invalid"
