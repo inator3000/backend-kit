@@ -124,6 +124,10 @@ class WorkspaceOut(BaseModel):
     # The two kinds every application's workspaces table allows.
     kind: Literal["personal", "shared"]
     role: Literal["owner", "editor", "viewer"]
+    # The workspace's picture (``/api/workspaces/<id>/avatar/<version>``,
+    # ``inator_backend_kit.workspace_avatars``); null without one, or when the
+    # application keeps no workspace pictures.
+    avatar: str | None = None
 
 
 class WorkspaceListOut(BaseModel):

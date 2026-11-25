@@ -73,3 +73,56 @@ leave one row and both answer 200.
 
 Only the re-encoded 256 × 256 WebP (8-30 KB), never the upload: EXIF, GPS, colour profiles and whatever else the
 file carried are gone. Replacing it updates the row; removing it deletes the row; deleting the account cascades.
+
+## Workspace avatars
+
+`inator_backend_kit.workspace_avatars` gives every workspace one square picture the same way: the same decoding,
+crop, 256 px WebP without metadata, limits and refusals. Its owners and editors change and remove it; every member
+sees it; to anyone else the workspace does not exist. The browser half is the UI kit's `AvatarField kind="workspace"`
+on Settings → Workspace → General and `WorkspaceAvatar` in the workspace switcher and chip.
+
+1. The table, and its migration:
+
+   ```python
+   from inator_backend_kit.workspace_avatars import WorkspaceAvatarMixin
+
+   class WorkspaceAvatar(WorkspaceAvatarMixin, Base):
+       __tablename__ = "workspace_avatars"
+   ```
+
+   ```python
+   op.create_table(
+       "workspace_avatars",
+       sa.Column("workspace_id", sa.Uuid(), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+       sa.Column("image", sa.LargeBinary(), nullable=False),
+       sa.Column("sha256", sa.String(64), nullable=False),
+       sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+       sa.CheckConstraint("length(image) BETWEEN 1 AND 262144", name="ck_workspace_avatars_image_size"),
+   )
+   ```
+
+2. The payloads: `create_workspace_dependency_bundle(..., workspace_avatar_model=WorkspaceAvatar)`. Every workspace
+   in `/auth/me` and `GET /workspaces` then has `avatar`, its picture's URL or null. (By hand:
+   `WorkspaceConfig(avatar_model=...)`, `make_workspace_me_extra(W, M, avatar_model=...)`.) An application's own
+   workspace answers take theirs from `await workspace_avatar_urls(db, WorkspaceAvatar, workspace_ids)`.
+3. The routes, under the API prefix, with the browser session's workspace config:
+
+   ```python
+   app.include_router(create_workspace_avatar_router(WorkspaceAvatarRouterConfig(
+       model=WorkspaceAvatar, workspaces=bundle.jwt_config,
+   )), prefix="/api")
+   ```
+
+### Routes
+
+- `PUT /workspaces/{workspace_id}/avatar` — the same form as `PUT /auth/avatar`.
+  → `{"avatar": "/api/workspaces/<id>/avatar/<version>"}`. 403 `workspace_read_only` for a viewer, 404
+  `workspace_not_found` for a workspace the caller is not a member of (or none), both before the upload is read;
+  413, 422 and 429 as for an account's picture.
+- `DELETE /workspaces/{workspace_id}/avatar` — 204, also without a picture; 403 and 404 as above.
+- `GET /workspaces/{workspace_id}/avatar/{version}` — `image/webp`, `immutable`, to any member; 404
+  `avatar.not_found` for an old version, no picture, or a caller who is not a member.
+- An API token acts only on the workspace it is bound to: another one is 403 `workspace_mismatch`.
+
+A change re-reads the caller's role in its own transaction (`FOR SHARE` on PostgreSQL), so a member demoted while
+the picture was being decoded cannot write it. Deleting the workspace cascades.

@@ -82,12 +82,19 @@ def create_workspace_dependency_bundle(
     header: str = "X-Workspace-ID",
     workspace_id_parser: EntityIdParser | None = None,
     response_model: type[BaseModel] | None = None,
+    workspace_avatar_model: type | None = None,
+    avatar_prefix: str = "/api",
 ) -> WorkspaceDependencyBundle:
     """Build the repeated JWT/domain workspace composition primitives.
 
     The function intentionally does not construct an ``APIRouter``.  Each
     application keeps workspace HTTP ownership in its canonical feature
     adapter while sharing the dependency/config wiring.
+
+    ``workspace_avatar_model`` is the application's workspace pictures table
+    (``inator_backend_kit.workspace_avatars``): ``/auth/me`` and ``GET
+    /workspaces`` then give each workspace its ``avatar`` URL, under
+    ``avatar_prefix``.
     """
 
     common = {
@@ -97,6 +104,8 @@ def create_workspace_dependency_bundle(
         "header": header,
         "workspace_id_parser": workspace_id_parser,
         "response_model": response_model,
+        "avatar_model": workspace_avatar_model,
+        "avatar_prefix": avatar_prefix,
     }
     jwt_config = WorkspaceConfig(
         **common,
@@ -119,6 +128,8 @@ def create_workspace_dependency_bundle(
         workspace_me_extra=make_workspace_me_extra(
             workspace_model,
             membership_model,
+            avatar_model=workspace_avatar_model,
+            avatar_prefix=avatar_prefix,
         ),
     )
 

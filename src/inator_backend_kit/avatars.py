@@ -271,33 +271,38 @@ class StoredAvatar:
 
 class SQLAvatars:
     """The avatar table in one session. Nothing here commits: the command
-    that entered the unit of work does."""
+    that entered the unit of work does. ``key`` is the column a picture
+    belongs by: ``user_id`` (an account's), ``workspace_id`` (a
+    workspace's, :mod:`inator_backend_kit.workspace_avatars`); the methods'
+    ``user_id`` is then the workspace's id."""
 
-    def __init__(self, session: AsyncSession, model: type) -> None:
+    def __init__(self, session: AsyncSession, model: type, *, key: str = "user_id") -> None:
         self._db = session
         self._model = model
+        self._key = getattr(model, key)
+        self._key_name = key
 
     async def put(self, user_id: Any, image: bytes, digest: str) -> None:
-        """The account's picture from now on: one statement, so two first
+        """The owner's picture from now on: one statement, so two first
         uploads at once leave one row instead of a primary-key error."""
 
         model = self._model
         dialect = postgresql if self._db.get_bind().dialect.name == "postgresql" else sqlite
-        insert = dialect.insert(model).values(user_id=user_id, image=image, sha256=digest)
+        insert = dialect.insert(model).values({self._key_name: user_id, "image": image, "sha256": digest})
         await self._db.execute(
             insert.on_conflict_do_update(
-                index_elements=[model.user_id],
+                index_elements=[self._key],
                 set_={"image": insert.excluded.image, "sha256": insert.excluded.sha256, "updated_at": func.now()},
             )
         )
 
     async def remove(self, user_id: Any) -> None:
-        await self._db.execute(delete(self._model).where(self._model.user_id == user_id))
+        await self._db.execute(delete(self._model).where(self._key == user_id))
 
     async def picture(self, user_id: Any) -> StoredAvatar | None:
         model = self._model
         row = (
-            await self._db.execute(select(model.image, model.sha256).where(model.user_id == user_id))
+            await self._db.execute(select(model.image, model.sha256).where(self._key == user_id))
         ).one_or_none()
         return StoredAvatar(row.image, row.sha256) if row is not None else None
 
@@ -306,7 +311,7 @@ class SQLAvatars:
         if not ids:
             return {}
         model = self._model
-        rows = await self._db.execute(select(model.user_id, model.sha256).where(model.user_id.in_(ids)))
+        rows = await self._db.execute(select(self._key, model.sha256).where(self._key.in_(ids)))
         return dict(rows.tuples().all())
 
 

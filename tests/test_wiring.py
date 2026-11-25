@@ -167,7 +167,7 @@ def test_workspace_bundle_builds_dependency_wiring_without_router_ownership(
         calls.append(("provisioner", (workspace_model, membership_model, name_fn)))
         return "provision"
 
-    def me_extra(workspace_model, membership_model):
+    def me_extra(workspace_model, membership_model, **_avatars):
         calls.append(("me-extra", (workspace_model, membership_model)))
         return "me-extra"
 

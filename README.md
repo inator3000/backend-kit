@@ -661,6 +661,7 @@ return stored_file_response(
 | `SecretStorageFormat` / `Keyring` / `KeyringFile` | AES-256-GCM envelopes for recoverable secrets, file-backed keyring with rotation and a lookup digest (`secrets` extra) |
 | `EncryptedText` / `transform_secret_rows` / `ensure_database_keyring` | encrypted TEXT columns, legacy encryption and rotation, keyring-matches-database checks |
 | `avatars.create_avatar_router` / `avatars.UUIDv7UserAvatarMixin` | Account avatars: upload with a square crop (re-encoded 256 px WebP, no metadata), remove, serve behind `can_view`; `avatar_me_extra` for `/auth/me`, `avatar_urls` for member lists (`photos` extra) |
+| `workspace_avatars.create_workspace_avatar_router` / `workspace_avatars.WorkspaceAvatarMixin` | Workspace avatars: the same upload, crop and serving; owners and editors change it, members see it; `workspace_avatar_model=` on the workspace bundle puts `avatar` on `/auth/me` and `GET /workspaces` rows (`photos` extra, `docs/avatars.md`) |
 | `push.PushSender` / `push.create_push_router` | Web Push: VAPID keys from the environment, subscribe/unsubscribe routes, send / replace / withdraw by tag, pruning of gone subscriptions (`push` extra) |
 | `AgentCredentialPolicy` / `AgentCredentials` | issue, authenticate, recheck and revoke machine-agent credentials over an app-owned repository |
 | `parse_entity_id` / `entity_id_parser_for_model` | integer-or-UUID boundary parsing |

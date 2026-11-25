@@ -83,6 +83,12 @@ class WorkspaceConfig:
     header: str = "X-Workspace-ID"
     workspace_id_parser: EntityIdParser | None = None
     response_model: type[BaseModel] | None = None
+    # The application's workspace pictures table
+    # (``inator_backend_kit.workspace_avatars``): each row of ``GET
+    # /workspaces`` then carries its ``avatar`` URL, under ``avatar_prefix``
+    # (the API prefix the picture routes are mounted under).
+    avatar_model: type | None = None
+    avatar_prefix: str = "/api"
 
 
 def operation_context_from_workspace(
@@ -423,13 +429,23 @@ async def _workspace_rows(
     )
 
 
-def workspace_out(workspace: Any, membership: Any) -> dict[str, Any]:
-    return {
+_NO_AVATAR = object()
+
+
+def workspace_out(workspace: Any, membership: Any, avatar: Any = _NO_AVATAR) -> dict[str, Any]:
+    """A workspace as the lists show it; with ``avatar`` (its picture's URL
+    or ``None``) only when the application keeps workspace pictures, so a
+    response model of its own without the field still fits."""
+
+    out = {
         "id": str(workspace.id),
         "name": workspace.name,
         "kind": workspace.kind,
         "role": WorkspaceRole(membership.role).value,
     }
+    if avatar is not _NO_AVATAR:
+        out["avatar"] = avatar
+    return out
 
 
 async def workspace_me_payload(
@@ -437,10 +453,23 @@ async def workspace_me_payload(
     workspace_model: type,
     membership_model: type,
     user: Any,
+    *,
+    avatar_model: type | None = None,
+    avatar_prefix: str = "/api",
 ) -> dict[str, Any]:
-    """Return the workspace projection merged into ``/auth/me``."""
+    """Return the workspace projection merged into ``/auth/me``; each
+    workspace with its ``avatar`` URL when ``avatar_model`` is given."""
 
     rows = await _workspace_rows(db, workspace_model, membership_model, user)
+    avatars: dict[Any, str] | None = None
+    if avatar_model is not None:
+        # Imported here: the pictures need the ``photos`` extra (Pillow),
+        # which an application without them does not install.
+        from .workspace_avatars import workspace_avatar_urls
+
+        avatars = await workspace_avatar_urls(
+            db, avatar_model, [workspace.id for workspace, _membership in rows], prefix=avatar_prefix
+        )
     explicit_default_id = getattr(user, "default_workspace_id", None)
     default = next(
         (
@@ -461,13 +490,25 @@ async def workspace_me_payload(
             rows[0][0] if rows else None,
         )
     return {
-        "workspaces": [workspace_out(workspace, membership) for workspace, membership in rows],
+        "workspaces": [
+            workspace_out(workspace, membership)
+            if avatars is None
+            else workspace_out(workspace, membership, avatars.get(workspace.id))
+            for workspace, membership in rows
+        ],
         "default_workspace_id": str(default.id) if default is not None else None,
     }
 
 
-def make_workspace_me_extra(workspace_model: type, membership_model: type):
-    """Build the async ``AuthConfig.me_extra_fn`` workspace serializer."""
+def make_workspace_me_extra(
+    workspace_model: type,
+    membership_model: type,
+    *,
+    avatar_model: type | None = None,
+    avatar_prefix: str = "/api",
+):
+    """Build the async ``AuthConfig.me_extra_fn`` workspace serializer; each
+    workspace with its ``avatar`` URL when ``avatar_model`` is given."""
 
     async def me_extra(user: Any, db: AsyncSession) -> dict[str, Any]:
         return await workspace_me_payload(
@@ -475,6 +516,8 @@ def make_workspace_me_extra(workspace_model: type, membership_model: type):
             workspace_model,
             membership_model,
             user,
+            avatar_model=avatar_model,
+            avatar_prefix=avatar_prefix,
         )
 
     me_extra.__inator_response_model__ = WorkspaceListOut
@@ -579,6 +622,8 @@ def create_workspaces_router(
             cfg.workspace_model,
             cfg.membership_model,
             user,
+            avatar_model=cfg.avatar_model,
+            avatar_prefix=cfg.avatar_prefix,
         )
 
     return router
