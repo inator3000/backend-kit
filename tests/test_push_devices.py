@@ -244,6 +244,22 @@ async def test_a_removed_device_keeps_no_endpoint_or_keys(vapid, store, sessions
 
 
 @pytest.mark.asyncio
+async def test_a_removed_device_cannot_be_removed_again_or_renamed(vapid, store, sessions):  # noqa: F811
+    laptop = Browser(MOZILLA + "laptop")
+    await store.save(1, laptop.subscription)
+    async with asgi_client(make_app(vapid, store), headers={"X-User": "1"}) as client:
+        (device_id,) = (await device_ids(client)).values()
+        first = await client.delete(f"/push/devices/{device_id}")
+        again = await client.delete(f"/push/devices/{device_id}")
+        renamed = await client.patch(f"/push/devices/{device_id}", json={"name": "Back again"})
+    assert first.status_code == 204
+    assert again.status_code == renamed.status_code == 404
+    async with sessions() as session:
+        (name,) = (await session.execute(select(Device.name))).scalars()
+    assert name is None
+
+
+@pytest.mark.asyncio
 async def test_a_signed_out_device_still_comes_back_on_its_next_visit(vapid, store):  # noqa: F811
     # Forgetting a subscription (sign out everywhere, a pruned endpoint) is
     # not a removal: the page's resume brings it back, as before.
