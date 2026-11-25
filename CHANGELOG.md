@@ -29,6 +29,11 @@ routes; one that does adds a `workspace_avatars` table (its migration is in
 - `SQLAvatars(..., key=)`: the column a picture belongs by
   (`user_id` by default).
 
+### Fixed
+
+- `PUT /auth/avatar`: the OpenAPI document lists its `429` (with
+  `Retry-After`), which the upload limiter answers over 20 a minute.
+
 ## 2.6.0 — 2026-11-25
 
 A minor release: Settings → Notifications can say that push and ntfy are
