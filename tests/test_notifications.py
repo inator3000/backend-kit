@@ -401,6 +401,17 @@ def test_the_next_quiet_window_starts_on_the_users_clock(clock, window, starts) 
     assert result is None or result.tzinfo is UTC
 
 
+def test_a_window_starting_in_the_spring_forward_gap_starts_when_deliveries_are_first_held() -> None:
+    # Kyiv jumps 03:00 → 04:00 on 2026-03-29 (01:00Z): 03:30 never shows on
+    # the clock, and from the jump on the clock is past it.
+    start, end = time(3, 30), time(7, 0)
+    night_before = datetime(2026, 3, 28, 12, 0, tzinfo=KYIV)
+    starts = next_quiet_start(night_before, KYIV, start, end)
+    assert starts == datetime(2026, 3, 29, 1, 0, tzinfo=UTC)
+    assert quiet_until(starts, KYIV, start, end) is not None
+    assert quiet_until(starts - timedelta(seconds=1), KYIV, start, end) is None
+
+
 # -- the routes ---------------------------------------------------------------
 
 
