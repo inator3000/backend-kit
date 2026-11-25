@@ -24,7 +24,9 @@ one that does adds a `user_preferences` table (its migration is in
   `detected_time_zone` / `detected_locale` for Auto; answers all six; 422
   for anything else), `preferences_me_extra` (`preferences` in `/auth/me`),
   `load_preferences`, `DateTimePreferences` and `DateTimeFormatter` (`date`,
-  `time`, `datetime`, `first_weekday`, `week_start`).
+  `time`, `datetime`, `first_weekday`, `week_start`). Its OpenAPI models are
+  `DateTimePreferencesIn` / `DateTimePreferencesOut`, so the notifications'
+  `PreferencesIn` / `PreferencesOut` keep their names in the same document.
 - `Notifier(..., preferences_model=)` and
   `notifications_for_installation(..., preferences_model=)`;
   `Notifier.notify(..., dates=)` writes the dates its `title` and `body`

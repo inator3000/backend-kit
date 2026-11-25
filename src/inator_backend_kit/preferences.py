@@ -409,7 +409,9 @@ class PreferencesService:
 # -- routes -----------------------------------------------------------------------
 
 
-class PreferencesOut(StrictResponseModel):
+# Named DateTime…: the notifications' PreferencesIn/PreferencesOut are in the
+# same OpenAPI document, and two models of one name publish under module paths.
+class DateTimePreferencesOut(StrictResponseModel):
     date_format: DateFormat
     clock: Clock
     week_start: WeekStart
@@ -419,7 +421,7 @@ class PreferencesOut(StrictResponseModel):
     detected_locale: str | None
 
 
-class PreferencesIn(StrictRequestModel):
+class DateTimePreferencesIn(StrictRequestModel):
     """The fields to change; a field left out stays as it is."""
 
     date_format: DateFormat | None = None
@@ -439,8 +441,8 @@ class PreferencesIn(StrictRequestModel):
         return value
 
 
-class PreferencesMeOut(StrictResponseModel):
-    preferences: PreferencesOut
+class DateTimePreferencesMeOut(StrictResponseModel):
+    preferences: DateTimePreferencesOut
 
 
 def preferences_me_extra(
@@ -457,9 +459,9 @@ def preferences_me_extra(
 
     inner_model: type[BaseModel] | None = getattr(inner, "__inator_response_model__", None)
     me_extra.__inator_response_model__ = (  # type: ignore[attr-defined]
-        create_model("PreferencesMeExtraOut", __base__=(inner_model, PreferencesMeOut))
+        create_model("DateTimePreferencesMeExtraOut", __base__=(inner_model, DateTimePreferencesMeOut))
         if inner_model is not None
-        else PreferencesMeOut
+        else DateTimePreferencesMeOut
     )
     return me_extra
 
@@ -477,9 +479,9 @@ class PreferencesRouterConfig:
 def create_preferences_router(cfg: PreferencesRouterConfig) -> APIRouter:
     router = APIRouter(tags=["preferences"])
 
-    @router.patch("/auth/preferences", response_model=PreferencesOut)
+    @router.patch("/auth/preferences", response_model=DateTimePreferencesOut)
     async def change_preferences(
-        payload: PreferencesIn,
+        payload: DateTimePreferencesIn,
         user: Any = Depends(cfg.get_current_user),
         db: AsyncSession = Depends(cfg.get_db),
     ) -> dict[str, Any]:
@@ -493,17 +495,17 @@ def create_preferences_router(cfg: PreferencesRouterConfig) -> APIRouter:
 __all__ = [
     "CLOCKS",
     "DATE_FORMATS",
-    "FALLBACK_TIME_ZONE",
-    "WEEK_STARTS",
     "DateTimeFormatter",
     "DateTimePreferences",
+    "DateTimePreferencesIn",
+    "DateTimePreferencesOut",
+    "FALLBACK_TIME_ZONE",
     "IntegerUserPreferencesMixin",
-    "PreferencesIn",
-    "PreferencesOut",
     "PreferencesRouterConfig",
     "PreferencesService",
     "SQLPreferences",
     "UUIDv7UserPreferencesMixin",
+    "WEEK_STARTS",
     "create_preferences_router",
     "load_preferences",
     "preferences_me_extra",
