@@ -421,6 +421,8 @@ async def test_texts_alone_fill_a_template_without_dates(sessions):
         ("{item:date}", {"item": "milk"}, None),
         ("{item!r}", {"item": "milk"}, None),
         ("{due:date}", {"due": "milk"}, {"due": LATE}),
+        ("{due:{item}}", {"item": "date"}, {"due": LATE}),
+        ("{due:{item}}", {"item": "weekday"}, {"due": date(2026, 10, 31)}),
     ],
 )
 async def test_a_text_takes_no_spec_and_cannot_share_a_dates_name(sessions, title, texts, dates):
