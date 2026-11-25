@@ -173,6 +173,7 @@ def notifications_for_installation(
     push: InstallationPush | None = None,
     ntfy: NtfySender | bool = True,
     environ: Mapping[str, str] | None = None,
+    preferences_model: Any = None,
 ) -> InstallationNotifications:
     """The installation's notifications on ``tables``.
 
@@ -180,6 +181,8 @@ def notifications_for_installation(
     ``push`` (:func:`~inator_backend_kit.push.push_for_installation`), ntfy
     unless ``ntfy=False`` (``True`` builds :func:`ntfy_sender_from_env`; each
     account sets its own topic). ``sessions`` makes an ``AsyncSession``.
+    ``preferences_model`` (:mod:`~inator_backend_kit.preferences`) writes the
+    dates a notification names in each recipient's format and zone.
     """
 
     channels = [Channel.INBOX]
@@ -195,7 +198,7 @@ def notifications_for_installation(
     if ntfy_sender is not None:
         channels.append(Channel.NTFY)
     return InstallationNotifications(
-        notifier=Notifier(events, tables, available=tuple(channels)),
+        notifier=Notifier(events, tables, available=tuple(channels), preferences_model=preferences_model),
         sessions=sessions,
         push=push,
         ntfy=ntfy_sender,

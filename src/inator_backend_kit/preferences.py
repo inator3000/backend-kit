@@ -1,0 +1,511 @@
+"""Date and time preferences: how one account wants dates and times written.
+
+Four choices, each ``auto`` until the account picks something else:
+
+- ``date_format``: ``auto`` (the browser locale's), ``named`` (24 Oct 2026),
+  ``dotted`` (24.10.2026) or ``iso`` (2026-10-24) — the UI kit's
+  ``useDateTimeFormat`` set;
+- ``clock``: ``auto`` (the locale's), ``24h`` or ``12h``;
+- ``week_start``: ``auto`` (the locale's region), ``mon``, ``sun`` or ``sat``;
+- ``time_zone``: ``None`` (the browser's) or an IANA name.
+
+"Auto" means the browser's, which a server cannot see, so the UI kit reports
+the browser's zone and locale (``detected_time_zone``, ``detected_locale``)
+whenever they differ from what the account holds; the server's
+:class:`DateTimeFormatter` resolves Auto with them.
+
+The application owns the mapped class and its migration (one row per account,
+none until the first change)::
+
+    class UserPreferences(UUIDv7UserPreferencesMixin, Base):
+        __tablename__ = "user_preferences"
+
+    app.include_router(
+        create_preferences_router(PreferencesRouterConfig(
+            model=UserPreferences, get_db=get_db, get_current_user=get_current_user,
+        )),
+        prefix="/api",
+    )
+
+``PATCH /auth/preferences`` changes the fields it names (``time_zone: null``
+goes back to Auto) and answers all of them; :func:`preferences_me_extra` adds
+``preferences`` to ``/auth/me``. Notifications take ``preferences_model`` and
+write the dates they name in the recipient's format and zone (see
+``Notifier.notify``'s ``dates``).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, fields
+from datetime import UTC, date, datetime, timedelta
+from typing import Annotated, Any, ClassVar, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, ConfigDict, StringConstraints, create_model, field_validator
+from sqlalchemy import CheckConstraint, DateTime, String, func, select
+from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Mapped, declared_attr, mapped_column
+
+from .api_models import StrictResponseModel
+from .datetimes import IanaTimezoneName, canonical_timezone_name, iana_timezone
+from .models import integer_foreign_key, timestamp_now, uuid7_foreign_key
+from .uow import SQLAlchemyUnitOfWork
+
+DATE_FORMATS: tuple[str, ...] = ("auto", "named", "dotted", "iso")
+CLOCKS: tuple[str, ...] = ("auto", "24h", "12h")
+WEEK_STARTS: tuple[str, ...] = ("auto", "mon", "sun", "sat")
+MAX_LOCALE_LENGTH = 35
+# A BCP 47 tag as browsers report it (``en-US``, ``zh-Hant-TW``); nothing a
+# template or a log line could be tricked by.
+_LOCALE = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,4}$")
+FALLBACK_TIME_ZONE = "UTC"
+
+DateFormat = Literal["auto", "named", "dotted", "iso"]
+Clock = Literal["auto", "24h", "12h"]
+WeekStart = Literal["auto", "mon", "sun", "sat"]
+LocaleTag = Annotated[str, StringConstraints(max_length=MAX_LOCALE_LENGTH, pattern=_LOCALE.pattern)]
+
+
+# -- the table ------------------------------------------------------------------
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(value) for value in values)})"
+
+
+class _UserPreferencesFieldsMixin:
+    date_format: Mapped[str] = mapped_column(String(8), nullable=False, default="auto", server_default="auto")
+    clock: Mapped[str] = mapped_column(String(4), nullable=False, default="auto", server_default="auto")
+    week_start: Mapped[str] = mapped_column(String(4), nullable=False, default="auto", server_default="auto")
+    # NULL: the browser's (Auto).
+    time_zone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # What the browser last reported, for Auto.
+    detected_time_zone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    detected_locale: Mapped[str | None] = mapped_column(String(MAX_LOCALE_LENGTH), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=timestamp_now()
+    )
+
+    @declared_attr.directive
+    def __table_args__(cls) -> tuple[Any, ...]:
+        name = cls.__tablename__
+        return (
+            CheckConstraint(_in("date_format", DATE_FORMATS), name=f"ck_{name}_date_format"),
+            CheckConstraint(_in("clock", CLOCKS), name=f"ck_{name}_clock"),
+            CheckConstraint(_in("week_start", WEEK_STARTS), name=f"ck_{name}_week_start"),
+        )
+
+
+class UUIDv7UserPreferencesMixin(_UserPreferencesFieldsMixin):
+    """The preferences of a UUIDv7-ID user: one row per account, gone with it."""
+
+    __user_table__: ClassVar[str] = "users"
+
+    @declared_attr
+    def user_id(cls) -> Mapped[UUID]:
+        return uuid7_foreign_key(f"{cls.__user_table__}.id", ondelete="CASCADE", primary_key=True)
+
+
+class IntegerUserPreferencesMixin(_UserPreferencesFieldsMixin):
+    """The preferences of an integer-ID user: one row per account, gone with it."""
+
+    __user_table__: ClassVar[str] = "users"
+
+    @declared_attr
+    def user_id(cls) -> Mapped[int]:
+        return integer_foreign_key(f"{cls.__user_table__}.id", ondelete="CASCADE", primary_key=True)
+
+
+# -- the preferences --------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DateTimePreferences:
+    """One account's choices; every field defaults to Auto. Raises
+    ``ValueError`` for a value outside the choices or an unknown zone."""
+
+    date_format: str = "auto"
+    clock: str = "auto"
+    week_start: str = "auto"
+    time_zone: str | None = None
+    detected_time_zone: str | None = None
+    detected_locale: str | None = None
+
+    def __post_init__(self) -> None:
+        for name, allowed in (("date_format", DATE_FORMATS), ("clock", CLOCKS), ("week_start", WEEK_STARTS)):
+            if getattr(self, name) not in allowed:
+                raise ValueError(f"{name} must be one of {', '.join(allowed)}")
+        for name in ("time_zone", "detected_time_zone"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, canonical_timezone_name(value))
+        locale = self.detected_locale
+        if locale is not None and (len(locale) > MAX_LOCALE_LENGTH or not _LOCALE.fullmatch(locale)):
+            raise ValueError("detected_locale must be a BCP 47 language tag")
+
+    @property
+    def effective_time_zone(self) -> str:
+        """The zone instants are shown in: the chosen one, else the browser's, else UTC."""
+
+        return self.time_zone or self.detected_time_zone or FALLBACK_TIME_ZONE
+
+    def as_dict(self) -> dict[str, str | None]:
+        return {item.name: getattr(self, item.name) for item in fields(self)}
+
+
+_FIELDS = tuple(item.name for item in fields(DateTimePreferences))
+
+
+def _from_row(row: Any) -> DateTimePreferences:
+    if row is None:
+        return DateTimePreferences()
+    return DateTimePreferences(**{name: getattr(row, name) for name in _FIELDS})
+
+
+async def load_preferences(db: AsyncSession, model: type, user_id: Any) -> DateTimePreferences:
+    """``user_id``'s preferences; all Auto without a row."""
+
+    row = (await db.execute(select(model).where(model.user_id == user_id))).scalar_one_or_none()
+    return _from_row(row)
+
+
+# -- what Auto means where -----------------------------------------------------------
+
+# Auto, written in English on the server: the browser locale's medium date
+# where it is numeric or English (en-US "Oct 24, 2026", en-GB "24 Oct 2026",
+# de "24.10.2026", ja "2026/10/24" as ISO), "24 Oct 2026" elsewhere.
+_MONTH_FIRST_REGIONS = frozenset({"US", "PH", "PR", "UM", "VI", "AS", "GU", "MP", "CA", "FM", "MH", "PW"})
+_YEAR_FIRST_LANGUAGES = frozenset({"zh", "ja", "ko", "hu", "lt", "mn"})
+_DOTTED_LANGUAGES = frozenset({
+    "de", "ru", "uk", "be", "pl", "cs", "sk", "fi", "nb", "no", "nn", "da", "tr", "et", "lv",
+    "ro", "hr", "sr", "sl", "bg", "kk", "az", "hy", "ka", "is", "sq", "mk", "bs",
+})
+# Locales whose own clock is 12-hour.
+_TWELVE_HOUR_LANGUAGES = frozenset({"ar", "hi", "ko", "bn", "ur", "fil", "ta", "te", "mr", "gu", "kn", "ml", "pa"})
+_TWENTY_FOUR_HOUR_ENGLISH_REGIONS = frozenset({"GB", "IE", "ZA", "150", "DE", "NL", "SE", "FI", "AT", "CH", "BE", "DK", "IL", "MT"})
+# CLDR's first day of the week by region (Monday elsewhere).
+_SUNDAY_REGIONS = frozenset({
+    "AG", "AS", "BD", "BR", "BS", "BT", "BW", "BZ", "CA", "CO", "DM", "DO", "ET", "GT", "GU", "HK",
+    "HN", "ID", "IL", "IN", "JM", "JP", "KE", "KH", "KR", "LA", "MH", "MM", "MO", "MT", "MX", "MZ",
+    "NI", "NP", "PA", "PE", "PH", "PK", "PR", "PT", "PY", "SA", "SG", "SV", "TH", "TT", "TW", "UM",
+    "US", "VE", "VI", "WS", "YE", "ZA", "ZW",
+})
+_SATURDAY_REGIONS = frozenset({"AF", "BH", "DJ", "DZ", "EG", "IQ", "IR", "JO", "KW", "LY", "OM", "QA", "SD", "SY"})
+# A tag without a region stands for its language's likeliest one.
+_LIKELY_REGION = {
+    "en": "US", "ar": "EG", "fa": "IR", "he": "IL", "ja": "JP", "ko": "KR", "pt": "BR", "hi": "IN",
+    "th": "TH", "zh": "CN", "de": "DE", "fr": "FR", "es": "ES", "uk": "UA", "ru": "RU",
+}
+_WEEKDAYS = {"mon": 0, "sat": 5, "sun": 6}
+
+
+def _language_region(locale: str | None) -> tuple[str | None, str | None]:
+    if not locale:
+        return None, None
+    parts = locale.replace("_", "-").split("-")
+    language = parts[0].lower()
+    region = next((part.upper() for part in parts[1:] if len(part) == 2 or part.isdigit()), None)
+    return language, region or _LIKELY_REGION.get(language)
+
+
+SHORT_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+SHORT_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+# -- the formatter --------------------------------------------------------------------
+
+
+class DateTimeFormatter:
+    """Writes dates and times as one account wants them.
+
+    An aware ``datetime`` is an instant, shown on the account's zone's clock
+    (a naive one is read as UTC, as the database hands them); a ``date`` is a
+    calendar day, the same day in every zone. ``None`` is ``empty``.
+    ``fallback_time_zone`` stands in when the account chose no zone and its
+    browser reported none.
+    """
+
+    def __init__(self, preferences: DateTimePreferences, *, fallback_time_zone: str = FALLBACK_TIME_ZONE) -> None:
+        self.preferences = preferences
+        self.time_zone = preferences.time_zone or preferences.detected_time_zone or fallback_time_zone
+        self._zone = iana_timezone(self.time_zone)
+        language, region = _language_region(preferences.detected_locale)
+        self._language, self._region = language, region
+
+    # -- what Auto resolves to
+
+    @property
+    def date_format(self) -> str:
+        """The date format in effect: ``us`` (Oct 24, 2026) is Auto's month-first form."""
+
+        if self.preferences.date_format != "auto":
+            return self.preferences.date_format
+        language, region = self._language, self._region
+        if language is None:
+            return "named"
+        if language == "en" and region in _MONTH_FIRST_REGIONS:
+            return "us"
+        if language in _YEAR_FIRST_LANGUAGES:
+            return "iso"
+        if language in _DOTTED_LANGUAGES:
+            return "dotted"
+        return "named"
+
+    @property
+    def twelve_hour(self) -> bool:
+        if self.preferences.clock != "auto":
+            return self.preferences.clock == "12h"
+        language, region = self._language, self._region
+        if language == "en":
+            return region not in _TWENTY_FOUR_HOUR_ENGLISH_REGIONS
+        if language == "zh":
+            return region == "TW"
+        return language in _TWELVE_HOUR_LANGUAGES
+
+    @property
+    def first_weekday(self) -> int:
+        """The first day of the week, as ``date.weekday()`` counts (0 Monday, 6 Sunday)."""
+
+        if self.preferences.week_start != "auto":
+            return _WEEKDAYS[self.preferences.week_start]
+        region = self._region
+        if region in _SUNDAY_REGIONS:
+            return 6
+        if region in _SATURDAY_REGIONS:
+            return 5
+        return 0
+
+    def week_start(self, day: date) -> date:
+        """The first day of the week ``day`` is in."""
+
+        return day - timedelta(days=(day.weekday() - self.first_weekday) % 7)
+
+    # -- writing
+
+    def local(self, value: datetime) -> datetime:
+        """``value`` on the account's zone's clock."""
+
+        aware = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        return aware.astimezone(self._zone)
+
+    def _day(self, value: date | datetime) -> date:
+        return self.local(value).date() if isinstance(value, datetime) else value
+
+    def date(self, value: date | datetime | None, *, weekday: bool = False, empty: str = "—") -> str:
+        if value is None:
+            return empty
+        day = self._day(value)
+        style = self.date_format
+        if style == "us":
+            text = f"{SHORT_MONTHS[day.month - 1]} {day.day}, {day.year}"
+        elif style == "named":
+            text = f"{day.day} {SHORT_MONTHS[day.month - 1]} {day.year}"
+        elif style == "dotted":
+            text = f"{day.day:02d}.{day.month:02d}.{day.year}"
+        else:
+            text = f"{day.year:04d}-{day.month:02d}-{day.day:02d}"
+        return f"{SHORT_WEEKDAYS[day.weekday()]}, {text}" if weekday else text
+
+    def time(
+        self, value: datetime | None, *, seconds: bool = False, zone_name: bool = False, empty: str = "—"
+    ) -> str:
+        if value is None:
+            return empty
+        moment = self.local(value)
+        tail = f":{moment.second:02d}" if seconds else ""
+        if self.twelve_hour:
+            hour = moment.hour % 12 or 12
+            text = f"{hour}:{moment.minute:02d}{tail} {'AM' if moment.hour < 12 else 'PM'}"
+        else:
+            text = f"{moment.hour:02d}:{moment.minute:02d}{tail}"
+        return f"{text} {moment.tzname()}" if zone_name else text
+
+    def datetime(
+        self,
+        value: datetime | None,
+        *,
+        weekday: bool = False,
+        seconds: bool = False,
+        zone_name: bool = False,
+        empty: str = "—",
+    ) -> str:
+        if value is None:
+            return empty
+        separator = " " if self.date_format == "iso" else ", "
+        return separator.join(
+            (self.date(value, weekday=weekday), self.time(value, seconds=seconds, zone_name=zone_name))
+        )
+
+    def format(self, value: date | datetime | None, spec: str = "") -> str:
+        """``value`` by a template field's spec: ``date``, ``weekday`` (the
+        date after its weekday), ``time``, ``datetime`` (the default for an
+        instant) or empty (a calendar day's date)."""
+
+        if spec == "":
+            spec = "datetime" if isinstance(value, datetime) else "date"
+        if spec == "date":
+            return self.date(value)
+        if spec == "weekday":
+            return self.date(value, weekday=True)
+        if not (value is None or isinstance(value, datetime)):
+            raise ValueError(f"a calendar day has no {spec}")
+        if spec == "time":
+            return self.time(value)
+        if spec == "datetime":
+            return self.datetime(value)
+        raise ValueError(f"unknown date spec {spec!r}: use date, weekday, time or datetime")
+
+
+# -- storing ------------------------------------------------------------------------
+
+
+class SQLPreferences:
+    """The preferences table in one session; nothing here commits."""
+
+    def __init__(self, session: AsyncSession, model: type) -> None:
+        self._db = session
+        self._model = model
+
+    async def change(self, user_id: Any, values: dict[str, Any]) -> None:
+        """Set ``values`` on ``user_id``'s row, made on the first change: one
+        statement, so two first changes at once leave one row."""
+
+        model = self._model
+        dialect = postgresql if self._db.get_bind().dialect.name == "postgresql" else sqlite
+        insert = dialect.insert(model).values(user_id=user_id, **values)
+        await self._db.execute(
+            insert.on_conflict_do_update(
+                index_elements=[model.user_id],
+                set_={**{name: getattr(insert.excluded, name) for name in values}, "updated_at": func.now()},
+            )
+        )
+
+
+class PreferencesService:
+    """The one command, in its own unit of work on the request's session."""
+
+    def __init__(self, session: AsyncSession, model: type) -> None:
+        self._session = session
+        self._model = model
+
+    async def change(self, user_id: Any, values: dict[str, Any]) -> DateTimePreferences:
+        async with SQLAlchemyUnitOfWork(self._session) as uow:
+            current = await load_preferences(uow.session, self._model, user_id)
+            # Checked as a whole before anything is written.
+            changed = DateTimePreferences(**{**current.as_dict(), **values})
+            if values:
+                await SQLPreferences(uow.session, self._model).change(
+                    user_id, {name: getattr(changed, name) for name in values}
+                )
+            await uow.commit()
+        return changed
+
+
+# -- routes -----------------------------------------------------------------------
+
+
+class PreferencesOut(StrictResponseModel):
+    date_format: DateFormat
+    clock: Clock
+    week_start: WeekStart
+    # null: the browser's.
+    time_zone: str | None
+    detected_time_zone: str | None
+    detected_locale: str | None
+
+
+class PreferencesIn(BaseModel):
+    """The fields to change; a field left out stays as it is."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    date_format: DateFormat | None = None
+    clock: Clock | None = None
+    week_start: WeekStart | None = None
+    time_zone: IanaTimezoneName | None = None
+    detected_time_zone: IanaTimezoneName | None = None
+    detected_locale: LocaleTag | None = None
+
+    @field_validator("date_format", "clock", "week_start")
+    @classmethod
+    def _not_null(cls, value: str | None) -> str:
+        # Only a field that was sent is checked: left out, it stays as it is;
+        # sent as null, it is refused (only a zone or a report goes back to null).
+        if value is None:
+            raise ValueError("cannot be null; send auto")
+        return value
+
+
+class PreferencesMeOut(StrictResponseModel):
+    preferences: PreferencesOut
+
+
+def preferences_me_extra(
+    model: type,
+    inner: Callable[[Any, Any], Awaitable[dict[str, Any]]] | None = None,
+) -> Callable[[Any, Any], Awaitable[dict[str, Any]]]:
+    """An ``AuthConfig.me_extra_fn`` that adds ``preferences`` to
+    ``/auth/me``, after ``inner``'s own fields (the workspaces, the avatar)."""
+
+    async def me_extra(user: Any, db: AsyncSession) -> dict[str, Any]:
+        result = dict(await inner(user, db)) if inner is not None else {}
+        result["preferences"] = (await load_preferences(db, model, user.id)).as_dict()
+        return result
+
+    inner_model: type[BaseModel] | None = getattr(inner, "__inator_response_model__", None)
+    me_extra.__inator_response_model__ = (  # type: ignore[attr-defined]
+        create_model("PreferencesMeExtraOut", __base__=(inner_model, PreferencesMeOut))
+        if inner_model is not None
+        else PreferencesMeOut
+    )
+    return me_extra
+
+
+@dataclass(frozen=True)
+class PreferencesRouterConfig:
+    """Glue between the preferences route and one application: its mapped
+    class and its ``get_db`` / ``get_current_user`` dependencies."""
+
+    model: type
+    get_db: Callable[..., Any]
+    get_current_user: Callable[..., Any]
+
+
+def create_preferences_router(cfg: PreferencesRouterConfig) -> APIRouter:
+    router = APIRouter(tags=["preferences"])
+
+    @router.patch("/auth/preferences", response_model=PreferencesOut)
+    async def change_preferences(
+        payload: PreferencesIn,
+        user: Any = Depends(cfg.get_current_user),
+        db: AsyncSession = Depends(cfg.get_db),
+    ) -> dict[str, Any]:
+        values = {name: getattr(payload, name) for name in payload.model_fields_set}
+        changed = await PreferencesService(db, cfg.model).change(user.id, values)
+        return changed.as_dict()
+
+    return router
+
+
+__all__ = [
+    "CLOCKS",
+    "DATE_FORMATS",
+    "FALLBACK_TIME_ZONE",
+    "WEEK_STARTS",
+    "DateTimeFormatter",
+    "DateTimePreferences",
+    "IntegerUserPreferencesMixin",
+    "PreferencesIn",
+    "PreferencesOut",
+    "PreferencesRouterConfig",
+    "PreferencesService",
+    "SQLPreferences",
+    "UUIDv7UserPreferencesMixin",
+    "create_preferences_router",
+    "load_preferences",
+    "preferences_me_extra",
+]

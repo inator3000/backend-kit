@@ -1704,6 +1704,19 @@ ID tokens must be signed with RS*, PS*, ES* or EdDSA (HS* and `none` are
 refused), so the Authentik provider needs a signing key. Setup steps, the
 lockout guard and usernames: [docs/oidc.md](docs/oidc.md).
 
+## Date and time preferences
+
+`inator_backend_kit.preferences` keeps each account's date format (Auto /
+Named / Dotted / ISO), clock (Auto / 24h / 12h), first day of the week (Auto /
+Mon / Sun / Sat) and time zone (Auto = the browser's, or an IANA name) on the
+server: `PATCH /auth/preferences`, `preferences` in `/auth/me`
+(`preferences_me_extra`), and `DateTimeFormatter`, which writes dates as that
+account wants them. `Notifier(..., preferences_model=)` writes the dates a
+notification names (`notify(..., dates=)`) in each recipient's format and
+zone, so the inbox, push and ntfy say the same. The browser half is the UI
+kit's Settings → Account → Preferences. Adopting it, the migration and the
+template specs: [docs/preferences.md](docs/preferences.md).
+
 ## Web Push notifications
 
 `inator_backend_kit.push` (the `push` extra: `inator-backend-kit[push]`) lets

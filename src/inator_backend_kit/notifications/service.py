@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import string
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -26,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..datetimes import iana_timezone
 from ..ids import uuid7
+from ..preferences import DateTimeFormatter, DateTimePreferences, load_preferences
 from ..uow import SQLAlchemyUnitOfWork, close_clean_read_transaction
 from .errors import (
     InvalidCursor,
@@ -139,6 +141,27 @@ def _decode_cursor(cursor: str) -> tuple[datetime, UUID]:
         raise InvalidCursor() from None
 
 
+class _DateTemplate(string.Formatter):
+    def __init__(self, formatter: DateTimeFormatter) -> None:
+        self._formatter = formatter
+
+    def get_field(self, field_name: str, args: Any, kwargs: Any) -> Any:
+        # A plain name only: no attribute or index lookups in a template.
+        return kwargs[field_name], field_name
+
+    def format_field(self, value: Any, format_spec: str) -> str:
+        return self._formatter.format(value, format_spec)
+
+    def convert_field(self, value: Any, conversion: str | None) -> Any:
+        if conversion is not None:
+            raise ValueError("a date field takes no conversion")
+        return value
+
+
+def _render(template: str, dates: Mapping[str, date | datetime], formatter: DateTimeFormatter) -> str:
+    return _DateTemplate(formatter).vformat(template, (), dict(dates))
+
+
 def _insert(session: AsyncSession, table: Any) -> Any:
     name = session.get_bind().dialect.name
     return (postgresql if name == "postgresql" else sqlite).insert(table)
@@ -149,12 +172,15 @@ class Notifier:
     """One application's notifications: its event types, its tables, and
     the channels this server can deliver (push only with VAPID keys).
     ``clock`` is the time ``notify`` (given no ``now``) and the preferences
-    view run at."""
+    view run at. ``preferences_model`` is the application's
+    :mod:`~inator_backend_kit.preferences` class: the dates ``notify`` is
+    given are written in each recipient's format and zone."""
 
     events: EventRegistry
     tables: NotificationTables
     available: Collection[Channel] = field(default_factory=lambda: (Channel.INBOX,))
     clock: Callable[[], datetime] = field(default=lambda: datetime.now(UTC), repr=False)
+    preferences_model: Any = None
 
     # -- producing ---------------------------------------------------------
 
@@ -171,12 +197,20 @@ class Notifier:
         tag: str | None = None,
         workspace_id: UUID | None = None,
         now: datetime | None = None,
+        dates: Mapping[str, date | datetime] | None = None,
     ) -> UUID | None:
         """Store a notification for ``user_id`` and queue its deliveries.
 
         Returns the new notification's id; ``None`` when the user turned every
         channel of ``event`` off or ``dedupe_key`` was already told. Nothing
         is committed: the caller's transaction carries it.
+
+        With ``dates``, ``title`` and ``body`` are templates that name them:
+        ``"Due {due:date}"``, ``"{slot:time}"``, ``"{slot:datetime}"``,
+        ``"{due:weekday}"`` (``{{`` and ``}}`` are braces). Each is written as
+        the recipient wants it (:meth:`formatter_for`), once, so the inbox,
+        push and ntfy say the same. An instant is an aware ``datetime``; a
+        ``date`` is a calendar day. A name ``dates`` lacks raises ``KeyError``.
         """
 
         declared = self.events[event]
@@ -190,6 +224,10 @@ class Notifier:
         wanted = await self.channels_for(session, user_id, event)
         if not wanted:
             return None
+        if dates is not None:
+            formatter = await self.formatter_for(session, user_id)
+            title = _render(title, dates, formatter)
+            body = _render(body, dates, formatter)
         n = self.tables.notification
         # The inbox row is the deliveries' source even when the inbox is off;
         # it is then born read, so the bell never counts it.
@@ -230,6 +268,25 @@ class Notifier:
                 )
             await session.flush()
         return new_id
+
+    async def formatter_for(self, session: AsyncSession, user_id: Any) -> DateTimeFormatter:
+        """How ``user_id`` wants dates written: their preferences (all Auto
+        without ``preferences_model``); without a zone of their own or their
+        browser's, the zone of their quiet hours, else UTC."""
+
+        preferences = (
+            await load_preferences(session, self.preferences_model, user_id)
+            if self.preferences_model is not None
+            else DateTimePreferences()
+        )
+        fallback = "UTC"
+        if preferences.time_zone is None and preferences.detected_time_zone is None:
+            settings = self.tables.settings
+            zone = (
+                await session.execute(sa.select(settings.time_zone).where(settings.user_id == user_id))
+            ).scalar_one_or_none()
+            fallback = zone or fallback
+        return DateTimeFormatter(preferences, fallback_time_zone=fallback)
 
     async def channels_for(self, session: AsyncSession, user_id: Any, event: str) -> set[Channel]:
         """The channels ``user_id`` gets ``event`` on, here and now."""
