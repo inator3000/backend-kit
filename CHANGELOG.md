@@ -12,7 +12,8 @@ Releases before this file existed are described in their
   count may run in one transaction under the single command's lock when it is
   set-based (the set resolved and counted once, the rules checked over it
   before any write, one statement per kind of change, history rows in one
-  multi-row INSERT, the lock hold measured at the bound); a loop of the single
+  multi-row INSERT, the lock hold measured at the bound, tests that keep its
+  refusals and history rows the same as the single command's); a loop of the single
   commands inside one transaction stays ruled out (thinginator3000 #394:
   148 s at 5,000 rows as a loop, under 0.5 s set-based).
 

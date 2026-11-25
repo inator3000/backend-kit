@@ -328,11 +328,17 @@ confirmed. It is then set-based, never a loop:
   (…)` (or one by-primary-key batch when each row gets its own value), one
   `DELETE`, one multi-row `INSERT` of the history rows the single routes
   would have written row by row. Files leave storage after the commit.
-- Bound the set (a few thousand, well under PostgreSQL's 32,767 parameters
-  per statement) and measure how long the lock is held at the bound, on
-  PostgreSQL with planner statistics. Keep it well under a second.
-- Guard it with a test that the statements sent do not grow with the set
-  (the same count for 4 rows and for 16), not with a timing assertion.
+- Bound the set (a few thousand: well under asyncpg's 32,767 query
+  arguments when the ids are bound one by one in `IN (…)`; `id = ANY(:ids)`
+  binds one array instead) and measure how long the lock is held at the
+  bound, on PostgreSQL with planner statistics. Keep it well under a second.
+- The single command's rules and history are written a second time here,
+  so tests keep the two in step: for each refusal of the single command, a
+  set holding one such row is refused whole, that row named, nothing
+  written; and a row changed in the set gets the same history rows as the
+  same row changed through the single route.
+- Guard the cost with a test that the statements sent do not grow with the
+  set (the same count for 4 rows and for 16), not with a timing assertion.
 
 A loop of the single commands inside one transaction is what this rules out:
 it sends a dozen statements per row, and every other write to the workspace
