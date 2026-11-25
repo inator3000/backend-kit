@@ -5,6 +5,8 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.9.0 — 2026-11-25
+
 A minor release: a user's push devices. The test notification reaches the
 browser it was asked from, not every device of the user, and the push routes
 list the user's devices with a name, when each was added and last sent to,
