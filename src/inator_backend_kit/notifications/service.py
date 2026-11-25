@@ -148,7 +148,8 @@ def _insert(session: AsyncSession, table: Any) -> Any:
 class Notifier:
     """One application's notifications: its event types, its tables, and
     the channels this server can deliver (push only with VAPID keys).
-    ``clock`` is the time a call given no ``now`` runs at."""
+    ``clock`` is the time ``notify`` (given no ``now``) and the preferences
+    view run at."""
 
     events: EventRegistry
     tables: NotificationTables

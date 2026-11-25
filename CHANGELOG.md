@@ -16,7 +16,9 @@ gains two fields; nothing an application calls changes. No schema change.
 - `GET`/`PUT {prefix}/preferences`: `quiet_hours.active_until`, the UTC
   instant the quiet window push and ntfy now wait in ends (null outside
   one), and `quiet_hours.next_start`, when the next window begins (null
-  without one). Both come from the rule the deliveries are held by.
+  without one). `active_until` is the end the deliveries are held until;
+  `next_start` the first instant they are held at (a start the clock skips
+  in a spring-forward gap begins at the jump).
 - `next_quiet_start(now, zone, quiet_from, quiet_to)`
   (`inator_backend_kit.notifications`), beside `quiet_until`.
 - `Notifier.clock`: the time `notify` (given no `now`) and the preferences
