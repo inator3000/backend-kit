@@ -97,4 +97,5 @@ With `dates` or `texts`, `title` and `body` are templates, so never build them w
 around text a user wrote: a thing called `Buy {milk}` would raise `KeyError` and fail the
 caller's transaction (and a scheduler sweep, every run, while the name exists). Pass such text in
 `texts` and name it as `{thing}`: it is written as it is, braces and all, and never parsed. A text
-takes no spec, and a name is either a date or a text (both raise `ValueError`).
+takes no spec, a spec holds no field (`{due:{thing}}`), and a name is either a date or a text
+(all three raise `ValueError`). In short: `texts` is data, not template.

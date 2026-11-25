@@ -149,6 +149,13 @@ class _DateTemplate(string.Formatter):
     def __init__(self, formatter: DateTimeFormatter) -> None:
         self._formatter = formatter
 
+    def parse(self, format_string: str) -> Any:
+        # No field inside a spec ({due:{item}}): a text would pick the format.
+        for literal, field_name, spec, conversion in super().parse(format_string):
+            if spec and ("{" in spec or "}" in spec):
+                raise ValueError("a template field's spec takes no field")
+            yield literal, field_name, spec, conversion
+
     def get_field(self, field_name: str, args: Any, kwargs: Any) -> Any:
         # A plain name only: no attribute or index lookups in a template.
         return kwargs[field_name], field_name
@@ -231,8 +238,8 @@ class Notifier:
         push and ntfy say the same. An instant is an aware ``datetime``; a
         ``date`` is a calendar day. A name ``dates`` lacks raises ``KeyError``.
 
-        Text the application did not write itself (an item's name, a user's
-        note) goes in ``texts`` and is named as ``{item}``: it is written as
+        Data, not template (a name or a note from the database: a thing's
+        name, a user's note) goes in ``texts`` and is named as ``{item}``: it is written as
         it is, braces and all, never read as template. Never put it into
         ``title`` or ``body`` themselves: a ``{`` or ``}`` in a name would
         then raise (``KeyError``/``ValueError``) and fail the caller's
