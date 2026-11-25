@@ -5,6 +5,34 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.8.0 — 2026-11-25
+
+A minor release: date and time preferences live on the account, so every
+browser and everything the server writes for it (notifications, push, ntfy,
+digests) use the same format, clock, first day of the week and zone.
+Additive: nothing changes for an application that does not mount the route;
+one that does adds a `user_preferences` table (its migration is in
+`docs/preferences.md`) and needs `>=2.8.0`.
+
+### Added
+
+- `inator_backend_kit.preferences`: `UUIDv7UserPreferencesMixin` /
+  `IntegerUserPreferencesMixin` (one row per account, none until the first
+  change), `create_preferences_router` (`PATCH /auth/preferences`: any of
+  `date_format` auto/named/dotted/iso, `clock` auto/24h/12h, `week_start`
+  auto/mon/sun/sat, `time_zone` null or IANA, and the browser's
+  `detected_time_zone` / `detected_locale` for Auto; answers all six; 422
+  for anything else), `preferences_me_extra` (`preferences` in `/auth/me`),
+  `load_preferences`, `DateTimePreferences` and `DateTimeFormatter` (`date`,
+  `time`, `datetime`, `first_weekday`, `week_start`).
+- `Notifier(..., preferences_model=)` and
+  `notifications_for_installation(..., preferences_model=)`;
+  `Notifier.notify(..., dates=)` writes the dates its `title` and `body`
+  name (`{due:date}`, `{slot:time}`, `{slot:datetime}`, `{due:weekday}`) in
+  the recipient's format and zone; `Notifier.formatter_for(session,
+  user_id)` gives that formatter (the quiet hours' zone stands in for an
+  account without one). Without `dates` the text is stored as written.
+
 ## 2.7.0 — 2026-11-25
 
 A minor release: a workspace gets a picture of its own, as an account has.
