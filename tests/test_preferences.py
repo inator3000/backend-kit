@@ -392,3 +392,39 @@ async def test_the_installations_notifier_writes_dates_in_the_recipients_way(app
     )
     await notify(sessions, installation.notifier, ALICE, "due:2", title="Due {due:date}", dates={"due": LATE})
     assert await stored(sessions, ALICE) == [("Due 2026-10-25", "")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Buy {milk}", "Note: }", "{0} {due:date} {{"])
+async def test_application_text_goes_in_as_a_value_and_is_never_parsed(app, sessions, name):
+    async with client(app, ALICE) as http:
+        await http.patch("/api/auth/preferences", json={"date_format": "iso", "time_zone": "Europe/Kyiv"})
+    n = Notifier(EVENTS, TABLES, preferences_model=UserPreferences)
+    await notify(
+        sessions, n, ALICE, "named",
+        title="{item} due {due:date}", body="{item}", texts={"item": name}, dates={"due": LATE},
+    )
+    assert await stored(sessions, ALICE) == [(f"{name} due 2026-10-25", name)]
+
+
+@pytest.mark.asyncio
+async def test_texts_alone_fill_a_template_without_dates(sessions):
+    n = Notifier(EVENTS, TABLES, preferences_model=UserPreferences)
+    await notify(sessions, n, ALICE, "texts", title="Restock {item}", texts={"item": "{oat} milk"})
+    assert await stored(sessions, ALICE) == [("Restock {oat} milk", "")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("title", "texts", "dates"),
+    [
+        ("{item:date}", {"item": "milk"}, None),
+        ("{item!r}", {"item": "milk"}, None),
+        ("{due:date}", {"due": "milk"}, {"due": LATE}),
+    ],
+)
+async def test_a_text_takes_no_spec_and_cannot_share_a_dates_name(sessions, title, texts, dates):
+    n = Notifier(EVENTS, TABLES, preferences_model=UserPreferences)
+    with pytest.raises(ValueError):
+        await notify(sessions, n, ALICE, "bad-text", title=title, texts=texts, dates=dates)
+    assert await stored(sessions, ALICE) == []
