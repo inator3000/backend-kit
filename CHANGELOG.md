@@ -10,9 +10,9 @@ Releases before this file existed are described in their
 A minor release: a user's push devices. The test notification reaches the
 browser it was asked from, not every device of the user, and the push routes
 list the user's devices with a name, when each was added and last sent to,
-a test each, rename and remove. An application on the push mixins adds three
-nullable columns to its subscriptions table (README "Web Push notifications",
-the migration is there) and the UI kit 2.15.0 for the device list.
+a test each, rename and remove. An application on the push mixins must add
+three nullable columns before it bumps the pin (see Upgrading); the UI kit
+2.15.0 has the device list.
 
 ### Fixed
 
@@ -39,11 +39,25 @@ the migration is there) and the UI kit 2.15.0 for the device list.
 - `PushSender.send(..., endpoint=)` sends to one of the user's
   subscriptions; a sent `send` or `replace` records `last_sent_at` through
   the store's `mark_sent` (a failure there is logged, never raised).
-- The mixins' `name` (`String(64)`), `last_sent_at` and `removed_at`
-  columns, all nullable. `PushDevice`, `PushDeviceStore`,
+- `PushDevice`, `PushDeviceStore`,
   `PUSH_DEVICE_NOT_FOUND`, `PUSH_SUBSCRIPTION_REMOVED`,
   `MAX_DEVICE_NAME_LENGTH`, `clean_device_name` and `endpoint_digest` are
   exported from `inator_backend_kit.push`.
+
+### Changed (may fail a consumer's tests or start)
+
+- `IntegerPushSubscriptionMixin` and `UUIDv7PushSubscriptionMixin` map three
+  more columns, all nullable: `name` (`String(64)`), `last_sent_at` and
+  `removed_at` (`DateTime(timezone=True)`). An application on the mixins
+  that bumps to 2.9.0 without them fails the head-schema check at start, and
+  the store's queries fail on the missing columns.
+
+### Upgrading
+
+Add the three columns in a migration (README "Web Push notifications" has the
+`op.add_column` lines) in the same change that bumps the pin to 2.9.0. Nothing
+is written to existing rows: their `name` stays NULL until the device's page
+next re-sends its subscription with the UI kit 2.15.0.
 
 ### Docs
 

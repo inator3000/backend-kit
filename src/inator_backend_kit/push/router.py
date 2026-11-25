@@ -214,37 +214,29 @@ def create_push_router(cfg: PushRouterConfig, *, prefix: str = "/push") -> APIRo
 
     if devices is not None:
 
-        async def own_device(device_id: UUID, user: Any = current_user) -> PushDevice:
-            for device in await devices.devices(cfg.user_id(user)):
-                if device.id == device_id:
-                    return device
-            raise _not_found()
-
-        declare_dependency_error_responses(own_device, _DEVICE_NOT_FOUND)
-
         @router.get("/devices", response_model=list[PushDeviceOut])
         async def list_devices(user: Any = current_user) -> list[dict[str, Any]]:
             return [_device_out(device) for device in await devices.devices(cfg.user_id(user))]
 
+        # The store checks the device is the caller's: None / False is 404.
         @router.patch("/devices/{device_id}", response_model=PushDeviceOut)
         async def rename_device(
-            payload: PushDeviceRenameIn,
-            device: PushDevice = Depends(own_device),
-            user: Any = current_user,
+            device_id: UUID, payload: PushDeviceRenameIn, user: Any = current_user
         ) -> dict[str, Any]:
-            renamed = await devices.rename_device(cfg.user_id(user), device.id, payload.name)
-            if renamed is None:  # removed meanwhile
+            renamed = await devices.rename_device(cfg.user_id(user), device_id, payload.name)
+            if renamed is None:
                 raise _not_found()
             return _device_out(renamed)
 
         @router.delete("/devices/{device_id}", status_code=204, response_class=Response)
-        async def remove_device(
-            device: PushDevice = Depends(own_device), user: Any = current_user
-        ) -> Response:
-            # Idempotent only for the device's owner: a second remove is 404.
-            if not await devices.remove_device(cfg.user_id(user), device.id):
+        async def remove_device(device_id: UUID, user: Any = current_user) -> Response:
+            # Not idempotent: a second remove is 404 (the device is no longer listed).
+            if not await devices.remove_device(cfg.user_id(user), device_id):
                 raise _not_found()
             return Response(status_code=204)
+
+        declare_dependency_error_responses(rename_device, _DEVICE_NOT_FOUND)
+        declare_dependency_error_responses(remove_device, _DEVICE_NOT_FOUND)
 
     if cfg.sender is not None:
         sender = cfg.sender
@@ -281,10 +273,14 @@ def create_push_router(cfg: PushRouterConfig, *, prefix: str = "/push") -> APIRo
                 response_model=PushTestOut,
                 dependencies=[Depends(limiter)],
             )
-            async def test_device(
-                device: PushDevice = Depends(own_device), user: Any = current_user
-            ) -> dict[str, int]:
-                return await send_test(user, device.endpoint)
+            async def test_device(device_id: UUID, user: Any = current_user) -> dict[str, int]:
+                # The endpoint is the store's to know: the device's, if it is the caller's.
+                for device in await devices.devices(cfg.user_id(user)):
+                    if device.id == device_id:
+                        return await send_test(user, device.endpoint)
+                raise _not_found()
+
+            declare_dependency_error_responses(test_device, _DEVICE_NOT_FOUND)
 
     return router
 
