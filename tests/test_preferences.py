@@ -430,3 +430,28 @@ async def test_a_text_takes_no_spec_and_cannot_share_a_dates_name(sessions, titl
     with pytest.raises(ValueError):
         await notify(sessions, n, ALICE, "bad-text", title=title, texts=texts, dates=dates)
     assert await stored(sessions, ALICE) == []
+
+
+# -- the published contract ------------------------------------------------------------
+
+
+def test_beside_the_notifications_routes_every_schema_keeps_its_plain_name(app):
+    # An application mounts both. Two models of one name make FastAPI publish
+    # both under module paths, renaming the notifications' existing
+    # PreferencesIn/PreferencesOut in every generated client.
+    from inator_backend_kit.notifications import NotificationsRouterConfig, create_notifications_router
+
+    async def no_db():
+        yield None
+
+    app.include_router(
+        create_notifications_router(
+            NotificationsRouterConfig(
+                notifier=Notifier(EVENTS, TABLES), get_db=no_db, get_current_user=lambda: None
+            )
+        ),
+        prefix="/api",
+    )
+    schemas = set(app.openapi()["components"]["schemas"])
+    assert {"PreferencesIn", "PreferencesOut", "DateTimePreferencesIn", "DateTimePreferencesOut"} <= schemas
+    assert not [name for name in schemas if "__" in name]
