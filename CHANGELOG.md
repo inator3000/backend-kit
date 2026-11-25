@@ -5,7 +5,7 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
-## 2.6.0 — 2026-11-24
+## 2.6.0 — 2026-11-25
 
 A minor release: Settings → Notifications can say that push and ntfy are
 paused by quiet hours, and until when. Additive: the preferences answer
