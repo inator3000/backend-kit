@@ -312,6 +312,33 @@ async def each(ids, one) -> list[BulkResultOut]:
   failing item would roll back the others, and a lock taken for the whole list
   holds every row the request names.
 
+#### All or nothing: one set-based change
+
+An action the user confirms as one count ("Move the 312 things this search
+finds") may instead be all or nothing: one unit of work, under the lock the
+single command takes, a 409 with the count found now when it is not the count
+confirmed. It is then set-based, never a loop:
+
+- Resolve the set once, inside the lock, and check its count before anything
+  is written.
+- Read the set's rows once (`SELECT … WHERE id IN (…) FOR UPDATE`), check
+  the single routes' rules over the whole set, and refuse it whole, naming
+  the first row refused, before any write.
+- Write with one statement per kind of change: one `UPDATE … WHERE id IN
+  (…)` (or one by-primary-key batch when each row gets its own value), one
+  `DELETE`, one multi-row `INSERT` of the history rows the single routes
+  would have written row by row. Files leave storage after the commit.
+- Bound the set (a few thousand, well under PostgreSQL's 32,767 parameters
+  per statement) and measure how long the lock is held at the bound, on
+  PostgreSQL with planner statistics. Keep it well under a second.
+- Guard it with a test that the statements sent do not grow with the set
+  (the same count for 4 rows and for 16), not with a timing assertion.
+
+A loop of the single commands inside one transaction is what this rules out:
+it sends a dozen statements per row, and every other write to the workspace
+waits for all of them (measured: 19 s at 1,000 rows, 148 s at 5,000; the
+set-based change holds the same lock for under half a second at 5,000).
+
 ## Locks and external I/O
 
 Keep database locks short and deterministic:

@@ -5,6 +5,17 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Docs
+
+- `docs/application-architecture.md` «One action over many rows» gains
+  «All or nothing: one set-based change»: an action the user confirms as one
+  count may run in one transaction under the single command's lock when it is
+  set-based (the set resolved and counted once, the rules checked over it
+  before any write, one statement per kind of change, history rows in one
+  multi-row INSERT, the lock hold measured at the bound); a loop of the single
+  commands inside one transaction stays ruled out (thinginator3000 #394:
+  148 s at 5,000 rows as a loop, under 0.5 s set-based).
+
 ## 2.8.0 — 2026-11-25
 
 A minor release: date and time preferences live on the account, so every
