@@ -5,6 +5,13 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.9.1 — 2026-11-26
+
+A patch release: an application without the `photos` extra starts again, and
+a database restored by pg_dump (or whose migrations re-added constraints from
+their own definitions) passes the head-schema contract. No API change, no
+migration.
+
 ### Fixed
 
 - The head-schema contract accepts a CHECK or index made again from its own
