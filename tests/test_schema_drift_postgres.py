@@ -50,7 +50,10 @@ def model(*, autoincrement: bool | str = False) -> sa.MetaData:
         sa.Index(
             "ix_drift_users_staff",
             "email",
-            postgresql_where=sa.text("email LIKE '%@staff.example'"),
+            # PostgreSQL prints the IN on a varchar column differently once
+            # that print is made again (a restore), and the % reaches a
+            # format-style driver: the restore test drives both.
+            postgresql_where=sa.text("email LIKE '%@staff.example' AND role IN ('admin', 'member')"),
         ),
         sa.CheckConstraint("role IN ('admin', 'member')", name="ck_drift_users_role"),
     )
