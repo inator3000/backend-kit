@@ -307,6 +307,56 @@ async def _change_password_from_another_origin(deployment: Deployment) -> Respon
         )
 
 
+async def _sessions_with_an_api_token(method: str, path: str, deployment: Deployment) -> Response:
+    async with deployment.sessions() as db:
+        user_id = (await db.execute(User.__table__.select())).first().id
+    await add_api_token(deployment, user_id)
+    async with _client(deployment) as script:
+        return await script.request(method, path, headers={"X-API-Token": API_TOKEN})
+
+
+async def _list_sessions_with_an_api_token(deployment: Deployment) -> Response:
+    return await _sessions_with_an_api_token("GET", "/api/auth/sessions", deployment)
+
+
+async def _sign_out_others_with_an_api_token(deployment: Deployment) -> Response:
+    return await _sessions_with_an_api_token(
+        "POST", "/api/auth/sessions/revoke-others", deployment
+    )
+
+
+async def _sign_out_a_session_with_an_api_token(deployment: Deployment) -> Response:
+    return await _sessions_with_an_api_token(
+        "DELETE", "/api/auth/sessions/0199a000-0000-7000-8000-000000000001", deployment
+    )
+
+
+async def _sign_out_a_session_twice(deployment: Deployment) -> Response:
+    async with _client(deployment) as laptop, _client(deployment) as phone:
+        signed_in = await _sign_in(laptop)
+        await _sign_in(phone)
+        listed = (await laptop.get("/api/auth/sessions", headers=signed_in)).json()
+        other = next(one for one in listed if not one["current"])
+        path = f"/api/auth/sessions/{other['id']}"
+        assert (await laptop.delete(path, headers=signed_in)).status_code == 200
+        return await laptop.delete(path, headers=signed_in)
+
+
+async def _sign_out_a_session_from_another_origin(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        signed_in = await _sign_in(tab)
+        (this,) = (await tab.get("/api/auth/sessions", headers=signed_in)).json()
+    async with _client(deployment, origin="https://elsewhere.test") as tab:
+        return await tab.delete(f"/api/auth/sessions/{this['id']}", headers=signed_in)
+
+
+async def _sign_out_others_from_another_origin(deployment: Deployment) -> Response:
+    async with _client(deployment) as tab:
+        signed_in = await _sign_in(tab)
+    async with _client(deployment, origin="https://elsewhere.test") as tab:
+        return await tab.post("/api/auth/sessions/revoke-others", headers=signed_in)
+
+
 async def _update_the_profile_after_the_budget(deployment: Deployment) -> Response:
     async with _client(deployment) as tab:
         return await tab.patch(
@@ -493,6 +543,49 @@ _REFUSALS = {
         _change_password_with_an_api_token,
         code="password_change_requires_browser_session",
         deployment={"api_tokens_on_auth_routes": True},
+    ),
+    "sessions: list with an API token": _Refusal(
+        "get",
+        "/api/auth/sessions",
+        403,
+        _list_sessions_with_an_api_token,
+        code="sessions_require_browser_session",
+        deployment={"api_tokens_on_auth_routes": True},
+    ),
+    "sessions: sign out others with an API token": _Refusal(
+        "post",
+        "/api/auth/sessions/revoke-others",
+        403,
+        _sign_out_others_with_an_api_token,
+        code="sessions_require_browser_session",
+        deployment={"api_tokens_on_auth_routes": True},
+    ),
+    "sessions: sign out one with an API token": _Refusal(
+        "delete",
+        "/api/auth/sessions/{session_id}",
+        403,
+        _sign_out_a_session_with_an_api_token,
+        code="sessions_require_browser_session",
+        deployment={"api_tokens_on_auth_routes": True},
+    ),
+    "sessions: sign out one twice": _Refusal(
+        "delete",
+        "/api/auth/sessions/{session_id}",
+        404,
+        _sign_out_a_session_twice,
+        code="session_not_found",
+    ),
+    "sessions: sign out one from a foreign origin": _Refusal(
+        "delete",
+        "/api/auth/sessions/{session_id}",
+        403,
+        _sign_out_a_session_from_another_origin,
+    ),
+    "sessions: sign out others from a foreign origin": _Refusal(
+        "post",
+        "/api/auth/sessions/revoke-others",
+        403,
+        _sign_out_others_from_another_origin,
     ),
     "password: foreign origin": _Refusal(
         "post", "/api/auth/password", 403, _change_password_from_another_origin

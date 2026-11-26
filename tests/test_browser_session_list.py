@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import bcrypt
@@ -22,7 +23,10 @@ from sqlalchemy import DateTime, String, update
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from pydantic import BaseModel
+
 from inator_backend_kit import (
+    AuthConfig,
     BrowserSessionClientMixin,
     BrowserSessionConfig,
     SecurityConfig,
@@ -32,6 +36,7 @@ from inator_backend_kit import (
     UUIDv7InviteCodeMixin,
     UUIDv7PrimaryKeyMixin,
     create_auth_bundle,
+    create_auth_router,
     create_backend_dependencies,
     hash_token,
     parse_user_agent,
@@ -99,6 +104,7 @@ class Deployment:
     engine: AsyncEngine
     sessions: async_sessionmaker
     session_model: type
+    dependencies: Any
 
 
 async def deploy(tmp_path: Path, session_model: type) -> Deployment:
@@ -134,7 +140,11 @@ async def deploy(tmp_path: Path, session_model: type) -> Deployment:
         return {"owner": str(user.id)}
 
     return Deployment(
-        app=app, engine=engine, sessions=sessions, session_model=session_model
+        app=app,
+        engine=engine,
+        sessions=sessions,
+        session_model=session_model,
+        dependencies=dependencies,
     )
 
 
@@ -308,10 +318,11 @@ async def test_signing_out_this_session_signs_this_browser_out(
 
         assert response.status_code == 200
         cleared = response.headers.get_list("set-cookie")
-        assert any(
-            cookie.startswith("inator_refresh_token=") and "Max-Age=0" in cookie
-            for cookie in cleared
-        )
+        for cookie_name in ("inator_refresh_token", "inator_refresh_token_family"):
+            assert any(
+                cookie.startswith(f"{cookie_name}=") and "Max-Age=0" in cookie
+                for cookie in cleared
+            ), (cookie_name, cleared)
         assert not await works(laptop, token)
         assert (await laptop.post("/auth/refresh")).status_code == 401
 
@@ -421,10 +432,15 @@ async def test_sign_out_needs_the_applications_own_origin(
         assert await works(phone, phone_token)
 
 
+class UpdateMe(BaseModel):
+    pass
+
+
 @pytest.mark.asyncio
 async def test_an_api_token_cannot_list_or_end_browser_sessions(
     deployment: Deployment,
 ) -> None:
+    """Even where the application gives the auth router its JWT-or-API-token dependency."""
     user_id = await add_user(deployment, "asuka")
     async with deployment.sessions() as db:
         db.add(
@@ -437,17 +453,46 @@ async def test_an_api_token_cannot_list_or_end_browser_sessions(
             )
         )
         await db.commit()
-    async with browser(deployment) as laptop, browser(deployment) as script:
+    dependencies = deployment.dependencies
+    admits_tokens = FastAPI()
+    admits_tokens.include_router(
+        create_auth_router(
+            AuthConfig(
+                user_model=User,
+                get_db=dependencies.get_db,
+                get_current_user=dependencies.get_current_user,
+                security=dependencies.security,
+                user_out_fn=lambda user: {"id": str(user.id)},
+                update_me_schema=UpdateMe,
+                apply_update_fn=lambda _user, _payload: None,
+                browser_session=BrowserSessionConfig(
+                    cookie_path="/auth",
+                    public_origin=ORIGIN,
+                    session_model=BrowserSession,
+                ),
+            )
+        )
+    )
+    async with (
+        browser(deployment) as laptop,
+        AsyncClient(
+            transport=ASGITransport(app=admits_tokens),
+            base_url="https://api.test",
+            headers={"Origin": ORIGIN, "X-API-Token": "test_secret"},
+        ) as script,
+    ):
         token = await sign_in(laptop, "asuka")
-        api_token = {"X-API-Token": "test_secret"}
+        (session,) = await listed(laptop, token)
 
-        assert (await script.get("/auth/sessions", headers=api_token)).status_code in {
-            401,
-            403,
-        }
-        assert (
-            await script.post("/auth/sessions/revoke-others", headers=api_token)
-        ).status_code in {401, 403}
+        for refused in (
+            await script.get("/auth/sessions"),
+            await script.post("/auth/sessions/revoke-others"),
+            await script.delete(f"/auth/sessions/{session['id']}"),
+        ):
+            assert refused.status_code == 403, refused.text
+            assert (
+                refused.json()["detail"]["code"] == "sessions_require_browser_session"
+            )
         assert await works(laptop, token)
 
 
