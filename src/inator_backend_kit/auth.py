@@ -333,6 +333,16 @@ _API_TOKEN_REVOCATION_REFUSED = DependencyErrorResponse(
     "The server cannot revoke API tokens with a password change",
     codes=(API_TOKEN_REVOCATION_UNAVAILABLE,),
 )
+_SESSIONS_NEED_BROWSER_SESSION = DependencyErrorResponse(
+    403,
+    "Only a signed-in browser session can see or end sessions",
+    codes=(SESSIONS_REQUIRE_BROWSER_SESSION,),
+)
+_SESSION_NOT_FOUND = DependencyErrorResponse(
+    404,
+    "The signed-in account has no live session by that id",
+    codes=(SESSION_NOT_FOUND,),
+)
 _SESSION_ENDED_MEANWHILE = DependencyErrorResponse(
     401, "The browser session expired or was revoked during the request"
 )
@@ -1612,6 +1622,18 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         if origin:
             declare_dependency_error_responses(logout_browser_session, *origin)
             declare_dependency_error_responses(revoke_all_browser_sessions, *origin)
+        declare_dependency_error_responses(
+            list_browser_sessions, _SESSIONS_NEED_BROWSER_SESSION
+        )
+        declare_dependency_error_responses(
+            revoke_other_browser_sessions, _SESSIONS_NEED_BROWSER_SESSION, *origin
+        )
+        declare_dependency_error_responses(
+            revoke_browser_session,
+            _SESSIONS_NEED_BROWSER_SESSION,
+            _SESSION_NOT_FOUND,
+            *origin,
+        )
         declare_dependency_error_responses(
             change_password,
             _PASSWORD_CHANGE_NEEDS_BROWSER_SESSION,
