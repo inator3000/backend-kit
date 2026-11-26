@@ -5,6 +5,13 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Docs
+
+- `docs/application-architecture.md` «All or nothing: one set-based change»
+  also covers picked `ids` that are one form edit confirmed after a dry run
+  and undone as one change (Edit N things): same bound, same set-based shape,
+  a picked row gone since the dry run refuses the whole request.
+
 ## 2.9.0 — 2026-11-25
 
 A minor release: a user's push devices. The test notification reaches the

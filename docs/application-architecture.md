@@ -319,6 +319,15 @@ finds") may instead be all or nothing: one unit of work, under the lock the
 single command takes, a 409 with the count found now when it is not the count
 confirmed. It is then set-based, never a loop:
 
+The same holds for picked `ids` when they are one form edit the user confirms
+after a dry run ("Edit 40 things": the dry run shows each row was → will be,
+the same planner applies it) and an undo puts the set back as one change. The
+bound is the one below, not the few hundred of the loop. A picked row gone
+since the dry run refuses the whole request (404), as a count that no longer
+holds does; the edit (set, clear, add, remove) is planned again, inside the
+lock, on the rows as they are then.
+
+
 - Resolve the set once, inside the lock, and check its count before anything
   is written.
 - Read the set's rows once (`SELECT … WHERE id IN (…) FOR UPDATE`), check
