@@ -5,6 +5,11 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.10.0 — 2026-11-26
+
+A minor release: the account's own browser sessions, listed and signed out
+one by one or all but this one. Additive: no migration is required.
+
 ### Added
 
 - The account's own browser sessions (Settings → Security → Sessions in
