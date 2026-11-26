@@ -15,7 +15,6 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..audit import INCLUDE_ALL_WORKSPACES_OPTION
-from ..avatars import avatar_urls
 from .._account_state import (
     delete_user_api_tokens,
     delete_user_push_subscriptions,
@@ -50,6 +49,10 @@ class SQLAdminAccounts:
 
         if self._avatar is None:
             return {}
+        # Imported here: ``avatars`` needs the ``photos`` extra (Pillow), which
+        # an application without ``avatar_model`` does not install.
+        from ..avatars import avatar_urls
+
         return await avatar_urls(self._db, self._avatar, user_ids, prefix=self._avatar_prefix)
 
     async def users(self) -> Sequence[Any]:

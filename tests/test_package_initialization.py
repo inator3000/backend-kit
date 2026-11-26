@@ -662,3 +662,42 @@ def test_unknown_package_attribute_still_raises_attribute_error() -> None:
         match="module 'inator_backend_kit' has no attribute 'not_an_export'",
     ):
         inator_backend_kit.not_an_export
+
+
+# Modules that need the ``photos`` extra (Pillow) by design.
+PHOTOS_EXTRA_MODULES = frozenset(
+    {
+        "inator_backend_kit.photos",
+        "inator_backend_kit.avatars",
+        "inator_backend_kit.workspace_avatars",
+    }
+)
+
+
+def test_every_module_outside_the_photos_extra_imports_without_pillow() -> None:
+    """An application without the ``photos`` extra still starts: the admin
+    module once imported ``avatars`` at module level, so ``create_auth_bundle``
+    raised ``ModuleNotFoundError: PIL`` (healthinator on 2.9.0)."""
+
+    source = f"""
+import importlib
+import pkgutil
+import sys
+
+sys.modules["PIL"] = None
+import inator_backend_kit
+
+skip = {sorted(PHOTOS_EXTRA_MODULES)!r}
+failed = []
+for info in pkgutil.walk_packages(inator_backend_kit.__path__, "inator_backend_kit."):
+    if info.name in skip:
+        continue
+    try:
+        importlib.import_module(info.name)
+    except ModuleNotFoundError as exc:
+        if exc.name == "PIL" or (exc.name or "").startswith("PIL."):
+            failed.append(info.name)
+assert failed == [], failed
+from inator_backend_kit import create_auth_bundle, setup_inator_app
+"""
+    _run_fresh_process(source, timeout_seconds=60)

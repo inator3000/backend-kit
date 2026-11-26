@@ -5,6 +5,17 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Fixed
+
+- An application without the `photos` extra (no Pillow) starts again:
+  `admin` imported `avatars` at module level, so `create_auth_bundle` (and
+  `inator_backend_kit.app` / `wiring`) raised `ModuleNotFoundError: No module
+  named 'PIL'` since the admin list learnt avatars. The admin store imports
+  `avatars` only when the application passes `avatar_model`. A test imports
+  every module outside the extra (`photos`, `avatars`, `workspace_avatars`)
+  with Pillow blocked. Found by healthinator's move to 2.x, which has no
+  avatars.
+
 ### Docs
 
 - `docs/application-architecture.md` «All or nothing: one set-based change»
