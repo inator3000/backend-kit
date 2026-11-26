@@ -449,6 +449,22 @@ class UUIDv7BrowserSessionMixin(_BrowserSessionFieldsMixin):
         )
 
 
+class BrowserSessionClientMixin:
+    """The browser a session was last used from, for the account's sessions list.
+
+    Optional and additive: an application adds it next to its
+    ``*BrowserSessionMixin`` together with a migration that adds the two
+    nullable columns. The kit then records the User-Agent and the client
+    address at sign-in and again at every refresh; without it the sessions
+    list still shows when each session started and was last active, with no
+    device or address. Sessions from before the columns existed show none
+    until their next refresh.
+    """
+
+    user_agent: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    ip_address: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+
 class _InviteCodeFieldsMixin:
     code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     note: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)

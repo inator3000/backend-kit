@@ -3906,6 +3906,13 @@ Alembic migration for `browser_sessions` with these columns:
   timezone-aware `created_at`/`updated_at` columns;
 - indexes on `user_id`, `current_jti_hash`, `expires_at`, and `revoked_at`.
 
+For the device and address in the sessions list (2.10.0+) add
+`BrowserSessionClientMixin` to the model (`class BrowserSession(
+UUIDv7BrowserSessionMixin, BrowserSessionClientMixin, Base)`) and, in the same
+release, a migration that adds two nullable columns: `user_agent VARCHAR(512)`
+and `ip_address VARCHAR(64)`. Nothing else changes; leaving it out keeps the
+list without them.
+
 Deploy that migration before enabling `BrowserSessionConfig`; the router fails
 fast when `session_model` is missing or does not expose the required fields.
 `create_auth_router()` refuses to start when `AuthConfig.get_current_user`, and
@@ -3965,6 +3972,29 @@ In this mode:
   for the bearer user, and the family of every refresh cookie and hint the
   request carries (as logout does), and expires both cookies on the current
   browser (and, opt-in, deletes the user's API tokens: see below);
+- the account's own sessions (ui-kit `SettingsSessionsPage`, Settings →
+  Security → Sessions): `GET /auth/sessions` lists the bearer user's live
+  sessions (`BrowserSessionOut`: `current` for the calling one, first, then
+  by last activity; `created_at`, `last_active_at` = its last sign-in or
+  refresh, `expires_at`, and `ip_address`, `user_agent` with the
+  `browser` / `os` / `device` read from it by `parse_user_agent`).
+  `DELETE /auth/sessions/{id}` signs one out, at once: its access tokens
+  fail on their next request and its refresh cookie is dead; the calling
+  session's own id signs this browser out (both cookies expired). `POST
+  /auth/sessions/revoke-others` signs out every other session of the user
+  (`{ok, revoked}`). Only the user's own sessions match: another account's
+  id is 404 `session_not_found`, as an unknown or ended one. All three need
+  a browser session's access token (an API token is 403
+  `sessions_require_browser_session`); the two that end sessions need the
+  trusted `Origin`, as logout does. The device and address come from
+  `BrowserSessionClientMixin` (two nullable columns, `user_agent` and
+  `ip_address`), which an application adds to its session model with a
+  migration that only adds them. The kit records both at sign-in and at
+  every refresh (`request.client`: behind a proxy, configure the ASGI
+  server's trusted proxies, uvicorn's `FORWARDED_ALLOW_IPS`); a single
+  sign-on session gets them at its first refresh. Without the mixin, or for
+  a session from before the migration until its next refresh, the list has
+  the times and `null` for the rest;
 - every access token names the browser session it was issued for (`sid`).
   Dependencies built with `browser_session_model` (`create_backend_dependencies`,
   `make_get_current_user`, `make_jwt_or_token_auth`) accept it only while that

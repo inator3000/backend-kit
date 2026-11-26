@@ -308,6 +308,7 @@ if TYPE_CHECKING:
         AuthUserMixin,
         CreatedAtMixin,
         IntegerActorAuditMixin,
+        BrowserSessionClientMixin,
         IntegerBrowserSessionMixin,
         IntegerDeletedByMixin,
         IntegerPrimaryKeyMixin,
@@ -414,6 +415,12 @@ if TYPE_CHECKING:
         owned_row_or_error,
         workspace_owned_row_or_error,
     )
+    from .user_agents import (
+        USER_AGENT_MAX_LENGTH,
+        UserAgentInfo,
+        parse_user_agent,
+    )
+    from .api_models import BrowserSessionOut, BrowserSessionsRevokedOut
     from .rate_limit import (
         ClientKeyResolver,
         SlidingWindowRateLimiter,
@@ -688,6 +695,12 @@ __all__ = [
     "UUIDv7ApiTokenMixin",
     "IntegerBrowserSessionMixin",
     "UUIDv7BrowserSessionMixin",
+    "BrowserSessionClientMixin",
+    "BrowserSessionOut",
+    "BrowserSessionsRevokedOut",
+    "USER_AGENT_MAX_LENGTH",
+    "UserAgentInfo",
+    "parse_user_agent",
     "EntityId",
     "EntityIdKind",
     "EntityIdParser",
@@ -1048,6 +1061,8 @@ _MODULE_EXPORTS = {
         "decode_token",
     ),
     "api_models": (
+        "BrowserSessionOut",
+        "BrowserSessionsRevokedOut",
         "HashedInviteOut",
         "InviteSettingsOut",
         "ExtensibleResponseModel",
@@ -1250,6 +1265,7 @@ _MODULE_EXPORTS = {
         "UUIDv7ApiTokenMixin",
         "IntegerBrowserSessionMixin",
         "UUIDv7BrowserSessionMixin",
+        "BrowserSessionClientMixin",
         "IntegerPrimaryKeyMixin",
         "UUIDv7PrimaryKeyMixin",
         "CreatedAtMixin",
@@ -1462,6 +1478,11 @@ _MODULE_EXPORTS = {
         "Upgrade",
         "describe_schema_difference",
         "release_gate_harness",
+    ),
+    "user_agents": (
+        "USER_AGENT_MAX_LENGTH",
+        "UserAgentInfo",
+        "parse_user_agent",
     ),
     "rate_limit": (
         "ClientKeyResolver",

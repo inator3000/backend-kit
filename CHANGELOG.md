@@ -5,6 +5,35 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Added
+
+- The account's own browser sessions (Settings → Security → Sessions in
+  ui-kit): `GET /auth/sessions` lists the signed-in user's live sessions
+  (`BrowserSessionOut`: `current`, `created_at`, `last_active_at`,
+  `expires_at`, `ip_address`, `user_agent` and the `browser` / `os` /
+  `device` read from it); `DELETE /auth/sessions/{id}` signs one out at once
+  (the calling one's id signs this browser out and expires its cookies);
+  `POST /auth/sessions/revoke-others` signs out all but the calling one
+  (`{ok, revoked}`). Mounted with every `BrowserSessionConfig`. Only the
+  user's own sessions match (another account's id is 404
+  `session_not_found`); an API token is 403
+  `sessions_require_browser_session`; ending a session needs the trusted
+  `Origin`.
+- `BrowserSessionClientMixin`: two nullable columns, `user_agent` and
+  `ip_address`, recorded at sign-in and at every refresh. Optional: an
+  application adds it with a migration that only adds the columns; without
+  it the list has the times and `null` device and address.
+- `parse_user_agent` (`UserAgentInfo`): a User-Agent as browser, operating
+  system and device kind, for the common browsers, without a dependency.
+
+### Upgrading
+
+- Nothing is required. The three routes appear in an application's OpenAPI
+  (regenerate a tracked copy). For the device and address add
+  `BrowserSessionClientMixin` to the session model with its add-only
+  migration; sessions from before it show no device until their next
+  refresh.
+
 ## 2.9.1 — 2026-11-26
 
 A patch release: an application without the `photos` extra starts again, and

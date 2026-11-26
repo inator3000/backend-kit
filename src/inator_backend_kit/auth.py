@@ -10,6 +10,9 @@ payload, and gets back a fully-wired APIRouter with:
   GET  /auth/me          — current user
   PATCH /auth/me         — update mutable fields
   POST /auth/password    — current + new password (browser sessions only)
+  GET  /auth/sessions    — the account's live browser sessions (browser sessions only)
+  DELETE /auth/sessions/{id}         — sign one of them out
+  POST /auth/sessions/revoke-others  — sign out all but the calling one
 
 Invites can be disabled by passing `invite_model=None` (open signup).
 Callers must explicitly choose either the legacy JSON bearer-refresh contract
@@ -51,7 +54,13 @@ from .security import (
     make_refresh_token,
     decode_token,
 )
-from .api_models import AuthAccessTokenOut, AuthTokensOut
+from .api_models import (
+    AuthAccessTokenOut,
+    AuthTokensOut,
+    BrowserSessionOut,
+    BrowserSessionsRevokedOut,
+    OperationOkOut,
+)
 from .dependency_error_responses import (
     DependencyErrorResponse,
     declare_dependency_error_responses,
@@ -93,7 +102,7 @@ from ._auth_browser import (
     browser_session_config_from_env as browser_session_config_from_env,
     cleanup_browser_sessions,
 )
-from ._auth_session_runtime import _BrowserAuthRuntime
+from ._auth_session_runtime import SessionClient, _BrowserAuthRuntime
 from ._auth_models import (
     AUTH_PROFILE_FIELD_MAX_LENGTHS as AUTH_PROFILE_FIELD_MAX_LENGTHS,
     BCRYPT_PASSWORD_MAX_BYTES as BCRYPT_PASSWORD_MAX_BYTES,
@@ -128,6 +137,9 @@ PASSWORD_POLICY_VIOLATION = "password_policy_violation"
 PASSWORD_CHANGE_RATE_LIMITED = "password_change_rate_limited"
 PASSWORD_CHANGE_REQUIRES_BROWSER_SESSION = "password_change_requires_browser_session"
 API_TOKEN_REVOCATION_UNAVAILABLE = "api_token_revocation_unavailable"
+# Stable ``detail.code`` values of the ``/auth/sessions`` refusals.
+SESSIONS_REQUIRE_BROWSER_SESSION = "sessions_require_browser_session"
+SESSION_NOT_FOUND = "session_not_found"
 # Stable ``detail.code`` values of ``POST /auth/register`` and
 # ``POST /auth/login`` refusals; ``detail.message`` keeps the old text.
 USERNAME_TAKEN = "username_taken"
@@ -814,10 +826,13 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     async def _new_browser_session(
         user_id: EntityId,
         db: AsyncSession,
+        request: Request,
     ) -> tuple[str, datetime]:
         if browser_runtime is None:
             raise RuntimeError("Browser session persistence is not configured")
-        return await browser_runtime.new_session(user_id, db)
+        return await browser_runtime.new_session(
+            user_id, db, client=SessionClient.of(request)
+        )
 
     def _decode_refresh_claims(refresh_token: str) -> dict[str, Any]:
         if len(refresh_token) > REFRESH_TOKEN_MAX_LENGTH:
@@ -845,10 +860,13 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     async def _rotate_browser_session(
         refresh_token: str,
         db: AsyncSession,
+        request: Request,
     ) -> tuple[Any, str, datetime]:
         if browser_runtime is None:
             raise RuntimeError("Browser session persistence is not configured")
-        return await browser_runtime.rotate_session(refresh_token, db)
+        return await browser_runtime.rotate_session(
+            refresh_token, db, client=SessionClient.of(request)
+        )
 
     async def _revoke_browser_session(
         refresh_token: str,
@@ -1058,7 +1076,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
                 (
                     browser_refresh_token,
                     browser_refresh_expires_at,
-                ) = await _new_browser_session(user.id, db)
+                ) = await _new_browser_session(user.id, db, request)
             await db.commit()
         except IntegrityError as exc:
             await db.rollback()
@@ -1167,7 +1185,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         (
             browser_refresh_token,
             browser_refresh_expires_at,
-        ) = await _new_browser_session(user_id, db)
+        ) = await _new_browser_session(user_id, db, request)
         try:
             await db.commit()
         except Exception:
@@ -1233,7 +1251,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
                     user,
                     next_refresh_token,
                     family_expires_at,
-                ) = await _rotate_browser_session(refresh_cookie, db)
+                ) = await _rotate_browser_session(refresh_cookie, db, request)
             except HTTPException as exc:
                 if exc.status_code == 401:
                     if browser_runtime is None:
@@ -1311,17 +1329,20 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             request: Request,
             user_id: EntityId,
             credentials: HTTPAuthorizationCredentials | None,
+            refused: HTTPException | None = None,
         ) -> EntityId:
             """Return the browser session of the access token that authenticated.
 
             An API token has none, so a script can never change the account
-            password, whichever user dependency the application configured.
+            password or end a browser session, whichever user dependency the
+            application configured.
             """
-            refused = _coded_http_error(
-                403,
-                PASSWORD_CHANGE_REQUIRES_BROWSER_SESSION,
-                "Only a signed-in browser session can change the password",
-            )
+            if refused is None:
+                refused = _coded_http_error(
+                    403,
+                    PASSWORD_CHANGE_REQUIRES_BROWSER_SESSION,
+                    "Only a signed-in browser session can change the password",
+                )
             context = get_request_auth_context(request)
             if (context is not None and context.kind != "jwt") or credentials is None:
                 raise refused
@@ -1416,6 +1437,91 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             status_code=204,
             response_class=Response,
         )
+
+        # ── The account's own sessions (Settings → Security → Sessions) ──
+        sessions_bearer = HTTPBearer(auto_error=False)
+
+        def _session_list_caller(
+            request: Request,
+            user: Any,
+            credentials: HTTPAuthorizationCredentials | None,
+        ) -> EntityId:
+            return _calling_browser_session(
+                request,
+                user.id,
+                credentials,
+                _coded_http_error(
+                    403,
+                    SESSIONS_REQUIRE_BROWSER_SESSION,
+                    "Only a signed-in browser session can see or end sessions",
+                ),
+            )
+
+        @router.get("/sessions", response_model=list[BrowserSessionOut])
+        async def list_browser_sessions(
+            request: Request,
+            response: Response,
+            user: Any = Depends(cfg.get_current_user),
+            credentials: HTTPAuthorizationCredentials | None = Security(
+                sessions_bearer
+            ),
+            db: AsyncSession = Depends(cfg.get_db),
+        ) -> list[dict[str, Any]]:
+            if browser_runtime is None:
+                raise RuntimeError("Browser session persistence is not configured")
+            session_id = _session_list_caller(request, user, credentials)
+            browser_runtime.set_private_response_headers(response)
+            return await browser_runtime.list_sessions(user.id, session_id, db)
+
+        @router.post("/sessions/revoke-others", response_model=BrowserSessionsRevokedOut)
+        async def revoke_other_browser_sessions(
+            request: Request,
+            response: Response,
+            user: Any = Depends(cfg.get_current_user),
+            credentials: HTTPAuthorizationCredentials | None = Security(
+                sessions_bearer
+            ),
+            db: AsyncSession = Depends(cfg.get_db),
+        ) -> BrowserSessionsRevokedOut:
+            _validate_browser_request(request)
+            if browser_runtime is None:
+                raise RuntimeError("Browser session persistence is not configured")
+            session_id = _session_list_caller(request, user, credentials)
+            revoked = await browser_runtime.revoke_other_sessions(user.id, session_id, db)
+            browser_runtime.set_private_response_headers(response)
+            return BrowserSessionsRevokedOut(ok=True, revoked=revoked)
+
+        @router.delete("/sessions/{session_id}", response_model=OperationOkOut)
+        async def revoke_browser_session(
+            session_id: str,
+            request: Request,
+            response: Response,
+            user: Any = Depends(cfg.get_current_user),
+            credentials: HTTPAuthorizationCredentials | None = Security(
+                sessions_bearer
+            ),
+            db: AsyncSession = Depends(cfg.get_db),
+        ) -> OperationOkOut:
+            _validate_browser_request(request)
+            if browser_runtime is None or parse_session_id is None:
+                raise RuntimeError("Browser session persistence is not configured")
+            calling_session_id = _session_list_caller(request, user, credentials)
+            not_found = _coded_http_error(
+                404, SESSION_NOT_FOUND, "No such session of yours"
+            )
+            try:
+                target = parse_session_id(session_id)
+            except InvalidEntityId, ValueError, TypeError:
+                raise not_found
+            # Only the caller's own rows match, so another account's session
+            # is as unknown as one that never existed.
+            if not await browser_runtime.revoke_owned_session(user.id, target, db):
+                raise not_found
+            browser_runtime.set_private_response_headers(response)
+            if target == calling_session_id:
+                # This browser signed itself out: its refresh cookie goes too.
+                browser_runtime.clear_refresh_cookie(response, clear_family=True)
+            return OperationOkOut(ok=True)
 
     @router.get("/me", response_model=cfg.me_response_model)
     async def me(

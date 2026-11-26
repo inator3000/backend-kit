@@ -69,8 +69,12 @@ class ApiToken(UUIDv7PrimaryKeyMixin, CreatedAtMixin, Base):
     prefix: Mapped[str] = mapped_column(String(8))
     last4: Mapped[str] = mapped_column(String(8))
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
-    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 SECRET = "test-secret-that-is-at-least-32-bytes-long"
@@ -129,7 +133,9 @@ async def deploy(tmp_path: Path, session_model: type) -> Deployment:
     async def notes(user: User = Depends(dependencies.get_current_user)) -> dict:
         return {"owner": str(user.id)}
 
-    return Deployment(app=app, engine=engine, sessions=sessions, session_model=session_model)
+    return Deployment(
+        app=app, engine=engine, sessions=sessions, session_model=session_model
+    )
 
 
 @pytest_asyncio.fixture
@@ -209,10 +215,18 @@ async def test_the_list_says_each_device_its_address_and_which_one_is_this(
     assert len(sessions) == 2
     this, other = sessions
     assert this["current"] is True and other["current"] is False
-    assert (this["browser"], this["os"], this["device"]) == ("Firefox", "Linux", "desktop")
+    assert (this["browser"], this["os"], this["device"]) == (
+        "Firefox",
+        "Linux",
+        "desktop",
+    )
     assert this["ip_address"] == "203.0.113.7"
     assert this["user_agent"] == FIREFOX_LINUX
-    assert (other["browser"], other["os"], other["device"]) == ("Safari", "iOS", "mobile")
+    assert (other["browser"], other["os"], other["device"]) == (
+        "Safari",
+        "iOS",
+        "mobile",
+    )
     assert other["ip_address"] == "198.51.100.4"
     for session in sessions:
         created = datetime.fromisoformat(session["created_at"])
@@ -253,9 +267,10 @@ async def test_signing_out_another_session_ends_it_at_once(
     deployment: Deployment,
 ) -> None:
     await add_user(deployment, "asuka")
-    async with browser(deployment) as laptop, browser(
-        deployment, user_agent=SAFARI_IPHONE
-    ) as phone:
+    async with (
+        browser(deployment) as laptop,
+        browser(deployment, user_agent=SAFARI_IPHONE) as phone,
+    ):
         laptop_token = await sign_in(laptop, "asuka")
         phone_token = await sign_in(phone, "asuka")
         phone_session = next(
@@ -287,7 +302,9 @@ async def test_signing_out_this_session_signs_this_browser_out(
         token = await sign_in(laptop, "asuka")
         (this,) = await listed(laptop, token)
 
-        response = await laptop.delete(f"/auth/sessions/{this['id']}", headers=bearer(token))
+        response = await laptop.delete(
+            f"/auth/sessions/{this['id']}", headers=bearer(token)
+        )
 
         assert response.status_code == 200
         cleared = response.headers.get_list("set-cookie")
@@ -342,9 +359,7 @@ async def test_ended_sessions_are_not_listed(deployment: Deployment) -> None:
         await sign_in(expired, "asuka")
         assert (await signed_out.post("/auth/logout")).status_code == 200
         expired_id = next(
-            one["id"]
-            for one in await listed(laptop, token)
-            if not one["current"]
+            one["id"] for one in await listed(laptop, token) if not one["current"]
         )
         async with deployment.sessions() as db:
             await db.execute(
@@ -379,13 +394,17 @@ async def test_a_refresh_moves_last_active_and_records_the_new_address(
 
         (session,) = await listed(same_cookie_elsewhere, token)
 
-    assert datetime.fromisoformat(session["last_active_at"]) > long_ago + timedelta(days=2)
+    assert datetime.fromisoformat(session["last_active_at"]) > long_ago + timedelta(
+        days=2
+    )
     assert session["ip_address"] == "192.0.2.50"
     assert (session["browser"], session["os"]) == ("Chrome", "Windows")
 
 
 @pytest.mark.asyncio
-async def test_sign_out_needs_the_applications_own_origin(deployment: Deployment) -> None:
+async def test_sign_out_needs_the_applications_own_origin(
+    deployment: Deployment,
+) -> None:
     await add_user(deployment, "asuka")
     async with browser(deployment) as laptop, browser(deployment) as phone:
         token = await sign_in(laptop, "asuka")

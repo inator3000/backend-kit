@@ -25,6 +25,7 @@ from ._auth_browser import BrowserSessionConfig, _normalize_browser_origin
 from .audit import INCLUDE_ALL_WORKSPACES_OPTION
 from .api_models import AuthAccessTokenOut
 from .ids import EntityId, EntityIdParser, InvalidEntityId
+from .user_agents import USER_AGENT_MAX_LENGTH, parse_user_agent
 from .security import (
     SecurityConfig,
     decode_token,
@@ -32,6 +33,34 @@ from .security import (
     make_refresh_token,
     make_session_family_hint,
 )
+
+
+# Longest client address kept: an IPv6 address with a zone fits.
+_IP_ADDRESS_MAX_LENGTH = 64
+
+
+@dataclass(frozen=True)
+class SessionClient:
+    """The browser a sign-in or refresh came from."""
+
+    user_agent: str | None
+    ip_address: str | None
+
+    @classmethod
+    def of(cls, request: Request) -> SessionClient:
+        """The request's User-Agent and ASGI-resolved peer address.
+
+        The address is ``request.client``: behind a proxy, the ASGI server's
+        trusted-proxy setting (uvicorn's ``FORWARDED_ALLOW_IPS``) makes it the
+        real client's, as for the rate limiters.
+        """
+
+        user_agent = request.headers.get("user-agent") or None
+        peer = request.client.host if request.client is not None else None
+        return cls(
+            user_agent=user_agent[:USER_AGENT_MAX_LENGTH] if user_agent else None,
+            ip_address=peer[:_IP_ADDRESS_MAX_LENGTH] if peer else None,
+        )
 
 
 @dataclass(frozen=True)
@@ -53,6 +82,19 @@ class _BrowserAuthRuntime:
     revoke_tokens_on_revoke_all: bool = False
     # Web Push subscriptions forgotten when every session ends.
     push_subscription_model: type | None = None
+
+    @property
+    def records_client(self) -> bool:
+        """Whether the session table has ``BrowserSessionClientMixin``'s columns."""
+
+        return hasattr(self.session_model, "user_agent") and hasattr(
+            self.session_model, "ip_address"
+        )
+
+    def _client_values(self, client: SessionClient | None) -> dict[str, Any]:
+        if client is None or not self.records_client:
+            return {}
+        return {"user_agent": client.user_agent, "ip_address": client.ip_address}
 
     async def _revoke_api_tokens(self, user_id: EntityId, db: AsyncSession) -> None:
         """Delete every API token of the user, in the caller's transaction.
@@ -255,6 +297,8 @@ class _BrowserAuthRuntime:
         self,
         user_id: EntityId,
         db: AsyncSession,
+        *,
+        client: SessionClient | None = None,
     ) -> tuple[str, datetime]:
         family_expires_at = self._new_family_expiry()
         token_id = secrets.token_urlsafe(32)
@@ -263,6 +307,7 @@ class _BrowserAuthRuntime:
             current_jti_hash=self._jti_hash(token_id),
             expires_at=family_expires_at,
             revoked_at=None,
+            **self._client_values(client),
         )
         db.add(session)
         await db.flush()
@@ -302,6 +347,8 @@ class _BrowserAuthRuntime:
         self,
         refresh_token: str,
         db: AsyncSession,
+        *,
+        client: SessionClient | None = None,
     ) -> tuple[Any, str, datetime]:
         decoded = self._decode_refresh_claims(refresh_token)
         token_id = decoded.get("jti")
@@ -329,6 +376,7 @@ class _BrowserAuthRuntime:
                 .values(
                     current_jti_hash=self._jti_hash(next_token_id),
                     updated_at=now,
+                    **self._client_values(client),
                 )
                 .returning(
                     self.session_model.user_id,
@@ -504,3 +552,101 @@ class _BrowserAuthRuntime:
             await self._revoke_api_tokens(user_id, db)
         await delete_user_push_subscriptions(db, self.push_subscription_model, user_id)
         await db.commit()
+
+    async def list_sessions(
+        self,
+        user_id: EntityId,
+        current_session_id: EntityId,
+        db: AsyncSession,
+    ) -> list[dict[str, Any]]:
+        """The user's live sessions: the calling one first, then by last activity."""
+
+        sessions = self.session_model
+        now = datetime.now(timezone.utc)
+        rows = (
+            (
+                await db.execute(
+                    select(sessions)
+                    .where(
+                        sessions.user_id == user_id,
+                        sessions.revoked_at.is_(None),
+                        sessions.expires_at > now,
+                    )
+                    .order_by(sessions.updated_at.desc(), sessions.id.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        records_client = self.records_client
+        listed: list[dict[str, Any]] = []
+        for row in rows:
+            user_agent = row.user_agent if records_client else None
+            parsed = parse_user_agent(user_agent)
+            created_at = self._as_utc(row.created_at)
+            last_active_at = self._as_utc(row.updated_at or row.created_at)
+            listed.append(
+                {
+                    "id": str(row.id),
+                    "current": row.id == current_session_id,
+                    "created_at": created_at,
+                    "last_active_at": max(created_at, last_active_at),
+                    "expires_at": self._as_utc(row.expires_at),
+                    "ip_address": row.ip_address if records_client else None,
+                    "user_agent": user_agent,
+                    "browser": parsed.browser,
+                    "os": parsed.os,
+                    "device": parsed.device,
+                }
+            )
+        await db.rollback()
+        listed.sort(key=lambda session: not session["current"])
+        return listed
+
+    async def revoke_owned_session(
+        self,
+        user_id: EntityId,
+        session_id: EntityId,
+        db: AsyncSession,
+    ) -> bool:
+        """Revoke one live session of ``user_id``; False when it has none by that id."""
+
+        sessions = self.session_model
+        now = datetime.now(timezone.utc)
+        revoked = await db.execute(
+            update(sessions)
+            .where(
+                sessions.id == session_id,
+                sessions.user_id == user_id,
+                sessions.revoked_at.is_(None),
+                sessions.expires_at > now,
+            )
+            .values(revoked_at=now, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
+        return revoked.rowcount == 1
+
+    async def revoke_other_sessions(
+        self,
+        user_id: EntityId,
+        keep_session_id: EntityId,
+        db: AsyncSession,
+    ) -> int:
+        """Revoke every live session of ``user_id`` but ``keep_session_id``."""
+
+        sessions = self.session_model
+        now = datetime.now(timezone.utc)
+        revoked = await db.execute(
+            update(sessions)
+            .where(
+                sessions.user_id == user_id,
+                sessions.id != keep_session_id,
+                sessions.revoked_at.is_(None),
+                sessions.expires_at > now,
+            )
+            .values(revoked_at=now, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
+        return int(revoked.rowcount or 0)

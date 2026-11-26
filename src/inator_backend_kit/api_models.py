@@ -116,6 +116,37 @@ class OperationOkOut(StrictResponseModel):
     ok: bool
 
 
+class BrowserSessionOut(StrictResponseModel):
+    """``GET /auth/sessions``: one live browser session of the signed-in account.
+
+    ``current`` marks the session the request came from ("This device").
+    ``last_active_at`` is its last sign-in or refresh, so it trails real use
+    by at most the access-token lifetime. ``browser``, ``os`` and ``device``
+    are read from ``user_agent``; it and ``ip_address`` are the browser's at
+    its last refresh, and ``None`` for an application without
+    ``BrowserSessionClientMixin`` or a session that has not refreshed since
+    the application added it.
+    """
+
+    id: str
+    current: bool
+    created_at: datetime
+    last_active_at: datetime
+    expires_at: datetime
+    ip_address: str | None = None
+    user_agent: str | None = None
+    browser: str | None = None
+    os: str | None = None
+    device: Literal["desktop", "mobile", "tablet"] | None = None
+
+
+class BrowserSessionsRevokedOut(StrictResponseModel):
+    """``POST /auth/sessions/revoke-others``: how many sessions it signed out."""
+
+    ok: bool
+    revoked: int
+
+
 # The workspace projection stays open: it is merged into the extensible
 # ``/auth/me`` answer, and applications subclass it to add their own fields.
 class WorkspaceOut(BaseModel):
