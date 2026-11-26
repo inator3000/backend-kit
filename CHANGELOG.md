@@ -7,6 +7,17 @@ Releases before this file existed are described in their
 
 ### Fixed
 
+- The head-schema contract accepts a CHECK or index made again from its own
+  printed definition, as a pg_dump restore or a migration that re-adds
+  constraints from `pg_get_constraintdef` makes it. PostgreSQL prints
+  `kind IN ('personal', 'shared')` on a varchar column as
+  `(kind)::text = ANY ((ARRAY[...])::text[])` and that text, added again, as
+  `ANY (ARRAY[('personal'::character varying)::text, ...])`: the same
+  constraint, which 1.14.0–2.9.0 refused at start-up and in the release gate
+  ("check constraint ck_workspaces_kind differs from the runtime contract";
+  healthinator's UUIDv7 migration re-adds every constraint that way). A
+  definition that differs is compared once more with the expected one after
+  the same round trip on the twin; real drift is still refused.
 - An application without the `photos` extra (no Pillow) starts again:
   `admin` imported `avatars` at module level, so `create_auth_bundle` (and
   `inator_backend_kit.app` / `wiring`) raised `ModuleNotFoundError: No module

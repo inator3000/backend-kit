@@ -228,7 +228,11 @@ def _assert_postgresql_definitions(
     (``LIKE`` it) and the server's definitions of both are compared: same
     deparser, so an expression index on another expression, a partial index
     with another predicate, a dropped predicate or a CHECK with another
-    expression differ, and equivalent spellings do not. The twin lives in a
+    expression differ, and equivalent spellings do not. A definition made
+    again from its own printed text (a pg_dump restore, a migration that
+    re-adds a constraint from ``pg_get_constraintdef``) can print differently
+    once more; it passes when the expected definition, put through the same
+    round trip on the twin, prints the same. The twin lives in a
     savepoint that is rolled back. A read-only transaction cannot create it;
     there only the comparisons above run.
     """
@@ -269,6 +273,7 @@ def _assert_postgresql_definitions(
             return replacement + ddl[len(prefix) :]
 
         names: dict[str, str] = {}
+        unique_indexes: set[str] = set()
         for number, index in enumerate(indexes):
             ddl = str(sa.schema.CreateIndex(index).compile(dialect=connection.dialect))
             unique = "UNIQUE " if index.unique else ""
@@ -281,6 +286,8 @@ def _assert_postgresql_definitions(
             if statement is not None:
                 connection.exec_driver_sql(statement)
                 names[str(index.name)] = twin_index
+                if index.unique:
+                    unique_indexes.add(str(index.name))
         check_names: dict[str, str] = {}
         for number, constraint in enumerate(checks):
             ddl = str(sa.schema.AddConstraint(constraint).compile(dialect=connection.dialect))
@@ -318,25 +325,55 @@ def _assert_postgresql_definitions(
             # NOT VALID is the validation state, a runtime concern.
             return {str(name): str(definition).removesuffix(" NOT VALID") for name, definition in rows}
 
+        def driver_text(sql: str) -> str:
+            # Server text run as DDL: a % reaches a format-style driver
+            # doubled, as the compiled DDL above does.
+            if connection.dialect.paramstyle in ("format", "pyformat"):
+                return sql.replace("%", "%%")
+            return sql
+
+        # PostgreSQL does not print every expression the way it parses it
+        # back: a CHECK `x IN ('a', 'b')` on a varchar column prints as
+        # `(x)::text = ANY ((ARRAY['a'::varchar, ...])::text[])`, and that
+        # text, added again (a pg_dump restore, a migration re-adding a
+        # constraint from pg_get_constraintdef), prints as
+        # `ANY (ARRAY[('a'::varchar)::text, ...])`. Same constraint: a
+        # definition that differs is compared once more with the expected
+        # one after the same round trip on the twin.
         actual_indexes = index_definitions(real)
         expected_indexes = index_definitions(twin_relation)
-        for original, twin_index in names.items():
+        for number, (original, twin_index) in enumerate(names.items()):
             expected = expected_indexes.get(twin_index)
             actual = actual_indexes.get(original)
-            if expected is not None and actual != expected:
+            if expected is None or actual == expected:
+                continue
+            again_name = f"inator_twin_ix_rt_{number}"
+            unique = "UNIQUE " if original in unique_indexes else ""
+            connection.exec_driver_sql(
+                driver_text(
+                    f"CREATE {unique}INDEX {again_name} ON {twin_relation} USING {expected}"
+                )
+            )
+            if index_definitions(twin_relation).get(again_name) != actual:
                 raise RuntimeError(
                     f"{table_name} index {original} differs from the runtime "
                     f"contract: expected USING {expected}, found USING {actual}"
                 )
         actual_checks = check_definitions(real)
         expected_checks = check_definitions(twin_relation)
-        for original, twin_check in check_names.items():
+        for number, (original, twin_check) in enumerate(check_names.items()):
             expected = expected_checks.get(twin_check)
-            if expected is not None and actual_checks.get(original) != expected:
+            actual = actual_checks.get(original)
+            if expected is None or actual == expected:
+                continue
+            again_name = f"inator_twin_ck_rt_{number}"
+            connection.exec_driver_sql(
+                driver_text(f"ALTER TABLE {twin_relation} ADD CONSTRAINT {again_name} {expected}")
+            )
+            if check_definitions(twin_relation).get(again_name) != actual:
                 raise RuntimeError(
                     f"{table_name} check constraint {original} differs from the "
-                    f"runtime contract: expected {expected}, found "
-                    f"{actual_checks.get(original)}"
+                    f"runtime contract: expected {expected}, found {actual}"
                 )
     finally:
         savepoint.rollback()

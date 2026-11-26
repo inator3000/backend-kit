@@ -190,3 +190,42 @@ def test_a_read_only_check_still_compares_what_it_can(server: Engine) -> None:
         connection.exec_driver_sql("SET TRANSACTION READ ONLY")
         with pytest.raises(RuntimeError, match="uq_drift_users_email_live"):
             MetadataSchemaContract.build(metadata)(connection, "head1")
+
+
+def _restored_from_own_definitions(engine: Engine) -> list[str]:
+    """Each CHECK and index dropped and made again from the server's own
+    definition, as a pg_dump restore or a migration that re-adds constraints
+    from ``pg_get_constraintdef`` (healthinator's UUIDv7 rewrite) does."""
+
+    with engine.begin() as connection:
+        checks = connection.execute(
+            sa.text(
+                "SELECT c.conrelid::regclass::text, c.conname, pg_get_constraintdef(c.oid) "
+                "FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid "
+                "WHERE c.contype = 'c' AND r.relname LIKE 'drift_%' ORDER BY 1, 2"
+            )
+        ).all()
+        indexes = connection.execute(
+            sa.text(
+                "SELECT i.relname, pg_get_indexdef(i.oid) FROM pg_index x "
+                "JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class r ON r.oid = x.indrelid "
+                "WHERE r.relname LIKE 'drift_%' AND NOT x.indisprimary ORDER BY 1"
+            )
+        ).all()
+    statements: list[str] = []
+    for table, name, definition in checks:
+        statements.append(f"ALTER TABLE {table} DROP CONSTRAINT {name}")
+        statements.append(f"ALTER TABLE {table} ADD CONSTRAINT {name} {definition}")
+    for name, definition in indexes:
+        statements.append(f"DROP INDEX {name}")
+        statements.append(definition)
+    return [statement.replace("%", "%%") for statement in statements]
+
+
+def test_a_schema_restored_from_its_own_definitions_passes(server: Engine) -> None:
+    # PostgreSQL prints `role IN (...)` on a varchar column as
+    # `(role)::text = ANY ((ARRAY[...])::text[])`, and the same CHECK re-added
+    # from that text as `ANY (ARRAY[(...)::text, ...])`: still the same
+    # constraint, so the contract must not call it drift.
+    _validate(server, [])
+    _validate(server, _restored_from_own_definitions(server))
