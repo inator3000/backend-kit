@@ -317,22 +317,25 @@ async def each(ids, one) -> list[BulkResultOut]:
 An action the user confirms as one count ("Move the 312 things this search
 finds") may instead be all or nothing: one unit of work, under the lock the
 single command takes, a 409 with the count found now when it is not the count
-confirmed. It is then set-based, never a loop:
-
-The same holds for picked `ids` when they are one form edit the user confirms
-after a dry run ("Edit 40 things": the dry run shows each row was → will be,
-the same planner applies it) and an undo puts the set back as one change. The
-bound is the one below, not the few hundred of the loop. A picked row gone
-since the dry run refuses the whole request (404), as a count that no longer
-holds does; the edit (set, clear, add, remove) is planned again, inside the
-lock, on the rows as they are then.
-
+confirmed. The same holds for picked `ids` when they are one form edit the
+user confirms after a dry run ("Edit 40 things": the dry run shows each row
+was → will be, the same planner applies it) and an undo puts the set back as
+one change; their bound is the set-based one below, not the few hundred of
+the loop, and a picked row gone since the dry run refuses the whole request
+(404), as a count that no longer holds does. It is then set-based, never a
+loop:
 
 - Resolve the set once, inside the lock, and check its count before anything
   is written.
 - Read the set's rows once (`SELECT … WHERE id IN (…) FOR UPDATE`), check
   the single routes' rules over the whole set, and refuse it whole, naming
-  the first row refused, before any write.
+  the first row refused, before any write. When the set was planned before
+  the lock and is planned again inside it (the rows changed meanwhile),
+  every read of that second plan bypasses the session's identity map
+  (`execution_options(populate_existing=True)`, as `oidc/sql.py` does), the
+  child rows (values, classes, followers) as well as the locked parents: a
+  plain ORM select gives back the objects the session loaded before the
+  lock, with their old values.
 - Write with one statement per kind of change: one `UPDATE … WHERE id IN
   (…)` (or one by-primary-key batch when each row gets its own value), one
   `DELETE`, one multi-row `INSERT` of the history rows the single routes

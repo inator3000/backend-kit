@@ -10,7 +10,9 @@ Releases before this file existed are described in their
 - `docs/application-architecture.md` «All or nothing: one set-based change»
   also covers picked `ids` that are one form edit confirmed after a dry run
   and undone as one change (Edit N things): same bound, same set-based shape,
-  a picked row gone since the dry run refuses the whole request.
+  a picked row gone since the dry run refuses the whole request. A plan made
+  again inside the lock reads past the session's identity map
+  (`populate_existing`), child rows included.
 
 ## 2.9.0 — 2026-11-25
 
