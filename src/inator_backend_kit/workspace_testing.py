@@ -17,6 +17,8 @@ The module needs no HTTP client library: the application passes two
 
 from __future__ import annotations
 
+import asyncio
+
 import inspect
 import json
 import re
@@ -254,10 +256,15 @@ def asgi_probe_client(
             request_headers["content-type"] = "application/json"
         request_headers["content-length"] = str(len(body))
         delivered = False
+        # The probe hangs up once the answer has started, not before: a route
+        # that stops work for a client who hung up (the kit's search) answers
+        # it as it answers a browser, and an endless stream still ends.
+        answered = asyncio.Event()
 
         async def receive() -> dict[str, Any]:
             nonlocal delivered
             if delivered:
+                await answered.wait()
                 return {"type": "http.disconnect"}
             delivered = True
             return {"type": "http.request", "body": body, "more_body": False}
@@ -266,6 +273,8 @@ def asgi_probe_client(
 
         async def send(message: dict[str, Any]) -> None:
             messages.append(message)
+            if message["type"] == "http.response.start":
+                answered.set()
 
         scope = {
             "type": "http",
@@ -481,9 +490,7 @@ async def run_cross_workspace_probes(
     refusal_statuses: Iterable[int] = _DEFAULT_REFUSALS,
     absent_id: Callable[[str], str] | None = None,
     normalize: Callable[[str], str] | None = None,
-    fresh_own_ids: Callable[
-        [str], Mapping[str, str] | Awaitable[Mapping[str, str]]
-    ]
+    fresh_own_ids: Callable[[str], Mapping[str, str] | Awaitable[Mapping[str, str]]]
     | None = None,
 ) -> CrossWorkspaceProbeReport:
     """Call every id-taking route as workspace A with workspace B's ids.

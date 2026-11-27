@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
 from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from inator_backend_kit.workspace_testing import (
@@ -653,7 +655,9 @@ def test_the_in_process_client_hands_the_route_the_id_a_server_would() -> None:
         return {"id": account_id, "sent": request.scope["raw_path"].decode()}
 
     client = asgi_probe_client(app, headers={})
-    response = asyncio.run(client(ProbeRequest("GET", "/accounts/a%40example.test%20x")))
+    response = asyncio.run(
+        client(ProbeRequest("GET", "/accounts/a%40example.test%20x"))
+    )
 
     assert response.status == 200
     assert json.loads(response.text) == {
@@ -708,7 +712,9 @@ def _probe_two_deleting_routes(**overrides: Any) -> CrossWorkspaceProbeReport:
 def test_controls_that_share_one_own_row_report_the_second_as_refused() -> None:
     report = _probe_two_deleting_routes()
 
-    assert len(_problems_about(report, "A got 404 with its own ids")) == 1, report.problems
+    assert len(_problems_about(report, "A got 404 with its own ids")) == 1, (
+        report.problems
+    )
 
 
 def test_fresh_own_ids_give_each_write_control_a_row_of_its_own() -> None:
@@ -760,3 +766,39 @@ def test_fresh_own_ids_may_be_a_plain_function() -> None:
     )
 
     report.assert_clean()
+
+
+def test_the_probe_client_hangs_up_only_once_the_answer_has_started() -> None:
+    # A route that stops work for a client who hung up (the kit's search) must
+    # answer the probe as it answers a browser, not as if it had gone.
+    app = FastAPI()
+
+    @app.get("/watch")
+    async def watch(request: Request) -> dict[str, bool]:
+        await request.body()
+        return {"gone": await request.is_disconnected()}
+
+    client = asgi_probe_client(app, headers={"X-Workspace": "A"})
+    response = asyncio.run(client(ProbeRequest(method="GET", path="/watch")))
+    assert response.status == 200
+    assert json.loads(response.text) == {"gone": False}
+
+
+def test_the_probe_client_still_ends_an_endless_stream() -> None:
+    # Server-sent events never finish their body: the probe must not wait for it.
+    app = FastAPI()
+
+    @app.get("/events")
+    async def events() -> StreamingResponse:
+        async def forever() -> AsyncIterator[bytes]:
+            while True:
+                yield b"data: tick\n\n"
+                await asyncio.sleep(0.01)
+
+        return StreamingResponse(forever(), media_type="text/event-stream")
+
+    client = asgi_probe_client(app, headers={"X-Workspace": "A"})
+    response = asyncio.run(
+        asyncio.wait_for(client(ProbeRequest(method="GET", path="/events")), 5)
+    )
+    assert response.status == 200
