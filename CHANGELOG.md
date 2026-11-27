@@ -5,6 +5,8 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.12.0 — 2026-11-27
+
 A minor release: `GET /search` stops working for a search nobody waits for.
 Additive: no migration and no change for an application's providers.
 
