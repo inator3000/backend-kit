@@ -23,19 +23,23 @@ No table: nothing about a search is stored.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from time import monotonic
 from typing import Annotated, Any, Literal, Protocol, runtime_checkable
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from .api_models import StrictResponseModel
 from .context import OperationContext
-from .dependency_error_responses import declare_dependency_error_responses
+from .dependency_error_responses import (
+    DependencyErrorResponse,
+    declare_dependency_error_responses,
+)
 from .rate_limit import RATE_LIMITED, SlidingWindowRateLimiter
 from .request_auth import get_request_auth_context
 from .tokens import API_TOKEN_SCOPE_REFUSED, require_api_token_scope
@@ -282,6 +286,22 @@ def _group(
     )
 
 
+class SearchCancelled(Exception):
+    """Nobody waits for this search any more: its client hung up, or the
+    same actor asked again (see :func:`create_search_router`)."""
+
+
+# Stable ``detail.code`` of the 409 a cancelled search answers. Its client
+# has usually gone already (an aborted fetch); one that has not, a second
+# tab of the same actor, can simply ask again.
+SEARCH_CANCELLED = "search_cancelled"
+SEARCH_CANCELLED_RESPONSE = DependencyErrorResponse(
+    409,
+    "A newer search by the same actor, or the client hanging up, cancelled this one",
+    codes=(SEARCH_CANCELLED,),
+)
+
+
 async def run_search(
     registry: SearchRegistry,
     request: SearchRequest,
@@ -291,17 +311,29 @@ async def run_search(
     keys: Iterable[str] | None = None,
     budget_seconds: float = 2.0,
     clock: Callable[[], float] = monotonic,
+    stopped: Callable[[], Awaitable[bool]] | None = None,
 ) -> SearchOut:
     """Ask every provider ``context`` may use, in order, each in its own
     savepoint: one that fails leaves the transaction usable for the next.
     One that answers ``None`` has no group. Once ``budget_seconds`` have
     passed, the providers not asked yet answer ``timeout``. It is no
     deadline: a provider already asked runs to its end, bounded only by the
-    application's ``statement_timeout``."""
+    application's ``statement_timeout``.
+
+    ``stopped`` (the router passes ``request.is_disconnected``) is asked
+    before each provider; once it answers ``True`` no further provider is
+    asked and :class:`SearchCancelled` is raised. Cancelling the task that
+    runs this stops the provider being asked and rolls its savepoint back.
+    A statement cancelled mid-flight on PostgreSQL (asyncpg) is cancelled on
+    the server too; SQLAlchemy then discards that connection, so the
+    session's transaction ends with it and the session needs a rollback
+    before its next use (the router's request is over by then anyway)."""
 
     started = clock()
     groups: list[SearchGroupOut] = []
     for provider in registry.visible(context, keys):
+        if stopped is not None and await stopped():
+            raise SearchCancelled
         if clock() - started > budget_seconds:
             groups.append(_group(provider, error="timeout"))
             continue
@@ -327,6 +359,13 @@ class SearchConfig:
     ``token_scopes`` when the application lets a narrower one search too;
     others get 403 ``api_token_scope_insufficient``. Each actor may search
     ``rate_limit_per_minute`` times a minute.
+
+    One search per actor runs at a time: a new search by the same actor
+    cancels the one still running (the dialog asks again on every keystroke
+    and aborts the previous request), and a client that hung up is asked no
+    further provider. Both answer 409 ``search_cancelled``. The rule holds
+    per process: with several workers, only searches that land on the same
+    worker cancel each other.
     """
 
     registry: SearchRegistry
@@ -345,6 +384,19 @@ def _actor_key(request: Request) -> str:
     return getattr(request.state, _ACTOR_STATE, "<anonymous>")
 
 
+async def _settled(work: asyncio.Task[Any]) -> None:
+    """Wait until ``work`` is done, cancelled or not. Cancelled ourselves
+    (the server shutting down), cancel ``work`` too and wait for it to undo
+    its savepoint before the session is closed under it."""
+
+    try:
+        await asyncio.wait({work})
+    except asyncio.CancelledError:
+        work.cancel()
+        await asyncio.wait({work})
+        raise
+
+
 def create_search_router(cfg: SearchConfig, *, prefix: str = "/search") -> APIRouter:
     router = APIRouter(prefix=prefix, tags=["search"])
     limiter = SlidingWindowRateLimiter(
@@ -353,6 +405,7 @@ def create_search_router(cfg: SearchConfig, *, prefix: str = "/search") -> APIRo
         detail="Searching too fast; retry after the Retry-After delay",
         clock=cfg.clock,
     )
+    running: dict[str, asyncio.Task[SearchOut]] = {}
 
     @router.get("", response_model=SearchOut)
     async def search(
@@ -398,24 +451,52 @@ def create_search_router(cfg: SearchConfig, *, prefix: str = "/search") -> APIRo
             return SearchOut(
                 query="", groups=[_group(provider) for provider in visible]
             )
-        return await run_search(
-            cfg.registry,
-            SearchRequest(text=text, limit=limit),
-            context=context,
-            db=db,
-            keys=keys,
-            budget_seconds=cfg.budget_seconds,
-            clock=cfg.clock,
+        work = asyncio.ensure_future(
+            run_search(
+                cfg.registry,
+                SearchRequest(text=text, limit=limit),
+                context=context,
+                db=db,
+                keys=keys,
+                budget_seconds=cfg.budget_seconds,
+                clock=cfg.clock,
+                stopped=request.is_disconnected,
+            )
         )
+        actor = _actor_key(request)
+        previous = running.get(actor)
+        running[actor] = work
+        if previous is not None:
+            previous.cancel()
+        try:
+            await _settled(work)
+        finally:
+            if running.get(actor) is work:
+                del running[actor]
+        try:
+            return work.result()
+        except (asyncio.CancelledError, SearchCancelled):
+            raise HTTPException(
+                409,
+                {
+                    "code": SEARCH_CANCELLED,
+                    "message": "A newer search or the client hanging up cancelled this one",
+                },
+            ) from None
 
-    declare_dependency_error_responses(search, RATE_LIMITED, API_TOKEN_SCOPE_REFUSED)
+    declare_dependency_error_responses(
+        search, RATE_LIMITED, API_TOKEN_SCOPE_REFUSED, SEARCH_CANCELLED_RESPONSE
+    )
     return router
 
 
 __all__ = [
+    "SEARCH_CANCELLED",
+    "SEARCH_CANCELLED_RESPONSE",
     "SEARCH_LIMIT_DEFAULT",
     "SEARCH_LIMIT_MAX",
     "SEARCH_TEXT_MAX_LENGTH",
+    "SearchCancelled",
     "SearchConfig",
     "SearchGroupOut",
     "SearchHit",
