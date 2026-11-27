@@ -125,11 +125,11 @@ async def test_a_superseded_search_stops_its_statement_and_frees_its_connection_
                 ),
                 prefix="/api",
             )
-            first = asyncio.create_task(_get(app, {"q": "slow"}))
+            first = asyncio.create_task(_get(app, {"q": "slow", "client": "box1"}))
             await asyncio.wait_for(entered.wait(), 5)
             await asyncio.sleep(0.2)
             started = monotonic()
-            second_status, second = await asyncio.wait_for(_get(app, {"q": "fast"}), 5)
+            second_status, second = await asyncio.wait_for(_get(app, {"q": "fast", "client": "box1"}), 5)
             first_status, first_body = await asyncio.wait_for(first, 5)
 
             assert monotonic() - started < 5

@@ -60,17 +60,21 @@ app.include_router(create_search_router(SearchConfig(registry, context=get_app_c
   and keep its query on an index. A provider cut off that way fails inside its savepoint: its
   group answers `unavailable` and the request still answers 200 (no 503 `database_busy` on
   this route).
-- One search per actor runs at a time. The search dialog asks again on every keystroke and
-  aborts the request before; the server stops working for it. A new search by the same actor
-  cancels that actor's search still running (the provider being asked is cancelled; on
-  PostgreSQL its statement is cancelled on the server), and a client that hung up is asked
-  no further provider. Both answer 409 `search_cancelled` (`SEARCH_CANCELLED`), which a
-  client that is still there (a second tab of the same user) can just retry. The cancelled
-  request's savepoint is rolled back and its connection leaves it; SQLAlchemy discards a
-  connection whose statement was cancelled mid-flight, so the pool opens a fresh one later.
-  The rule holds per process: with several workers, only searches landing on the same
-  worker cancel each other. `run_search(stopped=...)` takes the same disconnect check for
-  an app that calls it outside the router.
+- A search nobody waits for stops. The search dialog asks again on every keystroke and aborts
+  the request before:
+  - A client that hangs up cancels its search at once: the provider being asked is cancelled
+    (on PostgreSQL its statement is cancelled on the server), and none after it is asked.
+  - `client=<id>` names the search box (ui-kit's `createApiSearchSource` sends one per page
+    load). A newer search by the same actor and `client` cancels the one still running, which
+    covers a proxy that hides the hang-up. A request without `client` never cancels another,
+    so a second tab or a script of the same user is left alone. The id is 1..64 of
+    `A-Za-z0-9_-`. This rule holds per process: with several workers, only searches landing on
+    the same worker cancel each other.
+  - A cancelled search answers 409 `search_cancelled` (`SEARCH_CANCELLED`), read by nobody: its
+    fetch was aborted. Its savepoint is rolled back and its connection leaves the request.
+    SQLAlchemy discards a connection whose statement was cancelled mid-flight, so the pool
+    opens a fresh one later. `run_search(stopped=...)` takes such a check for an app that calls
+    it outside the router.
 - Bounds: `q` 1..200 characters (stripped), `limit` 1..10 hits per group (default 5), titles,
   subtitles, notices and meta values cut at 200 characters, and
   `providers=a,b` narrows the search (unknown keys are ignored). The limit is 120 requests a

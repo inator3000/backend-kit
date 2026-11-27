@@ -33,10 +33,14 @@ from test_search import WS_A, Notes, _app, _database
 
 
 async def _get(
-    app, query: dict[str, str], *, actor: str = "1", gone: Callable[[], bool] = lambda: False
+    app,
+    query: dict[str, str],
+    *,
+    actor: str = "1",
+    gone: asyncio.Event | None = None,
 ) -> tuple[int, dict]:
-    """One ``GET /api/search`` straight through ASGI; ``gone`` tells when the
-    client has hung up (what a browser's aborted fetch looks like)."""
+    """One ``GET /api/search`` straight through ASGI, its client hanging up
+    once ``gone`` is set (what a browser's aborted fetch looks like)."""
 
     scope = {
         "type": "http",
@@ -52,11 +56,16 @@ async def _get(
         "client": ("127.0.0.1", 1),
         "server": ("test", 80),
     }
+    hung_up = gone or asyncio.Event()
+    requested = [False]
 
     async def receive() -> dict:
-        if gone():
-            return {"type": "http.disconnect"}
-        return {"type": "http.request", "body": b"", "more_body": False}
+        # As a server: the (empty) body once, then nothing until the client goes.
+        if not requested[0]:
+            requested[0] = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await hung_up.wait()
+        return {"type": "http.disconnect"}
 
     sent: list[dict] = []
 
@@ -115,16 +124,13 @@ class Gate:
 @pytest.mark.asyncio
 async def test_a_client_that_hung_up_is_asked_no_further_provider(tmp_path) -> None:
     asked: list[str] = []
-    gone = [False]
+    gone = asyncio.Event()
     app, engine = _app(
         tmp_path,
-        [
-            Recorder("first", asked, then=lambda request, db: gone.__setitem__(0, True)),
-            Recorder("second", asked),
-        ],
+        [Recorder("first", asked, then=lambda request, db: gone.set()), Recorder("second", asked)],
     )
     try:
-        status, body = await _get(app, {"q": "rack"}, gone=lambda: gone[0])
+        status, body = await _get(app, {"q": "rack"}, gone=gone)
         assert asked == ["first:rack"]
         assert status == 409 and body["detail"]["code"] == SEARCH_CANCELLED
         assert engine.pool.checkedout() == 0
@@ -133,14 +139,32 @@ async def test_a_client_that_hung_up_is_asked_no_further_provider(tmp_path) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_new_search_by_the_same_actor_cancels_the_running_one(tmp_path) -> None:
+async def test_a_client_that_hangs_up_cancels_the_provider_being_asked(tmp_path) -> None:
+    gate = Gate()
+    gone = asyncio.Event()
+    app, engine = _app(tmp_path, [gate])
+    try:
+        first = asyncio.create_task(_get(app, {"q": "slow"}, gone=gone))
+        await asyncio.wait_for(gate.entered.wait(), 5)
+        gone.set()
+        status, body = await asyncio.wait_for(first, 5)
+
+        assert gate.cancelled == ["1:slow"]
+        assert status == 409 and body["detail"]["code"] == SEARCH_CANCELLED
+        assert engine.pool.checkedout() == 0
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_new_search_from_the_same_search_box_cancels_the_running_one(tmp_path) -> None:
     gate = Gate()
     app, engine = _app(tmp_path, [gate])
     try:
-        first = asyncio.create_task(_get(app, {"q": "slow"}, actor="1"))
+        first = asyncio.create_task(_get(app, {"q": "slow", "client": "box1"}))
         await asyncio.wait_for(gate.entered.wait(), 5)
         second_status, second = await asyncio.wait_for(
-            _get(app, {"q": "fast"}, actor="1"), 5
+            _get(app, {"q": "fast", "client": "box1"}), 5
         )
         first_status, first_body = await asyncio.wait_for(first, 5)
 
@@ -157,35 +181,113 @@ async def test_a_new_search_by_the_same_actor_cancels_the_running_one(tmp_path) 
         await engine.dispose()
 
 
+@dataclass
+class Held:
+    """Holds every search until ``release`` is set; records the cancelled ones."""
+
+    entered: list[str] = field(default_factory=list)
+    cancelled: list[str] = field(default_factory=list)
+    release: asyncio.Event = field(default_factory=asyncio.Event)
+    key: str = "held"
+    label: str = "Held"
+    roles: frozenset[str] | None = None
+
+    async def search(self, request, *, context, db) -> SearchResult:
+        self.entered.append(request.text)
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            self.cancelled.append(request.text)
+            raise
+        return SearchResult()
+
+
+async def _until(check: Callable[[], bool]) -> None:
+    async def wait() -> None:
+        while not check():
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(wait(), 5)
+
+
 @pytest.mark.asyncio
-async def test_different_actors_do_not_cancel_each_other(tmp_path) -> None:
+async def test_every_older_search_of_a_search_box_is_cancelled_not_only_the_first(
+    tmp_path,
+) -> None:
+    held = Held()
+    app, engine = _app(tmp_path, [held])
+    try:
+        searches = []
+        for number, text_ in enumerate(("s1", "s2", "s3"), start=1):
+            searches.append(asyncio.create_task(_get(app, {"q": text_, "client": "box1"})))
+            await _until(lambda: len(held.entered) == number)
+        await _until(lambda: held.cancelled == ["s1", "s2"])
+        held.release.set()
+        statuses = [status for status, _ in await asyncio.wait_for(asyncio.gather(*searches), 5)]
+
+        assert statuses == [409, 409, 200]
+        assert engine.pool.checkedout() == 0
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ({"actor": "1", "client": "box1"}, {"actor": "2", "client": "box1"}),
+        ({"actor": "1", "client": "box1"}, {"actor": "1", "client": "box2"}),
+        ({"actor": "1"}, {"actor": "1"}),
+    ],
+    ids=["other-actor", "other-search-box", "no-client"],
+)
+@pytest.mark.asyncio
+async def test_searches_of_other_actors_boxes_or_without_a_client_run_on(
+    tmp_path, first, second
+) -> None:
     gate = Gate()
     app, engine = _app(tmp_path, [gate])
+
+    def query(text_: str, who: dict) -> dict[str, str]:
+        return {"q": text_, **({"client": who["client"]} if "client" in who else {})}
+
     try:
-        first = asyncio.create_task(_get(app, {"q": "slow"}, actor="1"))
+        running = asyncio.create_task(_get(app, query("slow", first), actor=first["actor"]))
         await asyncio.wait_for(gate.entered.wait(), 5)
-        second_status, _ = await asyncio.wait_for(_get(app, {"q": "fast"}, actor="2"), 5)
+        other_status, _ = await asyncio.wait_for(
+            _get(app, query("fast", second), actor=second["actor"]), 5
+        )
         gate.release.set()
-        first_status, first_body = await asyncio.wait_for(first, 5)
+        status, body = await asyncio.wait_for(running, 5)
 
         assert gate.cancelled == []
-        assert second_status == 200
-        assert first_status == 200
-        assert [hit["title"] for hit in first_body["groups"][0]["hits"]] == ["slow"]
+        assert other_status == 200
+        assert status == 200
+        assert [hit["title"] for hit in body["groups"][0]["hits"]] == ["slow"]
         assert engine.pool.checkedout() == 0
     finally:
         await engine.dispose()
 
 
 @pytest.mark.asyncio
-async def test_a_finished_search_leaves_the_actor_free_to_search_again(tmp_path) -> None:
+async def test_a_finished_search_leaves_the_search_box_free_to_search_again(tmp_path) -> None:
     asked: list[str] = []
     app, engine = _app(tmp_path, [Recorder("only", asked)])
     try:
         for text_ in ("a", "b"):
-            status, _ = await _get(app, {"q": text_}, actor="1")
+            status, _ = await _get(app, {"q": text_, "client": "box1"})
             assert status == 200
         assert asked == ["only:a", "only:b"]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_client_id_is_refused(tmp_path) -> None:
+    app, engine = _app(tmp_path, [Recorder("only", [])])
+    try:
+        for bad in ("a b", "x" * 65, ""):
+            status, _ = await _get(app, {"q": "a", "client": bad})
+            assert status == 422, bad
     finally:
         await engine.dispose()
 

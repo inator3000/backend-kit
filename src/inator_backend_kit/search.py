@@ -320,7 +320,7 @@ async def run_search(
     deadline: a provider already asked runs to its end, bounded only by the
     application's ``statement_timeout``.
 
-    ``stopped`` (the router passes ``request.is_disconnected``) is asked
+    ``stopped`` (the router passes whether its client hung up) is asked
     before each provider; once it answers ``True`` no further provider is
     asked and :class:`SearchCancelled` is raised. Cancelling the task that
     runs this stops the provider being asked and rolls its savepoint back.
@@ -360,12 +360,17 @@ class SearchConfig:
     others get 403 ``api_token_scope_insufficient``. Each actor may search
     ``rate_limit_per_minute`` times a minute.
 
-    One search per actor runs at a time: a new search by the same actor
-    cancels the one still running (the dialog asks again on every keystroke
-    and aborts the previous request), and a client that hung up is asked no
-    further provider. Both answer 409 ``search_cancelled``. The rule holds
-    per process: with several workers, only searches that land on the same
-    worker cancel each other.
+    A search nobody waits for stops: a client that hangs up cancels its
+    search, at once (the provider being asked is cancelled too). And one
+    search per search box runs at a time: a request naming a ``client``
+    (an id the search box picks, as ui-kit's ``createApiSearchSource``
+    does) cancels the search still running for the same actor and
+    ``client``, which a proxy may hide the hang-up of. A request without a
+    ``client`` never cancels another, so a second tab or a script of the
+    same user is left alone. A cancelled search answers 409
+    ``search_cancelled``. The ``client`` rule holds per process: with
+    several workers, only searches that land on the same worker cancel
+    each other.
     """
 
     registry: SearchRegistry
@@ -382,6 +387,19 @@ _ACTOR_STATE = "inator_search_actor"
 
 def _actor_key(request: Request) -> str:
     return getattr(request.state, _ACTOR_STATE, "<anonymous>")
+
+
+async def _hang_up(request: Request, work: asyncio.Task[Any], gone: asyncio.Event) -> None:
+    """Cancel ``work`` once the client hangs up (an aborted fetch), as
+    Starlette's ``StreamingResponse`` listens for it."""
+
+    try:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+    except Exception:  # a receive that fails tells nothing; the search goes on
+        return
+    gone.set()
+    work.cancel()
 
 
 async def _settled(work: asyncio.Task[Any]) -> None:
@@ -405,7 +423,7 @@ def create_search_router(cfg: SearchConfig, *, prefix: str = "/search") -> APIRo
         detail="Searching too fast; retry after the Retry-After delay",
         clock=cfg.clock,
     )
-    running: dict[str, asyncio.Task[SearchOut]] = {}
+    running: dict[tuple[str, str], asyncio.Task[SearchOut]] = {}
 
     @router.get("", response_model=SearchOut)
     async def search(
@@ -427,6 +445,19 @@ def create_search_router(cfg: SearchConfig, *, prefix: str = "/search") -> APIRo
             Query(
                 max_length=400,
                 description="Comma-separated provider keys; left out: every provider",
+            ),
+        ] = None,
+        client: Annotated[
+            str | None,
+            Query(
+                min_length=1,
+                max_length=64,
+                pattern=r"^[A-Za-z0-9_-]+$",
+                description=(
+                    "The search box's own id: a newer search by the same actor"
+                    " and client cancels this one; left out: never cancelled"
+                    " by another search"
+                ),
             ),
         ] = None,
         context: OperationContext = Depends(cfg.context),
@@ -451,6 +482,12 @@ def create_search_router(cfg: SearchConfig, *, prefix: str = "/search") -> APIRo
             return SearchOut(
                 query="", groups=[_group(provider) for provider in visible]
             )
+        gone = asyncio.Event()
+
+        async def stopped() -> bool:
+            # The watcher may not have run yet: ask the server too.
+            return gone.is_set() or await request.is_disconnected()
+
         work = asyncio.ensure_future(
             run_search(
                 cfg.registry,
@@ -460,19 +497,24 @@ def create_search_router(cfg: SearchConfig, *, prefix: str = "/search") -> APIRo
                 keys=keys,
                 budget_seconds=cfg.budget_seconds,
                 clock=cfg.clock,
-                stopped=request.is_disconnected,
+                stopped=stopped,
             )
         )
-        actor = _actor_key(request)
-        previous = running.get(actor)
-        running[actor] = work
-        if previous is not None:
-            previous.cancel()
+        watcher = asyncio.ensure_future(_hang_up(request, work, gone))
+        box = None if client is None else (_actor_key(request), client)
+        if box is not None:
+            previous = running.get(box)
+            running[box] = work
+            if previous is not None:
+                previous.cancel()
         try:
             await _settled(work)
         finally:
-            if running.get(actor) is work:
-                del running[actor]
+            watcher.cancel()
+            # A cancelled search settles after the one that replaced it took
+            # its place: only the search still in the place leaves it.
+            if box is not None and running.get(box) is work:
+                del running[box]
         try:
             return work.result()
         except (asyncio.CancelledError, SearchCancelled):

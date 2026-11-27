@@ -10,19 +10,23 @@ Additive: no migration and no change for an application's providers.
 
 ### Changed
 
-- `create_search_router`: one search per actor runs at a time. A new search
-  by the same actor cancels that actor's search still running (the provider
-  being asked is cancelled; on PostgreSQL its statement is cancelled on the
-  server and the connection discarded), and a client that hung up is asked no
-  further provider. A cancelled search answers 409 `search_cancelled`. Before,
-  every keystroke's aborted request still ran every provider to its end, and
-  a fast typist's requests queued on the connection pool: typing a name took
-  seconds longer than pasting it. Per process; see `docs/search.md`.
+- `GET /search` stops a search nobody waits for. A client that hangs up (an
+  aborted fetch) cancels its search at once: the provider being asked is
+  cancelled (on PostgreSQL its statement is cancelled on the server and the
+  connection discarded), and none after it is asked. A cancelled search
+  answers 409 `search_cancelled`. Before, every keystroke's aborted request
+  still ran every provider to its end, and a typist's requests queued on the
+  connection pool: typing a name took seconds longer than pasting it.
 
 ### Added
 
+- `GET /search?client=<id>`: the search box's own id (1..64 of
+  `A-Za-z0-9_-`; ui-kit's `createApiSearchSource` sends one). A newer search
+  by the same actor and `client` cancels the one still running, also behind
+  a proxy that hides the hang-up. Without `client` a search never cancels
+  another (a second tab, a script). Per process; see `docs/search.md`.
 - `run_search(stopped=...)`: an async callable asked before each provider
-  (the router passes `request.is_disconnected`); once it answers `True`,
+  (the router passes whether its client hung up); once it answers `True`,
   `SearchCancelled` is raised. `SEARCH_CANCELLED`,
   `SEARCH_CANCELLED_RESPONSE` and `SearchCancelled` are exported.
 
