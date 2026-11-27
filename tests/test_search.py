@@ -10,7 +10,12 @@ import pytest
 from fastapi import FastAPI, Header, Request
 from fastapi.testclient import TestClient
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from inator_backend_kit.context import OperationContext
 from inator_backend_kit.request_auth import set_request_auth_context
@@ -122,6 +127,10 @@ class OnlyFor:
 
 
 def _client(tmp_path, providers, **config) -> TestClient:
+    return TestClient(_app(tmp_path, providers, **config)[0])
+
+
+def _app(tmp_path, providers, **config) -> tuple[FastAPI, AsyncEngine]:
     engine = create_async_engine(_database(tmp_path))
     sessions = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
@@ -160,7 +169,7 @@ def _client(tmp_path, providers, **config) -> TestClient:
         ),
         prefix="/api",
     )
-    return TestClient(app)
+    return app, engine
 
 
 def test_groups_follow_the_registry_order_and_hits_their_score(tmp_path) -> None:
