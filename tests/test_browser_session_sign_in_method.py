@@ -192,3 +192,16 @@ async def test_only_single_sign_on_names_a_provider(tmp_path):
     async with sso.client() as http:
         (session,) = await _sessions(http, admin)
     assert _method(session) == ("password", None)
+
+
+async def test_a_provider_name_longer_than_the_column_is_cut_to_fit(tmp_path):
+    # ProviderSettings built in code is not checked as OIDC_BUTTON_LABEL is.
+    label = "Authentik at the Example Household Identity Service, second floor"
+    assert len(label) > 64
+    sso, admin = await _ready(tmp_path, label=label)
+    async with sso.client() as http:
+        await link(http, admin, sso.idp, subject="misaka-sub")
+    async with sso.client() as browser:
+        await sso_round_trip(browser, sso.idp, subject="misaka-sub")
+        sessions = await _sessions(browser, await _refreshed(browser))
+    assert _method(next(one for one in sessions if one["current"])) == ("sso", label[:64])

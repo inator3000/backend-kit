@@ -107,6 +107,7 @@ async def deploy(
     password_login: bool = True,
     database_url: str | None = None,
     session_model: type = BrowserSession,
+    label: str = "Authentik",
 ) -> SsoApp:
     """The application as the environment would configure it (``settings``),
     on SQLite in ``tmp_path`` unless ``database_url`` names another database."""
@@ -114,7 +115,7 @@ async def deploy(
     idp = idp or FakeOidcProvider(client_secret=client_secret)
     provider = (
         ProviderSettings(
-            slug=SLUG, label="Authentik", issuer=idp.issuer,
+            slug=SLUG, label=label, issuer=idp.issuer,
             client_id=idp.client_id, enabled=enabled,
         )
         if configured
