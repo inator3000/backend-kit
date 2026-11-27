@@ -1974,7 +1974,7 @@ await notifications.aclose()  # closes the push and ntfy senders' clients
 A migration creates the four tables as the mixins define them;
 `notification_preferences` is keyed `(user_id, event, channel)`, in that
 order, which the head-schema check compares. An application that created
-`notifications` before 2.12.0 adds `withdrawn_at` in a migration:
+`notifications` before 2.13.0 adds `withdrawn_at` in a migration:
 
 ```python
 op.add_column("notifications", sa.Column("withdrawn_at", sa.DateTime(timezone=True), nullable=True))
