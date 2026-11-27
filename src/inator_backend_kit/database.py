@@ -261,6 +261,24 @@ def _enable_sqlite_foreign_keys(
         cursor.close()
 
 
+def _begin_before_a_lone_sqlite_savepoint(connection: Any, _name: object) -> None:
+    """Puts a savepoint inside its session's transaction on SQLite.
+
+    pysqlite only begins a transaction before an INSERT, UPDATE or DELETE, so
+    a session that had only read sends SAVEPOINT with no transaction around
+    it. SQLite then starts one for the savepoint alone, and releasing the
+    savepoint commits it: its writes were public at once and outlived the
+    session's rollback. ``BEGIN`` first keeps the savepoint nested in a
+    transaction that commits or rolls back with the session, as on PostgreSQL.
+    SAVEPOINT already started a deferred transaction, so the locks taken are
+    the same; reads outside any savepoint stay in pysqlite's autocommit as
+    before (beginning every transaction would hold read locks across awaits).
+    """
+
+    if not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN")
+
+
 def _session_settings_listener(
     settings: dict[str, int],
 ) -> Callable[[object, object], None]:
@@ -345,6 +363,12 @@ def create_async_session_bundle(
             pool_size=resolved.pool_size,
             max_overflow=resolved.max_overflow,
             config=resolved.pool_pressure,
+        )
+    if is_sqlite:
+        event.listen(
+            engine.sync_engine,
+            "savepoint",
+            _begin_before_a_lone_sqlite_savepoint,
         )
 
     session_factory = async_sessionmaker(

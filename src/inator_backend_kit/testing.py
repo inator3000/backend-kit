@@ -58,6 +58,7 @@ from .database_locale import (
     unicode_character_type_problem,
 )
 from .env import env_bool
+from .database import _begin_before_a_lone_sqlite_savepoint
 from .migrations import resolve_sync_database_url
 
 _T = TypeVar("_T")
@@ -78,6 +79,9 @@ def _configure_test_sqlite(engine: sa.Engine) -> None:
             cursor.execute("PRAGMA synchronous=OFF")
         finally:
             cursor.close()
+
+    # A savepoint nests in its session's transaction, as with the app's engine.
+    sa.event.listen(engine, "savepoint", _begin_before_a_lone_sqlite_savepoint)
 
 
 def sqlite_test_engine(path: str | Path, **engine_options: Any) -> AsyncEngine:

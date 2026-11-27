@@ -5,6 +5,19 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Fixed
+
+- SQLite: a savepoint now stays inside its session's transaction. pysqlite
+  begins a transaction only before an INSERT, UPDATE or DELETE, so a session
+  that had only read when it opened `begin_nested()` sent SAVEPOINT with no
+  transaction around it, and releasing the savepoint committed: its writes
+  were visible to other connections at once and survived the session's
+  rollback. The app engine (`create_async_session_bundle`) and the test
+  engines (`sqlite_test_engine`, `sqlite_test_sync_engine`) now send `BEGIN`
+  before such a savepoint. Locks are unchanged (SAVEPOINT already began a
+  deferred transaction); reads outside a savepoint still autocommit.
+  PostgreSQL is unaffected.
+
 ## 2.10.0 — 2026-11-26
 
 A minor release: the account's own browser sessions, listed and signed out
