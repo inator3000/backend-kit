@@ -5,6 +5,11 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.10.1 — 2026-11-27
+
+A patch release: SQLite savepoints stay inside their session's transaction.
+No migration and no API change.
+
 ### Fixed
 
 - SQLite: a savepoint now stays inside its session's transaction. pysqlite
@@ -14,9 +19,11 @@ Releases before this file existed are described in their
   were visible to other connections at once and survived the session's
   rollback. The app engine (`create_async_session_bundle`) and the test
   engines (`sqlite_test_engine`, `sqlite_test_sync_engine`) now send `BEGIN`
-  before such a savepoint. Locks are unchanged (SAVEPOINT already began a
-  deferred transaction); reads outside a savepoint still autocommit.
-  PostgreSQL is unaffected.
+  before such a savepoint. A savepoint that wrote keeps its locks until the
+  session commits or rolls back, as on PostgreSQL; one that only read ends
+  that transaction as it is released or rolled back, so it holds no SHARED
+  lock afterwards, as before. Reads outside a savepoint still autocommit,
+  and a connection in AUTOCOMMIT is left alone. PostgreSQL is unaffected.
 
 ## 2.10.0 — 2026-11-26
 
