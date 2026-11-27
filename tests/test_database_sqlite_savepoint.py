@@ -98,6 +98,37 @@ async def test_a_savepoint_after_a_write_still_rolls_back_alone(bundle) -> None:
     assert ids == [1]
 
 
+async def test_a_savepoint_that_only_read_leaves_no_lock_once_released(bundle) -> None:
+    """A search in a savepoint, then another session writes: no waiting.
+
+    The other connection's busy timeout is 0, so a SHARED lock still held
+    by the first session fails its commit at once instead of after 5 s.
+    """
+
+    async with bundle.session_factory() as session:
+        await session.execute(text("SELECT count(*) FROM note"))
+        async with session.begin_nested():
+            await session.execute(text("SELECT count(*) FROM note"))
+
+        async with bundle.engine.connect() as other:
+            await other.exec_driver_sql("PRAGMA busy_timeout = 0")
+            await other.execute(text("INSERT INTO note (id) VALUES (1)"))
+            await other.commit()
+
+        assert (await session.execute(text("SELECT count(*) FROM note"))).scalar_one() == 1
+        await session.commit()
+
+
+async def test_a_savepoint_on_an_autocommit_connection_commits_on_release(bundle) -> None:
+    async with bundle.engine.connect() as connection:
+        autocommit = await connection.execution_options(isolation_level="AUTOCOMMIT")
+        async with autocommit.begin_nested():
+            await autocommit.execute(text("INSERT INTO note (id) VALUES (1)"))
+        assert await _rows(bundle) == 1
+
+    assert await _rows(bundle) == 1
+
+
 async def test_the_sync_test_engine_keeps_a_savepoint_in_its_transaction(tmp_path: Path) -> None:
     engine = sqlite_test_sync_engine(tmp_path / "kit.db")
     try:
