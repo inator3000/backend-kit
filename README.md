@@ -2073,9 +2073,11 @@ Notifications offers a random 24-character one.
   `next_quiet_start`) at the `Notifier`'s `clock`: a page can say "Paused
   until 08:00" and look again at either instant.
 - **Push lifetime**: `NotificationEvent(..., push_ttl=900, push_urgency="high")`
-  sends each push of the event with that Web Push TTL and urgency (an hour
-  and `normal` without them); a push still queued once `push_ttl` has passed
-  (held by quiet hours) is skipped as `stale`, like any push a day late.
+  sends each push of the event with that urgency and with what is left of
+  that Web Push TTL since the notification (an hour and `normal` without
+  them); a push still queued once `push_ttl` has passed (held by quiet hours,
+  retried) is skipped as `stale`, like any push a day late. `push_ttl=0` is
+  "now or never": a TTL of 0 whenever it goes.
 - **Links**: `url` is a path on the application's origin only.
 - **Withdraw**: `await notifier.withdraw(session, user_id=user, tag=tag)`, in
   the caller's transaction like `notify`, takes back the user's notifications
@@ -2088,8 +2090,11 @@ Notifications offers a random 24-character one.
   cannot take a message back. A newer notification with the same tag that
   still stands and whose push was shown keeps it: the old one's withdraw is
   not sent (it was replaced on the devices already); a newer push still
-  queued (quiet hours) does not stop it. A push in flight while it is
-  withdrawn is still taken back: the worker locks the notification before it
+  queued (quiet hours) does not stop it, and one another replica showed
+  while the withdraw was on its way is shown again after it (a newer push
+  still on its way to the push service when the withdraw lands is the one
+  order no lock covers: with several replicas it can be closed with the old
+  one). A push in flight while it is withdrawn is still taken back: the worker locks the notification before it
   closes the push, as `withdraw` does before it requeues it. A withdraw the
   push services keep refusing is retried like a send and, its attempts
   spent, closed still `sent` with the error. `prune` keeps the push row of a

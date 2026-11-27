@@ -50,8 +50,10 @@ class NotificationEvent:
     ``defaults`` is what a user gets before they change anything; a channel
     left out is off. ``push_ttl`` (seconds) and ``push_urgency`` go with each
     push of the event (the push sender's defaults, an hour and ``normal``,
-    without them); a push still queued (quiet hours) once ``push_ttl`` has
-    passed since the notification is skipped as stale.
+    without them). The push goes with what is left of ``push_ttl`` since the
+    notification (the queue, quiet hours or retries, used the rest); one
+    still queued once it has passed is skipped as stale. ``0`` is "now or
+    never": sent with a TTL of 0 whenever it goes.
     """
 
     key: str

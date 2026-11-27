@@ -345,7 +345,7 @@ async def test_a_push_goes_with_its_events_lifetime_and_urgency_and_not_after_it
     worker = DeliveryWorker(n, db, push)
     await worker.run_once(T0)
     [ready, digest] = sorted(push.shown, key=lambda shown: "ttl" not in shown)
-    assert (ready["ttl"], ready["urgency"]) == (900, "high")
+    assert (ready["ttl"], ready["urgency"]) == (900, "high")  # sent at once: all of it
     assert "ttl" not in digest and "urgency" not in digest
     assert len(push.shown) == 2
 
@@ -358,3 +358,74 @@ async def test_a_push_goes_with_its_events_lifetime_and_urgency_and_not_after_it
     assert len(push.shown) == shown_before
     rows = [row for row in await push_rows(db) if row.last_error == "stale"]
     assert len(rows) == 1
+
+
+def _coffee_notifier(**ready: Any):
+    from inator_backend_kit.notifications import (
+        Channel,
+        EventRegistry,
+        NotificationEvent,
+        NotificationTables,
+        Notifier,
+    )
+    from test_notifications import Notification as NotificationRow
+    from test_notifications import NotificationPreference, NotificationSettings
+
+    events = EventRegistry(
+        [NotificationEvent("coffee.ready", "Coffee is ready", defaults={Channel.PUSH: True}, **ready)]
+    )
+    tables = NotificationTables(
+        NotificationRow, NotificationDelivery, NotificationPreference, NotificationSettings
+    )
+    return Notifier(events, tables, available=(Channel.INBOX, Channel.PUSH))
+
+
+@pytest.mark.asyncio
+async def test_a_push_sent_late_goes_with_what_is_left_of_its_lifetime(db) -> None:
+    n = _coffee_notifier(push_ttl=900)
+    user = await a_user(db)
+    await tell(db, n, user, "ready:1", event="coffee.ready")
+    push = FakePush(answers=[Report(failed=1)])
+    worker = DeliveryWorker(n, db, push, backoff=lambda attempts: 14 * 60.0)
+    await worker.run_once(T0)
+    await worker.run_once(T0 + timedelta(minutes=14))
+    assert [shown["ttl"] for shown in push.shown] == [900, 60]
+
+
+@pytest.mark.asyncio
+async def test_a_now_or_never_push_goes_with_no_lifetime_rather_than_never(db) -> None:
+    n = _coffee_notifier(push_ttl=0)
+    user = await a_user(db)
+    await tell(db, n, user, "ready:1", event="coffee.ready")
+    push = FakePush()
+    assert await DeliveryWorker(n, db, push).run_once(T0 + timedelta(seconds=1)) == 1
+    assert [shown["ttl"] for shown in push.shown] == [0]
+
+
+@pytest.mark.asyncio
+async def test_a_newer_push_shown_while_the_old_ones_withdraw_was_out_is_shown_again(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    await tell(db, n, user, "alarm:1", event="maintenance.digest", tag=ALARM)
+    push = FakePush()
+    await DeliveryWorker(n, db, push).run_once(T0)
+    await withdraw(db, n, user, now=T0 + timedelta(minutes=1))
+    await tell(
+        db, n, user, "alarm:2", event="maintenance.digest", tag=ALARM, now=T0 + timedelta(minutes=2)
+    )
+    replica_a = DeliveryWorker(n, db, push, batch=1)
+    replica_b = DeliveryWorker(n, db, push, batch=1)
+    real_withdraw = push.withdraw
+
+    async def withdraw_while_b_shows_the_newer_one(user_id: Any, tag: str, **options: Any) -> Report:
+        # A checked (alarm:2 not shown yet); B shows it before A's withdraw lands.
+        assert await replica_b.run_once(T0 + timedelta(minutes=3)) == 1
+        return await real_withdraw(user_id, tag, **options)
+
+    push.withdraw = withdraw_while_b_shows_the_newer_one  # type: ignore[method-assign]
+    assert await replica_a.run_once(T0 + timedelta(minutes=3)) == 1
+    push.withdraw = real_withdraw  # type: ignore[method-assign]
+    assert push.withdrawn == [(user, ALARM)]
+    assert await replica_a.run_once(T0 + timedelta(minutes=3, seconds=1)) == 1
+    # The device's last word on the tag is the standing alarm.
+    assert [shown["tag"] for shown in push.shown] == [ALARM, ALARM, ALARM]

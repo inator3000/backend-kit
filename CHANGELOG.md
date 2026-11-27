@@ -10,7 +10,7 @@ Releases before this file existed are described in their
 A minor release: the Notifier can take a notification back. An alarm that
 cleared leaves the devices its push reached and stays in the inbox marked
 withdrawn. An application on the notification mixins must add one nullable
-column before it bumps the pin (see Upgrading); the UI kit 2.34.0 shows a
+column before it bumps the pin (see Upgrading); the UI kit 2.35.0 shows a
 withdrawn row.
 
 ### Added
@@ -22,9 +22,18 @@ withdrawn row.
   `PushSender.withdraw`, at once (no quiet hours, no stale cut, no channel
   check); a push or ntfy message not sent yet is skipped (`withdrawn`) and
   never sent; a newer standing notification with the same tag whose push
-  was shown keeps it. A push in flight while it is withdrawn is still taken
-  back. A withdraw refused to its last attempt is closed still `sent`, with
-  the error.
+  was shown keeps it, and one shown while the withdraw was on its way is
+  shown again after it. A push in flight while it is withdrawn is still
+  taken back. A withdraw refused to its last attempt is closed still
+  `sent`, with the error.
+- `NotificationOut.withdrawn_at` (`GET /notifications`).
+- `NotificationEvent(..., push_ttl=, push_urgency=)`: each push of the event
+  goes with that urgency and with what is left of that Web Push lifetime
+  since the notification (the push sender's hour and `normal` without
+  them); a push still queued (quiet hours, retries) once its `push_ttl` has
+  passed is skipped as stale, and `push_ttl=0` is "now or never" (sent with
+  a TTL of 0). "Coffee is ready" is worth 15 minutes, at `high`. Checked as
+  the push sender checks them.
 
 ### Changed
 
@@ -32,12 +41,6 @@ withdrawn row.
   been withdrawn, past the 14 days of closed delivery rows, so an alarm
   standing for weeks can still be withdrawn from the devices; it goes with
   the notification (90/180 days, 500 per user).
-- `NotificationOut.withdrawn_at` (`GET /notifications`).
-- `NotificationEvent(..., push_ttl=, push_urgency=)`: each push of the event
-  goes with that Web Push lifetime and urgency (the push sender's hour and
-  `normal` without them), and a push still queued (quiet hours) once its
-  `push_ttl` has passed is skipped as stale ("Coffee is ready" is worth
-  15 minutes, at `high`). Checked as the push sender checks them.
 
 ### Changed (may fail a consumer's tests or start)
 

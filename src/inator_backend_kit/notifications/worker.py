@@ -95,7 +95,8 @@ class DeliveryWorker:
     goes out as a withdraw, at once, whatever the quiet hours, the age or the
     user's choices, unless a newer notification with the same tag stands for
     that user and its push was shown (it already replaced this one on the
-    devices). The row stays ``sent``; a withdraw no service took is retried
+    devices); a newer push shown while the withdraw was on its way is shown
+    again after it. The row stays ``sent``; a withdraw no service took is retried
     like a send and, its attempts spent, closed still ``sent`` with the error.
     """
 
@@ -180,17 +181,16 @@ class DeliveryWorker:
         if Channel(row.channel) not in wanted:
             return await self._close(lease, now, Outcome("skipped", "turned off"))
         declared = self.notifier.events[notification.event]
-        worth = STALE_AFTER
-        if row.channel == Channel.PUSH.value and declared.push_ttl is not None:
-            worth = min(worth, timedelta(seconds=declared.push_ttl))
-        if now - as_utc(notification.created_at) > worth:
+        waited = now - as_utc(notification.created_at)
+        lifetime = declared.push_ttl if row.channel == Channel.PUSH.value else None
+        if waited > STALE_AFTER or (lifetime and waited >= timedelta(seconds=lifetime)):
             return await self._close(lease, now, Outcome("skipped", "stale"))
         target = (
             NtfyTarget(settings.ntfy_url, settings.ntfy_token or None)
             if settings is not None and settings.ntfy_url
             else None
         )
-        outcome = await self._send(Channel(row.channel), notification, target)
+        outcome = await self._send(Channel(row.channel), notification, target, waited)
         if outcome.status == "retry":
             return await self._retry(lease, now, outcome)
         if outcome.status == "sent" and row.channel == Channel.PUSH.value:
@@ -225,6 +225,9 @@ class DeliveryWorker:
             return await self._close(lease, now, Outcome("sent", "replaced by a newer notification"))
         report = await self.push.withdraw(notification.user_id, notification.tag)
         if report.delivered:
+            # A newer push of the tag shown meanwhile (by another replica,
+            # after the check above) went with this withdraw: show it again.
+            await self._reshow_newer(notification, now)
             return await self._close(lease, now, Outcome("sent"))
         if report.failed:
             return await self._retry(
@@ -235,6 +238,40 @@ class DeliveryWorker:
                 exhausted_values={"finished_at": now},
             )
         return await self._close(lease, now, Outcome("sent", "no devices to withdraw from"))
+
+    async def _reshow_newer(self, notification: Any, now: datetime) -> None:
+        n, d = self.notifier.tables.notification, self.notifier.tables.delivery
+        async with self.sessions() as session, session.begin():
+            # Locked as a push's close locks its notification: one closing now
+            # is waited for and then seen sent.
+            newer = list(
+                (
+                    await session.execute(
+                        sa.select(n.id)
+                        .where(
+                            n.user_id == notification.user_id,
+                            n.tag == notification.tag,
+                            n.withdrawn_at.is_(None),
+                            sa.tuple_(n.created_at, n.id)
+                            > sa.tuple_(notification.created_at, notification.id),
+                        )
+                        .with_for_update()
+                    )
+                ).scalars()
+            )
+            if not newer:
+                return
+            await session.execute(
+                sa.update(d)
+                .where(
+                    d.notification_id.in_(newer),
+                    d.channel == Channel.PUSH.value,
+                    d.status == "sent",
+                    d.available_at.is_(None),
+                )
+                .values(available_at=now, attempt_count=0, last_error=None)
+                .execution_options(synchronize_session=False)
+            )
 
     async def _retry(
         self,
@@ -256,14 +293,17 @@ class DeliveryWorker:
             )
         return 0
 
-    async def _send(self, channel: Channel, notification: Any, ntfy: NtfyTarget | None) -> Outcome:
+    async def _send(
+        self, channel: Channel, notification: Any, ntfy: NtfyTarget | None, waited: timedelta
+    ) -> Outcome:
         if channel is Channel.PUSH:
             if self.push is None:
                 return Outcome("skipped", "push is off on this server")
             declared = self.notifier.events[notification.event]
             lifetime: dict[str, Any] = {}
             if declared.push_ttl is not None:
-                lifetime["ttl"] = declared.push_ttl
+                # What is left of it: the queue (quiet hours, retries) used the rest.
+                lifetime["ttl"] = max(0, declared.push_ttl - int(waited.total_seconds()))
             if declared.push_urgency is not None:
                 lifetime["urgency"] = declared.push_urgency
             report = await self.push.send(
