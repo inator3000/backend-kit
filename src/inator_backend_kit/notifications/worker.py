@@ -44,9 +44,12 @@ class PushReportLike(Protocol):
 
 
 class PushSending(Protocol):
-    """:class:`~inator_backend_kit.push.PushSender`'s ``send``, as the worker uses it."""
+    """:class:`~inator_backend_kit.push.PushSender`'s ``send`` and ``withdraw``,
+    as the worker uses them."""
 
     def send(self, user_id: Any, title: str, body: str = "", **options: Any) -> Awaitable[PushReportLike]: ...
+
+    def withdraw(self, user_id: Any, tag: str) -> Awaitable[PushReportLike]: ...
 
 
 class NtfyResultLike(Protocol):
@@ -86,6 +89,13 @@ class DeliveryWorker:
     keys, and ``ntfy`` its :class:`NtfySender`, ``None`` for an application
     without ntfy (rows queued for a channel the server lacks are skipped).
     Each ntfy row goes to its user's topic URL as it is when it is sent.
+
+    A withdrawn notification's rows not sent yet are skipped (``withdrawn``);
+    its push row that was sent comes back (:meth:`Notifier.withdraw`) and
+    goes out as a withdraw, at once, whatever the quiet hours, the age or the
+    user's choices, unless a newer notification with the same tag stands for
+    that user (it already replaced this one on the devices). The row stays
+    ``sent``; a withdraw no service took is retried like a send.
     """
 
     notifier: Notifier
@@ -146,6 +156,10 @@ class DeliveryWorker:
             )
         if notification is None:
             return await self._close(lease, now, Outcome("skipped", "notification gone"))
+        if notification.withdrawn_at is not None:
+            if row.channel == Channel.PUSH.value and row.status == "sent":
+                return await self._withdraw(lease, now, notification)
+            return await self._close(lease, now, Outcome("skipped", "withdrawn"))
         if settings is not None:
             ends = quiet_until(
                 now, iana_timezone(settings.time_zone), settings.quiet_from, settings.quiet_to
@@ -173,17 +187,50 @@ class DeliveryWorker:
         )
         outcome = await self._send(Channel(row.channel), notification, target)
         if outcome.status == "retry":
-            exhausted = (lease.attempts or 0) >= self.max_attempts
-            async with self.sessions() as session, session.begin():
-                await self.queue.fail(
-                    session,
-                    lease,
-                    error=outcome.error,
-                    values=_failed(now) if exhausted else None,
-                    now=now,
-                )
-            return 0
+            return await self._retry(lease, now, outcome)
+        if outcome.status == "sent" and row.channel == Channel.PUSH.value:
+            # Withdrawn while it was on its way: shown, so it goes back out as a withdraw.
+            return await self._close(lease, now, outcome, recheck=notification.id)
         return await self._close(lease, now, outcome)
+
+    async def _withdraw(self, lease: Lease, now: datetime, notification: Any) -> int:
+        n = self.notifier.tables.notification
+        if self.push is None:
+            return await self._close(lease, now, Outcome("sent", "push is off on this server"))
+        async with self.sessions() as session:
+            newer = await session.scalar(
+                sa.select(n.id)
+                .where(
+                    n.user_id == notification.user_id,
+                    n.tag == notification.tag,
+                    n.withdrawn_at.is_(None),
+                    sa.tuple_(n.created_at, n.id)
+                    > sa.tuple_(notification.created_at, notification.id),
+                )
+                .limit(1)
+            )
+        if newer is not None:
+            return await self._close(lease, now, Outcome("sent", "replaced by a newer notification"))
+        report = await self.push.withdraw(notification.user_id, notification.tag)
+        if report.delivered:
+            return await self._close(lease, now, Outcome("sent"))
+        if report.failed:
+            return await self._retry(
+                lease, now, Outcome("retry", f"{report.failed} push service(s) did not take the withdraw")
+            )
+        return await self._close(lease, now, Outcome("sent", "no devices to withdraw from"))
+
+    async def _retry(self, lease: Lease, now: datetime, outcome: Outcome) -> int:
+        exhausted = (lease.attempts or 0) >= self.max_attempts
+        async with self.sessions() as session, session.begin():
+            await self.queue.fail(
+                session,
+                lease,
+                error=outcome.error,
+                values=_failed(now) if exhausted else None,
+                now=now,
+            )
+        return 0
 
     async def _send(self, channel: Channel, notification: Any, ntfy: NtfyTarget | None) -> Outcome:
         if channel is Channel.PUSH:
@@ -213,13 +260,27 @@ class DeliveryWorker:
             return Outcome(result.status, result.error)
         return Outcome("skipped", f"no sender for {channel.value}")
 
-    async def _close(self, lease: Lease, now: datetime, outcome: Outcome) -> int:
+    async def _close(
+        self, lease: Lease, now: datetime, outcome: Outcome, *, recheck: Any = None
+    ) -> int:
+        """Close the row. With ``recheck`` (the notification of a push just
+        shown) its row is locked first, as :meth:`Notifier.withdraw` locks
+        it, and a withdraw that came meanwhile reopens the row at once."""
+
+        values: dict[str, Any] = {
+            "status": outcome.status,
+            "finished_at": now,
+            "last_error": outcome.error,
+        }
         async with self.sessions() as session, session.begin():
-            done = await self.queue.complete(
-                session,
-                lease,
-                values={"status": outcome.status, "finished_at": now, "last_error": outcome.error},
-            )
+            if recheck is not None:
+                n = self.notifier.tables.notification
+                withdrawn_at = await session.scalar(
+                    sa.select(n.withdrawn_at).where(n.id == recheck).with_for_update()
+                )
+                if withdrawn_at is not None:
+                    values["available_at"] = now
+            done = await self.queue.complete(session, lease, values=values)
         return 1 if done else 0
 
 

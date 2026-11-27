@@ -1973,7 +1973,12 @@ await notifications.aclose()  # closes the push and ntfy senders' clients
 
 A migration creates the four tables as the mixins define them;
 `notification_preferences` is keyed `(user_id, event, channel)`, in that
-order, which the head-schema check compares.
+order, which the head-schema check compares. An application that created
+`notifications` before 2.12.0 adds `withdrawn_at` in a migration:
+
+```python
+op.add_column("notifications", sa.Column("withdrawn_at", sa.DateTime(timezone=True), nullable=True))
+```
 
 **ntfy** (the `ntfy` extra) delivers to the [ntfy](https://ntfy.sh) phone app,
 which needs no installed PWA. Each user brings their own topic: a topic URL
@@ -2068,6 +2073,19 @@ Notifications offers a random 24-character one.
   `next_quiet_start`) at the `Notifier`'s `clock`: a page can say "Paused
   until 08:00" and look again at either instant.
 - **Links**: `url` is a path on the application's origin only.
+- **Withdraw**: `await notifier.withdraw(session, user_id=user, tag=tag)`, in
+  the caller's transaction like `notify`, takes back the user's notifications
+  with that tag that became wrong (an alarm that cleared). Each stays in the
+  inbox with `withdrawn_at` set (the routes answer it) and read, so the bell
+  stops counting it. A push the devices showed goes out again as
+  `PushSender.withdraw` (the platform table above says where that closes it),
+  at once, whatever the quiet hours, its age or the user's choices; a push or
+  ntfy message not sent yet is never sent (`skipped`, `withdrawn`). ntfy
+  cannot take a message back. A newer notification with the same tag that
+  still stands keeps its push: the old one's withdraw is not sent (it was
+  replaced on the devices already). A push in flight while it is withdrawn is
+  still taken back: the worker locks the notification before it closes the
+  push, as `withdraw` does before it requeues it.
 - **Retention** (`prune`): read rows after 90 days, unread after 180, at most
   500 per user; closed delivery rows after 14 days.
 - **Leaving a workspace**: `forget(user, workspace)` deletes what the user was

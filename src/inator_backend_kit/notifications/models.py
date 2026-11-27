@@ -94,6 +94,8 @@ class NotificationMixin(_UserOwned, UUIDv7PrimaryKeyMixin, CreatedAtMixin):
     ``dedupe_key`` is unique per user: telling a user the same thing twice
     stores it once. ``tag`` groups notifications that replace one another on
     a device (the Web Push tag). ``read_at`` NULL is unread.
+    ``withdrawn_at`` is when :meth:`~.service.Notifier.withdraw` took it
+    back (it became wrong: an alarm that cleared); NULL while it stands.
     """
 
     __workspace_table__: ClassVar[str | None] = "workspaces"
@@ -119,6 +121,7 @@ class NotificationMixin(_UserOwned, UUIDv7PrimaryKeyMixin, CreatedAtMixin):
     dedupe_key: Mapped[str] = mapped_column(String(MAX_DEDUPE_KEY_LENGTH), nullable=False)
     tag: Mapped[str | None] = mapped_column(String(MAX_TAG_LENGTH), nullable=True)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     @declared_attr.directive
     def __table_args__(cls) -> tuple[Any, ...]:

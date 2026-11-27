@@ -46,6 +46,7 @@ class NotificationOut(StrictResponseModel):
     workspace_id: UUID | None
     created_at: datetime
     read_at: datetime | None
+    withdrawn_at: datetime | None
 
 
 class NotificationPageOut(StrictResponseModel):

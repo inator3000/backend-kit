@@ -302,6 +302,67 @@ class Notifier:
             await session.flush()
         return new_id
 
+    async def withdraw(
+        self,
+        session: AsyncSession,
+        *,
+        user_id: Any,
+        tag: str,
+        now: datetime | None = None,
+    ) -> int:
+        """Take back ``user_id``'s notifications with ``tag`` that became
+        wrong (an alarm that cleared); returns how many were withdrawn.
+
+        Each stays in the inbox with ``withdrawn_at`` set, and read: the bell
+        stops counting it. A push the devices already showed goes out again
+        as a withdraw (:meth:`~inator_backend_kit.push.PushSender.withdraw`,
+        at once, quiet hours or not); a push or ntfy message not sent yet is
+        never sent. ntfy cannot take a message back. Nothing is committed:
+        the caller's transaction carries it, as with :meth:`notify`.
+        """
+
+        if not tag or len(tag) > MAX_TAG_LENGTH:
+            raise ValueError(f"tag must be 1 to {MAX_TAG_LENGTH} characters")
+        now = now or self.clock()
+        n, d = self.tables.notification, self.tables.delivery
+        # The notification rows first: the worker closing a push locks them
+        # first too, so a push in flight now is either requeued below or
+        # seen withdrawn when the worker closes it.
+        withdrawn = list(
+            (
+                await session.execute(
+                    sa.update(n)
+                    .where(n.user_id == user_id, n.tag == tag, n.withdrawn_at.is_(None))
+                    .values(
+                        withdrawn_at=now,
+                        read_at=sa.case((n.read_at.is_(None), now), else_=n.read_at),
+                    )
+                    .returning(n.id)
+                    .execution_options(synchronize_session=False)
+                )
+            ).scalars()
+        )
+        if not withdrawn:
+            return 0
+        await session.execute(
+            sa.update(d)
+            .where(
+                d.notification_id.in_(withdrawn),
+                d.channel == Channel.PUSH.value,
+                d.status == "sent",
+                d.available_at.is_(None),
+            )
+            .values(
+                available_at=now,
+                attempt_count=0,
+                lease_token=None,
+                lease_expires_at=None,
+                last_error=None,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        return len(withdrawn)
+
     async def formatter_for(self, session: AsyncSession, user_id: Any) -> DateTimeFormatter:
         """How ``user_id`` wants dates written: their preferences (all Auto
         without ``preferences_model``); without a zone of their own or their

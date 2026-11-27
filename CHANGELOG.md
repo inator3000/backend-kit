@@ -5,6 +5,39 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+A minor release: the Notifier can take a notification back. An alarm that
+cleared leaves the devices its push reached and stays in the inbox marked
+withdrawn. An application on the notification mixins must add one nullable
+column before it bumps the pin (see Upgrading); the UI kit 2.34.0 shows a
+withdrawn row.
+
+### Added
+
+- `Notifier.withdraw(session, *, user_id, tag, now=None)`, in the caller's
+  transaction like `notify`: the user's notifications with that tag that
+  stand get `withdrawn_at` and are marked read (the bell stops counting
+  them); returns how many. Their push that was shown goes out again as
+  `PushSender.withdraw`, at once (no quiet hours, no stale cut, no channel
+  check); a push or ntfy message not sent yet is skipped (`withdrawn`) and
+  never sent; a newer standing notification with the same tag keeps its
+  push. A push in flight while it is withdrawn is still taken back.
+- `NotificationOut.withdrawn_at` (`GET /notifications`).
+
+### Changed (may fail a consumer's tests or start)
+
+- `NotificationMixin` maps `withdrawn_at` (`DateTime(timezone=True)`,
+  nullable). An application on the mixin that bumps to 2.12.0 without it
+  fails the head-schema check at start and the inbox queries.
+- `DeliveryWorker`'s `PushSending` protocol has `withdraw(user_id, tag)`
+  (`PushSender` has it); a test double passed as `push` needs it only when a
+  notification is withdrawn.
+
+### Upgrading
+
+Add the column in a migration in the same change that bumps the pin
+(README "Notifications" has the `op.add_column` line). Existing rows stay
+NULL: nothing was withdrawn before.
+
 ## 2.12.1 — 2026-11-27
 
 A patch release for an application's cross-workspace probe. No migration.
