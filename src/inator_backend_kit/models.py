@@ -465,6 +465,23 @@ class BrowserSessionClientMixin:
     ip_address: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
 
 
+class BrowserSessionSignInMixin:
+    """How a session signed in, for the account's sessions list.
+
+    Optional and additive, like ``BrowserSessionClientMixin``: an application
+    adds it next to its ``*BrowserSessionMixin`` together with a migration
+    that adds the two nullable columns. The kit records the method when it
+    starts a session (``password`` for a password sign-in or registration,
+    ``sso`` for single sign-on) and, for single sign-on, the provider's name
+    as its login button shows it (``OIDC_BUTTON_LABEL``, e.g. "Authentik").
+    A refresh keeps both. Sessions from before the columns existed have
+    neither.
+    """
+
+    auth_method: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    auth_provider: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+
 class _InviteCodeFieldsMixin:
     code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     note: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)

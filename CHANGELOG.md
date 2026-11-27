@@ -5,6 +5,36 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Added
+
+- How each browser session signed in, in `GET /auth/sessions`
+  (`BrowserSessionOut.auth_method`: `password` or `sso`, and
+  `auth_provider`: the single sign-on provider's name, its login button's
+  `OIDC_BUTTON_LABEL`, e.g. "Authentik"; ui-kit shows it as a chip in
+  Settings → Security → Sessions). It comes from `BrowserSessionSignInMixin`:
+  two nullable columns, `auth_method VARCHAR(16)` and
+  `auth_provider VARCHAR(64)`, recorded when the session starts (password
+  login and registration, a bootstrap or invited one included: `password`;
+  a single sign-on callback, auto-registration included: `sso`) and kept by
+  every refresh. Optional, like `BrowserSessionClientMixin`: without it, and
+  for a session that started before the migration, both are `null`. A
+  method this kit does not know (written by a later kit) lists as `null`.
+
+### Fixed
+
+- A single sign-on session records its browser and address
+  (`BrowserSessionClientMixin`) at the sign-in itself; before, it had none
+  until its first refresh, so the sessions list showed it without a device
+  for up to the access-token lifetime.
+
+### Upgrading
+
+- Nothing is required: the two fields appear in the OpenAPI as optional
+  (regenerate a tracked copy). For the sign-in method add
+  `BrowserSessionSignInMixin` to the session model with its add-only
+  migration (README, "Secure browser sessions"); with exactly those column types
+  autogenerate stays clean.
+
 ## 2.10.1 — 2026-11-27
 
 A patch release: SQLite savepoints stay inside their session's transaction.

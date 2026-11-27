@@ -63,6 +63,25 @@ class SessionClient:
         )
 
 
+# How a session signed in (``BrowserSessionSignInMixin.auth_method``).
+SIGN_IN_PASSWORD = "password"
+SIGN_IN_SSO = "sso"
+_SIGN_IN_METHODS = frozenset({SIGN_IN_PASSWORD, SIGN_IN_SSO})
+# Longest provider name kept: the login button label's limit.
+_AUTH_PROVIDER_MAX_LENGTH = 64
+
+
+@dataclass(frozen=True)
+class SessionSignIn:
+    """How a session signed in: the method and, for single sign-on, the provider's name."""
+
+    method: str
+    provider: str | None = None
+
+
+PASSWORD_SIGN_IN = SessionSignIn(SIGN_IN_PASSWORD)
+
+
 @dataclass(frozen=True)
 class _BrowserAuthRuntime:
     """Bound browser refresh-family operations for one auth router."""
@@ -95,6 +114,20 @@ class _BrowserAuthRuntime:
         if client is None or not self.records_client:
             return {}
         return {"user_agent": client.user_agent, "ip_address": client.ip_address}
+
+    @property
+    def records_sign_in(self) -> bool:
+        """Whether the session table has ``BrowserSessionSignInMixin``'s columns."""
+
+        return hasattr(self.session_model, "auth_method") and hasattr(
+            self.session_model, "auth_provider"
+        )
+
+    def _sign_in_values(self, sign_in: SessionSignIn | None) -> dict[str, Any]:
+        if sign_in is None or not self.records_sign_in:
+            return {}
+        provider = sign_in.provider[:_AUTH_PROVIDER_MAX_LENGTH] if sign_in.provider else None
+        return {"auth_method": sign_in.method, "auth_provider": provider}
 
     async def _revoke_api_tokens(self, user_id: EntityId, db: AsyncSession) -> None:
         """Delete every API token of the user, in the caller's transaction.
@@ -299,6 +332,7 @@ class _BrowserAuthRuntime:
         db: AsyncSession,
         *,
         client: SessionClient | None = None,
+        sign_in: SessionSignIn | None = None,
     ) -> tuple[str, datetime]:
         family_expires_at = self._new_family_expiry()
         token_id = secrets.token_urlsafe(32)
@@ -308,6 +342,7 @@ class _BrowserAuthRuntime:
             expires_at=family_expires_at,
             revoked_at=None,
             **self._client_values(client),
+            **self._sign_in_values(sign_in),
         )
         db.add(session)
         await db.flush()
@@ -579,12 +614,17 @@ class _BrowserAuthRuntime:
             .all()
         )
         records_client = self.records_client
+        records_sign_in = self.records_sign_in
         listed: list[dict[str, Any]] = []
         for row in rows:
             user_agent = row.user_agent if records_client else None
             parsed = parse_user_agent(user_agent)
             created_at = self._as_utc(row.created_at)
             last_active_at = self._as_utc(row.updated_at or row.created_at)
+            # A method this kit does not know (written by a later one) lists as none.
+            method = row.auth_method if records_sign_in else None
+            if method not in _SIGN_IN_METHODS:
+                method = None
             listed.append(
                 {
                     "id": str(row.id),
@@ -597,6 +637,8 @@ class _BrowserAuthRuntime:
                     "browser": parsed.browser,
                     "os": parsed.os,
                     "device": parsed.device,
+                    "auth_method": method,
+                    "auth_provider": row.auth_provider if method == SIGN_IN_SSO else None,
                 }
             )
         await db.rollback()

@@ -53,6 +53,7 @@ from .errors import (
     SsoNotConfigured,
     SsoProviderUnavailable,
 )
+from .._auth_session_runtime import SIGN_IN_SSO, SessionClient, SessionSignIn
 from .ports import OidcProviderPort, SessionIssuer
 from .provider import ASYMMETRIC_KEY_TYPES, OidcError, VerifiedIdentity
 from .settings import DEFAULT_SLUG, ProviderSettings
@@ -356,8 +357,13 @@ class OidcService:
         code: str | None,
         error: str | None,
         rate_limited: bool,
+        client: SessionClient | None = None,
     ) -> Redirect:
-        """Back from the provider: sign in, link or register, and say where to go."""
+        """Back from the provider: sign in, link or register, and say where to go.
+
+        ``client`` is the browser that came back, recorded on the session it
+        starts (``BrowserSessionClientMixin``).
+        """
 
         attempt = unseal(sealed_attempt, self._f.state_key)
         linking = attempt is not None and attempt.intent == "link"
@@ -396,7 +402,7 @@ class OidcService:
             return fail(exc.code)
         if linking:
             return await self._link(slug, attempt, provider, verified, fail)
-        return await self._sign_in(slug, attempt, provider, verified, fail)
+        return await self._sign_in(slug, attempt, provider, verified, fail, client)
 
     async def _link(
         self,
@@ -436,6 +442,7 @@ class OidcService:
         provider: ProviderSettings,
         verified: VerifiedIdentity,
         fail: Callable[[str], Redirect],
+        client: SessionClient | None = None,
     ) -> Redirect:
         now = datetime.fromtimestamp(self._cfg.clock(), timezone.utc)
         async with self._unit_of_work() as uow:
@@ -461,7 +468,12 @@ class OidcService:
                 except IntegrityError:
                     # A concurrent first sign-in of the same identity, or a name taken meanwhile.
                     return fail("registration_unavailable")
-            session = await self._f.new_session(user.id, uow.session)
+            session = await self._f.new_session(
+                user.id,
+                uow.session,
+                client=client,
+                sign_in=SessionSignIn(SIGN_IN_SSO, provider.label),
+            )
             await uow.commit()
         return Redirect(slug, attempt.next_path, clear_state=True, session=session)
 

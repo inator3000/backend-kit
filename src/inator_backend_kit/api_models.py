@@ -126,6 +126,12 @@ class BrowserSessionOut(StrictResponseModel):
     its last refresh, and ``None`` for an application without
     ``BrowserSessionClientMixin`` or a session that has not refreshed since
     the application added it.
+
+    ``auth_method`` is how the session signed in: ``password`` (a password
+    sign-in or registration) or ``sso`` (single sign-on), and
+    ``auth_provider`` the single sign-on provider's name (its login button's
+    label, e.g. "Authentik"). Both are ``None`` for an application without
+    ``BrowserSessionSignInMixin`` and for a session that started before it.
     """
 
     id: str
@@ -138,6 +144,8 @@ class BrowserSessionOut(StrictResponseModel):
     browser: str | None = None
     os: str | None = None
     device: Literal["desktop", "mobile", "tablet"] | None = None
+    auth_method: Literal["password", "sso"] | None = None
+    auth_provider: str | None = None
 
 
 class BrowserSessionsRevokedOut(StrictResponseModel):

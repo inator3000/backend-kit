@@ -102,7 +102,7 @@ from ._auth_browser import (
     browser_session_config_from_env as browser_session_config_from_env,
     cleanup_browser_sessions,
 )
-from ._auth_session_runtime import SessionClient, _BrowserAuthRuntime
+from ._auth_session_runtime import PASSWORD_SIGN_IN, SessionClient, _BrowserAuthRuntime
 from ._auth_models import (
     AUTH_PROFILE_FIELD_MAX_LENGTHS as AUTH_PROFILE_FIELD_MAX_LENGTHS,
     BCRYPT_PASSWORD_MAX_BYTES as BCRYPT_PASSWORD_MAX_BYTES,
@@ -840,8 +840,10 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     ) -> tuple[str, datetime]:
         if browser_runtime is None:
             raise RuntimeError("Browser session persistence is not configured")
+        # Registration and login both sign in with a password; single
+        # sign-on starts its sessions in the oidc feature.
         return await browser_runtime.new_session(
-            user_id, db, client=SessionClient.of(request)
+            user_id, db, client=SessionClient.of(request), sign_in=PASSWORD_SIGN_IN
         )
 
     def _decode_refresh_claims(refresh_token: str) -> dict[str, Any]:

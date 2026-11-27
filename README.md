@@ -3913,6 +3913,32 @@ release, a migration that adds two nullable columns: `user_agent VARCHAR(512)`
 and `ip_address VARCHAR(64)`. Nothing else changes; leaving it out keeps the
 list without them.
 
+For how each session signed in (2.11.0+: a "Password" or "SSO"/provider chip
+in ui-kit's Sessions page) add `BrowserSessionSignInMixin` the same way
+(`class BrowserSession(UUIDv7BrowserSessionMixin, BrowserSessionClientMixin,
+BrowserSessionSignInMixin, Base)`) with a migration that adds two nullable
+columns, `auth_method VARCHAR(16)` and `auth_provider VARCHAR(64)`:
+
+```python
+def upgrade() -> None:
+    with op.batch_alter_table("browser_sessions") as batch:
+        batch.add_column(sa.Column("auth_method", sa.String(length=16), nullable=True))
+        batch.add_column(sa.Column("auth_provider", sa.String(length=64), nullable=True))
+
+
+def downgrade() -> None:
+    with op.batch_alter_table("browser_sessions") as batch:
+        batch.drop_column("auth_provider")
+        batch.drop_column("auth_method")
+```
+
+With exactly those types `alembic revision --autogenerate` finds nothing more
+to do. The kit records `password` for a password login or registration and
+`sso` plus the provider's name (`OIDC_BUTTON_LABEL`) for single sign-on;
+refresh rotation keeps both. Sessions that started before the migration list
+`null` for both until they end (a refresh does not fill them in: the kit
+cannot know how they signed in).
+
 Deploy that migration before enabling `BrowserSessionConfig`; the router fails
 fast when `session_model` is missing or does not expose the required fields.
 `create_auth_router()` refuses to start when `AuthConfig.get_current_user`, and
@@ -3991,10 +4017,14 @@ In this mode:
   `ip_address`), which an application adds to its session model with a
   migration that only adds them. The kit records both at sign-in and at
   every refresh (`request.client`: behind a proxy, configure the ASGI
-  server's trusted proxies, uvicorn's `FORWARDED_ALLOW_IPS`); a single
-  sign-on session gets them at its first refresh. Without the mixin, or for
-  a session from before the migration until its next refresh, the list has
-  the times and `null` for the rest;
+  server's trusted proxies, uvicorn's `FORWARDED_ALLOW_IPS`), a single
+  sign-on session included (2.11.0+; before, at its first refresh). How the
+  session signed in (`auth_method`: `password` or `sso`, and `auth_provider`,
+  the single sign-on provider's name) comes from `BrowserSessionSignInMixin`,
+  two more nullable columns added the same way. Without the mixins the list
+  has the times and `null` for the rest; a session from before a migration
+  gets its device and address at its next refresh and keeps `null` for how
+  it signed in;
 - every access token names the browser session it was issued for (`sid`).
   Dependencies built with `browser_session_model` (`create_backend_dependencies`,
   `make_get_current_user`, `make_jwt_or_token_auth`) accept it only while that
