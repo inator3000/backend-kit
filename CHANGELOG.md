@@ -5,6 +5,12 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.11.0 — 2026-11-27
+
+A minor release: each browser session says how it signed in (password or
+single sign-on, with the provider's name). Additive: no migration is
+required.
+
 ### Added
 
 - How each browser session signed in, in `GET /auth/sessions`
