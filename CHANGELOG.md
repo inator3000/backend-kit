@@ -21,8 +21,17 @@ withdrawn row.
   them); returns how many. Their push that was shown goes out again as
   `PushSender.withdraw`, at once (no quiet hours, no stale cut, no channel
   check); a push or ntfy message not sent yet is skipped (`withdrawn`) and
-  never sent; a newer standing notification with the same tag keeps its
-  push. A push in flight while it is withdrawn is still taken back.
+  never sent; a newer standing notification with the same tag whose push
+  was shown keeps it. A push in flight while it is withdrawn is still taken
+  back. A withdraw refused to its last attempt is closed still `sent`, with
+  the error.
+
+### Changed
+
+- `prune` keeps the shown push row of a tagged notification that has not
+  been withdrawn, past the 14 days of closed delivery rows, so an alarm
+  standing for weeks can still be withdrawn from the devices; it goes with
+  the notification (90/180 days, 500 per user).
 - `NotificationOut.withdrawn_at` (`GET /notifications`).
 
 ### Changed (may fail a consumer's tests or start)

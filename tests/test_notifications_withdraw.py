@@ -166,25 +166,27 @@ async def test_a_withdraw_is_sent_at_once_in_quiet_hours_and_days_later(db) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_withdraw_after_a_newer_notification_with_the_tag_leaves_the_newer_one(db) -> None:
+async def test_a_withdraw_retried_after_a_newer_push_with_the_tag_was_shown_leaves_it(db) -> None:
     n = notifier()
     user = await a_user(db)
     await tell(db, n, user, "alarm:1", event="maintenance.digest", tag=ALARM)
     push = FakePush()
-    worker = DeliveryWorker(n, db, push)
+    worker = DeliveryWorker(n, db, push, backoff=lambda attempts: 60.0)
     await worker.run_once(T0)
     await withdraw(db, n, user, now=T0 + timedelta(minutes=1))
-    # The alarm stands again before the worker came round: the new push
-    # replaces the old one on the device, and the old one's withdraw must not
-    # close the new one.
+    push.answers = [Report(failed=1)]
+    await worker.run_once(T0 + timedelta(minutes=1))
+    # The alarm stood again and its push was shown before the withdraw's
+    # retry: it replaced the old one on the devices, and the retry must not
+    # close it.
     await tell(
-        db, n, user, "alarm:2", event="maintenance.digest", tag=ALARM, now=T0 + timedelta(minutes=2)
+        db, n, user, "alarm:2", event="maintenance.digest", tag=ALARM, now=T0 + timedelta(seconds=90)
     )
+    await worker.run_once(T0 + timedelta(seconds=90))
     await worker.run_once(T0 + timedelta(minutes=3))
-    assert push.withdrawn == []
+    assert push.withdrawn == [(user, ALARM)]  # the refused attempt only
     assert [shown["tag"] for shown in push.shown] == [ALARM, ALARM]
-    rows = {row.status for row in await push_rows(db)}
-    assert rows <= {"sent", "skipped"}
+    assert all(row.available_at is None for row in await push_rows(db))
 
 
 @pytest.mark.asyncio
@@ -232,3 +234,60 @@ async def test_the_inbox_route_says_when_a_notification_was_withdrawn(db) -> Non
         ("Change the filter", False),
         ("Change the filter", True),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_newer_notification_still_queued_does_not_save_the_old_push_from_its_withdraw(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    await tell(db, n, user, "alarm:1", event="maintenance.digest", tag=ALARM)
+    push = FakePush()
+    worker = DeliveryWorker(n, db, push)
+    await worker.run_once(T0)
+    await withdraw(db, n, user, now=T0 + timedelta(minutes=1))
+    async with db() as session, session.begin():
+        await n.set_quiet_hours(session, user, QuietHours(time(9, 2), time(12, 0), "UTC"))
+    # The alarm stands again inside quiet hours: its push waits for 12:00,
+    # so nothing has replaced the first one on the devices yet.
+    await tell(
+        db, n, user, "alarm:2", event="maintenance.digest", tag=ALARM, now=T0 + timedelta(minutes=2)
+    )
+    await worker.run_once(T0 + timedelta(minutes=3))
+    assert push.withdrawn == [(user, ALARM)]
+    assert len(push.shown) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_alarm_standing_past_the_delivery_retention_still_leaves_the_devices(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    await tell(db, n, user, "alarm:1", event="maintenance.digest", tag=ALARM)
+    await tell(db, n, user, "digest:1", event="maintenance.digest")
+    push = FakePush()
+    worker = DeliveryWorker(n, db, push)
+    await worker.run_once(T0)
+    later = T0 + timedelta(days=15)
+    async with db() as session, session.begin():
+        await n.prune(session, now=later)
+    # The untagged push's closed row went; the standing alarm's stays.
+    assert len(await push_rows(db)) == 1
+    assert await withdraw(db, n, user, now=later) == 1
+    assert await worker.run_once(later) == 1
+    assert push.withdrawn == [(user, ALARM)]
+
+
+@pytest.mark.asyncio
+async def test_a_withdraw_refused_to_the_last_attempt_ends_closed_and_still_sent(db) -> None:
+    n = notifier()
+    user = await a_user(db)
+    await tell(db, n, user, "alarm:1", event="maintenance.digest", tag=ALARM)
+    push = FakePush()
+    worker = DeliveryWorker(n, db, push, max_attempts=2, backoff=lambda attempts: 60.0)
+    await worker.run_once(T0)
+    await withdraw(db, n, user, now=T0 + timedelta(minutes=1))
+    push.answers = [Report(failed=1), Report(failed=1)]
+    await worker.run_once(T0 + timedelta(minutes=1))
+    await worker.run_once(T0 + timedelta(minutes=3))
+    [row] = await push_rows(db)
+    assert (row.status, row.available_at) == ("sent", None)
+    assert "did not take the withdraw" in row.last_error

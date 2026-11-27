@@ -747,10 +747,20 @@ class Notifier:
             )
         )
         deleted += int(result.rowcount or 0)
+        # A push shown for a tagged notification that still stands is kept:
+        # withdrawing it later finds the row to send the withdraw through.
+        shown_and_standing = sa.and_(
+            d.channel == Channel.PUSH.value,
+            d.status == "sent",
+            sa.exists().where(
+                n.id == d.notification_id, n.tag.is_not(None), n.withdrawn_at.is_(None)
+            ),
+        )
         await session.execute(
             sa.delete(d).where(
                 d.available_at.is_(None),
                 sa.func.coalesce(d.finished_at, d.created_at) < now - DELIVERY_RETENTION,
+                sa.not_(shown_and_standing),
             )
         )
         return deleted

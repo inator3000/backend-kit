@@ -2082,12 +2082,18 @@ Notifications offers a random 24-character one.
   at once, whatever the quiet hours, its age or the user's choices; a push or
   ntfy message not sent yet is never sent (`skipped`, `withdrawn`). ntfy
   cannot take a message back. A newer notification with the same tag that
-  still stands keeps its push: the old one's withdraw is not sent (it was
-  replaced on the devices already). A push in flight while it is withdrawn is
-  still taken back: the worker locks the notification before it closes the
-  push, as `withdraw` does before it requeues it.
+  still stands and whose push was shown keeps it: the old one's withdraw is
+  not sent (it was replaced on the devices already); a newer push still
+  queued (quiet hours) does not stop it. A push in flight while it is
+  withdrawn is still taken back: the worker locks the notification before it
+  closes the push, as `withdraw` does before it requeues it. A withdraw the
+  push services keep refusing is retried like a send and, its attempts
+  spent, closed still `sent` with the error. `prune` keeps the push row of a
+  tagged notification that stands (an alarm left for weeks can still be
+  withdrawn) until the notification itself goes.
 - **Retention** (`prune`): read rows after 90 days, unread after 180, at most
-  500 per user; closed delivery rows after 14 days.
+  500 per user; closed delivery rows after 14 days, but the shown push of a
+  tagged notification that stands (it may still be withdrawn).
 - **Leaving a workspace**: `forget(user, workspace)` deletes what the user was
   told about it and its queued deliveries.
 - **Secrets**: the VAPID key (`push`) lives in the installation's key file

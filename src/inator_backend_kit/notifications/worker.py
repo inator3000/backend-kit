@@ -94,8 +94,9 @@ class DeliveryWorker:
     its push row that was sent comes back (:meth:`Notifier.withdraw`) and
     goes out as a withdraw, at once, whatever the quiet hours, the age or the
     user's choices, unless a newer notification with the same tag stands for
-    that user (it already replaced this one on the devices). The row stays
-    ``sent``; a withdraw no service took is retried like a send.
+    that user and its push was shown (it already replaced this one on the
+    devices). The row stays ``sent``; a withdraw no service took is retried
+    like a send and, its attempts spent, closed still ``sent`` with the error.
     """
 
     notifier: Notifier
@@ -194,7 +195,7 @@ class DeliveryWorker:
         return await self._close(lease, now, outcome)
 
     async def _withdraw(self, lease: Lease, now: datetime, notification: Any) -> int:
-        n = self.notifier.tables.notification
+        n, d = self.notifier.tables.notification, self.notifier.tables.delivery
         if self.push is None:
             return await self._close(lease, now, Outcome("sent", "push is off on this server"))
         async with self.sessions() as session:
@@ -206,6 +207,13 @@ class DeliveryWorker:
                     n.withdrawn_at.is_(None),
                     sa.tuple_(n.created_at, n.id)
                     > sa.tuple_(notification.created_at, notification.id),
+                    # Only a newer push the devices showed replaced this one;
+                    # one still queued (quiet hours) has not, and may never.
+                    sa.exists().where(
+                        d.notification_id == n.id,
+                        d.channel == Channel.PUSH.value,
+                        d.status == "sent",
+                    ),
                 )
                 .limit(1)
             )
@@ -216,18 +224,30 @@ class DeliveryWorker:
             return await self._close(lease, now, Outcome("sent"))
         if report.failed:
             return await self._retry(
-                lease, now, Outcome("retry", f"{report.failed} push service(s) did not take the withdraw")
+                lease,
+                now,
+                Outcome("retry", f"{report.failed} push service(s) did not take the withdraw"),
+                # Spent: closed, still `sent` (the push was shown), the error kept.
+                exhausted_values={"finished_at": now},
             )
         return await self._close(lease, now, Outcome("sent", "no devices to withdraw from"))
 
-    async def _retry(self, lease: Lease, now: datetime, outcome: Outcome) -> int:
+    async def _retry(
+        self,
+        lease: Lease,
+        now: datetime,
+        outcome: Outcome,
+        *,
+        exhausted_values: dict[str, Any] | None = None,
+    ) -> int:
         exhausted = (lease.attempts or 0) >= self.max_attempts
+        spent = exhausted_values if exhausted_values is not None else _failed(now)
         async with self.sessions() as session, session.begin():
             await self.queue.fail(
                 session,
                 lease,
                 error=outcome.error,
-                values=_failed(now) if exhausted else None,
+                values=spent if exhausted else None,
                 now=now,
             )
         return 0
