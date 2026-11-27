@@ -5,6 +5,20 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.11.1 — 2026-11-27
+
+A patch release: a long single sign-on provider name no longer breaks
+single sign-on for an application with `BrowserSessionSignInMixin`. No
+migration and no API change.
+
+### Fixed
+
+- A `ProviderSettings` built in code (not read from `OIDC_BUTTON_LABEL`,
+  which start-up already limits to 64 characters) with a longer `label`:
+  the session's `auth_provider` keeps its first 64 characters. Before, on
+  PostgreSQL, the insert overflowed `VARCHAR(64)` and every single sign-on
+  failed.
+
 ## 2.11.0 — 2026-11-27
 
 A minor release: each browser session says how it signed in (password or
