@@ -261,22 +261,88 @@ def _enable_sqlite_foreign_keys(
         cursor.close()
 
 
-def _begin_before_a_lone_sqlite_savepoint(connection: Any, _name: object) -> None:
-    """Puts a savepoint inside its session's transaction on SQLite.
+_SAVEPOINT_TRANSACTION = "inator_backend_kit.sqlite_savepoint_transaction"
+
+
+def _nest_sqlite_savepoints(engine: Any) -> None:
+    """Keeps a savepoint inside its session's transaction on a SQLite engine.
 
     pysqlite only begins a transaction before an INSERT, UPDATE or DELETE, so
     a session that had only read sends SAVEPOINT with no transaction around
     it. SQLite then starts one for the savepoint alone, and releasing the
     savepoint commits it: its writes were public at once and outlived the
-    session's rollback. ``BEGIN`` first keeps the savepoint nested in a
-    transaction that commits or rolls back with the session, as on PostgreSQL.
-    SAVEPOINT already started a deferred transaction, so the locks taken are
-    the same; reads outside any savepoint stay in pysqlite's autocommit as
-    before (beginning every transaction would hold read locks across awaits).
+    session's rollback. Here ``BEGIN`` comes first, so the savepoint is
+    nested in a transaction that commits or rolls back with the session, as
+    on PostgreSQL. SAVEPOINT already began a deferred transaction, so the
+    locks taken are the same. How long they are held:
+
+    - a savepoint that wrote keeps its locks until the session commits or
+      rolls back (its writes are the session's, as on PostgreSQL);
+    - one that only read ends that transaction as it is released or rolled
+      back, as SQLite did before: a search in a savepoint holds no SHARED
+      lock against another session's commit afterwards;
+    - reads outside any savepoint stay in pysqlite's autocommit (beginning
+      every transaction would hold read locks across awaits, and two
+      sessions in one request would wait out the busy timeout);
+    - a connection in AUTOCOMMIT is left alone: nothing would commit the
+      ``BEGIN``, so a savepoint commits on release there, as asked.
+
+    ``engine`` is the sync engine (``AsyncEngine.sync_engine``).
     """
 
-    if not connection.connection.driver_connection.in_transaction:
+    def opened(connection: Any, _name: object) -> None:
+        info = connection.connection.info
+        state = info.get(_SAVEPOINT_TRANSACTION)
+        if state is not None:
+            state["depth"] += 1
+            return
+        driver = connection.connection.driver_connection
+        if driver.in_transaction or driver.isolation_level is None:
+            return
         connection.exec_driver_sql("BEGIN")
+        info[_SAVEPOINT_TRANSACTION] = {
+            "depth": 1,
+            "changes": driver.total_changes,
+            "end": False,
+        }
+
+    def closing(connection: Any, _name: object, _context: object = None) -> None:
+        info = connection.connection.info
+        state = info.get(_SAVEPOINT_TRANSACTION)
+        if state is None:
+            return
+        state["depth"] -= 1
+        if state["depth"] > 0:
+            return
+        if connection.connection.driver_connection.total_changes == state["changes"]:
+            state["end"] = True  # once the RELEASE / ROLLBACK TO has run
+        else:
+            del info[_SAVEPOINT_TRANSACTION]
+
+    def closed(
+        connection: Any,
+        _cursor: object,
+        statement: str,
+        *_rest: object,
+    ) -> None:
+        if not statement.startswith(("RELEASE SAVEPOINT", "ROLLBACK TO SAVEPOINT")):
+            return
+        info = connection.connection.info
+        state = info.get(_SAVEPOINT_TRANSACTION)
+        if state is not None and state["end"]:
+            del info[_SAVEPOINT_TRANSACTION]
+            # Only read since BEGIN: ending it changes nothing but the locks.
+            connection.connection.dbapi_connection.commit()
+
+    def ended(connection: Any) -> None:
+        connection.connection.info.pop(_SAVEPOINT_TRANSACTION, None)
+
+    event.listen(engine, "savepoint", opened)
+    event.listen(engine, "release_savepoint", closing)
+    event.listen(engine, "rollback_savepoint", closing)
+    event.listen(engine, "after_cursor_execute", closed)
+    event.listen(engine, "commit", ended)
+    event.listen(engine, "rollback", ended)
 
 
 def _session_settings_listener(
@@ -365,11 +431,7 @@ def create_async_session_bundle(
             config=resolved.pool_pressure,
         )
     if is_sqlite:
-        event.listen(
-            engine.sync_engine,
-            "savepoint",
-            _begin_before_a_lone_sqlite_savepoint,
-        )
+        _nest_sqlite_savepoints(engine.sync_engine)
 
     session_factory = async_sessionmaker(
         engine,

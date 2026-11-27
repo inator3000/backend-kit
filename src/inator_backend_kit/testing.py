@@ -53,12 +53,12 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, URL, make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from .database import _nest_sqlite_savepoints
 from .database_locale import (
     unicode_case_folding_problem,
     unicode_character_type_problem,
 )
 from .env import env_bool
-from .database import _begin_before_a_lone_sqlite_savepoint
 from .migrations import resolve_sync_database_url
 
 _T = TypeVar("_T")
@@ -81,7 +81,7 @@ def _configure_test_sqlite(engine: sa.Engine) -> None:
             cursor.close()
 
     # A savepoint nests in its session's transaction, as with the app's engine.
-    sa.event.listen(engine, "savepoint", _begin_before_a_lone_sqlite_savepoint)
+    _nest_sqlite_savepoints(engine)
 
 
 def sqlite_test_engine(path: str | Path, **engine_options: Any) -> AsyncEngine:
