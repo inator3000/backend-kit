@@ -45,7 +45,9 @@ class FakePush:
     withdrawn: list[tuple[Any, str]] = field(default_factory=list)
     during_send: Any = None
 
-    async def send(self, user_id: Any, title: str, body: str = "", **options: Any) -> Report:
+    async def send(
+        self, user_id: Any, title: str, body: str = "", **options: Any
+    ) -> Report:
         self.shown.append({"user": user_id, "title": title, "body": body, **options})
         if self.during_send is not None:
             await self.during_send()
@@ -72,12 +74,16 @@ async def withdraw(sessions, n, user: UUID, tag: str = ALARM, now=T0) -> int:
 
 async def push_rows(sessions) -> list[Any]:
     async with sessions() as session:
-        query = sa.select(NotificationDelivery).where(NotificationDelivery.channel == "push")
+        query = sa.select(NotificationDelivery).where(
+            NotificationDelivery.channel == "push"
+        )
         return list((await session.execute(query)).scalars())
 
 
 @pytest.mark.asyncio
-async def test_a_withdrawn_alarm_leaves_the_devices_it_reached_and_stays_in_the_inbox(db) -> None:
+async def test_a_withdrawn_alarm_leaves_the_devices_it_reached_and_stays_in_the_inbox(
+    db,
+) -> None:
     n = notifier()
     user = await a_user(db)
     told = await tell(db, n, user, "alarm:1", event="maintenance.digest", tag=ALARM)
@@ -120,20 +126,36 @@ async def test_a_push_not_sent_yet_never_rings_once_withdrawn(db) -> None:
     n = notifier()
     user = await a_user(db)
     async with db() as session, session.begin():
-        await n.set_quiet_hours(session, user, QuietHours(time(10, 0), time(12, 0), "UTC"))
+        await n.set_quiet_hours(
+            session, user, QuietHours(time(10, 0), time(12, 0), "UTC")
+        )
     # Told inside quiet hours: the push waits for 12:00.
-    await tell(db, n, user, "alarm:1", event="maintenance.digest", tag=ALARM, now=T0.replace(hour=10))
+    await tell(
+        db,
+        n,
+        user,
+        "alarm:1",
+        event="maintenance.digest",
+        tag=ALARM,
+        now=T0.replace(hour=10),
+    )
     assert await withdraw(db, n, user, now=T0.replace(hour=11)) == 1
     push = FakePush()
     worker = DeliveryWorker(n, db, push)
     assert await worker.run_once(T0.replace(hour=12, minute=1)) == 1
     assert push.shown == [] and push.withdrawn == []
     [row] = await push_rows(db)
-    assert (row.status, row.last_error, row.available_at) == ("skipped", "withdrawn", None)
+    assert (row.status, row.last_error, row.available_at) == (
+        "skipped",
+        "withdrawn",
+        None,
+    )
 
 
 @pytest.mark.asyncio
-async def test_withdraw_touches_only_the_users_own_notifications_with_that_tag(db) -> None:
+async def test_withdraw_touches_only_the_users_own_notifications_with_that_tag(
+    db,
+) -> None:
     n = notifier()
     me, other = await a_user(db), await a_user(db)
     await tell(db, n, me, "alarm:1", tag=ALARM)
@@ -142,7 +164,10 @@ async def test_withdraw_touches_only_the_users_own_notifications_with_that_tag(d
     await tell(db, n, other, "alarm:1", tag=ALARM)
     assert await withdraw(db, n, me) == 1
     async with db() as session:
-        mine = {item.dedupe_key: item.withdrawn_at for item in (await n.page(session, me)).items}
+        mine = {
+            item.dedupe_key: item.withdrawn_at
+            for item in (await n.page(session, me)).items
+        }
         [theirs] = (await n.page(session, other)).items
     assert mine["alarm:1"] is not None
     assert mine["alarm:2"] is None and mine["due:1"] is None
@@ -159,14 +184,18 @@ async def test_a_withdraw_is_sent_at_once_in_quiet_hours_and_days_later(db) -> N
     await worker.run_once(T0)
     later = T0 + timedelta(days=3)
     async with db() as session, session.begin():
-        await n.set_quiet_hours(session, user, QuietHours(time(0, 0), time(23, 59), "UTC"))
+        await n.set_quiet_hours(
+            session, user, QuietHours(time(0, 0), time(23, 59), "UTC")
+        )
     await withdraw(db, n, user, now=later)
     assert await worker.run_once(later) == 1
     assert push.withdrawn == [(user, ALARM)]
 
 
 @pytest.mark.asyncio
-async def test_a_withdraw_retried_after_a_newer_push_with_the_tag_was_shown_leaves_it(db) -> None:
+async def test_a_withdraw_retried_after_a_newer_push_with_the_tag_was_shown_leaves_it(
+    db,
+) -> None:
     n = notifier()
     user = await a_user(db)
     await tell(db, n, user, "alarm:1", event="maintenance.digest", tag=ALARM)
@@ -180,7 +209,13 @@ async def test_a_withdraw_retried_after_a_newer_push_with_the_tag_was_shown_leav
     # retry: it replaced the old one on the devices, and the retry must not
     # close it.
     await tell(
-        db, n, user, "alarm:2", event="maintenance.digest", tag=ALARM, now=T0 + timedelta(seconds=90)
+        db,
+        n,
+        user,
+        "alarm:2",
+        event="maintenance.digest",
+        tag=ALARM,
+        now=T0 + timedelta(seconds=90),
     )
     await worker.run_once(T0 + timedelta(seconds=90))
     await worker.run_once(T0 + timedelta(minutes=3))
@@ -237,7 +272,9 @@ async def test_the_inbox_route_says_when_a_notification_was_withdrawn(db) -> Non
 
 
 @pytest.mark.asyncio
-async def test_a_newer_notification_still_queued_does_not_save_the_old_push_from_its_withdraw(db) -> None:
+async def test_a_newer_notification_still_queued_does_not_save_the_old_push_from_its_withdraw(
+    db,
+) -> None:
     n = notifier()
     user = await a_user(db)
     await tell(db, n, user, "alarm:1", event="maintenance.digest", tag=ALARM)
@@ -246,11 +283,19 @@ async def test_a_newer_notification_still_queued_does_not_save_the_old_push_from
     await worker.run_once(T0)
     await withdraw(db, n, user, now=T0 + timedelta(minutes=1))
     async with db() as session, session.begin():
-        await n.set_quiet_hours(session, user, QuietHours(time(9, 2), time(12, 0), "UTC"))
+        await n.set_quiet_hours(
+            session, user, QuietHours(time(9, 2), time(12, 0), "UTC")
+        )
     # The alarm stands again inside quiet hours: its push waits for 12:00,
     # so nothing has replaced the first one on the devices yet.
     await tell(
-        db, n, user, "alarm:2", event="maintenance.digest", tag=ALARM, now=T0 + timedelta(minutes=2)
+        db,
+        n,
+        user,
+        "alarm:2",
+        event="maintenance.digest",
+        tag=ALARM,
+        now=T0 + timedelta(minutes=2),
     )
     await worker.run_once(T0 + timedelta(minutes=3))
     assert push.withdrawn == [(user, ALARM)]
@@ -258,7 +303,9 @@ async def test_a_newer_notification_still_queued_does_not_save_the_old_push_from
 
 
 @pytest.mark.asyncio
-async def test_an_alarm_standing_past_the_delivery_retention_still_leaves_the_devices(db) -> None:
+async def test_an_alarm_standing_past_the_delivery_retention_still_leaves_the_devices(
+    db,
+) -> None:
     n = notifier()
     user = await a_user(db)
     await tell(db, n, user, "alarm:1", event="maintenance.digest", tag=ALARM)
@@ -277,7 +324,9 @@ async def test_an_alarm_standing_past_the_delivery_retention_still_leaves_the_de
 
 
 @pytest.mark.asyncio
-async def test_a_withdraw_refused_to_the_last_attempt_ends_closed_and_still_sent(db) -> None:
+async def test_a_withdraw_refused_to_the_last_attempt_ends_closed_and_still_sent(
+    db,
+) -> None:
     n = notifier()
     user = await a_user(db)
     await tell(db, n, user, "alarm:1", event="maintenance.digest", tag=ALARM)
@@ -306,7 +355,9 @@ def test_an_events_push_lifetime_and_urgency_are_checked() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_push_goes_with_its_events_lifetime_and_urgency_and_not_after_it(db) -> None:
+async def test_a_push_goes_with_its_events_lifetime_and_urgency_and_not_after_it(
+    db,
+) -> None:
     from inator_backend_kit.notifications import (
         Channel,
         EventRegistry,
@@ -335,7 +386,10 @@ async def test_a_push_goes_with_its_events_lifetime_and_urgency_and_not_after_it
         ]
     )
     tables = NotificationTables(
-        NotificationRow, NotificationDelivery, NotificationPreference, NotificationSettings
+        NotificationRow,
+        NotificationDelivery,
+        NotificationPreference,
+        NotificationSettings,
     )
     n = Notifier(events, tables, available=(Channel.INBOX, Channel.PUSH))
     user = await a_user(db)
@@ -351,7 +405,9 @@ async def test_a_push_goes_with_its_events_lifetime_and_urgency_and_not_after_it
 
     # Held past its lifetime (quiet hours): not worth sending any more.
     async with db() as session, session.begin():
-        await n.set_quiet_hours(session, user, QuietHours(time(9, 0), time(10, 0), "UTC"))
+        await n.set_quiet_hours(
+            session, user, QuietHours(time(9, 0), time(10, 0), "UTC")
+        )
     await tell(db, n, user, "ready:2", event="coffee.ready", now=T0.replace(minute=5))
     shown_before = len(push.shown)
     assert await worker.run_once(T0.replace(hour=10, minute=1)) == 1
@@ -372,10 +428,20 @@ def _coffee_notifier(**ready: Any):
     from test_notifications import NotificationPreference, NotificationSettings
 
     events = EventRegistry(
-        [NotificationEvent("coffee.ready", "Coffee is ready", defaults={Channel.PUSH: True}, **ready)]
+        [
+            NotificationEvent(
+                "coffee.ready",
+                "Coffee is ready",
+                defaults={Channel.PUSH: True},
+                **ready,
+            )
+        ]
     )
     tables = NotificationTables(
-        NotificationRow, NotificationDelivery, NotificationPreference, NotificationSettings
+        NotificationRow,
+        NotificationDelivery,
+        NotificationPreference,
+        NotificationSettings,
     )
     return Notifier(events, tables, available=(Channel.INBOX, Channel.PUSH))
 
@@ -403,7 +469,9 @@ async def test_a_now_or_never_push_goes_with_no_lifetime_rather_than_never(db) -
 
 
 @pytest.mark.asyncio
-async def test_a_newer_push_shown_while_the_old_ones_withdraw_was_out_is_shown_again(db) -> None:
+async def test_a_newer_push_shown_while_the_old_ones_withdraw_was_out_is_shown_again(
+    db,
+) -> None:
     n = notifier()
     user = await a_user(db)
     await tell(db, n, user, "alarm:1", event="maintenance.digest", tag=ALARM)
@@ -411,13 +479,21 @@ async def test_a_newer_push_shown_while_the_old_ones_withdraw_was_out_is_shown_a
     await DeliveryWorker(n, db, push).run_once(T0)
     await withdraw(db, n, user, now=T0 + timedelta(minutes=1))
     await tell(
-        db, n, user, "alarm:2", event="maintenance.digest", tag=ALARM, now=T0 + timedelta(minutes=2)
+        db,
+        n,
+        user,
+        "alarm:2",
+        event="maintenance.digest",
+        tag=ALARM,
+        now=T0 + timedelta(minutes=2),
     )
     replica_a = DeliveryWorker(n, db, push, batch=1)
     replica_b = DeliveryWorker(n, db, push, batch=1)
     real_withdraw = push.withdraw
 
-    async def withdraw_while_b_shows_the_newer_one(user_id: Any, tag: str, **options: Any) -> Report:
+    async def withdraw_while_b_shows_the_newer_one(
+        user_id: Any, tag: str, **options: Any
+    ) -> Report:
         # A checked (alarm:2 not shown yet); B shows it before A's withdraw lands.
         assert await replica_b.run_once(T0 + timedelta(minutes=3)) == 1
         return await real_withdraw(user_id, tag, **options)
@@ -429,3 +505,51 @@ async def test_a_newer_push_shown_while_the_old_ones_withdraw_was_out_is_shown_a
     assert await replica_a.run_once(T0 + timedelta(minutes=3, seconds=1)) == 1
     # The device's last word on the tag is the standing alarm.
     assert [shown["tag"] for shown in push.shown] == [ALARM, ALARM, ALARM]
+
+
+@pytest.mark.asyncio
+async def test_a_newer_push_closed_without_showing_while_the_withdraw_was_out_stays_closed(
+    db,
+) -> None:
+    n = notifier()
+    user = await a_user(db)
+    await tell(db, n, user, "alarm:1", event="maintenance.digest", tag=ALARM)
+    push = FakePush()
+    await DeliveryWorker(n, db, push).run_once(T0)
+    await withdraw(db, n, user, now=T0 + timedelta(minutes=1))
+    await tell(
+        db,
+        n,
+        user,
+        "alarm:2",
+        event="maintenance.digest",
+        tag=ALARM,
+        now=T0 + timedelta(minutes=2),
+    )
+    real_withdraw = push.withdraw
+
+    async def withdraw_while_the_newer_one_is_closed_skipped(
+        user_id: Any, tag: str, **options: Any
+    ) -> Report:
+        # Another replica closes alarm:2's push without showing it (turned off, stale).
+        async with db() as session, session.begin():
+            await session.execute(
+                sa.update(NotificationDelivery)
+                .where(
+                    NotificationDelivery.channel == "push",
+                    NotificationDelivery.status != "sent",
+                )
+                .values(status="skipped", available_at=None)
+            )
+        return await real_withdraw(user_id, tag, **options)
+
+    push.withdraw = withdraw_while_the_newer_one_is_closed_skipped  # type: ignore[method-assign]
+    assert (
+        await DeliveryWorker(n, db, push, batch=1).run_once(T0 + timedelta(minutes=3))
+        == 1
+    )
+    push.withdraw = real_withdraw  # type: ignore[method-assign]
+    assert push.withdrawn == [(user, ALARM)]
+    assert await DeliveryWorker(n, db, push).run_once(T0 + timedelta(minutes=4)) == 0
+    assert [shown["tag"] for shown in push.shown] == [ALARM]
+    assert sorted(row.status for row in await push_rows(db)) == ["sent", "skipped"]
