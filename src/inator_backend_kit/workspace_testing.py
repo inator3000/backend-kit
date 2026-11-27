@@ -18,7 +18,6 @@ The module needs no HTTP client library: the application passes two
 from __future__ import annotations
 
 import asyncio
-
 import inspect
 import json
 import re
@@ -236,6 +235,7 @@ def asgi_probe_client(
     headers: Mapping[str, str],
     host: str = "testserver",
     scheme: str = "http",
+    stream_seconds: float = 2.0,
 ) -> ProbeClient:
     """A :data:`ProbeClient` that calls an ASGI app in process.
 
@@ -244,6 +244,11 @@ def asgi_probe_client(
     ``scheme`` must pass the app's trusted-host and origin checks.
     An exception the app raises after sending its 500 (Starlette's
     server-error handling) gives that 500, as an HTTP client would see it.
+
+    The client hangs up as a browser does: once the whole body has come.
+    A stream that has not ended ``stream_seconds`` after its answer started
+    (server-sent events never end) is hung up on then, and its text is what
+    came until that moment.
     """
 
     base_headers = {"host": host, **{k.lower(): v for k, v in headers.items()}}
@@ -256,15 +261,17 @@ def asgi_probe_client(
             request_headers["content-type"] = "application/json"
         request_headers["content-length"] = str(len(body))
         delivered = False
-        # The probe hangs up once the answer has started, not before: a route
-        # that stops work for a client who hung up (the kit's search) answers
-        # it as it answers a browser, and an endless stream still ends.
-        answered = asyncio.Event()
+        # Set once the client hangs up: the whole body came, or a stream
+        # ran ``stream_seconds`` past its start. A route that stops work for
+        # a client who hung up (the kit's search) answers the probe as it
+        # answers a browser.
+        gone = asyncio.Event()
+        cap: asyncio.TimerHandle | None = None
 
         async def receive() -> dict[str, Any]:
             nonlocal delivered
             if delivered:
-                await answered.wait()
+                await gone.wait()
                 return {"type": "http.disconnect"}
             delivered = True
             return {"type": "http.request", "body": body, "more_body": False}
@@ -272,9 +279,14 @@ def asgi_probe_client(
         messages: list[dict[str, Any]] = []
 
         async def send(message: dict[str, Any]) -> None:
+            nonlocal cap
             messages.append(message)
             if message["type"] == "http.response.start":
-                answered.set()
+                cap = asyncio.get_running_loop().call_later(stream_seconds, gone.set)
+            elif message["type"] == "http.response.body" and not message.get(
+                "more_body", False
+            ):
+                gone.set()
 
         scope = {
             "type": "http",
@@ -302,6 +314,9 @@ def asgi_probe_client(
             # a client sees only the 500, and so does the probe.
             if not any(m["type"] == "http.response.start" for m in messages):
                 raise
+        finally:
+            if cap is not None:
+                cap.cancel()
         start = next(m for m in messages if m["type"] == "http.response.start")
         payload = b"".join(
             m.get("body", b"") for m in messages if m["type"] == "http.response.body"
@@ -490,7 +505,9 @@ async def run_cross_workspace_probes(
     refusal_statuses: Iterable[int] = _DEFAULT_REFUSALS,
     absent_id: Callable[[str], str] | None = None,
     normalize: Callable[[str], str] | None = None,
-    fresh_own_ids: Callable[[str], Mapping[str, str] | Awaitable[Mapping[str, str]]]
+    fresh_own_ids: Callable[
+        [str], Mapping[str, str] | Awaitable[Mapping[str, str]]
+    ]
     | None = None,
 ) -> CrossWorkspaceProbeReport:
     """Call every id-taking route as workspace A with workspace B's ids.

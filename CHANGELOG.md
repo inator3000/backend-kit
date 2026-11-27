@@ -11,13 +11,15 @@ A patch release for an application's cross-workspace probe. No migration.
 
 ### Fixed
 
-- `workspace_testing.asgi_probe_client` hangs up once the answer has started,
-  as a browser does. It hung up before the route ran, so on 2.12.0 the probe
-  of an application with search got no results from `GET /search`: the search
-  took the hang-up for an aborted fetch and answered 409 `search_cancelled`
-  (a 500 where the application's session did not survive the cancel). An
-  endless stream (server-sent events) still ends: the probe hangs up as soon
-  as its answer has started.
+- `workspace_testing.asgi_probe_client` hangs up as a browser does: once the
+  whole body has come. It hung up before the route ran, so on 2.12.0 the
+  probe of an application with search got no results from `GET /search`: the
+  search took the hang-up for an aborted fetch and answered 409
+  `search_cancelled` (a 500 where the application's session did not survive
+  the cancel). It also cut a streamed download after its first chunk, so B's
+  ids further in never reached the leak check. A stream that has not ended
+  `stream_seconds` (default 2) after its answer started, such as server-sent
+  events, is hung up on then.
 
 ## 2.12.0 — 2026-11-27
 
