@@ -389,7 +389,7 @@ def _actor_key(request: Request) -> str:
     return getattr(request.state, _ACTOR_STATE, "<anonymous>")
 
 
-async def _hang_up(request: Request, work: asyncio.Task[Any], gone: asyncio.Event) -> None:
+async def _hang_up(request: Request, work: asyncio.Task[Any]) -> None:
     """Cancel ``work`` once the client hangs up (an aborted fetch), as
     Starlette's ``StreamingResponse`` listens for it."""
 
@@ -398,7 +398,6 @@ async def _hang_up(request: Request, work: asyncio.Task[Any], gone: asyncio.Even
             pass
     except Exception:  # a receive that fails tells nothing; the search goes on
         return
-    gone.set()
     work.cancel()
 
 
@@ -482,12 +481,6 @@ def create_search_router(cfg: SearchConfig, *, prefix: str = "/search") -> APIRo
             return SearchOut(
                 query="", groups=[_group(provider) for provider in visible]
             )
-        gone = asyncio.Event()
-
-        async def stopped() -> bool:
-            # The watcher may not have run yet: ask the server too.
-            return gone.is_set() or await request.is_disconnected()
-
         work = asyncio.ensure_future(
             run_search(
                 cfg.registry,
@@ -497,10 +490,11 @@ def create_search_router(cfg: SearchConfig, *, prefix: str = "/search") -> APIRo
                 keys=keys,
                 budget_seconds=cfg.budget_seconds,
                 clock=cfg.clock,
-                stopped=stopped,
+                # Between providers, before the watcher has had its turn.
+                stopped=request.is_disconnected,
             )
         )
-        watcher = asyncio.ensure_future(_hang_up(request, work, gone))
+        watcher = asyncio.ensure_future(_hang_up(request, work))
         box = None if client is None else (_actor_key(request), client)
         if box is not None:
             previous = running.get(box)
