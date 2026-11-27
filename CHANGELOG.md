@@ -45,7 +45,7 @@ column before it bumps the pin (see Upgrading); the UI kit's NotificationList
 ### Changed (may fail a consumer's tests or start)
 
 - `NotificationMixin` maps `withdrawn_at` (`DateTime(timezone=True)`,
-  nullable). An application on the mixin that bumps to 2.12.0 without it
+  nullable). An application on the mixin that bumps to 2.13.0 without it
   fails the head-schema check at start and the inbox queries.
 - `DeliveryWorker`'s `PushSending` protocol has `withdraw(user_id, tag)`
   (`PushSender` has it); a test double passed as `push` needs it only when a
