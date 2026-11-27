@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import timedelta
 
 import pytest
 import pytest_asyncio
@@ -139,3 +140,43 @@ async def test_two_saves_of_one_part_of_the_preferences_at_once_both_answer(pg, 
     async with pg() as session:
         count = sa.select(sa.func.count()).select_from(model).where(model.user_id == user)
         assert await session.scalar(count) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_withdraw_committing_while_its_push_closes_still_retracts_it(pg) -> None:
+    from test_notifications_withdraw import ALARM
+    from test_notifications_withdraw import FakePush as WithdrawingPush
+
+    n = notifier()
+    user = await a_user(pg)
+    async with pg() as session, session.begin():
+        await n.notify(
+            session,
+            user_id=user,
+            event="maintenance.digest",
+            title="Water tank empty",
+            dedupe_key="alarm:1",
+            tag=ALARM,
+            now=T0,
+        )
+    updated = asyncio.Event()
+    pending: list[asyncio.Task[None]] = []
+
+    async def withdraw_slowly() -> None:
+        async with pg() as session, session.begin():
+            await n.withdraw(session, user_id=user, tag=ALARM, now=T0)
+            updated.set()
+            # Still uncommitted while the worker closes the push it just showed.
+            await asyncio.sleep(0.3)
+
+    async def cleared_meanwhile() -> None:
+        pending.append(asyncio.create_task(withdraw_slowly()))
+        await updated.wait()
+
+    push = WithdrawingPush(during_send=cleared_meanwhile)
+    worker = DeliveryWorker(n, pg, push)
+    await worker.run_once(T0)
+    await asyncio.gather(*pending)
+    push.during_send = None
+    assert await worker.run_once(T0 + timedelta(seconds=1)) == 1
+    assert push.withdrawn == [(user, ALARM)]
