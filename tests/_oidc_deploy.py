@@ -106,6 +106,7 @@ async def deploy(
     registration: bool = False,
     password_login: bool = True,
     database_url: str | None = None,
+    session_model: type = BrowserSession,
 ) -> SsoApp:
     """The application as the environment would configure it (``settings``),
     on SQLite in ``tmp_path`` unless ``database_url`` names another database."""
@@ -128,7 +129,7 @@ async def deploy(
         token_model=ApiToken,
         session_factory=sessions,
         security=SecurityConfig(secret=SECRET),
-        browser_session_model=BrowserSession,
+        browser_session_model=session_model,
     )
     bundle = create_auth_bundle(
         user_model=User,
@@ -137,7 +138,7 @@ async def deploy(
         dependencies=dependencies,
         token_prefix="test_",
         browser_session=BrowserSessionConfig(
-            cookie_path="/api/auth", public_origin=ORIGIN, session_model=BrowserSession
+            cookie_path="/api/auth", public_origin=ORIGIN, session_model=session_model
         ),
         setting_model=Setting,
         bootstrap=Bootstrap(code=BOOTSTRAP_CODE),
