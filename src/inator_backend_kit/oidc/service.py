@@ -53,7 +53,7 @@ from .errors import (
     SsoNotConfigured,
     SsoProviderUnavailable,
 )
-from .._auth_session_runtime import SIGN_IN_SSO, SessionClient, SessionSignIn
+from .._auth_session_values import SIGN_IN_SSO, SessionClient, SessionSignIn
 from .ports import OidcProviderPort, SessionIssuer
 from .provider import ASYMMETRIC_KEY_TYPES, OidcError, VerifiedIdentity
 from .settings import DEFAULT_SLUG, ProviderSettings

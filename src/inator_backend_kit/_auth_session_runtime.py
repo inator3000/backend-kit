@@ -24,6 +24,12 @@ from ._account_state import delete_user_push_subscriptions, is_account_disabled
 from ._auth_browser import BrowserSessionConfig, _normalize_browser_origin
 from .audit import INCLUDE_ALL_WORKSPACES_OPTION
 from .api_models import AuthAccessTokenOut
+from ._auth_session_values import (
+    SIGN_IN_METHODS,
+    SIGN_IN_SSO,
+    SessionClient,
+    SessionSignIn,
+)
 from .ids import EntityId, EntityIdParser, InvalidEntityId
 from .user_agents import USER_AGENT_MAX_LENGTH, parse_user_agent
 from .security import (
@@ -39,47 +45,20 @@ from .security import (
 _IP_ADDRESS_MAX_LENGTH = 64
 
 
-@dataclass(frozen=True)
-class SessionClient:
-    """The browser a sign-in or refresh came from."""
+def session_client(request: Request) -> SessionClient:
+    """The request's User-Agent and ASGI-resolved peer address.
 
-    user_agent: str | None
-    ip_address: str | None
+    The address is ``request.client``: behind a proxy, the ASGI server's
+    trusted-proxy setting (uvicorn's ``FORWARDED_ALLOW_IPS``) makes it the
+    real client's, as for the rate limiters.
+    """
 
-    @classmethod
-    def of(cls, request: Request) -> SessionClient:
-        """The request's User-Agent and ASGI-resolved peer address.
-
-        The address is ``request.client``: behind a proxy, the ASGI server's
-        trusted-proxy setting (uvicorn's ``FORWARDED_ALLOW_IPS``) makes it the
-        real client's, as for the rate limiters.
-        """
-
-        user_agent = request.headers.get("user-agent") or None
-        peer = request.client.host if request.client is not None else None
-        return cls(
-            user_agent=user_agent[:USER_AGENT_MAX_LENGTH] if user_agent else None,
-            ip_address=peer[:_IP_ADDRESS_MAX_LENGTH] if peer else None,
-        )
-
-
-# How a session signed in (``BrowserSessionSignInMixin.auth_method``).
-SIGN_IN_PASSWORD = "password"
-SIGN_IN_SSO = "sso"
-_SIGN_IN_METHODS = frozenset({SIGN_IN_PASSWORD, SIGN_IN_SSO})
-# Longest provider name kept: the login button label's limit.
-_AUTH_PROVIDER_MAX_LENGTH = 64
-
-
-@dataclass(frozen=True)
-class SessionSignIn:
-    """How a session signed in: the method and, for single sign-on, the provider's name."""
-
-    method: str
-    provider: str | None = None
-
-
-PASSWORD_SIGN_IN = SessionSignIn(SIGN_IN_PASSWORD)
+    user_agent = request.headers.get("user-agent") or None
+    peer = request.client.host if request.client is not None else None
+    return SessionClient(
+        user_agent=user_agent[:USER_AGENT_MAX_LENGTH] if user_agent else None,
+        ip_address=peer[:_IP_ADDRESS_MAX_LENGTH] if peer else None,
+    )
 
 
 @dataclass(frozen=True)
@@ -126,8 +105,8 @@ class _BrowserAuthRuntime:
     def _sign_in_values(self, sign_in: SessionSignIn | None) -> dict[str, Any]:
         if sign_in is None or not self.records_sign_in:
             return {}
-        provider = sign_in.provider[:_AUTH_PROVIDER_MAX_LENGTH] if sign_in.provider else None
-        return {"auth_method": sign_in.method, "auth_provider": provider}
+        # The provider's name fits: the settings refuse a longer login button label.
+        return {"auth_method": sign_in.method, "auth_provider": sign_in.provider}
 
     async def _revoke_api_tokens(self, user_id: EntityId, db: AsyncSession) -> None:
         """Delete every API token of the user, in the caller's transaction.
@@ -623,7 +602,7 @@ class _BrowserAuthRuntime:
             last_active_at = self._as_utc(row.updated_at or row.created_at)
             # A method this kit does not know (written by a later one) lists as none.
             method = row.auth_method if records_sign_in else None
-            if method not in _SIGN_IN_METHODS:
+            if method not in SIGN_IN_METHODS:
                 method = None
             listed.append(
                 {

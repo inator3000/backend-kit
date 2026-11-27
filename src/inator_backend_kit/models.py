@@ -20,6 +20,7 @@ from sqlalchemy.orm import Mapped, MappedColumn, declared_attr, mapped_column
 from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.functions import FunctionElement
 
+from ._auth_session_values import AUTH_PROVIDER_MAX_LENGTH, SIGN_IN_METHOD_MAX_LENGTH
 from .ids import uuid7
 
 SQLITE_NOW_SQL = "strftime('%Y-%m-%d %H:%M:%f000', 'now')"
@@ -478,8 +479,12 @@ class BrowserSessionSignInMixin:
     neither.
     """
 
-    auth_method: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
-    auth_provider: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    auth_method: Mapped[Optional[str]] = mapped_column(
+        String(SIGN_IN_METHOD_MAX_LENGTH), nullable=True
+    )
+    auth_provider: Mapped[Optional[str]] = mapped_column(
+        String(AUTH_PROVIDER_MAX_LENGTH), nullable=True
+    )
 
 
 class _InviteCodeFieldsMixin:

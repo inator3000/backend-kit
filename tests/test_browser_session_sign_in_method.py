@@ -181,3 +181,14 @@ async def test_nobody_sees_how_another_account_signed_in(tmp_path):
     async with sso.client() as http:
         mine = await _sessions(http, admin)
     assert [_method(one) for one in mine] == [("password", None)]
+
+
+async def test_only_single_sign_on_names_a_provider(tmp_path):
+    sso, admin = await _ready(tmp_path)
+    async with sso.sessions() as db:
+        # A provider stored next to a password sign-in is not the session's.
+        await db.execute(update(SignInBrowserSession).values(auth_provider="Authentik"))
+        await db.commit()
+    async with sso.client() as http:
+        (session,) = await _sessions(http, admin)
+    assert _method(session) == ("password", None)

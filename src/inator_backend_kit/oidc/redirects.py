@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .._auth_session_runtime import SessionClient, _BrowserAuthRuntime
+from .._auth_session_runtime import _BrowserAuthRuntime, session_client
 from ..rate_limit import SlidingWindowRateLimiter
 from .service import OidcFeature, OidcService, Redirect
 from .state import STATE_COOKIE_NAME, STATE_TTL, SignInAttempt, seal
@@ -117,7 +117,7 @@ def create_redirect_router(
                 code=code,
                 error=error,
                 rate_limited=not within_budget(request),
-                client=SessionClient.of(request),
+                client=session_client(request),
             )
         )
 

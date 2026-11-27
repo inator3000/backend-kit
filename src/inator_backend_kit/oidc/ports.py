@@ -14,7 +14,7 @@ from typing import Any, Protocol
 from joserfc.jwk import KeySet
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .._auth_session_runtime import SessionClient, SessionSignIn
+from .._auth_session_values import SessionClient, SessionSignIn
 from .provider import Discovery, VerifiedIdentity
 from .settings import ProviderSettings
 

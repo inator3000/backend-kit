@@ -28,6 +28,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from .._auth_session_values import AUTH_PROVIDER_MAX_LENGTH
+
 ISSUER_ENV = "OIDC_ISSUER"
 CLIENT_ID_ENV = "OIDC_CLIENT_ID"
 CLIENT_SECRET_ENV = "OIDC_CLIENT_SECRET"
@@ -38,7 +40,7 @@ PASSWORD_LOGIN_ENV = "PASSWORD_LOGIN"
 
 DEFAULT_SLUG = "sso"
 DEFAULT_LABEL = "SSO"
-LABEL_MAX_LENGTH = 64
+LABEL_MAX_LENGTH = AUTH_PROVIDER_MAX_LENGTH
 ISSUER_MAX_LENGTH = 512
 CLIENT_ID_MAX_LENGTH = 255
 
