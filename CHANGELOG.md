@@ -5,6 +5,8 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.12.0 — 2026-11-27
+
 A minor release: the Notifier can take a notification back. An alarm that
 cleared leaves the devices its push reached and stays in the inbox marked
 withdrawn. An application on the notification mixins must add one nullable
