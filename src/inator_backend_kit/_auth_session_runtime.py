@@ -25,6 +25,7 @@ from ._auth_browser import BrowserSessionConfig, _normalize_browser_origin
 from .audit import INCLUDE_ALL_WORKSPACES_OPTION
 from .api_models import AuthAccessTokenOut
 from ._auth_session_values import (
+    AUTH_PROVIDER_MAX_LENGTH,
     SIGN_IN_METHODS,
     SIGN_IN_SSO,
     SessionClient,
@@ -105,8 +106,11 @@ class _BrowserAuthRuntime:
     def _sign_in_values(self, sign_in: SessionSignIn | None) -> dict[str, Any]:
         if sign_in is None or not self.records_sign_in:
             return {}
-        # The provider's name fits: the settings refuse a longer login button label.
-        return {"auth_method": sign_in.method, "auth_provider": sign_in.provider}
+        # OIDC_BUTTON_LABEL is refused beyond the column's length at start-up,
+        # but a ProviderSettings built in code is not: cut its name to fit
+        # rather than fail every single sign-on on the column.
+        provider = sign_in.provider[:AUTH_PROVIDER_MAX_LENGTH] if sign_in.provider else None
+        return {"auth_method": sign_in.method, "auth_provider": provider}
 
     async def _revoke_api_tokens(self, user_id: EntityId, db: AsyncSession) -> None:
         """Delete every API token of the user, in the caller's transaction.
