@@ -2072,6 +2072,10 @@ Notifications offers a random 24-character one.
   without a window), UTC, by the same rule (`quiet_until`,
   `next_quiet_start`) at the `Notifier`'s `clock`: a page can say "Paused
   until 08:00" and look again at either instant.
+- **Push lifetime**: `NotificationEvent(..., push_ttl=900, push_urgency="high")`
+  sends each push of the event with that Web Push TTL and urgency (an hour
+  and `normal` without them); a push still queued once `push_ttl` has passed
+  (held by quiet hours) is skipped as `stale`, like any push a day late.
 - **Links**: `url` is a path on the application's origin only.
 - **Withdraw**: `await notifier.withdraw(session, user_id=user, tag=tag)`, in
   the caller's transaction like `notify`, takes back the user's notifications

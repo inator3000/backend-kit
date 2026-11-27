@@ -291,3 +291,70 @@ async def test_a_withdraw_refused_to_the_last_attempt_ends_closed_and_still_sent
     [row] = await push_rows(db)
     assert (row.status, row.available_at) == ("sent", None)
     assert "did not take the withdraw" in row.last_error
+
+
+# -- an event's push lifetime and urgency (cookinator: "coffee is ready") ----
+
+
+def test_an_events_push_lifetime_and_urgency_are_checked() -> None:
+    from inator_backend_kit.notifications import NotificationEvent
+
+    with pytest.raises(ValueError, match="push_ttl"):
+        NotificationEvent("coffee.ready", "Coffee is ready", push_ttl=-1)
+    with pytest.raises(ValueError, match="push_urgency"):
+        NotificationEvent("coffee.ready", "Coffee is ready", push_urgency="urgent")
+
+
+@pytest.mark.asyncio
+async def test_a_push_goes_with_its_events_lifetime_and_urgency_and_not_after_it(db) -> None:
+    from inator_backend_kit.notifications import (
+        Channel,
+        EventRegistry,
+        NotificationEvent,
+        NotificationTables,
+        Notifier,
+    )
+    from test_notifications import (
+        NotificationPreference,
+        NotificationSettings,
+    )
+    from test_notifications import (
+        Notification as NotificationRow,
+    )
+
+    events = EventRegistry(
+        [
+            NotificationEvent(
+                "coffee.ready",
+                "Coffee is ready",
+                defaults={Channel.PUSH: True},
+                push_ttl=15 * 60,
+                push_urgency="high",
+            ),
+            NotificationEvent("coffee.digest", "Digest", defaults={Channel.PUSH: True}),
+        ]
+    )
+    tables = NotificationTables(
+        NotificationRow, NotificationDelivery, NotificationPreference, NotificationSettings
+    )
+    n = Notifier(events, tables, available=(Channel.INBOX, Channel.PUSH))
+    user = await a_user(db)
+    await tell(db, n, user, "ready:1", event="coffee.ready")
+    await tell(db, n, user, "digest:1", event="coffee.digest")
+    push = FakePush()
+    worker = DeliveryWorker(n, db, push)
+    await worker.run_once(T0)
+    [ready, digest] = sorted(push.shown, key=lambda shown: "ttl" not in shown)
+    assert (ready["ttl"], ready["urgency"]) == (900, "high")
+    assert "ttl" not in digest and "urgency" not in digest
+    assert len(push.shown) == 2
+
+    # Held past its lifetime (quiet hours): not worth sending any more.
+    async with db() as session, session.begin():
+        await n.set_quiet_hours(session, user, QuietHours(time(9, 0), time(10, 0), "UTC"))
+    await tell(db, n, user, "ready:2", event="coffee.ready", now=T0.replace(minute=5))
+    shown_before = len(push.shown)
+    assert await worker.run_once(T0.replace(hour=10, minute=1)) == 1
+    assert len(push.shown) == shown_before
+    rows = [row for row in await push_rows(db) if row.last_error == "stale"]
+    assert len(rows) == 1

@@ -179,7 +179,11 @@ class DeliveryWorker:
                 return 0
         if Channel(row.channel) not in wanted:
             return await self._close(lease, now, Outcome("skipped", "turned off"))
-        if now - as_utc(notification.created_at) > STALE_AFTER:
+        declared = self.notifier.events[notification.event]
+        worth = STALE_AFTER
+        if row.channel == Channel.PUSH.value and declared.push_ttl is not None:
+            worth = min(worth, timedelta(seconds=declared.push_ttl))
+        if now - as_utc(notification.created_at) > worth:
             return await self._close(lease, now, Outcome("skipped", "stale"))
         target = (
             NtfyTarget(settings.ntfy_url, settings.ntfy_token or None)
@@ -256,6 +260,12 @@ class DeliveryWorker:
         if channel is Channel.PUSH:
             if self.push is None:
                 return Outcome("skipped", "push is off on this server")
+            declared = self.notifier.events[notification.event]
+            lifetime: dict[str, Any] = {}
+            if declared.push_ttl is not None:
+                lifetime["ttl"] = declared.push_ttl
+            if declared.push_urgency is not None:
+                lifetime["urgency"] = declared.push_urgency
             report = await self.push.send(
                 notification.user_id,
                 notification.title,
@@ -263,6 +273,7 @@ class DeliveryWorker:
                 tag=notification.tag,
                 url=notification.url,
                 data={"notification": str(notification.id)},
+                **lifetime,
             )
             if report.delivered:
                 return Outcome("sent")

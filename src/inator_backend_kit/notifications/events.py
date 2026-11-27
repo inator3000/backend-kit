@@ -14,6 +14,9 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 MAX_EVENT_KEY_LENGTH = 64
+# Web Push's limits (RFC 8030), as the push sender checks them.
+MAX_PUSH_TTL_SECONDS = 28 * 24 * 60 * 60
+PUSH_URGENCIES = ("very-low", "low", "normal", "high")
 _EVENT_KEY = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
 
 
@@ -45,13 +48,18 @@ class NotificationEvent:
     """One kind of notification: ``maintenance.due``.
 
     ``defaults`` is what a user gets before they change anything; a channel
-    left out is off.
+    left out is off. ``push_ttl`` (seconds) and ``push_urgency`` go with each
+    push of the event (the push sender's defaults, an hour and ``normal``,
+    without them); a push still queued (quiet hours) once ``push_ttl`` has
+    passed since the notification is skipped as stale.
     """
 
     key: str
     label: str
     description: str = ""
     defaults: Mapping[Channel, bool] = field(default_factory=lambda: {Channel.INBOX: True})
+    push_ttl: int | None = None
+    push_urgency: str | None = None
 
     def __post_init__(self) -> None:
         if len(self.key) > MAX_EVENT_KEY_LENGTH or not _EVENT_KEY.fullmatch(self.key):
@@ -61,6 +69,13 @@ class NotificationEvent:
             )
         if not self.label.strip():
             raise ValueError("an event needs a label")
+        ttl = self.push_ttl
+        if ttl is not None and (
+            not isinstance(ttl, int) or isinstance(ttl, bool) or not 0 <= ttl <= MAX_PUSH_TTL_SECONDS
+        ):
+            raise ValueError(f"push_ttl must be whole seconds between 0 and {MAX_PUSH_TTL_SECONDS}")
+        if self.push_urgency is not None and self.push_urgency not in PUSH_URGENCIES:
+            raise ValueError(f"push_urgency must be one of {', '.join(PUSH_URGENCIES)}")
 
     def default(self, channel: Channel) -> bool:
         return bool(self.defaults.get(channel, False))

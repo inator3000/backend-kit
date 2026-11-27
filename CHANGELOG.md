@@ -33,6 +33,11 @@ withdrawn row.
   standing for weeks can still be withdrawn from the devices; it goes with
   the notification (90/180 days, 500 per user).
 - `NotificationOut.withdrawn_at` (`GET /notifications`).
+- `NotificationEvent(..., push_ttl=, push_urgency=)`: each push of the event
+  goes with that Web Push lifetime and urgency (the push sender's hour and
+  `normal` without them), and a push still queued (quiet hours) once its
+  `push_ttl` has passed is skipped as stale ("Coffee is ready" is worth
+  15 minutes, at `high`). Checked as the push sender checks them.
 
 ### Changed (may fail a consumer's tests or start)
 
