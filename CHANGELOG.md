@@ -5,6 +5,20 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.14.0 — 2026-11-28
+
+A minor release: the preferences table without the HTTP side. No migration.
+
+### Added
+
+- `inator_backend_kit.preferences_models`: `UUIDv7UserPreferencesMixin`,
+  `IntegerUserPreferencesMixin` and the choices their CHECK constraints allow
+  (`DATE_FORMATS`, `CLOCKS`, `WEEK_STARTS`, `MAX_LOCALE_LENGTH`), loading no
+  FastAPI. An application whose application layer imports its ORM models and
+  must stay transport-free (an import-closure rule) builds `UserPreferences`
+  on these; `inator_backend_kit.preferences` still exports the same names, so
+  nothing else changes.
+
 ## 2.13.0 — 2026-11-27
 
 A minor release: the Notifier can take a notification back. An alarm that
