@@ -32,6 +32,12 @@ goes back to Auto) and answers all of them; :func:`preferences_me_extra` adds
 ``preferences`` to ``/auth/me``. Notifications take ``preferences_model`` and
 write the dates they name in the recipient's format and zone (see
 ``Notifier.notify``'s ``dates``).
+
+The viewer's "today": the UI kit's API client (2.40.0, ui-kit #385) names the
+page's zone in ``X-Timezone`` on every request (the zone chosen in Settings, else the
+browser's). :func:`request_time_zone` and :func:`request_today` turn it into
+the zone a request's days are counted in, with the account's preferences
+(:func:`create_request_time_zone_dependency` loads them for a route).
 """
 
 from __future__ import annotations
@@ -42,14 +48,15 @@ from dataclasses import dataclass, fields
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, StringConstraints, create_model, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import HTTPConnection
 
 from .api_models import StrictResponseModel
-from .datetimes import IanaTimezoneName, canonical_timezone_name, iana_timezone
+from .datetimes import IanaTimezoneName, InvalidTimezoneError, canonical_timezone_name, iana_timezone
 from .preferences_models import (
     CLOCKS,
     DATE_FORMATS,
@@ -65,6 +72,11 @@ from .validation import StrictRequestModel
 # template or a log line could be tricked by.
 _LOCALE = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,4}$")
 FALLBACK_TIME_ZONE = "UTC"
+# The request header the UI kit's API client names the page's zone in.
+TIME_ZONE_HEADER = "X-Timezone"
+# The longest zone a header may name: the preferences' column width. Longer
+# values are not parsed at all.
+_MAX_HEADER_TIME_ZONE = 64
 
 DateFormat = Literal["auto", "named", "dotted", "iso"]
 Clock = Literal["auto", "24h", "12h"]
@@ -357,6 +369,85 @@ class PreferencesService:
         return changed
 
 
+# -- the viewer's zone for one request ------------------------------------------------
+
+
+def header_time_zone(connection: HTTPConnection) -> str | None:
+    """The canonical IANA zone ``X-Timezone`` names, or ``None``.
+
+    A missing header, and one that names no IANA location (an offset such as
+    ``+02:00``, ``localtime``, a path, anything over 64 characters), count as
+    none: a client's header never fails a request.
+    """
+
+    value = connection.headers.get(TIME_ZONE_HEADER)
+    if not value or len(value) > _MAX_HEADER_TIME_ZONE or not value.isascii():
+        return None
+    try:
+        return canonical_timezone_name(value)
+    except (InvalidTimezoneError, ValueError):
+        return None
+
+
+def request_time_zone(connection: HTTPConnection, preferences: DateTimePreferences | None = None) -> str:
+    """The IANA zone a request's days are counted in.
+
+    In order: the zone the account chose in Settings (``time_zone``; a choice
+    beats whatever browser it signs in from), the browser's zone the request
+    names in ``X-Timezone``, the browser's zone the account last reported
+    (``detected_time_zone``), UTC. The header only stands in for Auto, so it
+    is what counts without preferences (public routes, before sign-in).
+    """
+
+    if preferences is not None and preferences.time_zone:
+        return preferences.time_zone
+    header = header_time_zone(connection)
+    if header is not None:
+        return header
+    if preferences is not None and preferences.detected_time_zone:
+        return preferences.detected_time_zone
+    return FALLBACK_TIME_ZONE
+
+
+def request_today(
+    connection: HTTPConnection,
+    preferences: DateTimePreferences | None = None,
+    *,
+    now: datetime | None = None,
+) -> date:
+    """The viewer's calendar date: ``now`` (an aware instant, the current one
+    by default) in :func:`request_time_zone`."""
+
+    return today_in(request_time_zone(connection, preferences), now=now)
+
+
+def today_in(time_zone: str, *, now: datetime | None = None) -> date:
+    """The calendar date in ``time_zone`` (an IANA name, e.g. what
+    :func:`create_request_time_zone_dependency` answers) at ``now``, an aware
+    instant (the current one by default)."""
+
+    instant = datetime.now(UTC) if now is None else now
+    if instant.tzinfo is None or instant.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    return instant.astimezone(iana_timezone(time_zone)).date()
+
+
+def create_request_time_zone_dependency(cfg: PreferencesRouterConfig) -> Callable[..., Awaitable[str]]:
+    """A route dependency answering :func:`request_time_zone` for the signed-in
+    account (its preferences loaded on the request's session). It needs
+    ``cfg.get_current_user``; a public route calls :func:`request_time_zone`
+    with the request alone."""
+
+    async def time_zone(
+        request: Request,
+        user: Any = Depends(cfg.get_current_user),
+        db: AsyncSession = Depends(cfg.get_db),
+    ) -> str:
+        return request_time_zone(request, await load_preferences(db, cfg.model, user.id))
+
+    return time_zone
+
+
 # -- routes -----------------------------------------------------------------------
 
 
@@ -455,9 +546,15 @@ __all__ = [
     "PreferencesRouterConfig",
     "PreferencesService",
     "SQLPreferences",
+    "TIME_ZONE_HEADER",
     "UUIDv7UserPreferencesMixin",
     "WEEK_STARTS",
     "create_preferences_router",
+    "create_request_time_zone_dependency",
+    "header_time_zone",
     "load_preferences",
     "preferences_me_extra",
+    "request_time_zone",
+    "request_today",
+    "today_in",
 ]

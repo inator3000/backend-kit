@@ -70,6 +70,53 @@ notification quiet hours' zone stands in for the zone when the account saved one
   for one of the three choices.
 - `GET /auth/me` — `preferences`: the same six fields.
 
+## The viewer's "today"
+
+The UI kit's API client (ui-kit 2.40.0, ui-kit #385; earlier versions send nothing) sends `X-Timezone: <IANA zone>` on every request: the
+zone chosen in Settings → Preferences, else the browser's. Whatever a route counts in days
+("today", "this week", age, "due tomorrow", day boundaries for a query) takes its zone from
+`request_time_zone`, never from the server's clock:
+
+| order | zone | why |
+|---|---|---|
+| 1 | the account's `time_zone` | a choice beats whichever browser the account signs in from |
+| 2 | a valid `X-Timezone` | the browser's zone right now (stands in for Auto) |
+| 3 | the account's `detected_time_zone` | the browser's zone the account last reported |
+| 4 | `UTC` (`FALLBACK_TIME_ZONE`) | jobs, scripts, a client that names none |
+
+A header that names no IANA location (`+02:00`, `localtime`, a path, more than 64 characters,
+non-ASCII) counts as none; it never fails a request. Old names read as the current ones
+(`Europe/Kiev` → `Europe/Kyiv`).
+
+```python
+from fastapi import Depends, Request
+from inator_backend_kit.datetimes import local_day_utc_bounds
+from inator_backend_kit.preferences import (
+    PreferencesRouterConfig, create_request_time_zone_dependency, request_time_zone, request_today, today_in,
+)
+
+viewer_zone = create_request_time_zone_dependency(PreferencesRouterConfig(
+    model=UserPreferences, get_db=get_db, get_current_user=get_current_user,
+))
+
+@router.get("/today")
+async def today(zone: str = Depends(viewer_zone)):
+    day = today_in(zone)                          # now= for tests
+    start, end = local_day_utc_bounds(day, zone)  # the day's half-open UTC range
+    ...
+
+@router.get("/public/today")                      # no account, or preferences already loaded
+async def public_today(request: Request):
+    zone = request_time_zone(request)             # header → UTC; (request, preferences) adds the account's
+    day = request_today(request)                  # the date in that zone
+    ...
+```
+
+The dependency loads the signed-in account's preferences on the request's session (it needs
+`get_current_user`); a public route calls `request_time_zone(request)` with the request alone. An
+app without `user_preferences` calls `request_time_zone(request)` too (header → UTC). In tests,
+send the header (`headers={"X-Timezone": "Europe/Kyiv"}`) and freeze `now`.
+
 ## Writing dates on the server
 
 ```python
