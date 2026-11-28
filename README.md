@@ -241,7 +241,9 @@ beside it) reads it with `read_multipart_form`. Catching Starlette's
 `HTTPException` around `request.form()` to answer a malformed form also
 catches `RequestBodyRejected`, its subclass, and turns the 413 into that
 answer; the reader lets the 413/408 through and calls the route's own error
-only for a form that really is broken:
+only for a form that really is broken. Parsing needs `python-multipart`: the
+`photos` extra brings it; an application without that extra declares it as its
+own dependency.
 
 ```python
 from inator_backend_kit import read_multipart_form

@@ -415,6 +415,9 @@ async def read_multipart_form(
     ``max_part_size``. A body that is not ``multipart/form-data`` raises
     ``not_multipart()``, or ``malformed()`` when that is not given. The
     caller closes the form (``await form.close()``) when done with its files.
+
+    Parsing needs ``python-multipart``: the ``photos`` extra brings it, an
+    application without that extra declares it as its own dependency.
     """
 
     content_type = request.headers.get("content-type", "")
