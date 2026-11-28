@@ -214,8 +214,8 @@ jobs:
     # "No space left on device"), never in a neighbouring job. Same shape and
     # numbers as ci-kit node-check's PostgreSQL; on this PR's run the two peaked
     # at 0.13 and 0.10 GiB (cgroup memory.peak), data and buffers included.
-    # gitea-tools README, "/tmp in check jobs", counts these against the
-    # check VM's memory.
+    # The check VM's memory budget for services (gitea-tools README, "/tmp in
+    # check jobs", from NERV/gitea-tools #20) counts these two, 512 MiB per job.
     services:
       # The service name is the host: the harness accepts only `postgres`,
       # localhost and loopback, port 5432, user postgres, password release-gate.
