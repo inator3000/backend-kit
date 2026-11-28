@@ -1,7 +1,8 @@
 """A statement that gave up waiting is "busy, retry", not a 500.
 
 A write queued behind another transaction's lock past ``statement_timeout``
-raises SQLSTATE 57014 (55P03 for ``lock_timeout`` or ``NOWAIT``). Unhandled,
+raises SQLSTATE 57014 (55P03 for ``lock_timeout`` or ``NOWAIT``); a deadlock's
+victim gets 40P01 and a serialization failure 40001. Unhandled,
 that was Starlette's plain-text 500 and a traceback, so a client could not
 tell a passing lock wait from a broken server (healthinator3000, 2026-10-14).
 The PostgreSQL proof is ``test_database_busy_postgres.py``; these tests raise
@@ -70,7 +71,7 @@ async def _post(app: FastAPI, sqlstate: str) -> httpx.Response:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sqlstate", ["57014", "55P03"])
+@pytest.mark.parametrize("sqlstate", ["57014", "55P03", "40P01", "40001"])
 async def test_a_statement_that_gave_up_waiting_answers_503_with_retry_after(
     sqlstate: str, caplog: pytest.LogCaptureFixture
 ) -> None:

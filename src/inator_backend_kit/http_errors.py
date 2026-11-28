@@ -277,7 +277,8 @@ def make_database_busy_handler(
 
     A statement over ``statement_timeout`` raises SQLSTATE 57014, usually a
     write queued behind another transaction's lock; ``lock_timeout`` and
-    ``NOWAIT`` raise 55P03 (``is_database_busy``). A slow read over the bound
+    ``NOWAIT`` raise 55P03; a deadlock's victim 40P01 and a serialization
+    failure 40001 (``is_database_busy``). A slow read over the bound
     is answered the same way. Unhandled, that was a bare 500 and a full
     traceback for an expected condition. The handler answers
     ``{"detail": {"code": "database_busy", "message": ...}}`` with

@@ -48,7 +48,23 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.mark.asyncio
-async def test_an_invite_accepted_during_its_workspaces_delete_is_refused_not_deadlocked() -> None:
+@pytest.mark.parametrize(
+    ("who", "request_during_delete", "refusal"),
+    [
+        # A link accepted while its workspace goes: refused, not deadlocked.
+        (STRANGER, lambda code: ("POST", f"/api/workspace-invites/{code}/accept", None),
+         "workspace_invite_not_found"),
+        # A second owner making a link meanwhile waits for the workspace row,
+        # then finds no workspace (its insert would otherwise reach a row
+        # being deleted).
+        (EDITOR, lambda code: ("POST", f"/api/workspaces/{SHARED}/invites", {}),
+         "workspace_not_found"),
+    ],
+    ids=["accept", "create-invite"],
+)
+async def test_a_request_during_its_workspaces_delete_is_refused_not_deadlocked(
+    who, request_during_delete, refusal
+) -> None:
     async with scratch_database() as url:
         engine = create_async_engine(url)
         try:
@@ -64,7 +80,8 @@ async def test_an_invite_accepted_during_its_workspaces_delete_is_refused_not_de
                 await db.flush()
                 db.add_all([
                     Membership(workspace_id=SHARED, user_id=OWNER, role="owner"),
-                    Membership(workspace_id=SHARED, user_id=EDITOR, role="editor"),
+                    # A second owner: the one who makes a link during the delete.
+                    Membership(workspace_id=SHARED, user_id=EDITOR, role="owner"),
                 ])
                 await db.commit()
 
@@ -107,19 +124,21 @@ async def test_an_invite_accepted_during_its_workspaces_delete_is_refused_not_de
                     owner.request("DELETE", f"/api/workspaces/{SHARED}", json={"confirm_name": "Kitchen"})
                 )
                 await asyncio.wait_for(deleting.wait(), 10)
-                async with asgi_client(app, headers={"X-User": str(STRANGER)}) as stranger:
-                    accept = asyncio.create_task(stranger.post(f"/api/workspace-invites/{code}/accept"))
+                async with asgi_client(app, headers={"X-User": str(who)}) as other:
+                    method, path, body = request_during_delete(code)
+                    accept = asyncio.create_task(other.request(method, path, json=body))
                     # Long enough for the accept to reach its locks.
                     await asyncio.sleep(0.5)
                     go_on.set()
                     deleted, accepted = await asyncio.wait_for(asyncio.gather(delete, accept), 30)
             assert deleted.status_code == 200, deleted.text
             assert (accepted.status_code, accepted.json()["detail"]["code"]) == (
-                404, "workspace_invite_not_found"
+                404, refusal
             ), accepted.text
             async with sessions() as db:
                 assert await db.get(Workspace, SHARED) is None
                 left = (await db.execute(select(func.count()).select_from(Membership))).scalar_one()
-            assert left == 0
+                invites = (await db.execute(select(func.count()).select_from(WorkspaceInvite))).scalar_one()
+            assert (left, invites) == (0, 0)
         finally:
             await engine.dispose()
