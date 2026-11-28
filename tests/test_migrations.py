@@ -294,6 +294,79 @@ def test_a_sqlite_upgrade_can_run_with_foreign_keys_off(tmp_path: Path) -> None:
     assert _seen_foreign_keys(database_path) == 0
 
 
+def test_foreign_keys_off_holds_on_a_sqlite_that_enforces_them_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SQLite built with SQLITE_DEFAULT_FOREIGN_KEYS=1 opens connections with
+    enforcement on: the runtime says OFF rather than leaving the default."""
+
+    create_engine = sa.create_engine
+
+    def enforcing_engine(*args: Any, **kwargs: Any) -> sa.Engine:
+        engine = create_engine(*args, **kwargs)
+
+        @sa.event.listens_for(engine, "connect")
+        def _enforce(dbapi_connection: Any, _record: Any) -> None:
+            dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
+        return engine
+
+    monkeypatch.setattr(sa, "create_engine", enforcing_engine)
+    runtime, database_path, revision = _runtime(tmp_path, sqlite_foreign_keys=False)
+    _record_foreign_keys_in_the_revision(tmp_path)
+
+    assert runtime.upgrade() == revision
+    assert _seen_foreign_keys(database_path) == 0
+
+
+def _orphan_revision(tmp_path: Path) -> None:
+    (tmp_path / "migrations" / "versions" / "0001_create_widgets.py").write_text(
+        textwrap.dedent(
+            """
+            from alembic import op
+            import sqlalchemy as sa
+
+            revision = "0001_create_widgets"
+            down_revision = None
+            branch_labels = None
+            depends_on = None
+
+            def upgrade():
+                op.create_table("racks", sa.Column("id", sa.Integer(), primary_key=True))
+                op.create_table(
+                    "widgets",
+                    sa.Column("id", sa.Integer(), primary_key=True),
+                    sa.Column("rack_id", sa.Integer(), sa.ForeignKey("racks.id")),
+                )
+                op.get_bind().exec_driver_sql("INSERT INTO widgets VALUES (1, 42)")
+
+            def downgrade():
+                op.drop_table("widgets")
+                op.drop_table("racks")
+            """
+        ).strip()
+        + "\n"
+    )
+
+
+def test_a_sqlite_upgrade_with_foreign_keys_off_that_leaves_orphans_is_rolled_back(
+    tmp_path: Path,
+) -> None:
+    """Enforcement off is SQLite's table-rebuild procedure, whose last step is
+    ``PRAGMA foreign_key_check``: an orphan the revision left refuses the
+    upgrade, which leaves nothing behind."""
+
+    runtime, database_path, _revision = _runtime(tmp_path, sqlite_foreign_keys=False)
+    _orphan_revision(tmp_path)
+
+    with pytest.raises(RuntimeError, match="1 new foreign-key violation"):
+        runtime.upgrade()
+
+    with sqlite3.connect(database_path) as connection:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
+    assert not tables & {"widgets", "racks", "alembic_version"}
+
+
 def test_a_failed_sqlite_upgrade_with_foreign_keys_off_leaves_nothing(tmp_path: Path) -> None:
     runtime, database_path, _revision = _runtime(tmp_path, sqlite_foreign_keys=False)
     (tmp_path / "migrations" / "versions" / "0001_create_widgets.py").write_text(
