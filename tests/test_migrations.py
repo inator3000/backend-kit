@@ -545,6 +545,34 @@ def test_an_old_orphan_in_any_kind_of_table_lets_the_upgrade_commit(
     assert runtime.upgrade() == "0002_widget_names"
 
 
+def test_an_old_orphan_survives_a_rebuild_that_adds_a_foreign_key_before_its_own(
+    tmp_path: Path,
+) -> None:
+    """SQLite numbers a table's foreign keys from the last declared: a
+    rebuild that declares one after ``src`` moves ``src``'s fkid from 0 to 1.
+    The old orphan's foreign key is named by its columns, which stay."""
+
+    runtime, _database_path = _old_orphans_then(
+        tmp_path,
+        "CREATE TABLE accounts (id TEXT PRIMARY KEY);"
+        "CREATE TABLE owners (id TEXT PRIMARY KEY);"
+        "CREATE TABLE t (id TEXT PRIMARY KEY, src TEXT REFERENCES accounts(id), owner TEXT)",
+        "INSERT INTO t VALUES ('t1', 'gone', NULL);",
+        """
+        bind = op.get_bind()
+        bind.exec_driver_sql(
+            "CREATE TABLE t_new (id TEXT PRIMARY KEY,"
+            " src TEXT REFERENCES accounts(id), owner TEXT REFERENCES owners(id))"
+        )
+        bind.exec_driver_sql("INSERT INTO t_new SELECT id, src, owner FROM t")
+        bind.exec_driver_sql("DROP TABLE t")
+        bind.exec_driver_sql("ALTER TABLE t_new RENAME TO t")
+        """,
+    )
+
+    assert runtime.upgrade() == "0002_widget_names"
+
+
 def test_a_new_orphan_through_another_foreign_key_of_the_same_row_is_refused(
     tmp_path: Path,
 ) -> None:
