@@ -6,6 +6,13 @@ make a workspace, rename and delete it, change members' roles, remove a member o
 leave, and invite links that bring an existing account in. The module docstring
 lists every route and refusal.
 
+**Provisional.** It is thinginator3000's own workspace routes
+(`application/workspaces/commands.py`) moved here; cookinator3000 is the first
+application on it (the workspaces round, 2026-11-28), with its own route tests
+and isolation probe. It stays provisional until cookinator3000 runs on it in
+production and thinginator3000 has replaced its copy with it; until then a
+breaking change is a minor release with a migration note.
+
 ## 1. The invite table (only for invite links)
 
 ```python
@@ -99,4 +106,6 @@ for a delete.
 - To a non-member the workspace does not exist (`404 workspace_not_found`).
 - An API token manages no workspace (`403 workspace_management_browser_only`).
 - Every change locks the workspace row first (PostgreSQL), so two owners
-  demoting each other at once cannot leave it without an owner.
+  demoting each other at once cannot leave it without an owner, and an invite
+  accepted while its workspace is deleted is refused (`404`), not deadlocked:
+  accepting reads the invite, locks its workspace row, then the invite again.

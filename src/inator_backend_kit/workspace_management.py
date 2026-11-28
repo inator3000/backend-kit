@@ -690,7 +690,7 @@ class WorkspaceManagement:
         self, user_id: Any, username: str, workspace_id: Any, payload: WorkspaceInviteCreateIn
     ) -> WorkspaceInviteCreatedOut:
         async with SQLAlchemyUnitOfWork(self.db) as uow:
-            _workspace, caller = await self._membership(user_id, workspace_id, lock=False)
+            _workspace, caller = await self._membership(user_id, workspace_id, lock=True)
             if caller.role != OWNER:
                 raise _owner_required()
             code = secrets.token_urlsafe(INVITE_CODE_BYTES)
@@ -713,7 +713,7 @@ class WorkspaceManagement:
     async def revoke_invite(self, user_id: Any, workspace_id: Any, invite_id: Any) -> None:
         N = self.Invite
         async with SQLAlchemyUnitOfWork(self.db) as uow:
-            _workspace, caller = await self._membership(user_id, workspace_id, lock=False)
+            _workspace, caller = await self._membership(user_id, workspace_id, lock=True)
             if caller.role != OWNER:
                 raise _owner_required()
             invite = (
@@ -740,7 +740,7 @@ class WorkspaceManagement:
             N.code_hash == hash_invite_code(code), N.used_at.is_(None), N.revoked_at.is_(None)
         )
         if lock:
-            statement = statement.with_for_update()
+            statement = statement.with_for_update().execution_options(populate_existing=True)
         invite = (await self.db.execute(statement)).scalar_one_or_none()
         if invite is None or _aware(invite.expires_at) <= _now():
             raise _invite_not_found()
@@ -776,6 +776,18 @@ class WorkspaceManagement:
         member already in it keeps the invite unused."""
 
         async with SQLAlchemyUnitOfWork(self.db) as uow:
+            # The workspace row first, as every change takes it: the
+            # membership's foreign key reaches it, and a delete holding it
+            # cascades into this invite. Then the invite, read again under
+            # its lock (a delete that committed meanwhile took both).
+            found = await self._pending_invite(code, lock=False)
+            locked = (
+                await self.db.execute(
+                    select(self.W.id).where(self.W.id == found.workspace_id).with_for_update()
+                )
+            ).scalar_one_or_none()
+            if locked is None:
+                raise _invite_not_found()
             invite = await self._pending_invite(code, lock=True)
             if await self._is_member(invite.workspace_id, user_id):
                 raise _workspace_error(
