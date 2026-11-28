@@ -367,9 +367,10 @@ async def test_a_name_or_note_a_database_cannot_store_is_refused_by_name(app):
     # (A lone surrogate never parses as a JSON string, as before.)
     async with client(app, OWNER) as http:
 
-        async def where(method: str, path: str, body: dict) -> tuple[int, list]:
+        async def where(method: str, path: str, body: dict) -> tuple[int, list, str]:
             sent = await http.request(method, path, json=body)
-            return sent.status_code, sent.json()["detail"][0]["loc"]
+            error = sent.json()["detail"][0]
+            return sent.status_code, error["loc"], error["type"]
 
         refused = []
         for value in ("Ca\x00bin", "Ca\nbin"):
@@ -391,9 +392,14 @@ async def test_a_name_or_note_a_database_cannot_store_is_refused_by_name(app):
             workspace["name"]
             for workspace in (await http.get("/api/workspaces")).json()["workspaces"]
         ]
+    nul, line = "text_unstorable", "text_not_single_line"
     assert refused == [
-        *[(422, ["body", "name"]), (422, ["body", "name"]), (422, ["body", "note"])]
-        * 2,
-        (422, ["body", "confirm_name"]),
+        (422, ["body", "name"], nul),
+        (422, ["body", "name"], nul),
+        (422, ["body", "note"], nul),
+        (422, ["body", "name"], line),
+        (422, ["body", "name"], line),
+        (422, ["body", "note"], line),
+        (422, ["body", "confirm_name"], nul),
     ]
     assert sorted(names) == ["Kitchen", "Owner's"]
