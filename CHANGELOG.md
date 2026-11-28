@@ -5,6 +5,25 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.17.0 — 2026-11-28
+
+A minor release: the workspace invite and picture tables without the HTTP
+side. No migration; nothing else changes.
+
+### Added
+
+- `inator_backend_kit.workspace_management_models`
+  (`UUIDv7UserWorkspaceInviteMixin`, `IntegerUserWorkspaceInviteMixin`,
+  `INVITE_NOTE_MAX`) and `inator_backend_kit.avatar_models`
+  (`UUIDv7UserAvatarMixin`, `IntegerUserAvatarMixin`, `WorkspaceAvatarMixin`,
+  `AVATAR_MAX_STORED_BYTES`), loading no FastAPI. An application whose
+  application layer imports its ORM models and must stay transport-free (an
+  import-closure rule: moneyinator3000's) builds `WorkspaceInvite`,
+  `WorkspaceAvatar` and `UserAvatar` on these, as it builds
+  `UserPreferences` on `preferences_models` (2.14.0).
+  `workspace_management`, `workspace_avatars` and `avatars` still export the
+  same names, so an application that imports them from there changes nothing.
+
 ## 2.16.3 — 2026-11-28
 
 A patch release: Settings → Workspace's text is text a database can store. No
