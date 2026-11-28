@@ -5,6 +5,8 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.16.0 — 2026-11-28
+
 A minor release: the routes Settings → Workspace runs, so an application
 no longer writes its own. An application that mounts the invite routes adds a
 `workspace_invites` table (its migration is in `docs/workspace-management.md`);
