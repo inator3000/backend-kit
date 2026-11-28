@@ -373,13 +373,10 @@ def _write_revision(tmp_path: Path, name: str, body: str) -> None:
     )
 
 
-def test_an_orphan_from_before_the_upgrade_does_not_refuse_a_rebuild_of_its_table(
-    tmp_path: Path,
-) -> None:
-    """A batch ``recreate="always"`` rebuild copies rows with ``INSERT ...
-    SELECT``, which renumbers the implicit rowid of a table without an INTEGER
-    PRIMARY KEY once earlier deletes left gaps. An orphan that was already
-    there moves to a new rowid; it is still not the revision's doing."""
+def _widgets_with_an_old_orphan(tmp_path: Path) -> tuple[AlembicMigrationRuntime, Path]:
+    """At ``0001``: ``widgets`` (a String(36) primary key, so no INTEGER
+    PRIMARY KEY rowid alias) with a gap from a delete, ``w-b`` on rack 1 and
+    ``w-orphan`` on a rack that does not exist."""
 
     runtime, database_path, _revision = _runtime(tmp_path, sqlite_foreign_keys=False)
     _write_revision(
@@ -415,9 +412,11 @@ def test_an_orphan_from_before_the_upgrade_does_not_refuse_a_rebuild_of_its_tabl
             [("w-a", 1), ("w-b", 1), ("w-orphan", 42)],
         )
         connection.execute("DELETE FROM widgets WHERE id = 'w-a'")
-    _write_revision(
-        tmp_path,
-        "0002_widget_names",
+    return runtime, database_path
+
+
+def _second_revision(tmp_path: Path, upgrade: str) -> None:
+    head = textwrap.dedent(
         """
         from alembic import op
         import sqlalchemy as sa
@@ -427,13 +426,30 @@ def test_an_orphan_from_before_the_upgrade_does_not_refuse_a_rebuild_of_its_tabl
         branch_labels = None
         depends_on = None
 
-        def upgrade():
-            with op.batch_alter_table("widgets", recreate="always") as batch:
-                batch.add_column(sa.Column("name", sa.String(), nullable=True))
-
         def downgrade():
-            with op.batch_alter_table("widgets", recreate="always") as batch:
-                batch.drop_column("name")
+            pass
+
+        def upgrade():
+        """
+    ).strip()
+    body = textwrap.indent(textwrap.dedent(upgrade).strip(), "    ")
+    _write_revision(tmp_path, "0002_widget_names", f"{head}\n{body}\n")
+
+
+def test_an_orphan_from_before_the_upgrade_does_not_refuse_a_rebuild_of_its_table(
+    tmp_path: Path,
+) -> None:
+    """A batch ``recreate="always"`` rebuild copies rows with ``INSERT ...
+    SELECT``, which renumbers the implicit rowid of a table without an INTEGER
+    PRIMARY KEY once earlier deletes left gaps. An orphan that was already
+    there moves to a new rowid; it is still not the revision's doing."""
+
+    runtime, database_path = _widgets_with_an_old_orphan(tmp_path)
+    _second_revision(
+        tmp_path,
+        """
+        with op.batch_alter_table("widgets", recreate="always") as batch:
+            batch.add_column(sa.Column("name", sa.String(), nullable=True))
         """,
     )
 
@@ -442,6 +458,30 @@ def test_an_orphan_from_before_the_upgrade_does_not_refuse_a_rebuild_of_its_tabl
         assert connection.execute("SELECT id, rack_id FROM widgets ORDER BY id").fetchall() == [
             ("w-b", 1),
             ("w-orphan", 42),
+        ]
+
+
+def test_a_new_orphan_is_refused_even_where_the_revision_removed_an_old_one(
+    tmp_path: Path,
+) -> None:
+    """Old and new violations are told apart by the row, not by how many
+    there are: removing one orphan does not pay for another."""
+
+    runtime, database_path = _widgets_with_an_old_orphan(tmp_path)
+    _second_revision(
+        tmp_path,
+        """
+        bind = op.get_bind()
+        bind.exec_driver_sql("DELETE FROM widgets WHERE id = 'w-orphan'")
+        bind.exec_driver_sql("UPDATE widgets SET rack_id = 99 WHERE id = 'w-b'")
+        """,
+    )
+
+    with pytest.raises(RuntimeError, match="1 new foreign-key violation"):
+        runtime.upgrade()
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchall() == [
+            ("0001_create_widgets",)
         ]
 
 
