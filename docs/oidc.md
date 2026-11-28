@@ -19,7 +19,9 @@ browser's round trip).
 1. One model, next to the existing ones:
 
    ```python
-   from inator_backend_kit.oidc import IntegerUserOidcIdentityMixin
+   # oidc_models loads no FastAPI (an application layer that imports its ORM
+   # models stays transport-free); inator_backend_kit.oidc exports the same names.
+   from inator_backend_kit.oidc_models import IntegerUserOidcIdentityMixin
 
    class OidcIdentity(Base, IntegerUserOidcIdentityMixin):   # UUIDv7OidcIdentityMixin for UUID users
        __tablename__ = "oidc_identities"

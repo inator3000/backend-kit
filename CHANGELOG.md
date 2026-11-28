@@ -5,6 +5,25 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.21.0 — 2026-11-28
+
+A minor release: the single sign-on identity table without the HTTP side. No
+migration; nothing else changes.
+
+### Added
+
+- `inator_backend_kit.oidc_models` (`UUIDv7OidcIdentityMixin`,
+  `IntegerUserOidcIdentityMixin`), loading no FastAPI. Importing
+  `inator_backend_kit.oidc.models` runs the `oidc` package, whose routers load
+  FastAPI, so an application whose application layer imports its ORM models
+  and must stay transport-free (movieinator3000's
+  `test_pure_application_imports_do_not_require_runtime_environment`,
+  moneyinator3000's import closure) builds `OidcIdentity` on
+  `oidc_models`, as it builds `UserAvatar` on `avatar_models` (2.17.0).
+  `inator_backend_kit.oidc` and `inator_backend_kit.oidc.models` still export
+  the same classes, so an application that imports them from there changes
+  nothing.
+
 ## 2.20.0 — 2026-11-28
 
 A minor release: an application can hand on, or refuse, what a removed or
