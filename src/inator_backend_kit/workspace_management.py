@@ -68,6 +68,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select, update
@@ -297,16 +298,20 @@ async def _run_after_commit(after: AfterCommit) -> None:
     The change is in the database whatever happens to the request now, so the
     work outside it (files on disk, a former member's live connections) must
     not stop half way: a cancellation (a disconnect, a shutdown) waits for it
-    and is raised after. ``anyio.CancelScope(shield=True)`` alone does not hold
-    back the task's own ``cancel()``.
+    and is raised after. Both ways a request is cancelled are held back: the
+    shielded scope keeps an anyio cancel scope (a task group, Starlette's
+    middleware) from re-delivering, and the loop absorbs the task's own
+    ``cancel()``, which the scope does not hold back. The work's own error
+    wins over a pending cancellation: it is what the caller must hear.
     """
     work = asyncio.ensure_future(after())
     cancelled: asyncio.CancelledError | None = None
-    while not work.done():
-        try:
-            await asyncio.shield(work)
-        except asyncio.CancelledError as exc:
-            cancelled = exc
+    with anyio.CancelScope(shield=True):
+        while not work.done():
+            try:
+                await asyncio.shield(work)
+            except asyncio.CancelledError as exc:
+                cancelled = exc
     work.result()
     if cancelled is not None:
         raise cancelled

@@ -7,6 +7,8 @@ workspace stays its owner's, a link is good once."""
 from __future__ import annotations
 
 import asyncio
+
+import anyio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID
@@ -346,6 +348,71 @@ async def test_the_work_after_a_change_finishes_when_the_request_is_cancelled(ap
         with pytest.raises(asyncio.CancelledError):
             await request
     assert finished.is_set()
+    assert await role_of(app, EDITOR) is None
+
+
+@pytest.mark.asyncio
+async def test_the_work_after_a_removal_finishes_when_an_anyio_scope_cancels_the_request(app):
+    events = (asyncio.Event(), asyncio.Event(), asyncio.Event())
+    started, finish, finished = events
+
+    async def on_member_removed(db, workspace_id, user_id):
+        return _blocking_after(events)
+
+    cfg = WorkspaceManagementConfig(
+        workspaces=app.state.workspaces, user_model=User, on_member_removed=on_member_removed
+    )
+    async with app.state.sessions() as db:
+        service = WorkspaceManagement(db, cfg)
+        scope = anyio.CancelScope()
+
+        async def request():
+            with scope:
+                await service.remove_member(OWNER, SHARED, EDITOR)
+
+        async def cancel_then_release():
+            await started.wait()
+            scope.cancel()
+            await asyncio.sleep(0.01)
+            # Cancelled from its scope, the work still runs: nothing ended it.
+            assert not finished.is_set()
+            finish.set()
+
+        with anyio.fail_after(5):
+            async with anyio.create_task_group() as group:
+                group.start_soon(request)
+                group.start_soon(cancel_then_release)
+    assert finished.is_set()
+    assert await role_of(app, EDITOR) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_an_error_of_the_work_after_a_removal_reaches_the_caller(app, cancelled):
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def on_member_removed(db, workspace_id, user_id):
+        async def after():
+            started.set()
+            await finish.wait()
+            raise RuntimeError("the live hub is gone")
+
+        return after
+
+    cfg = WorkspaceManagementConfig(
+        workspaces=app.state.workspaces, user_model=User, on_member_removed=on_member_removed
+    )
+    async with app.state.sessions() as db:
+        request = asyncio.create_task(WorkspaceManagement(db, cfg).remove_member(OWNER, SHARED, EDITOR))
+        await started.wait()
+        finish.set()
+        if cancelled:
+            # In the same tick: the work fails while the cancellation arrives.
+            request.cancel()
+        # The work's own error wins over a pending cancellation.
+        with pytest.raises(RuntimeError, match="the live hub is gone"):
+            await request
+    # The removal itself committed before the work ran.
     assert await role_of(app, EDITOR) is None
 
 
