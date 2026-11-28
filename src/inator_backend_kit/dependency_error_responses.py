@@ -323,12 +323,15 @@ DATABASE_BUSY_RESPONSE = DependencyErrorResponse(
     codes=(DATABASE_BUSY_CODE,),
     headers={"Retry-After": "Seconds to wait before retrying"},
 )
-"""The 503 ``setup_inator_app`` answers a statement that gave up waiting with.
+"""The 503 ``setup_inator_app`` answers a statement PostgreSQL cut off or
+rolled back so that a retry can succeed with: a timeout
+(``EngineConfig(statement_timeout_seconds=...)``, ``lock_timeout``), a
+deadlock's victim or a serialization failure.
 
-Not listed by default: only an application that bounds its statements
-(``EngineConfig(statement_timeout_seconds=...)``, ``lock_timeout``) can answer
-it. Such an application declares it on its session dependency, and every
-route that runs the dependency lists it::
+A deadlock needs no timeout, so every application on PostgreSQL declares it on
+its session dependency, and every route that runs the dependency lists it. It
+is not listed by default, so that no application's OpenAPI document changes in
+a patch release::
 
     declare_dependency_error_responses(get_db, DATABASE_BUSY_RESPONSE)
 """
