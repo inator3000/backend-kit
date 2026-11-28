@@ -5,6 +5,33 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.22.0 — 2026-11-29
+
+A minor release: an API token's creator picks the workspace it acts in, and
+the token list can span every workspace. No migration; an application that
+changes nothing keeps today's routes, apart from the new optional field.
+
+### Added
+
+- `POST /tokens` takes an optional `workspaceId` (`workspace_id`): the
+  workspace the token acts in. It passes the same membership and role rule
+  as the current workspace, through the application's own
+  `get_current_workspace`: a non-member gets the dependency's 404
+  `workspace_not_found` (no existence oracle), a refused role its 403
+  `workspace_read_only`. Omitted, the token acts in the current workspace as
+  before. Offered when that dependency is one the kit built
+  (`make_get_current_workspace`, `make_require_workspace_roles`); a
+  hand-written one gets no field.
+- `TokensConfig.every_workspace` (`create_auth_bundle(token_every_workspace=)`):
+  `GET /tokens` lists, and `DELETE /tokens/{id}` revokes, the caller's tokens
+  in every workspace they are still a member of, without `X-Workspace-ID`,
+  past a session bound to one workspace. Opt-in, because the ui-kit token
+  page of an application that does not pass its workspaces shows no
+  Workspace column, and its list would mix workspaces unlabelled.
+- `workspace_resolution(dependency)` / `WorkspaceResolution`: the rule a
+  kit-built workspace dependency applies, callable for a workspace ID the
+  route found elsewhere than the header.
+
 ## 2.21.0 — 2026-11-28
 
 A minor release: the single sign-on identity table without the HTTP side. No

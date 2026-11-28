@@ -558,6 +558,7 @@ if TYPE_CHECKING:
         WorkspaceContext,
         WorkspaceOperationAuditBinder,
         WorkspaceOperationProjector,
+        WorkspaceResolution,
         WorkspaceRole,
         create_workspaces_router,
         make_get_current_workspace,
@@ -569,6 +570,7 @@ if TYPE_CHECKING:
         operation_context_from_workspace,
         workspace_me_payload,
         workspace_out,
+        workspace_resolution,
     )
 
 __all__ = [
@@ -907,6 +909,8 @@ __all__ = [
     "make_get_current_workspace",
     "make_require_workspace_roles",
     "make_workspace_operation_dependency",
+    "WorkspaceResolution",
+    "workspace_resolution",
     "workspace_out",
     "workspace_me_payload",
     "make_workspace_me_extra",
@@ -1526,6 +1530,8 @@ _MODULE_EXPORTS = {
         "make_get_current_workspace",
         "make_require_workspace_roles",
         "make_workspace_operation_dependency",
+        "WorkspaceResolution",
+        "workspace_resolution",
         "workspace_out",
         "workspace_me_payload",
         "make_workspace_me_extra",

@@ -10,6 +10,13 @@ A project provides its own ``ApiToken`` SQLAlchemy model and gets:
   GET    /tokens         — list (no plaintext)
   DELETE /tokens/{id}    — revoke
 
+A workspace-scoped token acts in one workspace. ``POST /tokens`` mints it for
+the current workspace, or for the one its ``workspace_id`` names, under the
+same membership and role rule as the current one. With
+``TokensConfig.every_workspace`` the list and revoke reach the caller's tokens
+in every workspace they are still a member of; otherwise only the current
+one's.
+
 Required attrs on ``ApiToken`` (any SQLAlchemy model is fine):
   id, user_id, workspace_id, name, prefix, last4, token_hash,
   created_at, last_used_at, expires_at
@@ -33,7 +40,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, Callable, Iterable, Literal, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request
 from pydantic import BaseModel, Field, create_model, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,6 +58,7 @@ from .deps import _access_token_user_loader, _register_access_token_dependency
 from .request_auth import get_request_auth_context, set_request_auth_context
 from .api_models import ApiTokenCreatedOut, ApiTokenOut, OperationOkOut, TokenWhoamiOut
 from .validation import bounded_string
+from .workspaces import workspace_resolution
 from .rate_limit import SlidingWindowRateLimiter
 from .security import PasswordWorkLimiter
 
@@ -118,7 +126,22 @@ class TokensConfig:
                        to the list/create response payload.
     get_current_workspace: JWT-only workspace dependency. Required when the
                        token model exposes workspace_id; create/list/revoke are
-                       all scoped to that verified context.
+                       all scoped to that verified context. When the kit built
+                       it (``make_get_current_workspace``, optionally wrapped
+                       in ``make_require_workspace_roles``), ``POST /tokens``
+                       also takes ``workspace_id``: the workspace the token
+                       acts in, which the caller must be a member of with a
+                       role the dependency accepts (a non-member gets the
+                       dependency's 404 ``workspace_not_found``, a role it
+                       refuses its 403). Without it the token acts in the
+                       current workspace.
+    every_workspace:   ``GET /tokens`` lists, and ``DELETE /tokens/{id}``
+                       revokes, the caller's tokens in every workspace they
+                       are still a member of, each item naming its
+                       ``workspace_id``; neither needs ``X-Workspace-ID``.
+                       Needs a workspace-scoped token model and a
+                       ``get_current_workspace`` the kit built (it names the
+                       membership model).
     response_model:    optional replacement for list item responses.
     create_response_model:
                        optional replacement for the create response.
@@ -157,6 +180,7 @@ class TokensConfig:
     password_attempt_limiter: SlidingWindowRateLimiter | None = None
     scopes: tuple[str, ...] = ()
     get_token_user: Optional[Callable[..., Any]] = None
+    every_workspace: bool = False
 
 
 def api_token_scopes(token: Any) -> frozenset[str]:
@@ -270,6 +294,12 @@ class _CreateTokenIn(BaseModel):
         return _DEFAULT_TOKEN_EXPIRES_IN if value in (None, "") else value
 
 
+@dataclass(frozen=True)
+class _WorkspaceHeader:
+    request: Request
+    value: str | None
+
+
 def _token_error(
     status_code: int,
     code: str,
@@ -315,6 +345,16 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
             "TokensConfig.get_current_workspace is required for a token model "
             "with workspace_id"
         )
+    resolution = (
+        workspace_resolution(cfg.get_current_workspace)
+        if token_is_workspace_scoped
+        else None
+    )
+    if cfg.every_workspace and resolution is None:
+        raise ValueError(
+            "TokensConfig.every_workspace needs a token model with workspace_id "
+            "and a get_current_workspace built by make_get_current_workspace"
+        )
     scope_names = (API_TOKEN_SCOPE_ALL, *offered_scopes)
     ScopeName = Literal[scope_names]  # type: ignore[valid-type]
     out_fields: dict[str, Any] = {}
@@ -348,6 +388,17 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         else ApiTokenCreatedOut
     )
     create_input_model: type[BaseModel] = _CreateTokenIn
+    if resolution is not None:
+        # The same schema name as before the field: an application's
+        # generated client keeps its type, which only gains workspaceId.
+        create_input_model = create_model(
+            "_CreateTokenIn",
+            __base__=create_input_model,
+            workspace_id=(
+                Optional[UUID],
+                Field(default=None, alias="workspaceId"),
+            ),
+        )
     if with_scopes:
         create_input_model = create_model(
             "CreateScopedTokenIn",
@@ -366,6 +417,34 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         return None
 
     get_workspace = cfg.get_current_workspace or no_workspace_context
+    # The workspace POST /tokens mints for: the dependency's own verdict
+    # when it cannot be resolved again for a body's workspace_id, otherwise
+    # just the header, resolved with the body in hand.
+    create_workspace: Callable[..., Any] = get_workspace
+    if resolution is not None:
+        header_name = resolution.config.header
+
+        async def selected_workspace_header(
+            request: Request,
+            workspace_header: str | None = Header(default=None, alias=header_name),
+        ) -> _WorkspaceHeader:
+            return _WorkspaceHeader(request, workspace_header)
+
+        declare_dependency_error_responses(
+            selected_workspace_header, *resolution.refusals
+        )
+        create_workspace = selected_workspace_header
+
+    def member_tokens(*criteria: Any) -> Any:
+        # The caller's tokens in the workspaces they still belong to, past
+        # any statement scope: the request names no workspace.
+        M = resolution.config.membership_model  # type: ignore[union-attr]
+        return (
+            select(T)
+            .join(M, (M.workspace_id == T.workspace_id) & (M.user_id == T.user_id))
+            .where(*criteria)
+            .execution_options(**{INCLUDE_ALL_WORKSPACES_OPTION: True})
+        )
 
     if cfg.get_token_user is not None:
 
@@ -391,28 +470,38 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
                 "workspace_id": str(workspace_id) if workspace_id is not None else None,
             }
 
+    list_workspace = no_workspace_context if cfg.every_workspace else get_workspace
+
     @router.get("", response_model=list[response_model])
     async def list_tokens(
         user: Any = Depends(cfg.get_current_user),
-        workspace: Any = Depends(get_workspace),
+        workspace: Any = Depends(list_workspace),
         db: AsyncSession = Depends(cfg.get_db),
     ) -> list[dict]:
-        filters = [T.user_id == user.id]
-        if token_is_workspace_scoped:
-            filters.append(T.workspace_id == workspace.id)
-        rows = (
-            (await db.execute(select(T).where(*filters).order_by(T.id.desc())))
-            .scalars()
-            .all()
-        )
+        if cfg.every_workspace:
+            query = member_tokens(T.user_id == user.id)
+        else:
+            filters = [T.user_id == user.id]
+            if token_is_workspace_scoped:
+                filters.append(T.workspace_id == workspace.id)
+            query = select(T).where(*filters)
+        rows = (await db.execute(query.order_by(T.id.desc()))).scalars().all()
         return [_token_out(t, cfg.out_extra_fn, with_scopes=with_scopes) for t in rows]
 
     async def create_token(
         payload: _CreateTokenIn,
         user: Any = Depends(cfg.get_current_user),
-        workspace: Any = Depends(get_workspace),
+        workspace: Any = Depends(create_workspace),
         db: AsyncSession = Depends(cfg.get_db),
     ) -> dict:
+        if resolution is not None:
+            chosen = getattr(payload, "workspace_id", None)
+            workspace = await resolution.resolve(
+                workspace.request,
+                user,
+                db,
+                str(chosen) if chosen is not None else workspace.value,
+            )
         user_id = user.id
         workspace_id = workspace.id if token_is_workspace_scoped else None
         plaintext = generate_token(cfg.prefix)
@@ -449,7 +538,7 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         # Keep the runtime type as str so parse_token_id owns invalid-ID errors.
         token_id: str = Path(json_schema_extra=token_id_path_schema),
         user: Any = Depends(cfg.get_current_user),
-        workspace: Any = Depends(get_workspace),
+        workspace: Any = Depends(list_workspace),
         db: AsyncSession = Depends(cfg.get_db),
     ) -> dict:
         try:
@@ -457,9 +546,13 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
         except InvalidEntityId, ValueError, TypeError:
             raise HTTPException(404, "Token not found")
         filters = [T.id == parsed_token_id, T.user_id == user.id]
-        if token_is_workspace_scoped:
-            filters.append(T.workspace_id == workspace.id)
-        row = (await db.execute(select(T).where(*filters))).scalar_one_or_none()
+        if cfg.every_workspace:
+            query = member_tokens(*filters)
+        else:
+            if token_is_workspace_scoped:
+                filters.append(T.workspace_id == workspace.id)
+            query = select(T).where(*filters)
+        row = (await db.execute(query)).scalar_one_or_none()
         if not row:
             raise HTTPException(404, "Token not found")
         # Hard delete — once revoked there's no audit reason to keep the row

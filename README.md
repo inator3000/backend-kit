@@ -3398,6 +3398,27 @@ app.include_router(
 `last_used_at` is updated at most once per 60s (configurable via
 `touch_threshold_seconds`) to keep the hot path cheap.
 
+A token acts in one workspace. `POST /tokens` mints it for the current
+workspace (`X-Workspace-ID`, or the only membership), or, since 2.22.0, for
+the one its `workspaceId` (`workspace_id`) names. When `get_current_workspace`
+is a dependency the kit built (`make_get_current_workspace`, optionally
+wrapped in `make_require_workspace_roles`), the named workspace passes exactly
+the rule the current one does: a workspace the caller is not a member of
+answers 404 `workspace_not_found`, the same as one that does not exist, and a
+role the dependency refuses its 403 `workspace_read_only` (an application
+whose viewers may not mint passes `make_require_workspace_roles(get_jwt_workspace,
+"owner", "editor")`). A hand-written dependency gets no `workspaceId` field.
+The token then acts only there; `X-Workspace-ID` naming another workspace still
+gets 403 `workspace_mismatch`.
+
+`TokensConfig(every_workspace=True)` (`create_auth_bundle(token_every_workspace=True)`)
+makes `GET /tokens` list, and `DELETE /tokens/{id}` revoke, the caller's
+tokens in every workspace they are still a member of, each naming its
+`workspace_id`; neither needs `X-Workspace-ID` then. A token of a workspace
+the caller left is neither listed nor revocable there (the application's
+membership removal deletes it, or should). Without it the list and revoke
+stay in the current workspace.
+
 `expiresIn` on create is `"<n>d"`, `"<n>y"` or `"never"`; omitted, empty or
 null means the 90-day default (since 1.16.0; before, empty or null meant
 `"never"`). Only `"never"` mints a token that never expires.

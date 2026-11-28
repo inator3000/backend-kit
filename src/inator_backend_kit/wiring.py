@@ -310,6 +310,7 @@ def create_auth_bundle(
     token_revoked_on_password_change: bool = False,
     token_revoked_on_revoke_all: bool = False,
     token_scopes: Iterable[str] = (),
+    token_every_workspace: bool = False,
     invite_code_prefix: str = DEFAULT_INVITE_CODE_PREFIX,
     setting_model: type | None = None,
     bootstrap: Bootstrap | None = None,
@@ -361,6 +362,10 @@ def create_auth_bundle(
     ``token_scopes`` (e.g. ``("measurements",)``) becomes
     ``TokensConfig.scopes``: tokens can be minted narrower than ``all``, and
     routes enforce that with ``require_api_token_scope``.
+
+    ``token_every_workspace`` becomes ``TokensConfig.every_workspace``:
+    ``GET /tokens`` lists, and ``DELETE /tokens/{id}`` revokes, the caller's
+    tokens in every workspace they are a member of, not only the current one.
 
     ``invite_code_prefix`` (e.g. ``"THING"``) starts every invite code the
     application makes; an invite model with ``code_hint`` keeps only hashes
@@ -512,6 +517,7 @@ def create_auth_bundle(
                 response_model=token_response_model,
                 create_response_model=token_create_response_model,
                 scopes=tuple(token_scopes),
+                every_workspace=token_every_workspace,
                 get_token_user=getattr(deps, "get_current_user", None),
             ),
             prefix="/tokens",

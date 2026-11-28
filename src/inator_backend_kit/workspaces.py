@@ -276,13 +276,49 @@ def _parse_workspace_id(parser: EntityIdParser, value: Any) -> Any:
         ) from exc
 
 
+WorkspaceResolver = Callable[
+    [Request, Any, AsyncSession, str | None], Awaitable[WorkspaceContext]
+]
+
+_RESOLUTION_ATTRIBUTE = "__inator_workspace_resolution__"
+
+
+@dataclass(frozen=True)
+class WorkspaceResolution:
+    """How a workspace dependency the kit built picks its workspace.
+
+    ``resolve(request, user, db, workspace_id)`` gives the same verdict the
+    dependency gives a request whose ``X-Workspace-ID`` is ``workspace_id``
+    (``None``: no header): the same membership lookup, role rule and refusals.
+    A route that takes the workspace from somewhere the dependency never
+    reads, such as ``POST /tokens``'s body, uses it to apply the
+    application's own rule rather than a copy of it. ``config`` names the
+    workspace and membership models; ``refusals`` is what ``resolve`` may
+    raise, for the OpenAPI document.
+    """
+
+    config: WorkspaceConfig
+    resolve: WorkspaceResolver
+    refusals: tuple[DependencyErrorResponse, ...]
+
+
+def workspace_resolution(dependency: Any) -> WorkspaceResolution | None:
+    """The :class:`WorkspaceResolution` of a dependency built by
+    :func:`make_get_current_workspace` or :func:`make_require_workspace_roles`;
+    ``None`` for any other callable."""
+
+    resolution = getattr(dependency, _RESOLUTION_ATTRIBUTE, None)
+    return resolution if isinstance(resolution, WorkspaceResolution) else None
+
+
 def make_get_current_workspace(cfg: WorkspaceConfig):
     """Build a dependency that resolves request workspace membership.
 
     Resolution order is explicit ``X-Workspace-ID``, an API token's immutable
     workspace scope, then the only membership available to a user.  If a user
     belongs to multiple workspaces the header is required.  The dependency
-    never reads a workspace ID from a request body.
+    never reads a workspace ID from a request body; a route that does applies
+    the same rule through :func:`workspace_resolution`.
     """
 
     W, M = cfg.workspace_model, cfg.membership_model
@@ -293,6 +329,22 @@ def make_get_current_workspace(cfg: WorkspaceConfig):
         user: Any = Depends(cfg.get_current_user),
         db: AsyncSession = Depends(cfg.get_db),
         workspace_header: str | None = Header(default=None, alias=cfg.header),
+    ) -> WorkspaceContext:
+        # Reading the value through Header exposes the contract in OpenAPI.
+        # The request fallback keeps direct dependency calls convenient in
+        # unit tests and custom integrations.
+        raw_header = (
+            workspace_header
+            if isinstance(workspace_header, str)
+            else request.headers.get(cfg.header)
+        )
+        return await resolve(request, user, db, raw_header)
+
+    async def resolve(
+        request: Request,
+        user: Any,
+        db: AsyncSession,
+        raw_header: str | None,
     ) -> WorkspaceContext:
         auth = get_request_auth_context(request)
         token_workspace_id = None
@@ -305,14 +357,6 @@ def make_get_current_workspace(cfg: WorkspaceConfig):
                     "API token is not bound to a workspace",
                 )
 
-        # Reading the value through Header exposes the contract in OpenAPI.
-        # The request fallback keeps direct dependency calls convenient in
-        # unit tests and custom integrations.
-        raw_header = (
-            workspace_header
-            if isinstance(workspace_header, str)
-            else request.headers.get(cfg.header)
-        )
         selected_workspace_id = None
         if raw_header:
             selected_workspace_id = _parse_workspace_id(parse_workspace_id, raw_header)
@@ -382,6 +426,11 @@ def make_get_current_workspace(cfg: WorkspaceConfig):
         )
 
     declare_dependency_error_responses(get_current_workspace, *WORKSPACE_REFUSALS)
+    setattr(
+        get_current_workspace,
+        _RESOLUTION_ATTRIBUTE,
+        WorkspaceResolution(config=cfg, resolve=resolve, refusals=WORKSPACE_REFUSALS),
+    )
     return get_current_workspace
 
 
@@ -395,9 +444,7 @@ def make_require_workspace_roles(
     if not roles:
         raise ValueError("At least one workspace role is required")
 
-    async def require_workspace_role(
-        context: WorkspaceContext = Depends(get_current_workspace),
-    ) -> WorkspaceContext:
+    def check(context: WorkspaceContext) -> WorkspaceContext:
         if context.role not in roles:
             raise _workspace_error(
                 403,
@@ -406,7 +453,32 @@ def make_require_workspace_roles(
             )
         return context
 
+    async def require_workspace_role(
+        context: WorkspaceContext = Depends(get_current_workspace),
+    ) -> WorkspaceContext:
+        return check(context)
+
     declare_dependency_error_responses(require_workspace_role, WORKSPACE_ROLE_REFUSED)
+    inner = workspace_resolution(get_current_workspace)
+    if inner is not None:
+
+        async def resolve(
+            request: Request,
+            user: Any,
+            db: AsyncSession,
+            raw_header: str | None,
+        ) -> WorkspaceContext:
+            return check(await inner.resolve(request, user, db, raw_header))
+
+        setattr(
+            require_workspace_role,
+            _RESOLUTION_ATTRIBUTE,
+            WorkspaceResolution(
+                config=inner.config,
+                resolve=resolve,
+                refusals=(*inner.refusals, WORKSPACE_ROLE_REFUSED),
+            ),
+        )
     return require_workspace_role
 
 
