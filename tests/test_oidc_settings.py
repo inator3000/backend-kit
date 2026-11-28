@@ -69,3 +69,15 @@ def test_the_config_comes_from_the_process_environment(monkeypatch):
     config = oidc_config_from_env(object)
     assert config.provider.issuer == ISSUER
     assert (config.client_secret, config.registration, config.password_login) == (None, True, True)
+
+
+@pytest.mark.parametrize("slug", ["", "SSO", "a/b", "x\x00y", "-sso", "s" * 33])
+def test_a_slug_no_route_or_cookie_path_can_carry_stops_startup(slug):
+    with pytest.raises(ValueError, match="slug="):
+        sso_settings_from_env({"OIDC_ISSUER": ISSUER, "OIDC_CLIENT_ID": "thing"}, slug=slug)
+
+
+@pytest.mark.parametrize("slug", ["sso", "authentik", "corp_sso-2", "s" * 32])
+def test_a_plain_slug_is_kept(slug):
+    settings = sso_settings_from_env({"OIDC_ISSUER": ISSUER, "OIDC_CLIENT_ID": "thing"}, slug=slug)
+    assert settings.provider.slug == slug

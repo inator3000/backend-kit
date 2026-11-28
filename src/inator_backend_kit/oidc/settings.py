@@ -24,6 +24,7 @@ id, stops the application at startup with the variable's name.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -39,6 +40,11 @@ AUTO_REGISTER_ENV = "OIDC_AUTO_REGISTER"
 PASSWORD_LOGIN_ENV = "PASSWORD_LOGIN"
 
 DEFAULT_SLUG = "sso"
+# A provider's slug names its routes (``/auth/oidc/<slug>/…``), the state
+# cookie's path and ``oidc_identities.provider`` (32 characters): lowercase
+# letters, digits, ``-`` and ``_``. The routes refuse any other slug by name
+# (422) before it reaches a cookie or the database.
+SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,31}$"
 DEFAULT_LABEL = "SSO"
 LABEL_MAX_LENGTH = AUTH_PROVIDER_MAX_LENGTH
 ISSUER_MAX_LENGTH = 512
@@ -98,6 +104,11 @@ def sso_settings_from_env(
     slug: str = DEFAULT_SLUG,
     allow_insecure_issuer: bool = False,
 ) -> SsoSettings:
+    if not re.fullmatch(SLUG_PATTERN, slug):
+        raise ValueError(
+            f"slug={slug!r} must be 1 to 32 lowercase letters, digits, '-' or '_', "
+            "starting with a letter or a digit"
+        )
     env = os.environ if environ is None else environ
     issuer = env.get(ISSUER_ENV, "").strip()
     client_id = env.get(CLIENT_ID_ENV, "").strip()

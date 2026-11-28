@@ -32,7 +32,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .._auth_session_runtime import _BrowserAuthRuntime
@@ -64,6 +64,7 @@ from .errors import (
     SSO_PROVIDER_ERROR,
 )
 from .provider import OidcProviderClient
+from .settings import SLUG_PATTERN
 from .redirects import create_redirect_router, set_state_cookie
 from .service import OidcFeature, OidcService
 from .state import state_signing_key
@@ -161,10 +162,10 @@ def create_oidc_routers(
         ),
     )
     async def link(
-        slug: str,
         payload: PasswordConfirmIn,
         request: Request,
         response: Response,
+        slug: str = Path(pattern=SLUG_PATTERN),
         user: Any = Depends(auth.get_current_user),
         service: OidcService = Depends(sso_service),
     ) -> AuthorizeUrlOut:

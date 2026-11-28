@@ -278,3 +278,17 @@ async def test_a_provider_endpoint_over_plain_http_is_refused(tmp_path):
         test = (await http.post("/api/admin/sso/test", headers=admin)).json()
         assert test["ok"] is False and "token_endpoint" in test["error"]
         assert landing(await http.get(START)) == ("/login", {"sso_error": "provider_error"})
+
+
+@pytest.mark.parametrize("configured", [True, False])
+@pytest.mark.parametrize("step", ["start", "callback"])
+async def test_a_slug_no_cookie_path_can_carry_is_refused_by_name(tmp_path, configured, step):
+    # The state cookie lives on the callback's path, so a slug with a control
+    # character used to reach http.cookies and answer 500 to anyone, signed
+    # in or not, SSO on or off.
+    sso = await deploy(tmp_path, configured=configured)
+    async with sso.client() as http:
+        await first_admin(http)
+        response = await http.get(f"/api/auth/oidc/x%00y/{step}")
+        assert response.status_code == 422
+        assert [error["loc"] for error in response.json()["detail"]] == [["path", "slug"]]

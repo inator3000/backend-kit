@@ -13,13 +13,14 @@ from __future__ import annotations
 from typing import Callable
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .._auth_session_runtime import _BrowserAuthRuntime, session_client
 from ..rate_limit import SlidingWindowRateLimiter
 from .service import OidcFeature, OidcService, Redirect
+from .settings import SLUG_PATTERN
 from .state import STATE_COOKIE_NAME, STATE_TTL, SignInAttempt, seal
 
 
@@ -89,8 +90,8 @@ def create_redirect_router(
 
     @router.get("/oidc/{slug}/start", response_class=RedirectResponse, status_code=302)
     async def start(
-        slug: str,
         request: Request,
+        slug: str = Path(pattern=SLUG_PATTERN),
         next: str | None = Query(default=None, max_length=2048),
         service: OidcService = Depends(sso_service),
     ) -> Response:
@@ -102,8 +103,8 @@ def create_redirect_router(
 
     @router.get("/oidc/{slug}/callback", response_class=RedirectResponse, status_code=303)
     async def callback(
-        slug: str,
         request: Request,
+        slug: str = Path(pattern=SLUG_PATTERN),
         state: str | None = Query(default=None, max_length=512),
         code: str | None = Query(default=None, max_length=4096),
         error: str | None = Query(default=None, max_length=128),
