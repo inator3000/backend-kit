@@ -20,11 +20,14 @@ leave one row and both answer 200.
 1. The table, and its migration:
 
    ```python
-   from inator_backend_kit.avatars import UUIDv7UserAvatarMixin  # IntegerUserAvatarMixin for int ids
+   from inator_backend_kit.avatar_models import UUIDv7UserAvatarMixin  # IntegerUserAvatarMixin for int ids
 
    class UserAvatar(UUIDv7UserAvatarMixin, Base):
        __tablename__ = "user_avatars"
    ```
+
+   `inator_backend_kit.avatar_models` loads no FastAPI, so an application layer that imports
+   its ORM models stays transport-free; `inator_backend_kit.avatars` exports the same mixins.
 
    ```python
    op.create_table(
@@ -86,11 +89,14 @@ and chip. Until then an application passes `upload` (`useAvatarUpload` with `pat
 1. The table, and its migration:
 
    ```python
-   from inator_backend_kit.workspace_avatars import WorkspaceAvatarMixin
+   from inator_backend_kit.avatar_models import WorkspaceAvatarMixin
 
    class WorkspaceAvatar(WorkspaceAvatarMixin, Base):
        __tablename__ = "workspace_avatars"
    ```
+
+   `inator_backend_kit.avatar_models` loads no FastAPI; `inator_backend_kit.workspace_avatars`
+   exports the same mixin.
 
    ```python
    op.create_table(
