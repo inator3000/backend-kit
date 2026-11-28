@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 
 [[package]]
@@ -611,7 +611,7 @@ wheels = [
 
 [[package]]
 name = "inator-backend-kit"
-version = "2.19.0"
+version = "2.19.1"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
@@ -634,6 +634,7 @@ oidc = [
 ]
 photos = [
     { name = "pillow" },
+    { name = "python-multipart" },
 ]
 push = [
     { name = "cryptography" },
@@ -698,6 +699,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0" },
     { name = "pytest", marker = "extra == 'testing'", specifier = ">=8.0" },
     { name = "pytest-asyncio", marker = "extra == 'test'", specifier = ">=0.23" },
+    { name = "python-multipart", marker = "extra == 'photos'", specifier = ">=0.0.18" },
     { name = "python-multipart", marker = "extra == 'test'", specifier = ">=0.0.18" },
     { name = "ruff", marker = "extra == 'test'", specifier = ">=0.12" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.1" },

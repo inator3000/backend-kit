@@ -5,6 +5,26 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.19.1 — 2026-11-28
+
+A patch release: the `photos` extra now brings the form parser its upload
+routes need. No migration; repin and relock.
+
+### Fixed
+
+- The `photos` extra depends on `python-multipart`. `avatars` and
+  `workspace_avatars` read their uploads as `multipart/form-data`, but only
+  the kit's own `test` extra installed a parser, so an application that
+  installed `inator-backend-kit[photos]` and nothing else answered every
+  avatar or workspace picture upload with 500 (Starlette's "python-multipart
+  must be installed" assertion). Found on fitnessinator3000, whose lock had
+  no python-multipart. An application that declares python-multipart itself
+  can keep or drop that line.
+- The release build installs the wheel with only the `photos` extra into a
+  fresh environment and uploads an avatar through the kit's route
+  (`scripts/smoke_photos_extra.py`), so a missing upload dependency fails
+  the kit's CI instead of an application's production.
+
 ## 2.19.0 — 2026-11-28
 
 A minor release: the viewer's "today" in every app. No migration; nothing

@@ -1,6 +1,6 @@
 [project]
 name = "inator-backend-kit"
-version = "2.19.0"
+version = "2.19.1"
 description = "Shared FastAPI building blocks for the Inator3000 family"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -20,9 +20,13 @@ dependencies = [
 secrets = [
     "cryptography>=46",
 ]
-# inator_backend_kit.photos: photo decoding, thumbnails, previews, portraits.
+# inator_backend_kit.photos: photo decoding, thumbnails, previews, portraits;
+# python-multipart parses the uploads of the routes that need this extra
+# (avatars, workspace_avatars). Without it Starlette's form parsing asserts and
+# every upload answers 500.
 photos = [
     "pillow>=13",
+    "python-multipart>=0.0.18",
 ]
 # inator_backend_kit.push: Web Push (RFC 8291 encryption, VAPID, delivery).
 push = [

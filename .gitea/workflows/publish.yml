@@ -160,6 +160,15 @@ jobs:
           )
           PY
 
+          # The photos extra alone must carry its upload routes: the kit's
+          # test extra brings a form parser, an application's environment
+          # only what the extra declares.
+          photos_smoke="$(mktemp -d "${RUNNER_TEMP:?}/backend-kit-photos-smoke.XXXXXX")"
+          uv venv --seed "${photos_smoke}"
+          wheel="$(find dist -maxdepth 1 -type f -name '*.whl')"
+          uv pip install --python "${photos_smoke}/bin/python" "${wheel}[photos]" aiosqlite
+          "${photos_smoke}/bin/python" -I scripts/smoke_photos_extra.py
+
           uv run cyclonedx-py environment "${smoke}/bin/python" \
             --output-format JSON \
             --output-file "dist/inator-backend-kit-${PACKAGE_VERSION}.cdx.json"

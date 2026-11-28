@@ -432,7 +432,8 @@ user has stored.
 
 Applications that keep uploaded files on a local directory (photos, scans,
 documents) share four modules. They are imported from their modules, not
-from the package facade; `photos` needs the `photos` extra (Pillow):
+from the package facade; `photos` needs the `photos` extra (Pillow, and
+python-multipart for the upload routes of `avatars` and `workspace_avatars`):
 
 ```toml
 dependencies = ["inator-backend-kit[photos]==<version>"]
