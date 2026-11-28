@@ -1254,7 +1254,10 @@ _SCHEMA_QUERIES = (
       AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S', 'c')
     """,
     f"""
-    SELECT 'column', {_named("c.relname")}, c.relkind::text, a.attnum::text,
+    -- The column's place among the live ones, not attnum: an upgraded database
+    -- keeps the slot of every dropped column, a fresh install never had it.
+    SELECT 'column', {_named("c.relname")}, c.relkind::text,
+           (row_number() OVER (PARTITION BY a.attrelid ORDER BY a.attnum))::text,
            a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull::text,
            coalesce(pg_get_expr(d.adbin, d.adrelid), ''), a.attidentity::text,
            a.attgenerated::text, coalesce(co.collname, ''),
