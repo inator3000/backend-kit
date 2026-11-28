@@ -5,6 +5,27 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.19.0 — 2026-11-28
+
+A minor release: the viewer's "today" in every app. No migration; nothing
+changes until an application calls it.
+
+### Added
+
+- `inator_backend_kit.preferences`: `TIME_ZONE_HEADER` (`X-Timezone`, which
+  ui-kit 2.40.0 (ui-kit #385) sends on every request; earlier ui-kits send
+  none), `header_time_zone(request)`,
+  `request_time_zone(request, preferences=None)`,
+  `request_today(request, preferences=None, now=None)`,
+  `today_in(zone, now=None)` and
+  `create_request_time_zone_dependency(PreferencesRouterConfig(...))`. The
+  zone a request's days count in is the account's chosen `time_zone`, else a
+  valid `X-Timezone`, else `detected_time_zone`, else UTC; a header naming no
+  IANA zone is ignored, never a 4xx/5xx. Wherever a route computes "today" or
+  a day's bounds, use these instead of an application's own header parsing
+  (familyinator3000 had its own). See
+  `docs/preferences.md` "The viewer's today".
+
 ## 2.18.0 — 2026-11-28
 
 A minor release: a former member's open connections can be closed once their
