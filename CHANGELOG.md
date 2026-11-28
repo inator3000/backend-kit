@@ -8,8 +8,16 @@ Releases before this file existed are described in their
 ## 2.16.1 — 2026-11-28
 
 A patch release: a deadlock or a serialization failure answers the retryable
-`503 database_busy` instead of a 500. No migration; nothing to change in an
-application.
+`503 database_busy` instead of a 500. No migration.
+
+### Migrating
+
+- An application on PostgreSQL that does not declare it yet adds
+  `declare_dependency_error_responses(get_db, DATABASE_BUSY_RESPONSE)` and
+  regenerates its OpenAPI document: a deadlock needs no timeout, so every
+  PostgreSQL application can answer 503 now. The kit does not list it by
+  default, so the OpenAPI document of an application changes only when it
+  declares it.
 
 ### Fixed
 

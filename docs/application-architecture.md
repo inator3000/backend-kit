@@ -722,9 +722,12 @@ declare `CURSOR_ERROR_RESPONSE` on the dependency that decodes the cursor with
 `declare_dependency_error_responses`; either merges the cursor codes into a
 400 the route already documents.
 
-The same way, `setup_inator_app` answers a statement cut off by
-`statement_timeout` or `lock_timeout` (SQLSTATE 57014 / 55P03) with 503
-`database_busy` and `Retry-After`. An application that sets
-`EngineConfig(statement_timeout_seconds=...)` or a lock timeout publishes it
-with `declare_dependency_error_responses(get_db, DATABASE_BUSY_RESPONSE)` on
-its session dependency.
+The same way, `setup_inator_app` answers 503 `database_busy` with
+`Retry-After` where PostgreSQL cut a statement off or rolled its transaction
+back so that a retry can succeed: `statement_timeout` or `lock_timeout`
+(SQLSTATE 57014 / 55P03), a deadlock's victim (40P01) and a serialization
+failure (40001). A deadlock needs no timeout, so every application that runs
+on PostgreSQL can answer it: such an application publishes it with
+`declare_dependency_error_responses(get_db, DATABASE_BUSY_RESPONSE)` on its
+session dependency. The kit does not list it by default, because that would
+change the OpenAPI document of every application in a patch release.

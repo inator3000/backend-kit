@@ -338,11 +338,13 @@ declare_dependency_error_responses(upload_report, RATE_LIMITED)
 Errors of the application's catalog still go through
 `application_error_responses`.
 
-A statement that gave up waiting answers 503 `database_busy` with
-`Retry-After` (see "Async database sessions"). That is not listed by default,
-because only an application that bounds its statements can answer it. Such an
-application declares it on its session dependency, and every route that runs
-the dependency lists it:
+A statement PostgreSQL cut off or rolled back so that a retry can succeed (a
+timeout, a deadlock's victim, a serialization failure) answers 503
+`database_busy` with `Retry-After` (see "Async database sessions"). A deadlock
+needs no timeout, so every application on PostgreSQL can answer it. It is not
+listed by default (that would change every application's OpenAPI document):
+an application on PostgreSQL declares it on its session dependency, and every
+route that runs the dependency lists it:
 
 ```python
 from inator_backend_kit import DATABASE_BUSY_RESPONSE, declare_dependency_error_responses
@@ -1097,9 +1099,10 @@ databases ignore them. They apply to the application's engine only:
 
 The usual statement over the limit is a write queued behind another
 transaction's lock. `setup_inator_app` answers any statement over it (a slow
-read too), and a statement refused by
-`lock_timeout` or `NOWAIT` (SQLSTATE 55P03), with 503 and `Retry-After: 5`
-instead of a bare 500:
+read too), a statement refused by
+`lock_timeout` or `NOWAIT` (SQLSTATE 55P03), a deadlock's victim (40P01) and a
+serialization failure (40001) with 503 and `Retry-After: 5` instead of a bare
+500 (a deadlock happens without any timeout set):
 
 ```json
 {"detail": {"code": "database_busy",

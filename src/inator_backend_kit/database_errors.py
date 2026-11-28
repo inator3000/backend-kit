@@ -11,7 +11,9 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 
 # query_canceled: the statement ran past ``statement_timeout`` (a write
 # queued behind another one's lock, usually). lock_not_available: it waited
-# past ``lock_timeout`` or asked for ``NOWAIT``.
+# past ``lock_timeout`` or asked for ``NOWAIT``. deadlock_detected and
+# serialization_failure: PostgreSQL rolled the transaction back so another
+# could finish.
 _BUSY_SQLSTATES = frozenset({"57014", "55P03", "40P01", "40001"})
 
 
@@ -38,14 +40,15 @@ def is_unique_violation(error: IntegrityError) -> bool:
 
 
 def is_database_busy(error: DBAPIError) -> bool:
-    """Recognize a PostgreSQL statement that gave up waiting.
+    """Recognize a statement PostgreSQL cut off or rolled back so that a retry
+    can succeed.
 
     True for SQLSTATE 57014 (``query_canceled``, which is what
     ``statement_timeout`` raises), 55P03 (``lock_not_available``, from
     ``lock_timeout`` or ``NOWAIT``), 40P01 (``deadlock_detected``: PostgreSQL
     rolled this transaction back to let another one through) and 40001
     (``serialization_failure``). The same request is likely to succeed a
-    moment later, once the transaction it queued behind has finished.
+    moment later, once the transaction in its way has finished.
     """
 
     return _sqlstate(error) in _BUSY_SQLSTATES
