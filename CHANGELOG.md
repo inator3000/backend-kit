@@ -5,6 +5,20 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.16.2 — 2026-11-28
+
+A patch release: listing pictures uses no deprecated SQLAlchemy API. No
+migration; nothing to change in an application.
+
+### Fixed
+
+- `avatars` (`avatar_urls`, and so the members' pictures in
+  `workspace_management` and each workspace's picture in `/auth/me` and
+  `GET /workspaces` with `workspace_avatars`) read the digests through
+  `Result.tuples()`, deprecated since SQLAlchemy 2.1. An application whose
+  tests turn `SADeprecationWarning` into an error (healthinator3000) failed
+  every request that lists a picture. The rows are unpacked directly.
+
 ## 2.16.1 — 2026-11-28
 
 A patch release: a deadlock or a serialization failure answers the retryable

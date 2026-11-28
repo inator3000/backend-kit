@@ -245,6 +245,9 @@ async def test_who_may_see_a_picture_is_the_applications_word(app):
 
 
 @pytest.mark.asyncio
+# An application whose tests turn SQLAlchemy's deprecations into errors
+# (healthinator3000) lists its members' and workspaces' pictures too.
+@pytest.mark.filterwarnings("error::sqlalchemy.exc.SADeprecationWarning")
 async def test_a_members_list_gets_every_url_without_loading_pictures(app):
     async with client(app, ALICE) as http:
         alice = (await upload(http, jpeg())).json()["avatar"]

@@ -312,7 +312,7 @@ class SQLAvatars:
             return {}
         model = self._model
         rows = await self._db.execute(select(self._key, model.sha256).where(self._key.in_(ids)))
-        return dict(rows.tuples().all())
+        return {key: digest for key, digest in rows.all()}
 
 
 class AvatarService:
