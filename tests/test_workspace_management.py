@@ -1,0 +1,359 @@
+"""Workspace management through its routes, as Settings → Workspace drives
+them: making a workspace, its members' roles, removing and leaving, deleting,
+and invite links. The rules under test are the ones a member sees: a
+non-owner cannot manage members, a workspace keeps an owner, a personal
+workspace stays its owner's, a link is good once."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from uuid import UUID
+
+import pytest
+import pytest_asyncio
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from sqlalchemy import ForeignKey, String, Uuid, select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from inator_backend_kit.dependency_error_responses import install_dependency_error_responses
+from inator_backend_kit.models import (
+    UUIDv7PrimaryKeyMixin,
+    UUIDv7UserWorkspaceMixin,
+    UUIDv7WorkspaceMembershipMixin,
+    WorkspaceOwnedMixin,
+)
+from inator_backend_kit.request_auth import set_request_auth_context
+from inator_backend_kit.testing import asgi_client, sqlite_test_engine
+from inator_backend_kit.workspace_management import (
+    UUIDv7UserWorkspaceInviteMixin,
+    WorkspaceManagementConfig,
+    create_workspace_management_router,
+)
+from inator_backend_kit.workspaces import WorkspaceConfig, create_workspaces_router
+
+OWNER = UUID("01900000-0000-7000-8000-000000000001")
+EDITOR = UUID("01900000-0000-7000-8000-000000000002")
+VIEWER = UUID("01900000-0000-7000-8000-000000000003")
+STRANGER = UUID("01900000-0000-7000-8000-000000000004")
+SHARED = UUID("01900000-0000-7000-8000-0000000000a1")
+OWNERS_OWN = UUID("01900000-0000-7000-8000-0000000000a2")
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(UUIDv7PrimaryKeyMixin, Base):
+    __tablename__ = "users"
+    username: Mapped[str] = mapped_column(String(64))
+    default_workspace_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("workspaces.id", ondelete="SET NULL", use_alter=True), nullable=True
+    )
+
+
+class Workspace(UUIDv7UserWorkspaceMixin, Base):
+    __tablename__ = "workspaces"
+
+
+class Membership(UUIDv7WorkspaceMembershipMixin, Base):
+    __tablename__ = "workspace_memberships"
+
+
+class WorkspaceInvite(UUIDv7UserWorkspaceInviteMixin, Base):
+    __tablename__ = "workspace_invites"
+
+
+class Recipe(UUIDv7PrimaryKeyMixin, WorkspaceOwnedMixin, Base):
+    __tablename__ = "recipes"
+    title: Mapped[str] = mapped_column(String(64))
+
+
+@pytest_asyncio.fixture
+async def app(tmp_path):
+    engine = sqlite_test_engine(tmp_path / "workspace-management.db")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    async with sessions() as db:
+        db.add_all([User(id=user, username=name) for user, name in (
+            (OWNER, "owner"), (EDITOR, "editor"), (VIEWER, "viewer"), (STRANGER, "stranger"),
+        )])
+        await db.flush()
+        db.add_all([
+            Workspace(id=SHARED, name="Kitchen", kind="shared"),
+            Workspace(id=OWNERS_OWN, name="Owner's", kind="personal", personal_owner_user_id=OWNER),
+        ])
+        await db.flush()
+        db.add_all([
+            Membership(workspace_id=SHARED, user_id=OWNER, role="owner"),
+            Membership(workspace_id=SHARED, user_id=EDITOR, role="editor"),
+            Membership(workspace_id=SHARED, user_id=VIEWER, role="viewer"),
+            Membership(workspace_id=OWNERS_OWN, user_id=OWNER, role="owner"),
+            Recipe(workspace_id=SHARED, title="Soup"),
+        ])
+        await db.commit()
+        await db.execute(update(User).where(User.id == EDITOR).values(default_workspace_id=SHARED))
+        await db.commit()
+
+    async def get_db():
+        async with sessions() as db:
+            yield db
+
+    # ``X-Token-Workspace`` stands for an API token bound to that workspace.
+    async def current_user(
+        request: Request,
+        x_user: str | None = Header(default=None),
+        x_token_workspace: str | None = Header(default=None),
+        db=Depends(get_db),
+    ):
+        user = await db.get(User, UUID(x_user)) if x_user else None
+        if user is None:
+            raise HTTPException(401, "Not signed in")
+        if x_token_workspace is not None:
+            token = SimpleNamespace(workspace_id=UUID(x_token_workspace))
+            set_request_auth_context(request, kind="api_token", user=user, api_token=token)
+        else:
+            set_request_auth_context(request, kind="jwt", user=user)
+        return user
+
+    hooks = SimpleNamespace(created=[], removed=[], after_delete=[])
+
+    async def on_create(db, workspace, membership):
+        hooks.created.append((workspace.name, membership.user_id))
+
+    async def on_member_removed(db, workspace_id, user_id):
+        hooks.removed.append((workspace_id, user_id))
+
+    async def before_delete(db, workspace):
+        name = workspace.name
+
+        async def after():
+            # Runs once the delete committed: the workspace is gone by then.
+            async with sessions() as check:
+                hooks.after_delete.append((name, await check.get(Workspace, SHARED)))
+
+        return after
+
+    workspaces = WorkspaceConfig(
+        workspace_model=Workspace, membership_model=Membership, get_db=get_db, get_current_user=current_user
+    )
+    application = FastAPI()
+    install_dependency_error_responses(application)
+    application.include_router(create_workspaces_router(workspaces), prefix="/api")
+    application.include_router(
+        create_workspace_management_router(WorkspaceManagementConfig(
+            workspaces=workspaces,
+            user_model=User,
+            invite_model=WorkspaceInvite,
+            on_create=on_create,
+            on_member_removed=on_member_removed,
+            before_delete=before_delete,
+        )),
+        prefix="/api",
+    )
+    application.state.sessions = sessions
+    application.state.hooks = hooks
+    yield application
+    await engine.dispose()
+
+
+def client(app, user: UUID, *, token_workspace: UUID | None = None):
+    headers = {"X-User": str(user)}
+    if token_workspace is not None:
+        headers["X-Token-Workspace"] = str(token_workspace)
+    return asgi_client(app, headers=headers)
+
+
+def code_of(response) -> str:
+    return response.json()["detail"]["code"]
+
+
+async def role_of(app, user: UUID, workspace: UUID = SHARED) -> str | None:
+    async with app.state.sessions() as db:
+        return (
+            await db.execute(
+                select(Membership.role).where(Membership.workspace_id == workspace, Membership.user_id == user)
+            )
+        ).scalar_one_or_none()
+
+
+@pytest.mark.asyncio
+async def test_a_new_workspace_is_shared_with_its_maker_the_owner_and_listed(app):
+    async with client(app, EDITOR) as http:
+        made = await http.post("/api/workspaces", json={"name": "  Cabin  "})
+        assert made.status_code == 201
+        body = made.json()
+        assert (body["name"], body["kind"], body["role"]) == ("Cabin", "shared", "owner")
+        listed = (await http.get("/api/workspaces")).json()["workspaces"]
+    assert body["id"] in {row["id"] for row in listed}
+    assert app.state.hooks.created == [("Cabin", EDITOR)]
+    async with client(app, EDITOR) as http:
+        assert (await http.post("/api/workspaces", json={"name": "   "})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_the_detail_lists_members_with_what_the_caller_may_do(app):
+    async with client(app, OWNER) as http:
+        owners = (await http.get(f"/api/workspaces/{SHARED}")).json()
+    by_name = {member["username"]: member for member in owners["members"]}
+    assert by_name["editor"]["can_remove"] and by_name["editor"]["can_change_role"]
+    # The only owner: neither removed nor demoted, and they cannot leave.
+    assert not by_name["owner"]["can_change_role"]
+    assert by_name["owner"]["reasons"]["change_role"].startswith("The only owner")
+    assert owners["leave_blocked"] == "last_owner"
+    assert owners["delete_blocked"] is None
+
+    async with client(app, VIEWER) as http:
+        viewers = (await http.get(f"/api/workspaces/{SHARED}")).json()
+    assert not any(member["can_remove"] or member["can_change_role"] for member in viewers["members"])
+    assert viewers["delete_blocked"] == "not_owner"
+    assert viewers["leave_blocked"] is None
+
+    async with client(app, STRANGER) as http:
+        refused = await http.get(f"/api/workspaces/{SHARED}")
+    assert refused.status_code == 404 and code_of(refused) == "workspace_not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_non_owner_cannot_manage_members_rename_or_invite(app):
+    async with client(app, EDITOR) as http:
+        responses = [
+            await http.patch(f"/api/workspaces/{SHARED}/members/{VIEWER}", json={"role": "editor"}),
+            await http.delete(f"/api/workspaces/{SHARED}/members/{VIEWER}"),
+            await http.patch(f"/api/workspaces/{SHARED}", json={"name": "Mine"}),
+            await http.post(f"/api/workspaces/{SHARED}/invites", json={}),
+            await http.request("DELETE", f"/api/workspaces/{SHARED}", json={"confirm_name": "Kitchen"}),
+        ]
+    assert [(r.status_code, code_of(r)) for r in responses] == [(403, "workspace_owner_required")] * 5
+    assert await role_of(app, VIEWER) == "viewer"
+
+
+@pytest.mark.asyncio
+async def test_an_owner_changes_roles_but_the_workspace_keeps_an_owner(app):
+    async with client(app, OWNER) as http:
+        demote_self = await http.patch(f"/api/workspaces/{SHARED}/members/{OWNER}", json={"role": "editor"})
+        assert demote_self.status_code == 409 and code_of(demote_self) == "workspace_last_owner"
+        promoted = await http.patch(f"/api/workspaces/{SHARED}/members/{EDITOR}", json={"role": "owner"})
+        assert promoted.status_code == 200 and promoted.json()["role"] == "owner"
+        # Two owners now: the first may step down.
+        stepped = await http.patch(f"/api/workspaces/{SHARED}/members/{OWNER}", json={"role": "viewer"})
+        assert stepped.status_code == 200
+        # A personal workspace's owner stays its owner.
+        personal = await http.patch(f"/api/workspaces/{OWNERS_OWN}/members/{OWNER}", json={"role": "viewer"})
+    assert (personal.status_code, code_of(personal)) == (409, "workspace_personal")
+    assert await role_of(app, OWNER, OWNERS_OWN) == "owner"
+    assert await role_of(app, OWNER) == "viewer"
+
+
+@pytest.mark.asyncio
+async def test_a_personal_workspace_owner_is_never_demoted_or_removed(app):
+    async with app.state.sessions() as db:
+        db.add(Membership(workspace_id=OWNERS_OWN, user_id=EDITOR, role="owner"))
+        await db.commit()
+    async with client(app, EDITOR) as http:
+        demote = await http.patch(f"/api/workspaces/{OWNERS_OWN}/members/{OWNER}", json={"role": "viewer"})
+        remove = await http.delete(f"/api/workspaces/{OWNERS_OWN}/members/{OWNER}")
+    assert [(r.status_code, code_of(r)) for r in (demote, remove)] == [(409, "workspace_personal")] * 2
+    async with client(app, OWNER) as http:
+        leave = await http.delete(f"/api/workspaces/{OWNERS_OWN}/members/{OWNER}")
+    assert (leave.status_code, code_of(leave)) == (409, "workspace_personal")
+    assert await role_of(app, OWNER, OWNERS_OWN) == "owner"
+
+
+@pytest.mark.asyncio
+async def test_removing_and_leaving_drop_the_membership_and_its_default(app):
+    async with client(app, OWNER) as http:
+        last = await http.delete(f"/api/workspaces/{SHARED}/members/{OWNER}")
+        assert (last.status_code, code_of(last)) == (409, "workspace_last_owner")
+        removed = await http.delete(f"/api/workspaces/{SHARED}/members/{EDITOR}")
+        assert removed.status_code == 200
+        missing = await http.delete(f"/api/workspaces/{SHARED}/members/{STRANGER}")
+        assert (missing.status_code, code_of(missing)) == (404, "workspace_member_not_found")
+    async with client(app, VIEWER) as http:
+        assert (await http.delete(f"/api/workspaces/{SHARED}/members/{VIEWER}")).status_code == 200
+    assert await role_of(app, EDITOR) is None and await role_of(app, VIEWER) is None
+    async with app.state.sessions() as db:
+        assert (await db.get(User, EDITOR)).default_workspace_id is None
+    assert app.state.hooks.removed == [(SHARED, EDITOR), (SHARED, VIEWER)]
+    async with client(app, EDITOR) as http:
+        assert (await http.get(f"/api/workspaces/{SHARED}")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_deleting_takes_the_name_typed_exactly_and_everything_in_it(app):
+    async with client(app, OWNER) as http:
+        personal = await http.request("DELETE", f"/api/workspaces/{OWNERS_OWN}", json={"confirm_name": "Owner's"})
+        assert (personal.status_code, code_of(personal)) == (409, "workspace_personal")
+        typo = await http.request("DELETE", f"/api/workspaces/{SHARED}", json={"confirm_name": "kitchen"})
+        assert (typo.status_code, code_of(typo)) == (400, "workspace_confirm_mismatch")
+        done = await http.request("DELETE", f"/api/workspaces/{SHARED}", json={"confirm_name": "Kitchen"})
+        assert done.status_code == 200
+    async with app.state.sessions() as db:
+        assert await db.get(Workspace, SHARED) is None
+        assert (await db.execute(select(Recipe))).scalars().all() == []
+        assert (await db.get(User, EDITOR)).default_workspace_id is None
+    assert app.state.hooks.after_delete == [("Kitchen", None)]
+
+
+@pytest.mark.asyncio
+async def test_an_invite_link_joins_once_in_its_role(app):
+    async with client(app, OWNER) as http:
+        made = await http.post(
+            f"/api/workspaces/{SHARED}/invites", json={"role": "viewer", "note": "for Sam", "expires_in_days": 1}
+        )
+        assert made.status_code == 201
+        code = made.json()["code"]
+        pending = (await http.get(f"/api/workspaces/{SHARED}")).json()["invites"]
+        assert [(one["role"], one["note"], one["created_by"]) for one in pending] == [("viewer", "for Sam", "owner")]
+        assert "code" not in pending[0]
+        refused = await http.post(f"/api/workspaces/{SHARED}/invites", json={"role": "owner"})
+        assert refused.status_code == 422
+    async with client(app, EDITOR) as http:
+        assert (await http.get(f"/api/workspaces/{SHARED}")).json()["invites"] == []
+    async with client(app, STRANGER) as http:
+        preview = (await http.get(f"/api/workspace-invites/{code}")).json()
+        assert (preview["workspace_name"], preview["role"], preview["invited_by"]) == ("Kitchen", "viewer", "owner")
+        assert preview["already_member"] is False
+        joined = await http.post(f"/api/workspace-invites/{code}/accept")
+        assert joined.status_code == 200 and joined.json()["role"] == "viewer"
+        again = await http.post(f"/api/workspace-invites/{code}/accept")
+    assert (again.status_code, code_of(again)) == (404, "workspace_invite_not_found")
+    assert await role_of(app, STRANGER) == "viewer"
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_expired_or_unknown_link_answers_the_same(app):
+    async with client(app, OWNER) as http:
+        revoked = (await http.post(f"/api/workspaces/{SHARED}/invites", json={})).json()
+        assert (await http.delete(f"/api/workspaces/{SHARED}/invites/{revoked['id']}")).status_code == 200
+        expired = (await http.post(f"/api/workspaces/{SHARED}/invites", json={})).json()
+        member = (await http.post(f"/api/workspaces/{SHARED}/invites", json={})).json()
+    async with app.state.sessions() as db:
+        await db.execute(
+            update(WorkspaceInvite)
+            .where(WorkspaceInvite.id == UUID(expired["id"]))
+            .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        )
+        await db.commit()
+    async with client(app, STRANGER) as http:
+        for code in (revoked["code"], expired["code"], "not-a-code"):
+            response = await http.post(f"/api/workspace-invites/{code}/accept")
+            assert (response.status_code, code_of(response)) == (404, "workspace_invite_not_found")
+    async with client(app, EDITOR) as http:
+        already = await http.post(f"/api/workspace-invites/{member['code']}/accept")
+    assert (already.status_code, code_of(already)) == (409, "workspace_already_member")
+    assert await role_of(app, STRANGER) is None
+
+
+@pytest.mark.asyncio
+async def test_an_api_token_manages_no_workspace(app):
+    async with client(app, OWNER, token_workspace=SHARED) as http:
+        responses = [
+            await http.post("/api/workspaces", json={"name": "Bot"}),
+            await http.get(f"/api/workspaces/{SHARED}"),
+            await http.delete(f"/api/workspaces/{SHARED}/members/{EDITOR}"),
+        ]
+    assert [(r.status_code, code_of(r)) for r in responses] == [(403, "workspace_management_browser_only")] * 3
+    assert await role_of(app, EDITOR) == "editor"

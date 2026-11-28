@@ -5,6 +5,29 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+A minor release: the routes Settings → Workspace runs, so an application
+no longer writes its own. An application that mounts the invite routes adds a
+`workspace_invites` table (its migration is in `docs/workspace-management.md`);
+without them, no migration.
+
+### Added
+
+- `inator_backend_kit.workspace_management`:
+  `create_workspace_management_router(WorkspaceManagementConfig(...))` with
+  `POST /workspaces`, `GET`/`PATCH`/`DELETE /workspaces/{id}`,
+  `PATCH`/`DELETE /workspaces/{id}/members/{user_id}` (an owner removes a
+  member, a member leaves), `POST /workspaces/{id}/invites`, `DELETE
+  /workspaces/{id}/invites/{invite_id}`, `GET /workspace-invites/{code}` and
+  `POST /workspace-invites/{code}/accept`. A non-owner manages nothing
+  (`403 workspace_owner_required`); the only owner is not demoted, removed or
+  let go (`409 workspace_last_owner`); a personal workspace stays its owner's
+  (`409 workspace_personal`); an API token manages no workspace. The detail
+  gives each member `can_remove`, `can_change_role` and the reasons they are
+  off (ui-kit `SettingsMember`). Hooks: `on_create`, `before_delete`,
+  `on_member_removed`, `detail_extra`.
+- `UUIDv7UserWorkspaceInviteMixin` / `IntegerUserWorkspaceInviteMixin`: an
+  invite link kept as its code's SHA-256, good once, 1–30 days.
+
 ## 2.15.1 — 2026-11-28
 
 A patch release: the PostgreSQL release gate no longer tells a fresh
