@@ -127,8 +127,10 @@ class TokensConfig:
     get_current_workspace: JWT-only workspace dependency. Required when the
                        token model exposes workspace_id; create/list/revoke are
                        all scoped to that verified context. When the kit built
-                       it (``make_get_current_workspace``, optionally wrapped
-                       in ``make_require_workspace_roles``), ``POST /tokens``
+                       it all the way down (``make_get_current_workspace``,
+                       optionally wrapped in ``make_require_workspace_roles``;
+                       not a role gate over a hand-written dependency),
+                       ``POST /tokens``
                        also takes ``workspace_id``: the workspace the token
                        acts in, which the caller must be a member of with a
                        role the dependency accepts (a non-member gets the
@@ -139,9 +141,12 @@ class TokensConfig:
                        revokes, the caller's tokens in every workspace they
                        are still a member of, each item naming its
                        ``workspace_id``; neither needs ``X-Workspace-ID``.
-                       Needs a workspace-scoped token model and a
-                       ``get_current_workspace`` the kit built (it names the
-                       membership model).
+                       Membership only: the role rule of
+                       ``get_current_workspace`` is not applied to them, so a
+                       viewer still sees and revokes a token they minted as
+                       an editor. Needs a workspace-scoped token model and a
+                       ``get_current_workspace`` the kit built all the way
+                       down (it names the membership model).
     response_model:    optional replacement for list item responses.
     create_response_model:
                        optional replacement for the create response.
@@ -353,7 +358,9 @@ def create_tokens_router(cfg: TokensConfig, *, prefix: str = "/tokens") -> APIRo
     if cfg.every_workspace and resolution is None:
         raise ValueError(
             "TokensConfig.every_workspace needs a token model with workspace_id "
-            "and a get_current_workspace built by make_get_current_workspace"
+            "and a get_current_workspace whose innermost dependency is "
+            "make_get_current_workspace's (make_require_workspace_roles over a "
+            "hand-written dependency has no workspace_resolution)"
         )
     scope_names = (API_TOKEN_SCOPE_ALL, *offered_scopes)
     ScopeName = Literal[scope_names]  # type: ignore[valid-type]

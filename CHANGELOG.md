@@ -19,13 +19,17 @@ changes nothing keeps today's routes, apart from the new optional field.
   `get_current_workspace`: a non-member gets the dependency's 404
   `workspace_not_found` (no existence oracle), a refused role its 403
   `workspace_read_only`. Omitted, the token acts in the current workspace as
-  before. Offered when that dependency is one the kit built
-  (`make_get_current_workspace`, `make_require_workspace_roles`); a
-  hand-written one gets no field.
+  before. Offered when that dependency is one the kit built all the way down
+  (`make_get_current_workspace`, optionally under
+  `make_require_workspace_roles`); a hand-written one, or a role gate over a
+  hand-written one (dashinator3000, netruninator3000 today), gets no field
+  and the router works as before.
 - `TokensConfig.every_workspace` (`create_auth_bundle(token_every_workspace=)`):
   `GET /tokens` lists, and `DELETE /tokens/{id}` revokes, the caller's tokens
   in every workspace they are still a member of, without `X-Workspace-ID`,
-  past a session bound to one workspace. Opt-in, because the ui-kit token
+  past a session bound to one workspace. Membership only: the dependency's
+  role rule does not apply to them (a viewer revokes their own token). Needs
+  the same kit-built dependency. Opt-in, because the ui-kit token
   page of an application that does not pass its workspaces shows no
   Workspace column, and its list would mix workspaces unlabelled.
 - `workspace_resolution(dependency)` / `WorkspaceResolution`: the rule a

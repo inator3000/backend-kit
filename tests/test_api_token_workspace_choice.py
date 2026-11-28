@@ -408,20 +408,58 @@ async def test_every_workspace_lists_and_revokes_tokens_of_each_membership(
         assert await api.tokens_in_database() == 2
 
 
-async def test_every_workspace_needs_a_dependency_the_kit_built() -> None:
-    async def hand_made_workspace() -> None:
-        return None
+async def _hand_made_workspace() -> None:
+    return None
 
-    with pytest.raises(ValueError, match="every_workspace"):
-        create_tokens_router(
-            TokensConfig(
-                token_model=ApiToken,
-                get_db=lambda: None,
-                get_current_user=lambda: None,
-                get_current_workspace=hand_made_workspace,
-                every_workspace=True,
-            )
+
+def _router(get_current_workspace: Any, **options: Any) -> Any:
+    return create_tokens_router(
+        TokensConfig(
+            token_model=ApiToken,
+            get_db=lambda: None,
+            get_current_user=lambda: None,
+            get_current_workspace=get_current_workspace,
+            **options,
         )
+    )
+
+
+@pytest.mark.parametrize(
+    "dependency",
+    [
+        _hand_made_workspace,
+        # A role gate over a hand-written dependency (dashinator3000's and
+        # netruninator3000's shape): the gate alone cannot say the rule.
+        make_require_workspace_roles(_hand_made_workspace, "owner", "editor"),
+    ],
+    ids=["hand-written", "roles-over-hand-written"],
+)
+async def test_a_dependency_not_built_by_the_kit_all_the_way_down_keeps_the_old_router(
+    dependency: Any,
+) -> None:
+    app = FastAPI()
+    app.include_router(_router(dependency))
+    create = app.openapi()["paths"]["/tokens"]["post"]
+    body_ref = create["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+    body = app.openapi()["components"]["schemas"][body_ref.rsplit("/", 1)[1]]
+    assert "workspaceId" not in body["properties"]
+
+    with pytest.raises(ValueError, match="innermost dependency"):
+        _router(dependency, every_workspace=True)
+
+
+async def test_every_workspace_checks_membership_not_the_minting_role(
+    tmp_path: Path,
+) -> None:
+    # A viewer where viewers may not mint still sees, and can revoke, the
+    # token they minted there while they were an editor.
+    async for api in _api(tmp_path, viewers_mint=False, every_workspace=True):
+        kept = await api.seed_token(READ_ONLY)
+        listed = await api.client.get("/tokens", headers=api.jwt)
+        assert [one["id"] for one in listed.json()] == [kept]
+        revoked = await api.client.delete(f"/tokens/{kept}", headers=api.jwt)
+        assert revoked.status_code == 200, revoked.text
+        assert await api.tokens_in_database() == 0
 
 
 async def test_the_openapi_document_offers_the_choice_and_its_refusals(
