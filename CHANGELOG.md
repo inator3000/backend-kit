@@ -5,6 +5,21 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.16.3 — 2026-11-28
+
+A patch release: Settings → Workspace's text is text a database can store. No
+migration; nothing to change in an application.
+
+### Fixed
+
+- `workspace_management`: a workspace name, an invite note and the typed
+  confirmation of a delete now pass the kit's text policy (`bounded_string`):
+  a NUL is `422 text_unstorable` naming the field. On PostgreSQL a name or a
+  note with a NUL passed validation and failed its insert with a 500. A name
+  and a note are one line, so a line break or another control character is
+  `422 text_not_single_line` (the ui-kit's dialogs send one line). Found by
+  steaminator3000's walk of every request field.
+
 ## 2.16.2 — 2026-11-28
 
 A patch release: listing pictures uses no deprecated SQLAlchemy API. No

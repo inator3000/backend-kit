@@ -68,7 +68,7 @@ from typing import Annotated, Any, ClassVar, Literal
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field
 from sqlalchemy import DateTime, String, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, declared_attr, mapped_column
@@ -79,7 +79,7 @@ from .ids import InvalidEntityId, entity_id_parser_for_model
 from .models import UUIDv7PrimaryKeyMixin, integer_foreign_key, timestamp_now, uuid7_foreign_key
 from .request_auth import get_request_auth_context
 from .uow import SQLAlchemyUnitOfWork
-from .validation import StrictRequestModel
+from .validation import StrictRequestModel, bounded_string
 from .workspaces import WorkspaceConfig, WorkspaceRole, _workspace_error
 
 OWNER = WorkspaceRole.OWNER.value
@@ -191,8 +191,10 @@ class IntegerUserWorkspaceInviteMixin(_WorkspaceInviteFieldsMixin):
 
 # ── Contracts ───────────────────────────────────────────────────────────
 
+# Text a database can store (``bounded_string``): NUL is a 422 naming the
+# field, not a failed insert; a name is also one line.
 WorkspaceName = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=WORKSPACE_NAME_MAX)
+    str, bounded_string(strip_whitespace=True, min_length=1, max_length=WORKSPACE_NAME_MAX, single_line=True)
 ]
 
 
@@ -212,7 +214,7 @@ class WorkspaceRenameIn(StrictRequestModel):
 
 
 class WorkspaceDeleteIn(StrictRequestModel):
-    confirm_name: str = Field(max_length=200)
+    confirm_name: Annotated[str, bounded_string(max_length=200)]
 
 
 class WorkspaceMemberRoleIn(StrictRequestModel):
@@ -221,7 +223,7 @@ class WorkspaceMemberRoleIn(StrictRequestModel):
 
 class WorkspaceInviteCreateIn(StrictRequestModel):
     role: WorkspaceInviteRole = WorkspaceInviteRole.EDITOR
-    note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=INVITE_NOTE_MAX)] | None = None
+    note: Annotated[str, bounded_string(strip_whitespace=True, max_length=INVITE_NOTE_MAX, single_line=True)] | None = None
     expires_in_days: int = Field(default=7, ge=1, le=INVITE_DAYS_MAX)
 
 

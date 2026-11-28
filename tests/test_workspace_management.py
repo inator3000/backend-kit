@@ -357,3 +357,43 @@ async def test_an_api_token_manages_no_workspace(app):
         ]
     assert [(r.status_code, code_of(r)) for r in responses] == [(403, "workspace_management_browser_only")] * 3
     assert await role_of(app, EDITOR) == "editor"
+
+
+@pytest.mark.asyncio
+async def test_a_name_or_note_a_database_cannot_store_is_refused_by_name(app):
+    # PostgreSQL refuses NUL in text: a name or note that passed validation
+    # failed its insert with a 500. The kit's text policy answers 422 naming
+    # the field, before anything is written; a name and a note are one line.
+    # (A lone surrogate never parses as a JSON string, as before.)
+    async with client(app, OWNER) as http:
+
+        async def where(method: str, path: str, body: dict) -> tuple[int, list]:
+            sent = await http.request(method, path, json=body)
+            return sent.status_code, sent.json()["detail"][0]["loc"]
+
+        refused = []
+        for value in ("Ca\x00bin", "Ca\nbin"):
+            refused.append(await where("POST", "/api/workspaces", {"name": value}))
+            refused.append(
+                await where("PATCH", f"/api/workspaces/{SHARED}", {"name": value})
+            )
+            refused.append(
+                await where(
+                    "POST", f"/api/workspaces/{SHARED}/invites", {"note": value}
+                )
+            )
+        refused.append(
+            await where(
+                "DELETE", f"/api/workspaces/{SHARED}", {"confirm_name": "Kit\x00chen"}
+            )
+        )
+        names = [
+            workspace["name"]
+            for workspace in (await http.get("/api/workspaces")).json()["workspaces"]
+        ]
+    assert refused == [
+        *[(422, ["body", "name"]), (422, ["body", "name"]), (422, ["body", "note"])]
+        * 2,
+        (422, ["body", "confirm_name"]),
+    ]
+    assert sorted(names) == ["Kitchen", "Owner's"]
