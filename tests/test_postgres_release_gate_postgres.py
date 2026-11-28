@@ -433,6 +433,29 @@ def test_a_dropped_column_on_one_path_is_no_schema_difference(tmp_path: Path) ->
     assert _leftover_databases() == []
 
 
+def test_tables_created_in_another_order_are_no_schema_difference(
+    tmp_path: Path,
+) -> None:
+    # A column's place counts within its own table: two paths that create the
+    # same tables in another order give them other oids, not another schema.
+    gate = _gate(_project(tmp_path))
+    first = "CREATE TABLE first_extra (a integer, b text)"
+    second = "CREATE TABLE second_extra (c integer, d text)"
+
+    report = gate.run(
+        (
+            ReleaseScenario("fresh", (Upgrade("head"), _added_columns(gate, first, second))),
+            ReleaseScenario(
+                "previous",
+                (Upgrade("head"), _added_columns(gate, second, first), SameSchemaAs("fresh")),
+            ),
+        )
+    )
+
+    assert ("previous", "schema matches fresh") in report.steps
+    assert _leftover_databases() == []
+
+
 def test_the_same_columns_in_another_order_are_a_schema_difference(
     tmp_path: Path,
 ) -> None:
