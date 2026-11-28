@@ -401,6 +401,67 @@ async def test_browser_session_cleanup_lifespan_retries_and_stops(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cut", ["error", "swallowed"])
+async def test_browser_session_cleanup_stops_when_its_cancel_becomes_a_database_error(
+    monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    # A shutdown that lands while a batch talks to the database: the driver
+    # may turn the cancel into its own error (SQLAlchemy's PendingRollbackError
+    # from the rollback) or swallow it. The loop still stops; the lifespan's
+    # exit returns.
+    started = asyncio.Event()
+
+    class FakeCleanupSession:
+        async def commit(self) -> None:
+            pass
+
+        async def rollback(self) -> None:
+            pass
+
+    async def get_db():
+        yield FakeCleanupSession()
+
+    async def cleanup_cut_by_shutdown(*_args, **_kwargs) -> int:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if cut == "error":
+                raise RuntimeError(
+                    "Can't reconnect until invalid transaction is rolled back"
+                ) from None
+        return 0
+
+    monkeypatch.setattr(auth_module, "cleanup_browser_sessions", cleanup_cut_by_shutdown)
+    cfg = AuthConfig(
+        user_model=User,
+        get_db=get_db,
+        get_current_user=unused_dependency,
+        security=SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long"),
+        user_out_fn=lambda user: {"id": user.id},
+        update_me_schema=UpdateMe,
+        apply_update_fn=lambda _user, _payload: None,
+        invite_model=None,
+        browser_session=BrowserSessionConfig(
+            session_model=BrowserSession,
+            cleanup_interval=timedelta(hours=1),
+        ),
+    )
+    app = FastAPI()
+    app.include_router(create_auth_router(cfg))
+
+    lifespan = app.router.lifespan_context(app)
+    await lifespan.__aenter__()
+    await asyncio.wait_for(started.wait(), timeout=1)
+    await asyncio.wait_for(lifespan.__aexit__(None, None, None), timeout=1)
+    assert not [
+        task
+        for task in asyncio.all_tasks()
+        if task.get_name() == "inator-browser-session-cleanup" and not task.done()
+    ]
+
+
+@pytest.mark.asyncio
 async def test_auth_lifespan_composes_with_application_lifespan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

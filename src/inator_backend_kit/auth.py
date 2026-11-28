@@ -770,6 +770,10 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             return
         await browser_runtime.cleanup_batch()
 
+    def _cancelling() -> bool:
+        task = asyncio.current_task()
+        return task is not None and task.cancelling() > 0
+
     async def _browser_session_cleanup_loop() -> None:
         if browser_session is None or browser_session.cleanup_interval is None:
             return
@@ -780,7 +784,13 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.exception("Browser-session cleanup failed")
+                if not _cancelling():
+                    logger.exception("Browser-session cleanup failed")
+            # A shutdown's cancel that the batch's database work turned into
+            # its own error (a rollback cut short) or swallowed: stop, as the
+            # cancel asked, whatever the batch answered.
+            if _cancelling():
+                raise asyncio.CancelledError
             await asyncio.sleep(interval)
 
     @asynccontextmanager

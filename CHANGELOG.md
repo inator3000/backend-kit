@@ -5,6 +5,22 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.19.3 — 2026-11-28
+
+A patch release: an application's shutdown no longer waits for the
+browser-session cleanup. No migration; repin and relock.
+
+### Fixed
+
+- `create_auth_router`'s browser-session cleanup loop stops when the
+  lifespan cancels it even if the cancel lands inside a batch's database
+  work and the driver turns it into its own error (SQLAlchemy's
+  `PendingRollbackError` from the rollback) or swallows it: the loop checks
+  for a pending cancel after every batch, before it sleeps, and logs no
+  error while cancelling. Before, it logged "Browser-session cleanup
+  failed", slept its whole `cleanup_interval`, and the lifespan's exit
+  awaited it that long (dashinator3000's lifespan test hung on it).
+
 ## 2.19.2 — 2026-11-28
 
 A patch release: single sign-on's routes refuse a slug they cannot carry. No
