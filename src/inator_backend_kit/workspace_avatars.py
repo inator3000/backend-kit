@@ -38,14 +38,12 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
-from typing import Any, ClassVar
-from uuid import UUID
+from typing import Any
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, declared_attr
 
 from .avatars import (
     AVATAR_MAX_UPLOAD_BYTES,
@@ -61,13 +59,12 @@ from .avatars import (
     _not_found,
     _number,
     _read_upload,
-    _UserAvatarFieldsMixin,
     avatar_version,
     make_avatar,
 )
+from .avatar_models import WorkspaceAvatarMixin
 from .dependency_error_responses import DependencyErrorResponse, declare_dependency_error_responses
 from .ids import InvalidEntityId, entity_id_parser_for_model
-from .models import uuid7_foreign_key
 from .photos import Crop, sha256
 from .rate_limit import RATE_LIMITED, SlidingWindowRateLimiter
 from .request_auth import get_request_auth_context
@@ -78,16 +75,8 @@ from .workspaces import WRITE_WORKSPACE_ROLES, WorkspaceConfig, WorkspaceRole
 # -- the table ------------------------------------------------------------------
 
 
-class WorkspaceAvatarMixin(_UserAvatarFieldsMixin):
-    """The picture of a workspace: one row per workspace, gone with it."""
-
-    __workspace_table__: ClassVar[str] = "workspaces"
-
-    @declared_attr
-    def workspace_id(cls) -> Mapped[UUID]:
-        return uuid7_foreign_key(
-            f"{cls.__workspace_table__}.id", ondelete="CASCADE", primary_key=True
-        )
+# ``WorkspaceAvatarMixin`` lives in ``avatar_models``, which loads no
+# transport; imported above.
 
 
 # -- URLs -----------------------------------------------------------------------

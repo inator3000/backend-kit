@@ -39,17 +39,15 @@ from __future__ import annotations
 import math
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Any, ClassVar
+from typing import Any
 from uuid import UUID
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, create_model
-from sqlalchemy import CheckConstraint, DateTime, LargeBinary, String, delete, func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, declared_attr, mapped_column
 from starlette.datastructures import UploadFile
 
 from .api_models import StrictResponseModel
@@ -57,7 +55,11 @@ from .dependency_error_responses import (
     DependencyErrorResponse,
     declare_dependency_error_responses,
 )
-from .models import integer_foreign_key, timestamp_now, uuid7_foreign_key
+from .avatar_models import (
+    AVATAR_MAX_STORED_BYTES,
+    IntegerUserAvatarMixin,
+    UUIDv7UserAvatarMixin,
+)
 from .photos import Crop, PhotoDecoder, sha256
 from .rate_limit import RATE_LIMITED, SlidingWindowRateLimiter
 from .request_body_limits import MiB, read_multipart_form, request_body_limit
@@ -66,10 +68,9 @@ from .uow import SQLAlchemyUnitOfWork
 AVATAR_EDGE = 256
 AVATAR_TYPE = "image/webp"
 AVATAR_QUALITY = 85
-# The largest upload taken (refused at the ASGI boundary above it) and the
-# largest stored picture (a database constraint; a 256 px WebP is ~10-30 KB).
+# The largest upload taken (refused at the ASGI boundary above it); the
+# largest stored picture is ``avatar_models.AVATAR_MAX_STORED_BYTES``.
 AVATAR_MAX_UPLOAD_BYTES = 10 * MiB
-AVATAR_MAX_STORED_BYTES = 256 * 1024
 # The smallest crop side, in pixels of the upright upload.
 AVATAR_MIN_CROP_PIXELS = 32
 AVATAR_VERSION_LENGTH = 16
@@ -122,47 +123,8 @@ DECODER = PhotoDecoder(
 # -- the table ------------------------------------------------------------------
 
 
-class _UserAvatarFieldsMixin:
-    # The picture as served: ``AVATAR_EDGE`` square WebP, no metadata.
-    image: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    # Of ``image``; its first ``AVATAR_VERSION_LENGTH`` characters are the URL's version.
-    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=timestamp_now()
-    )
-
-    @declared_attr.directive
-    def __table_args__(cls) -> tuple[Any, ...]:
-        return (
-            CheckConstraint(
-                f"length(image) BETWEEN 1 AND {AVATAR_MAX_STORED_BYTES}",
-                name=f"ck_{cls.__tablename__}_image_size",
-            ),
-        )
-
-
-class UUIDv7UserAvatarMixin(_UserAvatarFieldsMixin):
-    """The avatar of a UUIDv7-ID user: one row per account, gone with it."""
-
-    __user_table__: ClassVar[str] = "users"
-
-    @declared_attr
-    def user_id(cls) -> Mapped[UUID]:
-        return uuid7_foreign_key(
-            f"{cls.__user_table__}.id", ondelete="CASCADE", primary_key=True
-        )
-
-
-class IntegerUserAvatarMixin(_UserAvatarFieldsMixin):
-    """The avatar of an integer-ID user: one row per account, gone with it."""
-
-    __user_table__: ClassVar[str] = "users"
-
-    @declared_attr
-    def user_id(cls) -> Mapped[int]:
-        return integer_foreign_key(
-            f"{cls.__user_table__}.id", ondelete="CASCADE", primary_key=True
-        )
+# The mixins (``UUIDv7UserAvatarMixin``, ``IntegerUserAvatarMixin``) live in
+# ``avatar_models``, which loads no transport; imported above.
 
 
 # -- URLs -----------------------------------------------------------------------

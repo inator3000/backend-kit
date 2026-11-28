@@ -16,7 +16,9 @@ breaking change is a minor release with a migration note.
 ## 1. The invite table (only for invite links)
 
 ```python
-from inator_backend_kit.workspace_management import UUIDv7UserWorkspaceInviteMixin
+# workspace_management exports the same name; this module loads no FastAPI,
+# for an application layer that imports its ORM models and stays transport-free.
+from inator_backend_kit.workspace_management_models import UUIDv7UserWorkspaceInviteMixin
 
 class WorkspaceInvite(UUIDv7UserWorkspaceInviteMixin, Base):  # IntegerUserWorkspaceInviteMixin for integer users
     __tablename__ = "workspace_invites"
