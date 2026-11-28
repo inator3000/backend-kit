@@ -28,7 +28,9 @@ application that does not pass the new argument.
   that renumbers them does not make an old orphan new, and removing one
   orphan does not pay for another (a row with no primary key to name it, as
   in a table without one or a WITHOUT ROWID table, is counted per foreign
-  key). Since 1.14.0
+  key). A revision that renames the child table, the foreign key's column or
+  the row's primary key makes an old orphan count as new and is refused:
+  clean the orphan up first (or in the same revision). Since 1.14.0
   an `env.py`
   cannot set the pragma itself: the runtime's connection is already in its
   transaction when `env.py` runs. Default unchanged (on).
