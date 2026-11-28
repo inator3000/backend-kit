@@ -289,10 +289,12 @@ class WorkspaceManagementConfig:
     # former member still has open, which must not reopen before the commit).
     on_member_removed: Callable[[AsyncSession, Any, Any], Awaitable[AfterCommit | None]] | None = None
     # (db, workspace_id, user_id, actor_id) in the removal's transaction, after
-    # the kit's own checks and before the membership row goes: hand on rows
-    # that reference the membership (a RESTRICT foreign key would refuse the
-    # delete), or refuse the removal (raise an HTTPException). ``actor_id`` is
-    # who asked: an owner removing the member, or the member leaving.
+    # the kit's own checks and before the membership row goes, under the
+    # workspace's lock (database work only): hand on rows that reference the
+    # membership (a RESTRICT foreign key would refuse the delete), or refuse
+    # the removal (raise a semantic error from ``inator_backend_kit.errors``,
+    # e.g. ``ConflictError``, in the app's catalog). ``actor_id`` is who
+    # asked: an owner removing the member, or the member leaving.
     before_member_removed: Callable[[AsyncSession, Any, Any, Any], Awaitable[None]] | None = None
     # (db, workspace, membership) → more fields for GET /workspaces/{id}.
     detail_extra: Callable[[AsyncSession, Any, Any], Awaitable[dict[str, Any]]] | None = None
