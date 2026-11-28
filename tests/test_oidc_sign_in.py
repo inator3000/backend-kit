@@ -292,3 +292,17 @@ async def test_a_slug_no_cookie_path_can_carry_is_refused_by_name(tmp_path, conf
         response = await http.get(f"/api/auth/oidc/x%00y/{step}")
         assert response.status_code == 422
         assert [error["loc"] for error in response.json()["detail"]] == [["path", "slug"]]
+
+
+@pytest.mark.parametrize("configured", [True, False])
+async def test_linking_with_a_slug_no_cookie_path_can_carry_is_refused_by_name(
+    tmp_path, configured
+):
+    sso = await deploy(tmp_path, configured=configured)
+    async with sso.client() as http:
+        admin = await first_admin(http)
+        response = await http.post(
+            "/api/auth/oidc/x%00y/link", json={"current_password": PASSWORD}, headers=admin
+        )
+        assert response.status_code == 422
+        assert [error["loc"] for error in response.json()["detail"]] == [["path", "slug"]]

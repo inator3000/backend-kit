@@ -62,6 +62,15 @@ class ProviderSettings:
     client_id: str
     enabled: bool = True
 
+    def __post_init__(self) -> None:
+        # The routes refuse any other slug (422), so a provider named one
+        # could never be signed in with: refuse it where it is made.
+        if not isinstance(self.slug, str) or not re.fullmatch(SLUG_PATTERN, self.slug):
+            raise ValueError(
+                f"slug={self.slug!r} must be 1 to 32 lowercase letters, digits, '-' or '_', "
+                "starting with a letter or a digit"
+            )
+
 
 @dataclass(frozen=True)
 class SsoSettings:
@@ -104,11 +113,6 @@ def sso_settings_from_env(
     slug: str = DEFAULT_SLUG,
     allow_insecure_issuer: bool = False,
 ) -> SsoSettings:
-    if not re.fullmatch(SLUG_PATTERN, slug):
-        raise ValueError(
-            f"slug={slug!r} must be 1 to 32 lowercase letters, digits, '-' or '_', "
-            "starting with a letter or a digit"
-        )
     env = os.environ if environ is None else environ
     issuer = env.get(ISSUER_ENV, "").strip()
     client_id = env.get(CLIENT_ID_ENV, "").strip()

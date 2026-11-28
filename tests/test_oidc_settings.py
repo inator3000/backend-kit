@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from inator_backend_kit.oidc import oidc_config_from_env, sso_settings_from_env
+from inator_backend_kit.oidc import ProviderSettings, oidc_config_from_env, sso_settings_from_env
 
 ISSUER = "https://auth.example.org/application/o/thinginator/"
 
@@ -75,6 +75,9 @@ def test_the_config_comes_from_the_process_environment(monkeypatch):
 def test_a_slug_no_route_or_cookie_path_can_carry_stops_startup(slug):
     with pytest.raises(ValueError, match="slug="):
         sso_settings_from_env({"OIDC_ISSUER": ISSUER, "OIDC_CLIENT_ID": "thing"}, slug=slug)
+    # A provider made directly (oidc_config_from_env's provider= override) too.
+    with pytest.raises(ValueError, match="slug="):
+        ProviderSettings(slug=slug, label="SSO", issuer=ISSUER, client_id="thing")
 
 
 @pytest.mark.parametrize("slug", ["sso", "authentik", "corp_sso-2", "s" * 32])

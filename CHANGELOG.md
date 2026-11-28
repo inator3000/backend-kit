@@ -19,9 +19,10 @@ migration; repin and relock.
   reached the state cookie's `Path` and Python's `http.cookies` raised, so the
   callback answered 500 to anyone, signed in or not, with single sign-on on or
   off. Found by cheatinator3000's storable-text walk.
-- `sso_settings_from_env(slug=...)` (and so `oidc_config_from_env`) refuses
-  such a slug at startup with a `ValueError` naming it; the default `sso` is
-  unchanged, so the callback URL to register at the provider stays
+- `ProviderSettings` refuses such a slug with a `ValueError` naming it, so a
+  provider made by `sso_settings_from_env(slug=...)` or passed to
+  `oidc_config_from_env(provider=...)` stops startup instead of answering 422
+  on every route. The default `sso` is unchanged, so the callback URL to register at the provider stays
   `<origin>/api/auth/oidc/sso/callback`.
 
 ## 2.19.1 — 2026-11-28
