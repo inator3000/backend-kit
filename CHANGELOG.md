@@ -5,6 +5,22 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.15.1 — 2026-11-28
+
+A patch release: the PostgreSQL release gate no longer tells a fresh
+install and an upgraded database apart by the slots of dropped columns. No
+migration; nothing to change in an application.
+
+### Fixed
+
+- `PostgresReleaseGate` schema signatures (`SameSchemaAs`, "schema matches
+  fresh") record a column's place among the table's live columns instead of
+  its `attnum`. An upgraded database keeps the slot of every column a
+  revision dropped, so a column a later revision adds had a higher `attnum`
+  there than on a fresh install, and the gate refused two identical schemas
+  (movieinator3000: `browser_sessions`' backend-kit 2.10 session columns).
+  The same columns in another order are still a difference.
+
 ## 2.15.0 — 2026-11-28
 
 A minor release: the migration runtime can run a SQLite upgrade with
