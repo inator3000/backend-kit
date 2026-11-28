@@ -6,6 +6,7 @@ workspace stays its owner's, a link is good once."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID
@@ -28,6 +29,7 @@ from inator_backend_kit.request_auth import set_request_auth_context
 from inator_backend_kit.testing import asgi_client, sqlite_test_engine
 from inator_backend_kit.workspace_management import (
     UUIDv7UserWorkspaceInviteMixin,
+    WorkspaceManagement,
     WorkspaceManagementConfig,
     create_workspace_management_router,
 )
@@ -169,6 +171,7 @@ async def app(tmp_path):
     )
     application.state.sessions = sessions
     application.state.hooks = hooks
+    application.state.workspaces = workspaces
     yield application
     await engine.dispose()
 
@@ -295,6 +298,55 @@ async def test_removing_and_leaving_drop_the_membership_and_its_default(app):
     assert app.state.hooks.after_removed == [(SHARED, EDITOR, None), (SHARED, VIEWER, None)]
     async with client(app, EDITOR) as http:
         assert (await http.get(f"/api/workspaces/{SHARED}")).status_code == 404
+
+
+def _blocking_after(events):
+    started, finish, finished = events
+
+    async def after():
+        started.set()
+        await finish.wait()
+        finished.set()
+
+    return after
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["remove", "delete"])
+async def test_the_work_after_a_change_finishes_when_the_request_is_cancelled(app, change):
+    events = (asyncio.Event(), asyncio.Event(), asyncio.Event())
+    started, finish, finished = events
+
+    async def on_member_removed(db, workspace_id, user_id):
+        return _blocking_after(events)
+
+    async def before_delete(db, workspace):
+        return _blocking_after(events)
+
+    cfg = WorkspaceManagementConfig(
+        workspaces=app.state.workspaces,
+        user_model=User,
+        on_member_removed=on_member_removed,
+        before_delete=before_delete,
+    )
+    async with app.state.sessions() as db:
+        service = WorkspaceManagement(db, cfg)
+        work = (
+            service.remove_member(OWNER, SHARED, EDITOR)
+            if change == "remove"
+            else service.delete(OWNER, SHARED, "Kitchen")
+        )
+        request = asyncio.create_task(work)
+        await started.wait()
+        request.cancel()
+        await asyncio.sleep(0)
+        # The change committed: what it left outside the database goes on.
+        assert not request.done()
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+    assert finished.is_set()
+    assert await role_of(app, EDITOR) is None
 
 
 @pytest.mark.asyncio

@@ -59,6 +59,7 @@ returns work to run after it committed (closing their live connections);
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import secrets
 from collections.abc import Awaitable, Callable
@@ -67,7 +68,6 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select, update
@@ -289,6 +289,27 @@ class WorkspaceManagementConfig:
     # (db, workspace, membership) → more fields for GET /workspaces/{id}.
     detail_extra: Callable[[AsyncSession, Any, Any], Awaitable[dict[str, Any]]] | None = None
     detail_response_model: type[BaseModel] = WorkspaceDetailOut
+
+
+async def _run_after_commit(after: AfterCommit) -> None:
+    """Run the work a hook handed back to its end once its change committed.
+
+    The change is in the database whatever happens to the request now, so the
+    work outside it (files on disk, a former member's live connections) must
+    not stop half way: a cancellation (a disconnect, a shutdown) waits for it
+    and is raised after. ``anyio.CancelScope(shield=True)`` alone does not hold
+    back the task's own ``cancel()``.
+    """
+    work = asyncio.ensure_future(after())
+    cancelled: asyncio.CancelledError | None = None
+    while not work.done():
+        try:
+            await asyncio.shield(work)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    work.result()
+    if cancelled is not None:
+        raise cancelled
 
 
 # ── Rules ───────────────────────────────────────────────────────────────
@@ -587,8 +608,7 @@ class WorkspaceManagement:
             await self.db.execute(delete(self.W).where(self.W.id == workspace_id))
             await uow.commit()
         if after is not None:
-            with anyio.CancelScope(shield=True):
-                await after()
+            await _run_after_commit(after)
 
     async def _member(self, workspace_id: Any, member_id: Any) -> Any:
         M = self.M
@@ -651,8 +671,7 @@ class WorkspaceManagement:
                 after = await self.cfg.on_member_removed(self.db, workspace_id, member_id)
             await uow.commit()
         if after is not None:
-            with anyio.CancelScope(shield=True):
-                await after()
+            await _run_after_commit(after)
 
     async def create_invite(
         self, user_id: Any, username: str, workspace_id: Any, payload: WorkspaceInviteCreateIn

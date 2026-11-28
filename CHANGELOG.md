@@ -14,12 +14,21 @@ removal committed. No migration; nothing changes for an application whose
 ### Added
 
 - `workspace_management`: `on_member_removed` may return a coroutine
-  function (`AfterCommit`), run once the removal (or the leave) committed and
-  shielded from the request's cancellation, as `before_delete`'s already is.
+  function (`AfterCommit`), run to its end once the removal (or the leave)
+  committed, even when the request is cancelled meanwhile, as
+  `before_delete`'s.
   An application that streams a workspace live (cheatinator3000's radar)
   closes the former member's connections there: closed inside the
   transaction, a reconnect could still find the membership before the
   commit and keep watching.
+
+### Fixed
+
+- `workspace_management`: the work `before_delete` hands back (files on disk)
+  runs to its end when the request is cancelled after the delete committed
+  (a client disconnect, a shutdown); the cancellation is raised after it.
+  `anyio.CancelScope(shield=True)` did not hold back the task's own
+  `cancel()`, so the files of a deleted workspace could stay behind.
 
 ## 2.17.0 — 2026-11-28
 
