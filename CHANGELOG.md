@@ -19,7 +19,9 @@ additive (nothing changes for an application that sets no new hook).
   kit's own checks and before the membership row is deleted. Hand on rows
   that reference the membership — a `RESTRICT` foreign key to
   `(workspace_id, user_id)` would otherwise refuse the delete, a 500 — or
-  refuse the removal with an `HTTPException`; `actor_id` is who asked.
+  refuse (raise a semantic error, e.g. `ConflictError`, registered in the
+  app's catalog); `actor_id` is who asked. It runs under the workspace's
+  lock: database work only.
   `on_member_removed` still runs after the delete. Found by
   dashinator3000, whose plugin instances' owner must be a member.
 
