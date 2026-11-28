@@ -23,10 +23,12 @@ application that does not pass the new argument.
   (1.14.0: a failed revision leaves nothing behind), and before it commits
   the runtime runs `PRAGMA foreign_key_check` (the procedure's last step):
   an upgrade that left new violations is refused and rolled back; ones that
-  were there before it are left alone. A violating row is told by its
-  primary key, not its rowid: a rebuild that renumbers rowids does not make
-  an old orphan new, and removing one orphan does not pay for another (a row
-  of a table without a primary key is counted per table pair). Since 1.14.0
+  were there before it are left alone. A violation is told by the row's
+  primary key and the foreign key's columns, not by rowid and fkid: a rebuild
+  that renumbers them does not make an old orphan new, and removing one
+  orphan does not pay for another (a row with no primary key to name it, as
+  in a table without one or a WITHOUT ROWID table, is counted per foreign
+  key). Since 1.14.0
   an `env.py`
   cannot set the pragma itself: the runtime's connection is already in its
   transaction when `env.py` runs. Default unchanged (on).
