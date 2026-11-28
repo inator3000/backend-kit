@@ -346,6 +346,7 @@ class AlembicMigrationRuntime:
         require_unicode_case_folding: bool = True,
         require_unicode_ctype: bool = False,
         allow_unstamped_database: bool = False,
+        sqlite_foreign_keys: bool = True,
     ) -> None:
         """A non-empty database without an Alembic revision is always refused
         unless ``allow_unstamped_database`` is set: an application that adopts
@@ -359,6 +360,14 @@ class AlembicMigrationRuntime:
         An application whose lookups and unique indexes do not rely on
         ``lower()`` beyond ASCII may pass False.
 
+        ``sqlite_foreign_keys`` (SQLite only): foreign-key enforcement on the
+        runtime's connections, on by default. An application whose revisions
+        rebuild parent tables (Alembic batch ``recreate="always"``) passes
+        False, as it passes ``run_alembic_env(sqlite_foreign_keys=False)``:
+        the pragma is set when a connection opens, before the upgrade's
+        ``BEGIN`` (SQLite ignores it inside a transaction), and the upgrade
+        stays one transaction either way.
+
         ``require_unicode_ctype`` is for an application that relies on a
         feature classifying characters by the libc ``LC_CTYPE`` whatever the
         collation provider, such as ``pg_trgm``: ``upgrade`` and
@@ -371,6 +380,7 @@ class AlembicMigrationRuntime:
         self.preflight_validator = preflight_validator
         self.require_unicode_case_folding = require_unicode_case_folding
         self.require_unicode_ctype = require_unicode_ctype
+        self.sqlite_foreign_keys = sqlite_foreign_keys
         if allow_unstamped_database and preflight_validator is None:
             raise ValueError(
                 "allow_unstamped_database needs a preflight_validator that "
@@ -429,7 +439,7 @@ class AlembicMigrationRuntime:
     def _create_engine(self) -> sa.Engine:
         engine = sa.create_engine(self.sync_database_url, poolclass=sa.pool.NullPool)
         if getattr(getattr(engine, "dialect", None), "name", None) == "sqlite":
-            _sqlite_migration_engine(engine, foreign_keys=True)
+            _sqlite_migration_engine(engine, foreign_keys=self.sqlite_foreign_keys)
         return engine
 
     def wait_for_database(
@@ -688,12 +698,13 @@ def _sqlite_migration_engine(engine: sa.Engine, *, foreign_keys: bool) -> None:
     @sa.event.listens_for(engine, "connect")
     def _connect(dbapi_connection: Any, _record: Any) -> None:
         dbapi_connection.isolation_level = None
-        if foreign_keys:
-            cursor = dbapi_connection.cursor()
-            try:
-                cursor.execute("PRAGMA foreign_keys=ON")
-            finally:
-                cursor.close()
+        # Said either way: a SQLite built with enforcement on by default
+        # (SQLITE_DEFAULT_FOREIGN_KEYS=1) would otherwise keep it.
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute(f"PRAGMA foreign_keys={'ON' if foreign_keys else 'OFF'}")
+        finally:
+            cursor.close()
 
     @sa.event.listens_for(engine, "begin")
     def _begin(connection: Connection) -> None:
