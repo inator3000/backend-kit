@@ -367,6 +367,84 @@ def test_a_sqlite_upgrade_with_foreign_keys_off_that_leaves_orphans_is_rolled_ba
     assert not tables & {"widgets", "racks", "alembic_version"}
 
 
+def _write_revision(tmp_path: Path, name: str, body: str) -> None:
+    (tmp_path / "migrations" / "versions" / f"{name}.py").write_text(
+        textwrap.dedent(body).strip() + "\n"
+    )
+
+
+def test_an_orphan_from_before_the_upgrade_does_not_refuse_a_rebuild_of_its_table(
+    tmp_path: Path,
+) -> None:
+    """A batch ``recreate="always"`` rebuild copies rows with ``INSERT ...
+    SELECT``, which renumbers the implicit rowid of a table without an INTEGER
+    PRIMARY KEY once earlier deletes left gaps. An orphan that was already
+    there moves to a new rowid; it is still not the revision's doing."""
+
+    runtime, database_path, _revision = _runtime(tmp_path, sqlite_foreign_keys=False)
+    _write_revision(
+        tmp_path,
+        "0001_create_widgets",
+        """
+        from alembic import op
+        import sqlalchemy as sa
+
+        revision = "0001_create_widgets"
+        down_revision = None
+        branch_labels = None
+        depends_on = None
+
+        def upgrade():
+            op.create_table("racks", sa.Column("id", sa.Integer(), primary_key=True))
+            op.create_table(
+                "widgets",
+                sa.Column("id", sa.String(36), primary_key=True),
+                sa.Column("rack_id", sa.Integer(), sa.ForeignKey("racks.id")),
+            )
+
+        def downgrade():
+            op.drop_table("widgets")
+            op.drop_table("racks")
+        """,
+    )
+    assert runtime.upgrade() == "0001_create_widgets"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute("INSERT INTO racks VALUES (1)")
+        connection.executemany(
+            "INSERT INTO widgets VALUES (?, ?)",
+            [("w-a", 1), ("w-b", 1), ("w-orphan", 42)],
+        )
+        connection.execute("DELETE FROM widgets WHERE id = 'w-a'")
+    _write_revision(
+        tmp_path,
+        "0002_widget_names",
+        """
+        from alembic import op
+        import sqlalchemy as sa
+
+        revision = "0002_widget_names"
+        down_revision = "0001_create_widgets"
+        branch_labels = None
+        depends_on = None
+
+        def upgrade():
+            with op.batch_alter_table("widgets", recreate="always") as batch:
+                batch.add_column(sa.Column("name", sa.String(), nullable=True))
+
+        def downgrade():
+            with op.batch_alter_table("widgets", recreate="always") as batch:
+                batch.drop_column("name")
+        """,
+    )
+
+    assert runtime.upgrade() == "0002_widget_names"
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute("SELECT id, rack_id FROM widgets ORDER BY id").fetchall() == [
+            ("w-b", 1),
+            ("w-orphan", 42),
+        ]
+
+
 def test_a_failed_sqlite_upgrade_with_foreign_keys_off_leaves_nothing(tmp_path: Path) -> None:
     runtime, database_path, _revision = _runtime(tmp_path, sqlite_foreign_keys=False)
     (tmp_path / "migrations" / "versions" / "0001_create_widgets.py").write_text(
