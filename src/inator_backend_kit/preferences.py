@@ -40,26 +40,27 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, fields
 from datetime import UTC, date, datetime, timedelta
-from typing import Annotated, Any, ClassVar, Literal
-from uuid import UUID
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, StringConstraints, create_model, field_validator
-from sqlalchemy import CheckConstraint, DateTime, String, func, select
+from sqlalchemy import func, select
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, declared_attr, mapped_column
 
 from .api_models import StrictResponseModel
 from .datetimes import IanaTimezoneName, canonical_timezone_name, iana_timezone
-from .models import integer_foreign_key, timestamp_now, uuid7_foreign_key
+from .preferences_models import (
+    CLOCKS,
+    DATE_FORMATS,
+    MAX_LOCALE_LENGTH,
+    WEEK_STARTS,
+    IntegerUserPreferencesMixin,
+    UUIDv7UserPreferencesMixin,
+)
 from .uow import SQLAlchemyUnitOfWork
 from .validation import StrictRequestModel
 
-DATE_FORMATS: tuple[str, ...] = ("auto", "named", "dotted", "iso")
-CLOCKS: tuple[str, ...] = ("auto", "24h", "12h")
-WEEK_STARTS: tuple[str, ...] = ("auto", "mon", "sun", "sat")
-MAX_LOCALE_LENGTH = 35
 # A BCP 47 tag as browsers report it (``en-US``, ``zh-Hant-TW``); nothing a
 # template or a log line could be tricked by.
 _LOCALE = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,4}$")
@@ -69,56 +70,6 @@ DateFormat = Literal["auto", "named", "dotted", "iso"]
 Clock = Literal["auto", "24h", "12h"]
 WeekStart = Literal["auto", "mon", "sun", "sat"]
 LocaleTag = Annotated[str, StringConstraints(max_length=MAX_LOCALE_LENGTH, pattern=_LOCALE.pattern)]
-
-
-# -- the table ------------------------------------------------------------------
-
-
-def _in(column: str, values: tuple[str, ...]) -> str:
-    return f"{column} IN ({', '.join(repr(value) for value in values)})"
-
-
-class _UserPreferencesFieldsMixin:
-    date_format: Mapped[str] = mapped_column(String(8), nullable=False, default="auto", server_default="auto")
-    clock: Mapped[str] = mapped_column(String(4), nullable=False, default="auto", server_default="auto")
-    week_start: Mapped[str] = mapped_column(String(4), nullable=False, default="auto", server_default="auto")
-    # NULL: the browser's (Auto).
-    time_zone: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    # What the browser last reported, for Auto.
-    detected_time_zone: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    detected_locale: Mapped[str | None] = mapped_column(String(MAX_LOCALE_LENGTH), nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=timestamp_now()
-    )
-
-    @declared_attr.directive
-    def __table_args__(cls) -> tuple[Any, ...]:
-        name = cls.__tablename__
-        return (
-            CheckConstraint(_in("date_format", DATE_FORMATS), name=f"ck_{name}_date_format"),
-            CheckConstraint(_in("clock", CLOCKS), name=f"ck_{name}_clock"),
-            CheckConstraint(_in("week_start", WEEK_STARTS), name=f"ck_{name}_week_start"),
-        )
-
-
-class UUIDv7UserPreferencesMixin(_UserPreferencesFieldsMixin):
-    """The preferences of a UUIDv7-ID user: one row per account, gone with it."""
-
-    __user_table__: ClassVar[str] = "users"
-
-    @declared_attr
-    def user_id(cls) -> Mapped[UUID]:
-        return uuid7_foreign_key(f"{cls.__user_table__}.id", ondelete="CASCADE", primary_key=True)
-
-
-class IntegerUserPreferencesMixin(_UserPreferencesFieldsMixin):
-    """The preferences of an integer-ID user: one row per account, gone with it."""
-
-    __user_table__: ClassVar[str] = "users"
-
-    @declared_attr
-    def user_id(cls) -> Mapped[int]:
-        return integer_foreign_key(f"{cls.__user_table__}.id", ondelete="CASCADE", primary_key=True)
 
 
 # -- the preferences --------------------------------------------------------------

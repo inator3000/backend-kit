@@ -24,11 +24,14 @@ notification quiet hours' zone stands in for the zone when the account saved one
    first change):
 
    ```python
-   from inator_backend_kit.preferences import UUIDv7UserPreferencesMixin  # IntegerUserPreferencesMixin for int ids
+   from inator_backend_kit.preferences_models import UUIDv7UserPreferencesMixin  # IntegerUserPreferencesMixin for int ids
 
    class UserPreferences(UUIDv7UserPreferencesMixin, Base):
        __tablename__ = "user_preferences"
    ```
+
+   `inator_backend_kit.preferences_models` loads no FastAPI, so an application layer that imports
+   its ORM models stays transport-free; `inator_backend_kit.preferences` exports the same mixins.
 
    ```python
    op.create_table(
