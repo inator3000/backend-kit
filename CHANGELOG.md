@@ -5,6 +5,25 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.19.2 — 2026-11-28
+
+A patch release: single sign-on's routes refuse a slug they cannot carry. No
+migration; repin and relock.
+
+### Fixed
+
+- `GET /auth/oidc/{slug}/start`, `GET /auth/oidc/{slug}/callback` and
+  `POST /auth/oidc/{slug}/link` take only a slug of 1 to 32 lowercase letters,
+  digits, `-` and `_` (`SLUG_PATTERN`), and answer anything else with a 422
+  naming `path.slug`. A slug with a control character (`/auth/oidc/x%00y/callback`)
+  reached the state cookie's `Path` and Python's `http.cookies` raised, so the
+  callback answered 500 to anyone, signed in or not, with single sign-on on or
+  off. Found by cheatinator3000's storable-text walk.
+- `sso_settings_from_env(slug=...)` (and so `oidc_config_from_env`) refuses
+  such a slug at startup with a `ValueError` naming it; the default `sso` is
+  unchanged, so the callback URL to register at the provider stays
+  `<origin>/api/auth/oidc/sso/callback`.
+
 ## 2.19.1 — 2026-11-28
 
 A patch release: the `photos` extra now brings the form parser its upload
