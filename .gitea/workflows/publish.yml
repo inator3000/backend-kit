@@ -211,9 +211,11 @@ jobs:
     # a service is charged to no job, so each one carries its own cap, which
     # its tmpfs, shared buffers and backends all count against. A fixture
     # that outgrows it ends inside the service ("terminated by signal 9" or
-    # "No space left on device"), never in a neighbouring job. Same shape as
-    # ci-kit node-check's PostgreSQL; gitea-tools README, "/tmp in check
-    # jobs", counts these against the check VM's memory.
+    # "No space left on device"), never in a neighbouring job. Same shape and
+    # numbers as ci-kit node-check's PostgreSQL; on this PR's run the two peaked
+    # at 0.13 and 0.10 GiB (cgroup memory.peak), data and buffers included.
+    # gitea-tools README, "/tmp in check jobs", counts these against the
+    # check VM's memory.
     services:
       # The service name is the host: the harness accepts only `postgres`,
       # localhost and loopback, port 5432, user postgres, password release-gate.
@@ -222,8 +224,8 @@ jobs:
         env:
           POSTGRES_PASSWORD: release-gate
         options: >-
-          --memory=512m
-          --tmpfs /var/lib/postgresql:rw,size=384m
+          --memory=256m
+          --tmpfs /var/lib/postgresql:rw,size=192m
       # A server initialised with the C locale: the testing module's scratch
       # databases must fold Unicode on it too.
       postgres-c-locale:
@@ -232,8 +234,8 @@ jobs:
           POSTGRES_PASSWORD: release-gate
           POSTGRES_INITDB_ARGS: --no-locale --encoding=UTF8
         options: >-
-          --memory=512m
-          --tmpfs /var/lib/postgresql:rw,size=384m
+          --memory=256m
+          --tmpfs /var/lib/postgresql:rw,size=192m
     env:
       INATOR_KIT_RELEASE_GATE_DATABASE_URL: postgresql://postgres:release-gate@postgres:5432/postgres
       INATOR_BACKEND_KIT_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:release-gate@postgres:5432/postgres
