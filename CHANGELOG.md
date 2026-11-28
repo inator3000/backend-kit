@@ -23,7 +23,8 @@ application that does not pass the new argument.
   (1.14.0: a failed revision leaves nothing behind), and before it commits
   the runtime runs `PRAGMA foreign_key_check` (the procedure's last step):
   an upgrade that left new violations is refused and rolled back; ones that
-  were there before it are left alone. Since 1.14.0 an `env.py`
+  were there before it are left alone (counted per child/parent table pair,
+  so a rebuild that renumbers rowids does not make old orphans new). Since 1.14.0 an `env.py`
   cannot set the pragma itself: the runtime's connection is already in its
   transaction when `env.py` runs. Default unchanged (on).
 

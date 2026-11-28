@@ -13,6 +13,7 @@ import hashlib
 import math
 import os
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -486,7 +487,7 @@ class AlembicMigrationRuntime:
                 self._acquire_migration_lock(connection)
                 alembic_config.attributes["connection"] = connection
                 unchecked = self._unchecked_sqlite_foreign_keys(connection)
-                before = _sqlite_foreign_key_violations(connection) if unchecked else set()
+                before = _sqlite_foreign_key_violations(connection) if unchecked else Counter()
                 command.upgrade(alembic_config, "head")
                 if unchecked:
                     _refuse_new_sqlite_foreign_key_violations(connection, before)
@@ -695,23 +696,33 @@ def run_migration_entrypoint(
     return MigrationOperation.START_APPLICATION
 
 
-def _sqlite_foreign_key_violations(connection: Connection) -> set[tuple[Any, ...]]:
-    return {tuple(row) for row in connection.exec_driver_sql("PRAGMA foreign_key_check")}
+def _sqlite_foreign_key_violations(connection: Connection) -> Counter[tuple[str, str]]:
+    """Violations counted per ``(child table, parent table)``. Not keyed on the
+    rowid ``foreign_key_check`` reports: a batch rebuild copies rows with
+    ``INSERT ... SELECT``, which renumbers the implicit rowid of a table
+    without an INTEGER PRIMARY KEY, so an orphan that was already there would
+    come back under a new rowid."""
+
+    return Counter(
+        (str(row[0]), str(row[2]))
+        for row in connection.exec_driver_sql("PRAGMA foreign_key_check")
+    )
 
 
 def _refuse_new_sqlite_foreign_key_violations(
-    connection: Connection, before: set[tuple[Any, ...]]
+    connection: Connection, before: Counter[tuple[str, str]]
 ) -> None:
     """The last step of SQLite's table-rebuild procedure: with enforcement off,
     check what it would have refused, inside the upgrade's transaction, so a
     revision that left orphans rolls the whole upgrade back. Violations that
-    were there before the upgrade are not its doing and are left alone."""
+    were there before the upgrade are not its doing and are left alone: only a
+    ``(child, parent)`` pair whose count grew refuses the upgrade."""
 
     new = _sqlite_foreign_key_violations(connection) - before
     if new:
-        tables = sorted({str(row[0]) for row in new})
+        tables = sorted({child for child, _parent in new})
         raise RuntimeError(
-            f"The migrations left {len(new)} new foreign-key violation(s) in "
+            f"The migrations left {new.total()} new foreign-key violation(s) in "
             f"{', '.join(tables)}; the upgrade was rolled back and the database "
             "is unchanged"
         )
