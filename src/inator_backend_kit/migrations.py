@@ -696,31 +696,58 @@ def run_migration_entrypoint(
     return MigrationOperation.START_APPLICATION
 
 
-def _sqlite_foreign_key_violations(connection: Connection) -> Counter[tuple[str, str]]:
-    """Violations counted per ``(child table, parent table)``. Not keyed on the
-    rowid ``foreign_key_check`` reports: a batch rebuild copies rows with
-    ``INSERT ... SELECT``, which renumbers the implicit rowid of a table
-    without an INTEGER PRIMARY KEY, so an orphan that was already there would
-    come back under a new rowid."""
+def _sqlite_foreign_key_violations(
+    connection: Connection,
+) -> Counter[tuple[str, str, tuple[Any, ...] | None]]:
+    """Violations keyed on ``(child table, parent table, the child row's
+    primary key)``. Not on the rowid ``foreign_key_check`` reports: a batch
+    rebuild copies rows with ``INSERT ... SELECT``, which renumbers the
+    implicit rowid of a table without an INTEGER PRIMARY KEY, so an orphan
+    that was already there would come back under a new rowid. A row with no
+    primary key to name it (a table without one, or a WITHOUT ROWID table,
+    whose rows the check reports without a rowid) is counted per table pair
+    instead."""
 
-    return Counter(
-        (str(row[0]), str(row[2]))
-        for row in connection.exec_driver_sql("PRAGMA foreign_key_check")
-    )
+    primary_keys: dict[str, list[str]] = {}
+    violations: Counter[tuple[str, str, tuple[Any, ...] | None]] = Counter()
+    for row in connection.exec_driver_sql("PRAGMA foreign_key_check").all():
+        child, rowid, parent = str(row[0]), row[1], str(row[2])
+        if child not in primary_keys:
+            columns = connection.exec_driver_sql(
+                f"PRAGMA table_info({_sqlite_identifier(child)})"
+            ).all()
+            primary_keys[child] = [
+                str(column[1]) for column in sorted(columns, key=lambda c: c[5]) if column[5]
+            ]
+        identity: tuple[Any, ...] | None = None
+        if primary_keys[child] and rowid is not None:
+            selected = ", ".join(_sqlite_identifier(name) for name in primary_keys[child])
+            found = connection.exec_driver_sql(
+                f"SELECT {selected} FROM {_sqlite_identifier(child)} WHERE rowid = ?",
+                (rowid,),
+            ).first()
+            identity = tuple(found) if found is not None else None
+        violations[(child, parent, identity)] += 1
+    return violations
+
+
+def _sqlite_identifier(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
 
 
 def _refuse_new_sqlite_foreign_key_violations(
-    connection: Connection, before: Counter[tuple[str, str]]
+    connection: Connection, before: Counter[tuple[str, str, tuple[Any, ...] | None]]
 ) -> None:
     """The last step of SQLite's table-rebuild procedure: with enforcement off,
     check what it would have refused, inside the upgrade's transaction, so a
     revision that left orphans rolls the whole upgrade back. Violations that
-    were there before the upgrade are not its doing and are left alone: only a
-    ``(child, parent)`` pair whose count grew refuses the upgrade."""
+    were there before the upgrade are not its doing and are left alone: a
+    violating row is told by its primary key, so removing one orphan does not
+    pay for a new one."""
 
     new = _sqlite_foreign_key_violations(connection) - before
     if new:
-        tables = sorted({child for child, _parent in new})
+        tables = sorted({child for child, _parent, _identity in new})
         raise RuntimeError(
             f"The migrations left {new.total()} new foreign-key violation(s) in "
             f"{', '.join(tables)}; the upgrade was rolled back and the database "
