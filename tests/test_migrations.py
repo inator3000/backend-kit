@@ -485,6 +485,89 @@ def test_a_new_orphan_is_refused_even_where_the_revision_removed_an_old_one(
         ]
 
 
+def _old_orphans_then(
+    tmp_path: Path, tables: str, rows: str, upgrade: str
+) -> tuple[AlembicMigrationRuntime, Path]:
+    """``0001`` creates ``tables`` (raw SQL); ``rows`` go in with enforcement
+    off between the upgrades, so they are there before ``0002`` runs ``upgrade``."""
+
+    runtime, database_path, _revision = _runtime(tmp_path, sqlite_foreign_keys=False)
+    statements = [one.strip() for one in tables.split(";") if one.strip()]
+    _write_revision(
+        tmp_path,
+        "0001_create_widgets",
+        f"""
+        from alembic import op
+
+        revision = "0001_create_widgets"
+        down_revision = None
+        branch_labels = None
+        depends_on = None
+
+        def upgrade():
+            for statement in {statements!r}:
+                op.get_bind().exec_driver_sql(statement)
+
+        def downgrade():
+            pass
+        """,
+    )
+    assert runtime.upgrade() == "0001_create_widgets"
+    with sqlite3.connect(database_path) as connection:
+        connection.executescript(rows)
+    _second_revision(tmp_path, upgrade)
+    return runtime, database_path
+
+
+@pytest.mark.parametrize(
+    ("child", "definition"),
+    [
+        ("nopk", "CREATE TABLE nopk (name TEXT, p_id INTEGER REFERENCES p(id))"),
+        (
+            "wr",
+            "CREATE TABLE wr (id TEXT PRIMARY KEY, p_id INTEGER REFERENCES p(id)) WITHOUT ROWID",
+        ),
+        ('we"ird', 'CREATE TABLE "we""ird" (id TEXT PRIMARY KEY, p_id INTEGER REFERENCES p(id))'),
+    ],
+    ids=["no-primary-key", "without-rowid", "quoted-name"],
+)
+def test_an_old_orphan_in_any_kind_of_table_lets_the_upgrade_commit(
+    tmp_path: Path, child: str, definition: str
+) -> None:
+    quoted = '"' + child.replace('"', '""') + '"'
+    runtime, _database_path = _old_orphans_then(
+        tmp_path,
+        f"CREATE TABLE p (id INTEGER PRIMARY KEY); {definition}",
+        f"INSERT INTO {quoted} VALUES ('a', 42);",
+        'op.create_table("unrelated", sa.Column("id", sa.Integer(), primary_key=True))',
+    )
+
+    assert runtime.upgrade() == "0002_widget_names"
+
+
+def test_a_new_orphan_through_another_foreign_key_of_the_same_row_is_refused(
+    tmp_path: Path,
+) -> None:
+    """One row, two references to the same parent: fixing the old orphan in
+    one column does not pay for a new one in the other."""
+
+    runtime, _database_path = _old_orphans_then(
+        tmp_path,
+        "CREATE TABLE accounts (id TEXT PRIMARY KEY);"
+        "CREATE TABLE transfers (id TEXT PRIMARY KEY,"
+        " src TEXT REFERENCES accounts(id), dst TEXT REFERENCES accounts(id))",
+        "INSERT INTO accounts VALUES ('a'); INSERT INTO transfers VALUES ('t1', 'gone', 'a');",
+        """
+        op.get_bind().exec_driver_sql(
+            "UPDATE transfers SET src = 'a', dst = 'gone2' WHERE id = 't1'"
+        )
+        """,
+    )
+
+    with pytest.raises(RuntimeError, match="1 new foreign-key violation"):
+        runtime.upgrade()
+
+
 def test_a_failed_sqlite_upgrade_with_foreign_keys_off_leaves_nothing(tmp_path: Path) -> None:
     runtime, database_path, _revision = _runtime(tmp_path, sqlite_foreign_keys=False)
     (tmp_path / "migrations" / "versions" / "0001_create_widgets.py").write_text(
