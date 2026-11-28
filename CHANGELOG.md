@@ -5,6 +5,34 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.15.0 — 2026-11-28
+
+A minor release: the migration runtime can run a SQLite upgrade with
+foreign-key enforcement off. No migration; nothing changes for an
+application that does not pass the new argument.
+
+### Added
+
+- `AlembicMigrationRuntime(..., sqlite_foreign_keys=False)`: the runtime's
+  SQLite connections open with `PRAGMA foreign_keys=OFF`, before the
+  upgrade's `BEGIN` (SQLite ignores the pragma inside a transaction). For an
+  application whose revisions rebuild parent tables (Alembic batch
+  `recreate="always"`), which enforcement turns into cascading deletes or a
+  refusal; it already passes `run_alembic_env(sqlite_foreign_keys=False)`
+  for the engine Alembic opens itself. The upgrade stays one transaction
+  (1.14.0: a failed revision leaves nothing behind), and before it commits
+  the runtime runs `PRAGMA foreign_key_check` (the procedure's last step):
+  an upgrade that left new violations is refused and rolled back; ones that
+  were there before it are left alone. Since 1.14.0 an `env.py`
+  cannot set the pragma itself: the runtime's connection is already in its
+  transaction when `env.py` runs. Default unchanged (on).
+
+### Changed
+
+- The SQLite migration engines say `PRAGMA foreign_keys=OFF` when enforcement
+  is off instead of saying nothing, so a SQLite built with enforcement on by
+  default (`SQLITE_DEFAULT_FOREIGN_KEYS=1`) does not keep it.
+
 ## 2.14.0 — 2026-11-28
 
 A minor release: the preferences table without the HTTP side. No migration.
