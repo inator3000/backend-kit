@@ -366,7 +366,9 @@ class AlembicMigrationRuntime:
         False, as it passes ``run_alembic_env(sqlite_foreign_keys=False)``:
         the pragma is set when a connection opens, before the upgrade's
         ``BEGIN`` (SQLite ignores it inside a transaction), and the upgrade
-        stays one transaction either way.
+        stays one transaction either way. With it off, ``upgrade`` runs
+        ``PRAGMA foreign_key_check`` before it commits and refuses (rolls
+        back) an upgrade that left new violations.
 
         ``require_unicode_ctype`` is for an application that relies on a
         feature classifying characters by the libc ``LC_CTYPE`` whatever the
@@ -483,13 +485,22 @@ class AlembicMigrationRuntime:
                 self._refuse_unsupported_locale(connection)
                 self._acquire_migration_lock(connection)
                 alembic_config.attributes["connection"] = connection
+                unchecked = self._unchecked_sqlite_foreign_keys(connection)
+                before = _sqlite_foreign_key_violations(connection) if unchecked else set()
                 command.upgrade(alembic_config, "head")
+                if unchecked:
+                    _refuse_new_sqlite_foreign_key_violations(connection, before)
                 self._assert_at_head(connection, expected_head)
                 if self.head_schema_validator is not None:
                     self.head_schema_validator(connection, expected_head)
         finally:
             engine.dispose()
         return expected_head
+
+    def _unchecked_sqlite_foreign_keys(self, connection: Connection) -> bool:
+        """Whether this upgrade runs on SQLite with enforcement off."""
+
+        return not self.sqlite_foreign_keys and connection.dialect.name == "sqlite"
 
     def preflight(self) -> MigrationPreflightContext:
         """Validate the deployed revision without modifying the database."""
@@ -682,6 +693,28 @@ def run_migration_entrypoint(
 
     start_application(str(args.host), int(args.port))
     return MigrationOperation.START_APPLICATION
+
+
+def _sqlite_foreign_key_violations(connection: Connection) -> set[tuple[Any, ...]]:
+    return {tuple(row) for row in connection.exec_driver_sql("PRAGMA foreign_key_check")}
+
+
+def _refuse_new_sqlite_foreign_key_violations(
+    connection: Connection, before: set[tuple[Any, ...]]
+) -> None:
+    """The last step of SQLite's table-rebuild procedure: with enforcement off,
+    check what it would have refused, inside the upgrade's transaction, so a
+    revision that left orphans rolls the whole upgrade back. Violations that
+    were there before the upgrade are not its doing and are left alone."""
+
+    new = _sqlite_foreign_key_violations(connection) - before
+    if new:
+        tables = sorted({str(row[0]) for row in new})
+        raise RuntimeError(
+            f"The migrations left {len(new)} new foreign-key violation(s) in "
+            f"{', '.join(tables)}; the upgrade was rolled back and the database "
+            "is unchanged"
+        )
 
 
 def _sqlite_migration_engine(engine: sa.Engine, *, foreign_keys: bool) -> None:
