@@ -5,6 +5,24 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.20.0 — 2026-11-28
+
+A minor release: an application can hand on, or refuse, what a removed or
+leaving member still holds before the membership row goes. No migration;
+additive (nothing changes for an application that sets no new hook).
+
+### Added
+
+- `WorkspaceManagementConfig.before_member_removed(db, workspace_id,
+  user_id, actor_id)`: runs in the removal's transaction (an owner's
+  `DELETE /workspaces/{id}/members/{uid}` and a member leaving), after the
+  kit's own checks and before the membership row is deleted. Hand on rows
+  that reference the membership — a `RESTRICT` foreign key to
+  `(workspace_id, user_id)` would otherwise refuse the delete, a 500 — or
+  refuse the removal with an `HTTPException`; `actor_id` is who asked.
+  `on_member_removed` still runs after the delete. Found by
+  dashinator3000, whose plugin instances' owner must be a member.
+
 ## 2.19.3 — 2026-11-28
 
 A patch release: an application's shutdown no longer waits for the

@@ -50,7 +50,8 @@ answers the same ``404 workspace_invite_not_found``.
 
 Hooks for what the application keeps beside the kit's tables: ``on_create``
 seeds a new workspace; ``before_delete`` refuses a delete (raise) or returns
-work to run after it committed (files on disk); ``on_member_removed`` forgets
+work to run after it committed (files on disk); ``before_member_removed``
+hands on what references the membership or refuses; ``on_member_removed`` forgets
 what a former member should not keep (their notifications about it) or
 returns work to run after it committed (closing their live connections);
 ``detail_extra`` adds fields to ``GET /workspaces/{id}`` (with a
@@ -287,6 +288,12 @@ class WorkspaceManagementConfig:
     # coroutine function to run once the removal committed (close what the
     # former member still has open, which must not reopen before the commit).
     on_member_removed: Callable[[AsyncSession, Any, Any], Awaitable[AfterCommit | None]] | None = None
+    # (db, workspace_id, user_id, actor_id) in the removal's transaction, after
+    # the kit's own checks and before the membership row goes: hand on rows
+    # that reference the membership (a RESTRICT foreign key would refuse the
+    # delete), or refuse the removal (raise an HTTPException). ``actor_id`` is
+    # who asked: an owner removing the member, or the member leaving.
+    before_member_removed: Callable[[AsyncSession, Any, Any, Any], Awaitable[None]] | None = None
     # (db, workspace, membership) → more fields for GET /workspaces/{id}.
     detail_extra: Callable[[AsyncSession, Any, Any], Awaitable[dict[str, Any]]] | None = None
     detail_response_model: type[BaseModel] = WorkspaceDetailOut
@@ -663,6 +670,8 @@ class WorkspaceManagement:
                 raise _personal()
             if target.role == OWNER and await self._owners(workspace_id) <= 1:
                 raise _last_owner()
+            if self.cfg.before_member_removed is not None:
+                await self.cfg.before_member_removed(self.db, workspace_id, member_id, user_id)
             M = self.M
             await self.db.execute(delete(M).where(M.workspace_id == workspace_id, M.user_id == member_id))
             # The workspace was their default: they get their own back.

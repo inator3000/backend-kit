@@ -538,3 +538,69 @@ async def test_a_name_or_note_a_database_cannot_store_is_refused_by_name(app):
         (422, ["body", "confirm_name"], nul),
     ]
     assert sorted(names) == ["Kitchen", "Owner's"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("caller", "member"), [(OWNER, EDITOR), (EDITOR, EDITOR)])
+async def test_before_member_removed_sees_the_member_and_may_refuse(app, caller, member):
+    # An owner removing an editor, and the editor leaving: the hook runs in the
+    # removal's transaction while the membership still exists (rows that
+    # reference it can be handed on first), with who asked for it.
+    seen = []
+
+    async def before_member_removed(db, workspace_id, user_id, actor_id):
+        role = (
+            await db.execute(
+                select(Membership.role).where(
+                    Membership.workspace_id == workspace_id, Membership.user_id == user_id
+                )
+            )
+        ).scalar_one_or_none()
+        seen.append((workspace_id, user_id, actor_id, role))
+
+    cfg = WorkspaceManagementConfig(
+        workspaces=app.state.workspaces,
+        user_model=User,
+        before_member_removed=before_member_removed,
+    )
+    async with app.state.sessions() as db:
+        await WorkspaceManagement(db, cfg).remove_member(caller, SHARED, member)
+    assert seen == [(SHARED, member, caller, "editor")]
+    assert await role_of(app, member) is None
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_from_before_member_removed_keeps_the_member(app):
+    async def before_member_removed(db, workspace_id, user_id, actor_id):
+        raise HTTPException(409, {"code": "member_owns_things", "message": "Hand them on first"})
+
+    cfg = WorkspaceManagementConfig(
+        workspaces=app.state.workspaces,
+        user_model=User,
+        before_member_removed=before_member_removed,
+    )
+    async with app.state.sessions() as db:
+        with pytest.raises(HTTPException) as refused:
+            await WorkspaceManagement(db, cfg).remove_member(OWNER, SHARED, EDITOR)
+    assert refused.value.status_code == 409
+    assert await role_of(app, EDITOR) == "editor"
+
+
+@pytest.mark.asyncio
+async def test_before_member_removed_is_not_asked_when_the_kit_refuses(app):
+    # The kit's own refusals come first: a non-owner removing someone else.
+    calls = []
+
+    async def before_member_removed(db, workspace_id, user_id, actor_id):
+        calls.append(user_id)
+
+    cfg = WorkspaceManagementConfig(
+        workspaces=app.state.workspaces,
+        user_model=User,
+        before_member_removed=before_member_removed,
+    )
+    async with app.state.sessions() as db:
+        with pytest.raises(HTTPException):
+            await WorkspaceManagement(db, cfg).remove_member(EDITOR, SHARED, VIEWER)
+    assert calls == []
+    assert await role_of(app, VIEWER) == "viewer"

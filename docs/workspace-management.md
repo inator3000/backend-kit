@@ -83,6 +83,7 @@ Hooks for what the application keeps beside the kit's tables:
 |---|---|---|
 | `on_create(db, workspace, membership)` | after a new workspace and its owner are flushed | starter data |
 | `before_delete(db, workspace)` | in the delete's transaction | refuse (raise an `HTTPException`); return an async callable that runs after the commit (files on disk) |
+| `before_member_removed(db, workspace_id, user_id, actor_id)` | in the removal's transaction, after the kit's checks, before the membership row goes | hand on rows that reference the membership (a `RESTRICT` foreign key would refuse the delete: a 500), or refuse (raise an `HTTPException`); `actor_id` is the owner removing them or the member leaving |
 | `on_member_removed(db, workspace_id, user_id)` | in the removal's transaction | forget what a former member should not keep (notifications about it); return an async callable that runs after the commit (close their live connections, which must not reopen before the removal is committed) |
 | `detail_extra(db, workspace, membership)` | `GET /workspaces/{id}` | more fields; give a `detail_response_model` subclassing `WorkspaceDetailOut` |
 
