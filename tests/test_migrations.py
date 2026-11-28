@@ -4,6 +4,7 @@ from collections.abc import Callable
 import hashlib
 from pathlib import Path
 import socket
+import sqlite3
 import textwrap
 from types import SimpleNamespace
 from typing import Any
@@ -111,6 +112,7 @@ def _runtime(
     preflight_validator: (
         Callable[[Connection, MigrationPreflightContext], None] | None
     ) = None,
+    sqlite_foreign_keys: bool | None = None,
 ) -> tuple[AlembicMigrationRuntime, Path, str]:
     ini_path, revision = _write_alembic_project(tmp_path)
     database_path = tmp_path / "database.sqlite3"
@@ -124,6 +126,7 @@ def _runtime(
         ),
         head_schema_validator=head_schema_validator,
         preflight_validator=preflight_validator,
+        **({} if sqlite_foreign_keys is None else {"sqlite_foreign_keys": sqlite_foreign_keys}),
     )
     return runtime, database_path, revision
 
@@ -235,6 +238,93 @@ def test_sqlite_runtime_enables_foreign_keys_on_every_connection(
             assert connection.scalar(sa.text("PRAGMA foreign_keys")) == 1
     finally:
         engine.dispose()
+
+
+def _record_foreign_keys_in_the_revision(tmp_path: Path) -> None:
+    """The project's revision stores what ``PRAGMA foreign_keys`` says inside it."""
+
+    (tmp_path / "migrations" / "versions" / "0001_create_widgets.py").write_text(
+        textwrap.dedent(
+            """
+            from alembic import op
+            import sqlalchemy as sa
+
+            revision = "0001_create_widgets"
+            down_revision = None
+            branch_labels = None
+            depends_on = None
+
+            def upgrade():
+                bind = op.get_bind()
+                seen = bind.exec_driver_sql("PRAGMA foreign_keys").scalar()
+                op.create_table("seen", sa.Column("foreign_keys", sa.Integer()))
+                bind.exec_driver_sql(f"INSERT INTO seen VALUES ({int(seen)})")
+
+            def downgrade():
+                op.drop_table("seen")
+            """
+        ).strip()
+        + "\n"
+    )
+
+
+def _seen_foreign_keys(database_path: Path) -> int:
+    with sqlite3.connect(database_path) as connection:
+        return connection.execute("SELECT foreign_keys FROM seen").fetchone()[0]
+
+
+def test_a_sqlite_upgrade_runs_with_foreign_keys_on_by_default(tmp_path: Path) -> None:
+    runtime, database_path, revision = _runtime(tmp_path)
+    _record_foreign_keys_in_the_revision(tmp_path)
+
+    assert runtime.upgrade() == revision
+    assert _seen_foreign_keys(database_path) == 1
+
+
+def test_a_sqlite_upgrade_can_run_with_foreign_keys_off(tmp_path: Path) -> None:
+    """An application whose revisions rebuild parent tables (Alembic batch
+    ``recreate="always"``) turns enforcement off for the upgrade: SQLite reads
+    the pragma only outside a transaction, so it is set when the runtime's
+    connection opens, before the upgrade's ``BEGIN``."""
+
+    runtime, database_path, revision = _runtime(tmp_path, sqlite_foreign_keys=False)
+    _record_foreign_keys_in_the_revision(tmp_path)
+
+    assert runtime.upgrade() == revision
+    assert _seen_foreign_keys(database_path) == 0
+
+
+def test_a_failed_sqlite_upgrade_with_foreign_keys_off_leaves_nothing(tmp_path: Path) -> None:
+    runtime, database_path, _revision = _runtime(tmp_path, sqlite_foreign_keys=False)
+    (tmp_path / "migrations" / "versions" / "0001_create_widgets.py").write_text(
+        textwrap.dedent(
+            """
+            from alembic import op
+            import sqlalchemy as sa
+
+            revision = "0001_create_widgets"
+            down_revision = None
+            branch_labels = None
+            depends_on = None
+
+            def upgrade():
+                op.create_table("widgets", sa.Column("id", sa.Integer(), primary_key=True))
+                op.get_bind().exec_driver_sql("INSERT INTO widgets VALUES (1)")
+                raise RuntimeError("revision failed")
+
+            def downgrade():
+                op.drop_table("widgets")
+            """
+        ).strip()
+        + "\n"
+    )
+
+    with pytest.raises(RuntimeError, match="revision failed"):
+        runtime.upgrade()
+
+    with sqlite3.connect(database_path) as connection:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
+    assert "widgets" not in tables
 
 
 def test_advisory_lock_id_is_stable_and_compatible_with_existing_apps() -> None:
