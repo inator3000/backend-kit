@@ -394,6 +394,83 @@ def test_schema_signatures_tell_two_migration_paths_apart(tmp_path: Path) -> Non
     assert "'x'::text" in str(failure.value)
 
 
+def _added_columns(gate: PostgresReleaseGate, *statements: str) -> Step:
+    return Step(
+        "; ".join(statements),
+        lambda db: [_execute(gate, db, statement) for statement in statements],
+    )
+
+
+def test_a_dropped_column_on_one_path_is_no_schema_difference(tmp_path: Path) -> None:
+    # An upgraded database keeps the slot of every column a migration dropped;
+    # a fresh install never had them. The same columns, in the same order, are
+    # the same schema however their slots are numbered.
+    gate = _gate(_project(tmp_path))
+
+    report = gate.run(
+        (
+            ReleaseScenario(
+                "fresh",
+                (Upgrade("head"), _added_columns(gate, "ALTER TABLE items ADD COLUMN note text")),
+            ),
+            ReleaseScenario(
+                "previous",
+                (
+                    Upgrade("head"),
+                    _added_columns(
+                        gate,
+                        "ALTER TABLE items ADD COLUMN gone integer",
+                        "ALTER TABLE items DROP COLUMN gone",
+                        "ALTER TABLE items ADD COLUMN note text",
+                    ),
+                    SameSchemaAs("fresh"),
+                ),
+            ),
+        )
+    )
+
+    assert ("previous", "schema matches fresh") in report.steps
+    assert _leftover_databases() == []
+
+
+def test_the_same_columns_in_another_order_are_a_schema_difference(
+    tmp_path: Path,
+) -> None:
+    gate = _gate(_project(tmp_path))
+
+    with pytest.raises(ReleaseGateError, match="differ") as failure:
+        gate.run(
+            (
+                ReleaseScenario(
+                    "fresh",
+                    (
+                        Upgrade("head"),
+                        _added_columns(
+                            gate,
+                            "ALTER TABLE items ADD COLUMN note text",
+                            "ALTER TABLE items ADD COLUMN tag text",
+                        ),
+                    ),
+                ),
+                ReleaseScenario(
+                    "previous",
+                    (
+                        Upgrade("head"),
+                        _added_columns(
+                            gate,
+                            "ALTER TABLE items ADD COLUMN tag text",
+                            "ALTER TABLE items ADD COLUMN note text",
+                        ),
+                        SameSchemaAs("fresh"),
+                    ),
+                ),
+            )
+        )
+
+    assert "'note'" in str(failure.value)
+    assert _leftover_databases() == []
+
+
 def test_a_statement_expected_to_be_rejected_that_succeeds_fails_and_is_not_committed(
     tmp_path: Path,
 ) -> None:
