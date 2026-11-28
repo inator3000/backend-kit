@@ -5,6 +5,26 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.16.1 — 2026-11-28
+
+A patch release: a deadlock or a serialization failure answers the retryable
+`503 database_busy` instead of a 500. No migration; nothing to change in an
+application.
+
+### Fixed
+
+- `is_database_busy` (and so `make_database_busy_handler`, which
+  `setup_inator_app` installs) also takes SQLSTATE 40P01
+  (`deadlock_detected`) and 40001 (`serialization_failure`): PostgreSQL rolled
+  the request's transaction back so another could finish, and the same
+  request succeeds a moment later. They were a bare 500. Found where a
+  workspace delete (`workspace_management`, which locks the workspace row and
+  cascades into its rows) meets a write that holds one of those rows and then
+  inserts another (cookinator3000 #100).
+- `tests/test_workspace_management_postgres.py` also pins that an invite made
+  while its workspace is being deleted waits for the workspace row and is
+  refused (`404 workspace_not_found`).
+
 ## 2.16.0 — 2026-11-28
 
 A minor release: the routes Settings → Workspace runs, so an application
