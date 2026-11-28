@@ -118,13 +118,27 @@ async def app(tmp_path):
             set_request_auth_context(request, kind="jwt", user=user)
         return user
 
-    hooks = SimpleNamespace(created=[], removed=[], after_delete=[])
+    hooks = SimpleNamespace(created=[], removed=[], after_delete=[], after_removed=[])
 
     async def on_create(db, workspace, membership):
         hooks.created.append((workspace.name, membership.user_id))
 
     async def on_member_removed(db, workspace_id, user_id):
         hooks.removed.append((workspace_id, user_id))
+
+        async def after():
+            # Runs once the removal committed: another session no longer finds them.
+            async with sessions() as check:
+                still = (
+                    await check.execute(
+                        select(Membership.role).where(
+                            Membership.workspace_id == workspace_id, Membership.user_id == user_id
+                        )
+                    )
+                ).scalar_one_or_none()
+            hooks.after_removed.append((workspace_id, user_id, still))
+
+        return after
 
     async def before_delete(db, workspace):
         name = workspace.name
@@ -277,6 +291,8 @@ async def test_removing_and_leaving_drop_the_membership_and_its_default(app):
     async with app.state.sessions() as db:
         assert (await db.get(User, EDITOR)).default_workspace_id is None
     assert app.state.hooks.removed == [(SHARED, EDITOR), (SHARED, VIEWER)]
+    # What the hook handed back ran after each commit, never for a refusal.
+    assert app.state.hooks.after_removed == [(SHARED, EDITOR, None), (SHARED, VIEWER, None)]
     async with client(app, EDITOR) as http:
         assert (await http.get(f"/api/workspaces/{SHARED}")).status_code == 404
 

@@ -51,7 +51,8 @@ answers the same ``404 workspace_invite_not_found``.
 Hooks for what the application keeps beside the kit's tables: ``on_create``
 seeds a new workspace; ``before_delete`` refuses a delete (raise) or returns
 work to run after it committed (files on disk); ``on_member_removed`` forgets
-what a former member should not keep (their notifications about it);
+what a former member should not keep (their notifications about it) or
+returns work to run after it committed (closing their live connections);
 ``detail_extra`` adds fields to ``GET /workspaces/{id}`` (with a
 ``detail_response_model`` subclassing :class:`WorkspaceDetailOut`).
 """
@@ -252,6 +253,9 @@ class WorkspaceOkOut(StrictResponseModel):
 # ── Config ──────────────────────────────────────────────────────────────
 
 AfterDelete = Callable[[], Awaitable[None]]
+# Work a hook hands back to run once its change committed (files on disk, a
+# live connection to close), shielded from the request's cancellation.
+AfterCommit = AfterDelete
 
 
 @dataclass(frozen=True)
@@ -278,8 +282,10 @@ class WorkspaceManagementConfig:
     # (db, workspace) before the delete, in its transaction: raise to refuse;
     # return a coroutine function to run once the delete committed.
     before_delete: Callable[[AsyncSession, Any], Awaitable[AfterDelete | None]] | None = None
-    # (db, workspace_id, user_id) in the removal's transaction.
-    on_member_removed: Callable[[AsyncSession, Any, Any], Awaitable[None]] | None = None
+    # (db, workspace_id, user_id) in the removal's transaction; return a
+    # coroutine function to run once the removal committed (close what the
+    # former member still has open, which must not reopen before the commit).
+    on_member_removed: Callable[[AsyncSession, Any, Any], Awaitable[AfterCommit | None]] | None = None
     # (db, workspace, membership) → more fields for GET /workspaces/{id}.
     detail_extra: Callable[[AsyncSession, Any, Any], Awaitable[dict[str, Any]]] | None = None
     detail_response_model: type[BaseModel] = WorkspaceDetailOut
@@ -622,6 +628,7 @@ class WorkspaceManagement:
             return result
 
     async def remove_member(self, user_id: Any, workspace_id: Any, member_id: Any) -> None:
+        after: AfterCommit | None = None
         async with SQLAlchemyUnitOfWork(self.db) as uow:
             workspace, caller = await self._membership(user_id, workspace_id, lock=True)
             if member_id != user_id and caller.role != OWNER:
@@ -641,8 +648,11 @@ class WorkspaceManagement:
                     .values(default_workspace_id=None)
                 )
             if self.cfg.on_member_removed is not None:
-                await self.cfg.on_member_removed(self.db, workspace_id, member_id)
+                after = await self.cfg.on_member_removed(self.db, workspace_id, member_id)
             await uow.commit()
+        if after is not None:
+            with anyio.CancelScope(shield=True):
+                await after()
 
     async def create_invite(
         self, user_id: Any, username: str, workspace_id: Any, payload: WorkspaceInviteCreateIn
@@ -972,6 +982,7 @@ def create_workspace_management_router(cfg: WorkspaceManagementConfig) -> APIRou
 
 __all__ = [
     "INVITE_DAYS_MAX",
+    "AfterCommit",
     "IntegerUserWorkspaceInviteMixin",
     "UUIDv7UserWorkspaceInviteMixin",
     "WorkspaceCreateIn",

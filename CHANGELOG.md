@@ -5,6 +5,22 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.18.0 — 2026-11-28
+
+A minor release: a former member's open connections can be closed once their
+removal committed. No migration; nothing changes for an application whose
+`on_member_removed` returns nothing.
+
+### Added
+
+- `workspace_management`: `on_member_removed` may return a coroutine
+  function (`AfterCommit`), run once the removal (or the leave) committed and
+  shielded from the request's cancellation, as `before_delete`'s already is.
+  An application that streams a workspace live (cheatinator3000's radar)
+  closes the former member's connections there: closed inside the
+  transaction, a reconnect could still find the membership before the
+  commit and keep watching.
+
 ## 2.17.0 — 2026-11-28
 
 A minor release: the workspace invite and picture tables without the HTTP
