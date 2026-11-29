@@ -276,3 +276,31 @@ async def test_the_openapi_document_names_the_upload_rate_limit(app):
     put = document["paths"]["/api/auth/avatar"]["put"]["responses"]
     assert "429" in put
     assert "Retry-After" in put["429"].get("headers", {})
+
+
+@pytest.mark.asyncio
+async def test_a_conditional_put_never_replaces_a_picture_it_did_not_expect(tmp_path):
+    # SQLAvatars.put(only_while=...): the provider's picture replaces only the
+    # avatar seen before its fetch, so an upload made meanwhile is kept.
+    from inator_backend_kit.avatars import SQLAvatars
+
+    engine = sqlite_test_engine(tmp_path / "put.db")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with sessions() as db:
+            db.add(User(id=ALICE, username="alice"))
+            await db.commit()
+            avatars = SQLAvatars(db, UserAvatar)
+            assert await avatars.put(ALICE, b"first", "a" * 64, only_while=None) is True
+            # Only while absent: there is one now.
+            assert await avatars.put(ALICE, b"second", "b" * 64, only_while=None) is False
+            # Only over a picture it no longer has.
+            assert await avatars.put(ALICE, b"third", "c" * 64, only_while="z" * 64) is False
+            assert (await avatars.picture(ALICE)).image == b"first"
+            assert await avatars.put(ALICE, b"fourth", "d" * 64, only_while="a" * 64) is True
+            assert await avatars.put(ALICE, b"upload", "e" * 64) is True
+            assert (await avatars.picture(ALICE)).sha256 == "e" * 64
+    finally:
+        await engine.dispose()

@@ -225,6 +225,10 @@ def make_avatar(data: bytes, crop: Crop) -> bytes:
 # -- storage and commands ------------------------------------------------------
 
 
+# ``SQLAvatars.put(only_while=ALWAYS)``: replace whatever picture there is.
+ALWAYS = object()
+
+
 @dataclass(frozen=True)
 class StoredAvatar:
     image: bytes
@@ -244,19 +248,40 @@ class SQLAvatars:
         self._key = getattr(model, key)
         self._key_name = key
 
-    async def put(self, user_id: Any, image: bytes, digest: str) -> None:
+    async def put(
+        self,
+        user_id: Any,
+        image: bytes,
+        digest: str,
+        *,
+        only_while: str | None | object = ALWAYS,
+    ) -> bool:
         """The owner's picture from now on: one statement, so two first
-        uploads at once leave one row instead of a primary-key error."""
+        uploads at once leave one row instead of a primary-key error.
+
+        ``only_while`` makes it conditional, in the same statement: a digest
+        replaces only the picture that still has it; None stores only when
+        the owner has none. Returns whether the owner's picture is now
+        ``digest``."""
 
         model = self._model
         dialect = postgresql if self._db.get_bind().dialect.name == "postgresql" else sqlite
         insert = dialect.insert(model).values({self._key_name: user_id, "image": image, "sha256": digest})
-        await self._db.execute(
-            insert.on_conflict_do_update(
+        if only_while is None:
+            statement = insert.on_conflict_do_nothing(index_elements=[self._key])
+        else:
+            statement = insert.on_conflict_do_update(
                 index_elements=[self._key],
                 set_={"image": insert.excluded.image, "sha256": insert.excluded.sha256, "updated_at": func.now()},
+                where=None if only_while is ALWAYS else model.sha256 == only_while,
             )
-        )
+        await self._db.execute(statement)
+        if only_while is ALWAYS:
+            return True
+        stored = (
+            await self._db.execute(select(model.sha256).where(self._key == user_id))
+        ).scalar_one_or_none()
+        return stored == digest
 
     async def remove(self, user_id: Any) -> None:
         await self._db.execute(delete(self._model).where(self._key == user_id))

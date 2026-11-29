@@ -36,9 +36,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import anyio
 import httpx
 from sqlalchemy import select, update
-from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql import func
 
 from ..outbound_targets import OutboundTargetPolicy
 from ..uow import SQLAlchemyUnitOfWork
@@ -245,12 +243,17 @@ class PictureSync:
             image = await anyio.to_thread.run_sync(_avatar, data)
         except Exception:
             raise PictureRefused(f"{_host(picture)} sent bytes that are not a picture") from None
+        # Imported here, as in _avatar: the photos extra.
+        from ..avatars import SQLAvatars
         from ..photos import sha256
 
         digest = sha256(image)
         async with SQLAlchemyUnitOfWork(session) as uow:
-            if not await self._put_unless_replaced(uow.session, user_id, image, digest, current):
-                return  # An upload came in meanwhile: it wins.
+            # Only over the avatar seen before the fetch (the provider's, or
+            # none): an upload that came in meanwhile wins.
+            avatars = SQLAvatars(uow.session, self.avatar_model)
+            if not await avatars.put(user_id, image, digest, only_while=current):
+                return
             identity_model = self.identity_model
             await uow.session.execute(
                 update(identity_model)
@@ -258,31 +261,6 @@ class PictureSync:
                 .values(picture_url=picture, picture_sha256=digest)
             )
             await uow.commit()
-
-    async def _put_unless_replaced(
-        self, session: AsyncSession, user_id: Any, image: bytes, digest: str, expected: str | None
-    ) -> bool:
-        """Store the picture only while the avatar is still ``expected`` (the
-        provider's, or none): one statement, so an upload at the same moment
-        is never overwritten."""
-
-        model = self.avatar_model
-        dialect = postgresql if session.get_bind().dialect.name == "postgresql" else sqlite
-        insert = dialect.insert(model).values(user_id=user_id, image=image, sha256=digest)
-        if expected is None:
-            statement = insert.on_conflict_do_nothing(index_elements=[model.user_id])
-        else:
-            statement = insert.on_conflict_do_update(
-                index_elements=[model.user_id],
-                set_={"image": insert.excluded.image, "sha256": insert.excluded.sha256,
-                      "updated_at": func.now()},
-                where=model.sha256 == expected,
-            )
-        await session.execute(statement)
-        stored = (
-            await session.execute(select(model.sha256).where(model.user_id == user_id))
-        ).scalar_one_or_none()
-        return stored == digest
 
 
 __all__ = [

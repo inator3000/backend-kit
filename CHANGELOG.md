@@ -38,6 +38,9 @@ adds two nullable columns.
   `sync_picture`, `picture_policy`, `picture_allow_http`,
   `picture_timeout_seconds` and `picture_max_bytes`.
 - `VerifiedIdentity.picture`: the ID token's `picture` claim.
+- `SQLAvatars.put(..., only_while=)`: store a picture only while the owner's
+  is still the given digest (None: only while there is none), in the same
+  statement; `put` returns whether the owner's picture is now the new one.
 - `create_oidc_routers(..., avatar_model=)`, which `create_auth_bundle`
   fills with its own `avatar_model`; the application's `OidcConfig` is used
   as it is (not copied), and its picture settings are read at each sign-in.
