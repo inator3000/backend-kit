@@ -168,8 +168,9 @@ too: the image is base64 in the URI and base64 again in each token. The kit
 takes an ID token of up to 1 MiB (`MAX_ID_TOKEN_BYTES`, a picture of about
 550 KB) and a token response of up to 4 MiB (`MAX_TOKEN_RESPONSE_BYTES`); a
 larger one is refused as `sso_error=token_invalid` and logged as "larger
-than … bytes". A picture inside the token that cannot be used still never
-fails the sign-in.
+than … bytes", so a `data:` picture past about 550 KB fails the sign-in
+even though `picture_max_bytes` (5 MB) would take it. Within the cap, a
+picture that cannot be used never fails the sign-in.
 
 ## Accounts, usernames and the lockout guard
 
