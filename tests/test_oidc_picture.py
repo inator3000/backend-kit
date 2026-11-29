@@ -167,6 +167,34 @@ async def test_a_manual_upload_is_never_overwritten(tmp_path, server):
     assert server.hits["/new.png"] == 0
 
 
+async def test_an_upload_during_the_fetch_wins(tmp_path, server, monkeypatch):
+    from sqlalchemy import select
+
+    from inator_backend_kit.oidc.pictures import PictureFetcher
+
+    sso, _ = await _deploy(tmp_path)
+    old = server.image("/old.png", RED)
+    me, headers, browser = await _sign_in(sso, old)
+    await browser.aclose()
+    real = PictureFetcher.fetch
+
+    async def upload_meanwhile(self, url):
+        # The user uploads in another tab while the provider's picture downloads.
+        async with sso.client() as tab:
+            await _upload(tab, headers, GREEN)
+        return await real(self, url)
+
+    monkeypatch.setattr(PictureFetcher, "fetch", upload_meanwhile)
+    me, headers, browser = await _sign_in(sso, server.image("/new.png", BLUE))
+    async with _closing(browser):
+        assert await _colour(browser, headers, me) == "green"
+    assert server.hits["/new.png"] == 1
+    async with sso.sessions() as db:
+        kept = (await db.execute(select(OidcIdentity.picture_url))).scalar_one()
+    # Still the picture it last made: the upload is not taken for the provider's.
+    assert kept == old
+
+
 async def test_a_picture_uploaded_before_linking_is_kept(tmp_path, server):
     sso, admin = await _deploy(tmp_path)
     sso.idp.id_token_claims["picture"] = server.image("/misaka.png", BLUE)
