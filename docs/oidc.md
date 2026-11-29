@@ -38,6 +38,24 @@ browser's round trip).
 
 Nothing changes until `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set.
 
+4. Optional, the provider's picture as the account avatar (below): add
+   `OidcIdentityPictureMixin` to the model and pass the avatar model to
+   `create_auth_bundle(avatar_model=UserAvatar)` (it is also the admin's).
+
+   ```python
+   from inator_backend_kit.oidc_models import OidcIdentityPictureMixin
+
+   class OidcIdentity(Base, IntegerUserOidcIdentityMixin, OidcIdentityPictureMixin):
+       __tablename__ = "oidc_identities"
+   ```
+
+   Its migration only adds two nullable columns:
+
+   ```python
+   op.add_column("oidc_identities", sa.Column("picture_url", sa.String(2048), nullable=True))
+   op.add_column("oidc_identities", sa.Column("picture_sha256", sa.String(64), nullable=True))
+   ```
+
 ## Environment
 
 | variable | default | meaning |
@@ -50,6 +68,9 @@ Nothing changes until `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set.
 | `OIDC_AUTO_REGISTER` | `off` | `on` creates an account on the first sign-in of an identity nobody has linked. |
 | `PASSWORD_LOGIN` | `on` | `off` switches password sign-in off for the whole instance (see the lockout guard). |
 | `PASSWORD_LOGIN_BREAK_GLASS` | `off` | Emergency only, see below. |
+| `OIDC_SYNC_PICTURE` | `on` | `off` stops using the provider's picture as the account avatar. |
+| `OIDC_PICTURE_ALLOW_HTTP` | `off` | `on` fetches `http://` pictures too: local development only. |
+| `OIDC_PICTURE_ALLOWED_NETWORKS` | unset | Networks a picture may come from besides public addresses (a provider on the LAN: `192.168.1.0/24`). Loopback only when listed; cloud metadata never. `OIDC_PICTURE_BLOCKED_NETWORKS` and `OIDC_PICTURE_NAT64_NETWORKS` as for every outbound policy. |
 
 Switches take `on`/`off` (or `1`/`0`, `true`/`false`, `yes`/`no`). Put the
 secret in the host's env file or a secret reference, never in a repository.
@@ -83,6 +104,45 @@ signed with an asymmetric algorithm.
    Settings → Account. With it off, an account without a linked identity has
    no way in (an admin's reset code gives a password nobody may use). The
    admin page counts them (`accounts_without_sso`).
+
+## The provider's picture
+
+With `OidcIdentityPictureMixin` on the identity model and an avatar model
+(`create_auth_bundle(avatar_model=...)`), each single sign-on (a sign-in, an
+auto-registration, a link) whose ID token has `picture` makes that picture
+the account's avatar, through the same pipeline as an upload (decoded by
+Pillow, cut square, a 256 px WebP without metadata). `OIDC_SYNC_PICTURE=off`
+switches it off. The claim is read from the ID token (the kit does not call
+the userinfo endpoint).
+
+- **An upload always wins.** The identity keeps the URL and the digest of the
+  avatar made from it; an avatar with any other digest is the user's own and
+  is never replaced. Deleting it brings the provider's picture back at the
+  next sign-in.
+- **Fetched once per URL.** The same `picture` URL as last time is not fetched
+  again; a new URL (the provider's picture changed) replaces the provider's
+  avatar.
+- **Fetched like a stranger's URL.** `https` only (`OIDC_PICTURE_ALLOW_HTTP`
+  for development); the host is resolved and every address judged by an
+  `OutboundTargetPolicy` (no loopback, private, link-local or metadata
+  address unless `OIDC_PICTURE_ALLOWED_NETWORKS` names it), then the judged
+  address is dialled, so the name cannot answer differently; each redirect
+  hop is judged the same way, at most 3; 5 seconds in all; at most 5 MB,
+  counted as it streams; the answer must be `image/*` and decode as a
+  picture. No cookie, credential or proxy is used.
+- **Never fails a sign-in.** A refusal or an error is a warning in the log,
+  naming the host and never the URL (it may be signed), and the previous
+  avatar stays. The fetch runs after the sign-in has committed, so it holds
+  no transaction, but the browser's redirect waits for it (5 seconds at most).
+
+Authentik's default `profile` scope sends no `picture`. To send one, add a
+scope mapping (*Customization → Property Mappings → Scope Mapping*, scope
+`profile`) that returns the user's picture as an absolute `https://` URL,
+for example `return {"picture": request.user.avatar}`, and pick it on the
+provider next to the default ones. `request.user.avatar` is such a URL when
+avatars come from Gravatar or a URL attribute; Authentik's initials (a
+`data:` URL) and its default picture (a relative path) are refused, which
+changes nothing.
 
 ## Accounts, usernames and the lockout guard
 
@@ -119,3 +179,7 @@ admin and fix what is wrong, then remove it and restart again.
 `inator_backend_kit.oidc.testing.FakeOidcProvider` is a provider in memory
 (discovery, JWKS, token endpoint with PKCE and client-secret checks). Pass its
 `transport` as `OidcConfig.transport` and play the browser with `authorize()`.
+Its `id_token_claims` adds claims to every ID token (`{"picture": url}`); a
+test that serves the picture from a local server opens loopback with
+`OidcConfig(picture_policy=OutboundTargetPolicy(allowed_networks=...),
+picture_allow_http=True)`.

@@ -54,6 +54,7 @@ from .errors import (
     SsoProviderUnavailable,
 )
 from .._auth_session_values import SIGN_IN_SSO, SessionClient, SessionSignIn
+from .pictures import PictureSync
 from .ports import OidcProviderPort, SessionIssuer
 from .provider import ASYMMETRIC_KEY_TYPES, OidcError, VerifiedIdentity
 from .settings import DEFAULT_SLUG, ProviderSettings
@@ -102,6 +103,8 @@ class OidcFeature:
     redirect_uri: Callable[[str], str]
     start_url: Callable[[str], str]
     consumed: ConsumedStates = field(default_factory=ConsumedStates)
+    # The provider's picture as the account avatar (``pictures``); None: off.
+    pictures: PictureSync | None = None
 
     def __post_init__(self) -> None:
         self.parse_user_id = entity_id_parser_for_model(self.auth.user_model, self.auth.id_parser)
@@ -111,12 +114,20 @@ class OidcFeature:
         return OidcService(
             self,
             lambda: OidcUnitOfWork(session, self.auth.user_model, self.oidc.identity_model),
+            session=session,
         )
 
 
 class OidcService:
-    def __init__(self, feature: OidcFeature, unit_of_work: Callable[[], OidcUnitOfWork]) -> None:
+    def __init__(
+        self,
+        feature: OidcFeature,
+        unit_of_work: Callable[[], OidcUnitOfWork],
+        *,
+        session: AsyncSession | None = None,
+    ) -> None:
         self._f = feature
+        self._session = session
         self._cfg = feature.oidc
         self._policy = feature.policy
         self._unit_of_work = unit_of_work
@@ -425,14 +436,16 @@ class OidcService:
                 return fail("linked" if linked.user_id == owner.id else "identity_in_use")
             if any(i.issuer == verified.issuer for i in await uow.accounts.identities_of(owner.id)):
                 return fail("already_linked")
+            owner_id = owner.id
             try:
                 await uow.accounts.add_identity(
-                    user_id=owner.id, provider=provider.slug, issuer=verified.issuer,
+                    user_id=owner_id, provider=provider.slug, issuer=verified.issuer,
                     subject=verified.subject, email=verified.email,
                 )
                 await uow.commit()
             except IntegrityError:
                 return fail("identity_in_use")
+        await self._sync_picture(owner_id, verified)
         return Redirect(slug, self._cfg.account_path, {"sso_link": "linked"}, clear_state=True)
 
     async def _sign_in(
@@ -474,8 +487,21 @@ class OidcService:
                 client=client,
                 sign_in=SessionSignIn(SIGN_IN_SSO, provider.label),
             )
+            user_id = user.id
             await uow.commit()
+        await self._sync_picture(user_id, verified)
         return Redirect(slug, attempt.next_path, clear_state=True, session=session)
+
+    async def _sync_picture(self, user_id: Any, verified: VerifiedIdentity) -> None:
+        """The provider's picture as the avatar, after the sign-in committed:
+        its fetch holds no transaction, and nothing in it can fail the sign-in."""
+
+        if self._f.pictures is None or verified.picture is None or self._session is None:
+            return
+        await self._f.pictures.after_sign_in(
+            self._session, user_id=user_id, issuer=verified.issuer,
+            subject=verified.subject, picture=verified.picture,
+        )
 
     async def _register(self, uow: OidcUnitOfWork, identity: VerifiedIdentity) -> Any | None:
         """A new account for ``identity`` (not committed); None when none can be made."""

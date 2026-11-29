@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import httpx
 
+from ..outbound_targets import OutboundTargetPolicy, outbound_policy_from_env
 from ..password_login import PasswordLoginPolicy, break_glass_from_env
-from .settings import ProviderSettings, sso_settings_from_env
+from .pictures import PICTURE_MAX_BYTES, PICTURE_TIMEOUT_SECONDS
+from .settings import PICTURE_POLICY_PREFIX, ProviderSettings, sso_settings_from_env
 
 
 @dataclass
@@ -35,6 +37,21 @@ class OidcConfig:
     allow_insecure_issuer:
                       accept ``http://`` issuers and endpoints (local
                       development only).
+    avatar_model:     the application's avatar model; None takes
+                      ``create_auth_bundle(avatar_model=...)``.
+    sync_picture:     store the ID token's ``picture`` as the account's
+                      avatar at each sign-in (``OIDC_SYNC_PICTURE``, on by
+                      default), when the identity model has
+                      ``OidcIdentityPictureMixin`` and there is an avatar
+                      model; ``pictures`` says how.
+    picture_policy:   where a picture may be fetched from: public addresses
+                      (``OIDC_PICTURE_ALLOWED_NETWORKS`` /
+                      ``_BLOCKED_NETWORKS`` / ``_NAT64_NETWORKS``).
+    picture_allow_http:
+                      fetch ``http://`` pictures too
+                      (``OIDC_PICTURE_ALLOW_HTTP``, local development only).
+    picture_timeout_seconds, picture_max_bytes:
+                      the whole fetch's time and the largest picture read.
     """
 
     identity_model: type
@@ -48,6 +65,12 @@ class OidcConfig:
     transport: httpx.AsyncBaseTransport | None = None
     allow_insecure_issuer: bool = False
     clock: Callable[[], float] = time.time
+    avatar_model: type | None = None
+    sync_picture: bool = True
+    picture_policy: OutboundTargetPolicy = field(default_factory=OutboundTargetPolicy)
+    picture_allow_http: bool = False
+    picture_timeout_seconds: float = PICTURE_TIMEOUT_SECONDS
+    picture_max_bytes: int = PICTURE_MAX_BYTES
 
     def enabled_provider(self, slug: str | None = None) -> ProviderSettings | None:
         """The provider while it is enabled (and named ``slug``, if given)."""
@@ -72,7 +95,14 @@ def oidc_config_from_env(identity_model: type, **overrides: Any) -> OidcConfig:
         "client_secret": settings.client_secret,
         "registration": settings.registration,
         "password_login": settings.password_login,
+        "sync_picture": settings.sync_picture,
+        "picture_allow_http": settings.picture_allow_http,
     }
+    if "picture_policy" not in overrides:
+        try:
+            values["picture_policy"] = outbound_policy_from_env(PICTURE_POLICY_PREFIX)
+        except RuntimeError as exc:
+            raise ValueError(str(exc)) from None
     values.update(overrides)
     return OidcConfig(identity_model=identity_model, **values)
 

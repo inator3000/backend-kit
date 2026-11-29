@@ -5,6 +5,50 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.23.0 — 2026-11-29
+
+A minor release: the single sign-on provider's picture becomes the account
+avatar. Additive: no migration is required; an application that wants it
+adds two nullable columns.
+
+### Added
+
+- At each single sign-on (sign-in, auto-registration, link) whose ID token
+  has `picture`, the kit fetches it and stores it as the account's avatar
+  through the upload pipeline (Pillow, square, 256 px WebP without
+  metadata). An avatar the user uploaded always wins and is never replaced;
+  once deleted, the next sign-in brings the provider's picture back. The
+  same URL is not fetched twice; a new URL replaces the provider's avatar.
+  On by default where the application has both tables:
+  `OidcIdentityPictureMixin` on the identity model (`picture_url
+  VARCHAR(2048)`, `picture_sha256 VARCHAR(64)`, both nullable) and an avatar
+  model, from `create_auth_bundle(avatar_model=...)` or
+  `OidcConfig.avatar_model`. Without either, sign-in works as before.
+- The fetch treats the URL as a stranger's (`inator_backend_kit.oidc.pictures`):
+  `https` only; every hop's addresses judged by an `OutboundTargetPolicy`
+  (no loopback, private, link-local or metadata address) and the judged
+  address dialled; at most 3 redirects, 5 s in all, 5 MB counted as it
+  streams; an `image/*` answer that decodes as a picture; no cookie,
+  credential or proxy. Nothing about it fails a sign-in: a refusal is a
+  warning naming the host, never the URL, and the previous avatar stays.
+- Settings: `OIDC_SYNC_PICTURE` (on; `off` switches it off),
+  `OIDC_PICTURE_ALLOW_HTTP` (off; development only),
+  `OIDC_PICTURE_ALLOWED_NETWORKS` / `_BLOCKED_NETWORKS` / `_NAT64_NETWORKS`
+  (a provider on the LAN). `OidcConfig` takes the same as `avatar_model`,
+  `sync_picture`, `picture_policy`, `picture_allow_http`,
+  `picture_timeout_seconds` and `picture_max_bytes`.
+- `VerifiedIdentity.picture`: the ID token's `picture` claim.
+
+### Upgrading
+
+- Nothing is required. For the provider's picture, add
+  `OidcIdentityPictureMixin` to the identity model with its add-only
+  migration (docs/oidc.md, "In the application", step 4) and pass
+  `avatar_model=` to `create_auth_bundle` (applications with the admin's
+  avatar column already do). With exactly those column types autogenerate
+  stays clean. Authentik sends no `picture` by default: docs/oidc.md, "The
+  provider's picture", has the scope mapping.
+
 ## 2.22.0 — 2026-11-29
 
 A minor release: an API token's creator picks the workspace it acts in, and

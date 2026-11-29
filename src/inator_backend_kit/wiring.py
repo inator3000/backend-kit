@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from collections.abc import Awaitable
 from typing import Any, Callable, Iterable
@@ -378,7 +379,9 @@ def create_auth_bundle(
     reasons (see ``admin``); ``avatar_model`` (the application's
     ``inator_backend_kit.avatars`` table) gives each account row its
     ``avatar`` URL, under ``avatar_prefix`` (``/api``: where the avatar
-    routes are mounted). ``bootstrap=bootstrap_from_env()``
+    routes are mounted); with ``oidc`` it is also where the provider's
+    picture becomes the account avatar (``inator_backend_kit.oidc.pictures``).
+    ``bootstrap=bootstrap_from_env()``
     registers the first account with ``BOOTSTRAP_CODE`` and makes it the
     admin; ``setup_inator_app`` then refuses to start an install with no
     user and no code (see ``bootstrap``).
@@ -503,6 +506,9 @@ def create_auth_bundle(
         # Imported here: the oidc extra (Authlib) is needed only by its users.
         from .oidc import create_oidc_routers
 
+        if avatar_model is not None and getattr(oidc, "avatar_model", None) is None:
+            # The provider's picture becomes the avatar in the same table.
+            oidc = dataclasses.replace(oidc, avatar_model=avatar_model)
         sso_routers = create_oidc_routers(oidc, auth_config)
     return AuthBundle(
         auth_router=create_auth_router(auth_config, prefix="/auth"),

@@ -80,6 +80,8 @@ class VerifiedIdentity:
     email_verified: bool
     preferred_username: str | None
     name: str | None
+    # The ``picture`` claim: where the provider serves the account's picture.
+    picture: str | None = None
 
 
 def _b64_json(segment: str) -> dict[str, Any]:
@@ -318,6 +320,7 @@ def _checked_identity(
     email = claims.get("email")
     username = claims.get("preferred_username")
     name = claims.get("name")
+    picture = claims.get("picture")
     return VerifiedIdentity(
         issuer=issuer,
         subject=subject,
@@ -325,4 +328,5 @@ def _checked_identity(
         email_verified=claims.get("email_verified") is True,
         preferred_username=username if isinstance(username, str) else None,
         name=name if isinstance(name, str) else None,
+        picture=picture if isinstance(picture, str) and picture else None,
     )

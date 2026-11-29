@@ -1706,10 +1706,12 @@ else comes from the environment and is read-only on the admin page:
 | `OIDC_BUTTON_LABEL` | the provider's name on the button, "Sign in with <label>" (default `SSO`) |
 | `OIDC_ENABLED`, `OIDC_AUTO_REGISTER`, `PASSWORD_LOGIN` | on/off switches: SSO (on once configured), accounts on first sign-in (off), instance password sign-in (on) |
 | `PASSWORD_LOGIN_BREAK_GLASS` | emergency only, off by default: admins may use their password while `PASSWORD_LOGIN=off` |
+| `OIDC_SYNC_PICTURE` | on by default: the ID token's `picture` becomes the account avatar unless the user uploaded one (needs `OidcIdentityPictureMixin` and `create_auth_bundle(avatar_model=)`) |
+| `OIDC_PICTURE_ALLOW_HTTP`, `OIDC_PICTURE_ALLOWED_NETWORKS` | development only / a provider on the LAN: where a picture may be fetched from besides public `https` hosts |
 
 ID tokens must be signed with RS*, PS*, ES* or EdDSA (HS* and `none` are
 refused), so the Authentik provider needs a signing key. Setup steps, the
-lockout guard and usernames: [docs/oidc.md](docs/oidc.md).
+lockout guard, usernames and the provider's picture: [docs/oidc.md](docs/oidc.md).
 
 ## Date and time preferences
 

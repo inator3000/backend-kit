@@ -8,6 +8,10 @@ layer that must stay transport-free imports
 
 from __future__ import annotations
 
-from ..oidc_models import IntegerUserOidcIdentityMixin, UUIDv7OidcIdentityMixin
+from ..oidc_models import (
+    IntegerUserOidcIdentityMixin,
+    OidcIdentityPictureMixin,
+    UUIDv7OidcIdentityMixin,
+)
 
-__all__ = ["IntegerUserOidcIdentityMixin", "UUIDv7OidcIdentityMixin"]
+__all__ = ["IntegerUserOidcIdentityMixin", "OidcIdentityPictureMixin", "UUIDv7OidcIdentityMixin"]

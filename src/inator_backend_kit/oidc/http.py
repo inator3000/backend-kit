@@ -30,6 +30,7 @@ sign-in budget, the admin role) and makes one service call; refusals are
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
@@ -63,11 +64,14 @@ from .errors import (
     SSO_NOT_CONFIGURED,
     SSO_PROVIDER_ERROR,
 )
+from .pictures import PictureFetcher, PictureSync, has_picture_columns
 from .provider import OidcProviderClient
 from .settings import SLUG_PATTERN
 from .redirects import create_redirect_router, set_state_cookie
 from .service import OidcFeature, OidcService
 from .state import state_signing_key
+
+logger = logging.getLogger(__name__)
 
 _ADMIN_REQUIRED = DependencyErrorResponse(
     403, "The caller is not an admin", codes=(ADMIN_REQUIRED,)
@@ -76,6 +80,30 @@ _ADMIN_REQUIRED = DependencyErrorResponse(
 
 def _refusals(*codes: str) -> dict[int | str, dict[str, Any]]:
     return application_error_responses(SSO_ERROR_CATALOG, *codes)
+
+
+def _picture_sync(oidc: OidcConfig) -> PictureSync | None:
+    """The provider's picture as the avatar, when switched on and the
+    application has both tables for it."""
+
+    if not oidc.sync_picture or oidc.avatar_model is None:
+        return None
+    if not has_picture_columns(oidc.identity_model):
+        logger.info(
+            "SSO pictures are not stored as avatars: %s has no OidcIdentityPictureMixin",
+            oidc.identity_model.__name__,
+        )
+        return None
+    return PictureSync(
+        avatar_model=oidc.avatar_model,
+        identity_model=oidc.identity_model,
+        fetcher=PictureFetcher(
+            policy=oidc.picture_policy,
+            allow_http=oidc.picture_allow_http,
+            timeout_seconds=oidc.picture_timeout_seconds,
+            max_bytes=oidc.picture_max_bytes,
+        ),
+    )
 
 
 def create_oidc_routers(
@@ -122,6 +150,7 @@ def create_oidc_routers(
         state_key=state_signing_key(auth.security.secret),
         redirect_uri=lambda slug: origin + callback_path(slug),
         start_url=lambda slug: f"{api_prefix}{auth_prefix}/oidc/{slug}/start",
+        pictures=_picture_sync(oidc),
     )
     limiter = auth.login_limiter or SlidingWindowRateLimiter(
         limit=auth.login_rate_limit_per_minute or 30,

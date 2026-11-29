@@ -15,6 +15,14 @@
 - ``PASSWORD_LOGIN``: ``off`` switches password sign-in off for the whole
   instance. The lockout guard keeps it on until single sign-on is enabled
   and an admin has linked their own account (``password_login``).
+- ``OIDC_SYNC_PICTURE``: ``off`` stops storing the provider's ``picture``
+  as the account avatar at sign-in (``pictures``); on by default.
+- ``OIDC_PICTURE_ALLOW_HTTP``: ``on`` fetches ``http://`` pictures too, for
+  a local provider in development; off by default.
+- ``OIDC_PICTURE_ALLOWED_NETWORKS``, ``OIDC_PICTURE_BLOCKED_NETWORKS``,
+  ``OIDC_PICTURE_NAT64_NETWORKS``: where a picture may be fetched from
+  besides public addresses (``outbound_policy_from_env``), e.g. the LAN a
+  self-hosted provider lives in.
 
 Switches take ``on``/``off`` (also ``1``/``0``, ``true``/``false``,
 ``yes``/``no``). A value that cannot be read, or an issuer without a client
@@ -38,6 +46,9 @@ BUTTON_LABEL_ENV = "OIDC_BUTTON_LABEL"
 ENABLED_ENV = "OIDC_ENABLED"
 AUTO_REGISTER_ENV = "OIDC_AUTO_REGISTER"
 PASSWORD_LOGIN_ENV = "PASSWORD_LOGIN"
+SYNC_PICTURE_ENV = "OIDC_SYNC_PICTURE"
+PICTURE_ALLOW_HTTP_ENV = "OIDC_PICTURE_ALLOW_HTTP"
+PICTURE_POLICY_PREFIX = "OIDC_PICTURE"
 
 DEFAULT_SLUG = "sso"
 # A provider's slug names its routes (``/auth/oidc/<slug>/…``), the state
@@ -80,6 +91,8 @@ class SsoSettings:
     client_secret: str | None = None
     registration: bool = False
     password_login: bool = True
+    sync_picture: bool = True
+    picture_allow_http: bool = False
 
 
 def issuer_problem(issuer: str, *, allow_insecure_issuer: bool = False) -> str | None:
@@ -142,4 +155,6 @@ def sso_settings_from_env(
         client_secret=env.get(CLIENT_SECRET_ENV, "").strip() or None,
         registration=_switch(env, AUTO_REGISTER_ENV, False),
         password_login=_switch(env, PASSWORD_LOGIN_ENV, True),
+        sync_picture=_switch(env, SYNC_PICTURE_ENV, True),
+        picture_allow_http=_switch(env, PICTURE_ALLOW_HTTP_ENV, False),
     )

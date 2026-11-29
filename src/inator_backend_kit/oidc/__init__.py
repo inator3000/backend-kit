@@ -6,8 +6,8 @@ migration (the ``oidc_identities`` table) and passes
 Everything is configured in the environment (``settings``): nothing changes
 until ``OIDC_ISSUER`` and ``OIDC_CLIENT_ID`` are set. ``service`` describes
 the routes and the lockout guard, ``state`` the attempt cookie,
-``provider`` the ID-token checks, ``usernames`` the names of accounts it
-makes, ``testing`` a fake provider for tests.
+``provider`` the ID-token checks, ``pictures`` the provider's picture as
+the account avatar, ``usernames`` the names of accounts it makes, ``testing`` a fake provider for tests.
 
 The feature is laid out as the kit's shared feature modules are
 (docs/application-architecture.md): ``config`` and ``settings`` (the
@@ -27,7 +27,11 @@ from ..password_login import (
     PASSWORD_LOGIN_DISABLED,
     PasswordLoginPolicy,
 )
-from .models import IntegerUserOidcIdentityMixin, UUIDv7OidcIdentityMixin
+from .models import (
+    IntegerUserOidcIdentityMixin,
+    OidcIdentityPictureMixin,
+    UUIDv7OidcIdentityMixin,
+)
 from .provider import ASYMMETRIC_ALGORITHMS, OidcError, OidcProviderClient
 from .config import OidcConfig, oidc_config_from_env, password_login_policy_for
 from .errors import (
@@ -47,6 +51,8 @@ from .settings import (
     ENABLED_ENV,
     ISSUER_ENV,
     PASSWORD_LOGIN_ENV,
+    PICTURE_ALLOW_HTTP_ENV,
+    SYNC_PICTURE_ENV,
     ProviderSettings,
     SsoSettings,
     sso_settings_from_env,
@@ -67,15 +73,18 @@ __all__ = [
     "OidcConfig",
     "OidcError",
     "OidcFeature",
+    "OidcIdentityPictureMixin",
     "OidcProviderClient",
     "OidcProviderPort",
     "OidcService",
     "PASSWORD_LOGIN_DISABLED",
     "PASSWORD_LOGIN_ENV",
+    "PICTURE_ALLOW_HTTP_ENV",
     "PasswordLoginPolicy",
     "ProviderSettings",
     "Redirect",
     "SSO_ERROR_CATALOG",
+    "SYNC_PICTURE_ENV",
     "SessionIssuer",
     "SsoError",
     "SsoSettings",

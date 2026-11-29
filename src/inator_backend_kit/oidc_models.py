@@ -77,4 +77,24 @@ class UUIDv7OidcIdentityMixin(_OidcIdentityFieldsMixin):
         )
 
 
-__all__ = ["IntegerUserOidcIdentityMixin", "UUIDv7OidcIdentityMixin"]
+class OidcIdentityPictureMixin:
+    """The provider's picture that became the account avatar (optional).
+
+    With it on the identity model, and an avatar model
+    (``create_auth_bundle(avatar_model=...)``), each sign-in stores the ID
+    token's ``picture`` as the account's avatar unless the account has one
+    of its own (``inator_backend_kit.oidc.pictures``). Two nullable columns,
+    added by a migration that only adds them:
+
+    - ``picture_url``: the provider's picture URL the avatar was made from;
+      the same URL at the next sign-in is not fetched again.
+    - ``picture_sha256``: the SHA-256 of the avatar made from it. While the
+      account's avatar has this digest it is the provider's; any other
+      avatar is one the user chose, and is never replaced.
+    """
+
+    picture_url: Mapped[Optional[str]] = mapped_column(String(2048), nullable=True)
+    picture_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+
+__all__ = ["IntegerUserOidcIdentityMixin", "OidcIdentityPictureMixin", "UUIDv7OidcIdentityMixin"]
