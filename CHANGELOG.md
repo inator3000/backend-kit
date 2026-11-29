@@ -5,6 +5,12 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.23.2 — 2026-11-29
+
+A patch release: a large ID token, as Authentik sends one with an uploaded
+avatar, no longer fails the sign-in. No migration; nothing to change in an
+application.
+
 ### Fixed
 
 - An ID token made large by its claims signs in: Authentik sends an
