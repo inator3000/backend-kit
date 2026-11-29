@@ -39,6 +39,8 @@ class OidcConfig:
                       development only).
     avatar_model:     the application's avatar model; None takes
                       ``create_auth_bundle(avatar_model=...)``.
+                      The ``sync_picture`` and ``picture_*`` values are read
+                      at each sign-in, as ``provider`` is.
     sync_picture:     store the ID token's ``picture`` as the account's
                       avatar at each sign-in (``OIDC_SYNC_PICTURE``, on by
                       default), when the identity model has

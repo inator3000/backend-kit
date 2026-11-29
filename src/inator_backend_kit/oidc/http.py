@@ -2,7 +2,9 @@
 
 ``create_oidc_routers(oidc, auth)`` returns three routers for the
 application's API prefix, next to the auth router built from the same
-``AuthConfig``:
+``AuthConfig``. ``avatar_model`` (``create_auth_bundle`` passes its own;
+``OidcConfig.avatar_model`` wins) is where the provider's picture becomes
+the account avatar (``pictures``):
 
 Under ``/auth`` (this module):
 
@@ -64,7 +66,7 @@ from .errors import (
     SSO_NOT_CONFIGURED,
     SSO_PROVIDER_ERROR,
 )
-from .pictures import PictureFetcher, PictureSync, has_picture_columns
+from .pictures import PictureSync, has_picture_columns
 from .provider import OidcProviderClient
 from .settings import SLUG_PATTERN
 from .redirects import create_redirect_router, set_state_cookie
@@ -82,11 +84,12 @@ def _refusals(*codes: str) -> dict[int | str, dict[str, Any]]:
     return application_error_responses(SSO_ERROR_CATALOG, *codes)
 
 
-def _picture_sync(oidc: OidcConfig) -> PictureSync | None:
+def _picture_sync(oidc: OidcConfig, avatar_model: type | None) -> PictureSync | None:
     """The provider's picture as the avatar, when switched on and the
     application has both tables for it."""
 
-    if not oidc.sync_picture or oidc.avatar_model is None:
+    avatar_model = oidc.avatar_model or avatar_model
+    if avatar_model is None:
         return None
     if not has_picture_columns(oidc.identity_model):
         logger.info(
@@ -94,16 +97,7 @@ def _picture_sync(oidc: OidcConfig) -> PictureSync | None:
             oidc.identity_model.__name__,
         )
         return None
-    return PictureSync(
-        avatar_model=oidc.avatar_model,
-        identity_model=oidc.identity_model,
-        fetcher=PictureFetcher(
-            policy=oidc.picture_policy,
-            allow_http=oidc.picture_allow_http,
-            timeout_seconds=oidc.picture_timeout_seconds,
-            max_bytes=oidc.picture_max_bytes,
-        ),
-    )
+    return PictureSync(avatar_model=avatar_model, config=oidc)
 
 
 def create_oidc_routers(
@@ -112,6 +106,7 @@ def create_oidc_routers(
     *,
     auth_prefix: str = "/auth",
     admin_prefix: str = "/admin",
+    avatar_model: type | None = None,
 ) -> tuple[APIRouter, APIRouter, APIRouter]:
     browser = auth.browser_session
     if browser is None or browser.session_model is None:
@@ -150,7 +145,7 @@ def create_oidc_routers(
         state_key=state_signing_key(auth.security.secret),
         redirect_uri=lambda slug: origin + callback_path(slug),
         start_url=lambda slug: f"{api_prefix}{auth_prefix}/oidc/{slug}/start",
-        pictures=_picture_sync(oidc),
+        pictures=_picture_sync(oidc, avatar_model),
     )
     limiter = auth.login_limiter or SlidingWindowRateLimiter(
         limit=auth.login_rate_limit_per_minute or 30,

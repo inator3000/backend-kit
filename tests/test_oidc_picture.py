@@ -205,6 +205,20 @@ async def test_switched_off_nothing_is_fetched(tmp_path, server):
     assert server.hits["/rei.png"] == 0
 
 
+async def test_the_settings_are_read_at_each_sign_in(tmp_path, server):
+    # The application's own OidcConfig is the one read, as for the provider:
+    # what it changes after start (a test, an admin reload) takes effect.
+    sso, _ = await _deploy(tmp_path)
+    sso.oidc.sync_picture = False
+    me, _, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    await browser.aclose()
+    assert me["avatar"] is None
+    sso.oidc.sync_picture = True
+    me, headers, browser = await _sign_in(sso, server.url("/rei.png"))
+    async with _closing(browser):
+        assert await _colour(browser, headers, me) == "red"
+
+
 async def test_up_to_three_redirects_are_followed(tmp_path, server):
     sso, _ = await _deploy(tmp_path)
     server.image("/rei.png", RED)

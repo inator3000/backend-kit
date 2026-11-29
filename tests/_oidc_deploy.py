@@ -98,6 +98,7 @@ class SsoApp:
     idp: FakeOidcProvider
     sessions: async_sessionmaker
     engine: AsyncEngine | None = None
+    oidc: OidcConfig | None = None
 
     def client(self, address: str = "203.0.113.10") -> AsyncClient:
         return AsyncClient(
@@ -165,11 +166,11 @@ async def deploy(
         login_rate_limit_per_minute=1000,
         avatar_model=UserAvatar if avatars else None,
         me_extra_fn=avatar_me_extra(UserAvatar) if avatars else None,
-        oidc=OidcConfig(
+        oidc=(oidc := OidcConfig(
             identity_model=identity_model, provider=provider, client_secret=client_secret,
             registration=registration, password_login=password_login, transport=idp.transport,
             **oidc_options,
-        ),
+        )),
     )
     app = FastAPI()
     setup_inator_app(
@@ -184,7 +185,7 @@ async def deploy(
             )),
             prefix="/api",
         )
-    return SsoApp(app=app, idp=idp, sessions=sessions, engine=engine)
+    return SsoApp(app=app, idp=idp, sessions=sessions, engine=engine, oidc=oidc)
 
 
 def bearer(response: Response) -> dict[str, str]:

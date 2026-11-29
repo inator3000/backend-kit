@@ -166,18 +166,35 @@ def _avatar(data: bytes) -> bytes:
 
 @dataclass(frozen=True)
 class PictureSync:
-    """Brings an identity's ``picture`` into its account's avatar."""
+    """Brings an identity's ``picture`` into its account's avatar.
+
+    ``config`` is the application's ``OidcConfig``, read at each sign-in as
+    the provider is: ``sync_picture`` and the ``picture_*`` settings.
+    """
 
     avatar_model: type
-    identity_model: type
-    fetcher: PictureFetcher
+    config: Any
+
+    @property
+    def identity_model(self) -> type:
+        return self.config.identity_model
+
+    @property
+    def fetcher(self) -> PictureFetcher:
+        cfg = self.config
+        return PictureFetcher(
+            policy=cfg.picture_policy,
+            allow_http=cfg.picture_allow_http,
+            timeout_seconds=cfg.picture_timeout_seconds,
+            max_bytes=cfg.picture_max_bytes,
+        )
 
     async def after_sign_in(
         self, session: AsyncSession, *, user_id: Any, issuer: str, subject: str, picture: str | None
     ) -> None:
         """Never raises: a picture that cannot be had is a warning."""
 
-        if not picture:
+        if not picture or not self.config.sync_picture:
             return
         try:
             await self._sync(session, user_id, issuer, subject, picture)

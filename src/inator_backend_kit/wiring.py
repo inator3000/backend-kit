@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 from dataclasses import dataclass
 from collections.abc import Awaitable
 from typing import Any, Callable, Iterable
@@ -506,10 +505,8 @@ def create_auth_bundle(
         # Imported here: the oidc extra (Authlib) is needed only by its users.
         from .oidc import create_oidc_routers
 
-        if avatar_model is not None and getattr(oidc, "avatar_model", None) is None:
-            # The provider's picture becomes the avatar in the same table.
-            oidc = dataclasses.replace(oidc, avatar_model=avatar_model)
-        sso_routers = create_oidc_routers(oidc, auth_config)
+        # The provider's picture becomes the avatar in the same table.
+        sso_routers = create_oidc_routers(oidc, auth_config, avatar_model=avatar_model)
     return AuthBundle(
         auth_router=create_auth_router(auth_config, prefix="/auth"),
         sso_routers=sso_routers,
