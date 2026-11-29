@@ -17,9 +17,26 @@ RED = (220, 30, 30)
 BLUE = (30, 30, 220)
 
 
-def png(colour: tuple[int, int, int], size: tuple[int, int] = (300, 200)) -> bytes:
+def png(colour: tuple[int, int, int], size: tuple[int, int] = (300, 200), fmt: str = "PNG") -> bytes:
     out = BytesIO()
-    Image.new("RGB", size, colour).save(out, "PNG")
+    Image.new("RGB", size, colour).save(out, fmt)
+    return out.getvalue()
+
+
+def noisy_png(colour: tuple[int, int, int], edge: int = 96) -> bytes:
+    """A PNG mostly ``colour`` whose noise keeps it from compressing: its
+    base64 is longer than a URL column (2048)."""
+
+    import random
+
+    rng = random.Random(7)
+    image = Image.new("RGB", (edge, edge), colour)
+    pixels = image.load()
+    for x in range(edge):
+        for y in range(edge):
+            pixels[x, y] = tuple(min(255, max(0, c + rng.randint(-12, 12))) for c in colour)
+    out = BytesIO()
+    image.save(out, "PNG")
     return out.getvalue()
 
 
@@ -33,6 +50,8 @@ class PictureServer:
     routes: dict[str, Answer] = field(default_factory=dict)
     hits: Counter[str] = field(default_factory=Counter)
     headers_seen: list[dict[str, str]] = field(default_factory=list)
+    # Each request's path with its query, in order.
+    paths_seen: list[str] = field(default_factory=list)
 
     def url(self, path: str, host: str = "127.0.0.1") -> str:
         return f"http://{host}:{self.port}{path}"
@@ -84,6 +103,7 @@ def picture_server() -> Iterator[PictureServer]:
         def do_GET(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0]
             state.hits[path] += 1
+            state.paths_seen.append(self.path)
             state.headers_seen.append({k.lower(): v for k, v in self.headers.items()})
             status, headers, body = state.routes.get(path, (404, {}, b""))
             self.send_response(status)
