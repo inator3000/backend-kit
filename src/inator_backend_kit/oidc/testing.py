@@ -64,6 +64,9 @@ class FakeOidcProvider:
     # Sign ID tokens with this key and header instead (bad-signature tests).
     sign_with: Any = None
     sign_header: dict[str, Any] | None = None
+    # Hand out the access token as Authentik does: a JWT carrying the ID
+    # token's claims, so a large claim is in the token response twice.
+    access_token_with_claims: bool = False
     # Make an endpoint fail: {"discovery": 500, "token": 400, ...}.
     failures: dict[str, int] = field(default_factory=dict)
     discovery_overrides: dict[str, Any] = field(default_factory=dict)
@@ -194,11 +197,13 @@ class FakeOidcProvider:
             return self._json(400, {"error": "invalid_grant"})
         if _s256(form.get("code_verifier", "")) != grant.challenge:
             return self._json(400, {"error": "invalid_grant"})
+        id_token = self.make_id_token(grant)
         return self._json(200, {
-            "access_token": secrets.token_urlsafe(16),
+            # Signed as the ID token is; nobody reads it but its size counts.
+            "access_token": id_token if self.access_token_with_claims else secrets.token_urlsafe(16),
             "token_type": "Bearer",
             "expires_in": 300,
-            "id_token": self.make_id_token(grant),
+            "id_token": id_token,
         })
 
 
