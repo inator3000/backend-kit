@@ -5,6 +5,30 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.23.1 — 2026-11-29
+
+A patch release: the provider's picture as Authentik sends it. No
+migration; nothing to change in an application.
+
+### Fixed
+
+- A `data:` picture (`data:image/png|jpeg|webp|gif;base64,...`) is read in
+  place, without a connection, within the same size cap and decode checks;
+  2.23.0 refused it as not `https`. The identity's `picture_url` keeps its
+  fingerprint (`data:<type>;sha256=<hex>`), which fits the column.
+- SVG, as a `data:` URI (Authentik's generated initials) or as an answer, is
+  never stored and counts as no picture: the avatar stays and nothing is
+  logged as a warning (2.23.0 warned "not a picture").
+- A Gravatar URL is fetched with `d=404`, so an address without a Gravatar
+  is no picture instead of Gravatar's default image becoming the avatar.
+- A GIF picture becomes its first frame (the upload decoder takes no GIF).
+- docs/oidc.md said Authentik's default `profile` scope sends no `picture`;
+  it does, from its Avatars setting.
+
+### Added
+
+- `OidcConfig.picture_resolve`: the picture policy's resolver, for tests.
+
 ## 2.23.0 — 2026-11-29
 
 A minor release: the single sign-on provider's picture becomes the account
@@ -52,8 +76,8 @@ adds two nullable columns.
   migration (docs/oidc.md, "In the application", step 4) and pass
   `avatar_model=` to `create_auth_bundle` (applications with the admin's
   avatar column already do). With exactly those column types autogenerate
-  stays clean. Authentik sends no `picture` by default: docs/oidc.md, "The
-  provider's picture", has the scope mapping.
+  stays clean. Authentik's default `profile` scope sends `picture`
+  (docs/oidc.md, "The provider's picture").
 
 ## 2.22.0 — 2026-11-29
 

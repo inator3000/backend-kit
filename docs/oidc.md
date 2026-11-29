@@ -135,14 +135,27 @@ the userinfo endpoint).
   avatar stays. The fetch runs after the sign-in has committed, so it holds
   no transaction, but the browser's redirect waits for it (5 seconds at most).
 
-Authentik's default `profile` scope sends no `picture`. To send one, add a
-scope mapping (*Customization → Property Mappings → Scope Mapping*, scope
-`profile`) that returns the user's picture as an absolute `https://` URL,
-for example `return {"picture": request.user.avatar}`, and pick it on the
-provider next to the default ones. `request.user.avatar` is such a URL when
-avatars come from Gravatar or a URL attribute; Authentik's initials (a
-`data:` URL) and its default picture (a relative path) are refused, which
-changes nothing.
+- **What else a provider sends.**
+  - A `data:` URI (`data:image/png;base64,...`) is read in place, with no
+    connection: PNG, JPEG, WebP or GIF only, base64, within the same 5 MB and
+    decoded the same way. The identity keeps its fingerprint
+    (`data:<type>;sha256=<hex>`), so an unchanged one is not decoded again.
+  - SVG, as a `data:` URI or as an answer, is never stored and counts as no
+    picture (the avatar stays, no warning): generated initials duplicate the
+    initials the app shows without a picture, and SVG can carry script.
+  - A Gravatar URL (`gravatar.com` and its subdomains) is asked with `d=404`
+    (replacing any `d`/`default`), so an address without a Gravatar is a 404,
+    which counts as no picture, instead of Gravatar's default image.
+  - A GIF becomes its first frame.
+
+Authentik's default `profile` scope sends `picture` from its *Avatars*
+setting (*System → Settings*, default `gravatar,initials`): a Gravatar URL,
+any URL or attribute you configure, and, in some versions, the generated
+initials as a `data:image/svg+xml` URI, which is skipped. Recent versions
+send no `data:` picture at all, so an account without a Gravatar keeps the
+app's own initials. A picture served by Authentik itself on a private
+address needs that address in `OIDC_PICTURE_ALLOWED_NETWORKS`; a relative
+path is refused, which changes nothing.
 
 ## Accounts, usernames and the lockout guard
 
