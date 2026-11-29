@@ -32,10 +32,17 @@ from inator_backend_kit import (
 )
 from inator_backend_kit.oidc import (
     OidcConfig,
+    OidcIdentityPictureMixin,
     ProviderSettings,
     UUIDv7OidcIdentityMixin,
 )
 from inator_backend_kit.oidc.testing import FakeOidcProvider
+from inator_backend_kit.avatars import (
+    AvatarRouterConfig,
+    UUIDv7UserAvatarMixin,
+    avatar_me_extra,
+    create_avatar_router,
+)
 from sqlalchemy import String
 
 
@@ -59,8 +66,12 @@ class Setting(KitSettingMixin, Base):
     __tablename__ = "kit_settings"
 
 
-class OidcIdentity(UUIDv7OidcIdentityMixin, Base):
+class OidcIdentity(UUIDv7OidcIdentityMixin, OidcIdentityPictureMixin, Base):
     __tablename__ = "oidc_identities"
+
+
+class UserAvatar(UUIDv7UserAvatarMixin, Base):
+    __tablename__ = "user_avatars"
 
 
 class ApiToken(UUIDv7PrimaryKeyMixin, CreatedAtMixin, Base):
@@ -108,9 +119,16 @@ async def deploy(
     database_url: str | None = None,
     session_model: type = BrowserSession,
     label: str = "Authentik",
+    avatars: bool = False,
+    identity_model: type = OidcIdentity,
+    **oidc_options: Any,
 ) -> SsoApp:
     """The application as the environment would configure it (``settings``),
-    on SQLite in ``tmp_path`` unless ``database_url`` names another database."""
+    on SQLite in ``tmp_path`` unless ``database_url`` names another database.
+
+    ``avatars`` adds the account pictures (``avatar_model``, the avatar
+    routes and ``avatar`` in ``/auth/me``); ``oidc_options`` go to the
+    ``OidcConfig``."""
 
     idp = idp or FakeOidcProvider(client_secret=client_secret)
     provider = (
@@ -145,9 +163,12 @@ async def deploy(
         bootstrap=Bootstrap(code=BOOTSTRAP_CODE),
         registration_rate_limit_per_minute=None,
         login_rate_limit_per_minute=1000,
+        avatar_model=UserAvatar if avatars else None,
+        me_extra_fn=avatar_me_extra(UserAvatar) if avatars else None,
         oidc=OidcConfig(
-            identity_model=OidcIdentity, provider=provider, client_secret=client_secret,
+            identity_model=identity_model, provider=provider, client_secret=client_secret,
             registration=registration, password_login=password_login, transport=idp.transport,
+            **oidc_options,
         ),
     )
     app = FastAPI()
@@ -155,6 +176,14 @@ async def deploy(
         app, auth=bundle, get_db=dependencies.get_db, invite_model=Invite,
         log_prefix="[test]", static_dir="/nonexistent",
     )
+    if avatars:
+        app.include_router(
+            create_avatar_router(AvatarRouterConfig(
+                model=UserAvatar, get_db=dependencies.get_db,
+                get_current_user=dependencies.get_current_user,
+            )),
+            prefix="/api",
+        )
     return SsoApp(app=app, idp=idp, sessions=sessions, engine=engine)
 
 
