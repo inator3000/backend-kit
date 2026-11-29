@@ -160,6 +160,17 @@ app's own initials. A picture served by Authentik itself on a private
 address needs that address in `OIDC_PICTURE_ALLOWED_NETWORKS`; a relative
 path is refused, which changes nothing.
 
+An avatar uploaded into Authentik (a prompt *File* field stored in a user
+attribute, sent by a scope mapping such as
+`return {"picture": request.user.attributes["avatar"]}`) arrives as a
+`data:` URI inside the ID token, and with Authentik inside its access token
+too: the image is base64 in the URI and base64 again in each token. The kit
+takes an ID token of up to 1 MiB (`MAX_ID_TOKEN_BYTES`, a picture of about
+550 KB) and a token response of up to 4 MiB (`MAX_TOKEN_RESPONSE_BYTES`); a
+larger one is refused as `sso_error=token_invalid` and logged as "larger
+than … bytes". A picture inside the token that cannot be used still never
+fails the sign-in.
+
 ## Accounts, usernames and the lockout guard
 
 - Accounts are found by `(issuer, sub)` only, never by e-mail. An e-mail is

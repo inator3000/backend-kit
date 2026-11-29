@@ -15,7 +15,13 @@ What the ID token must satisfy (OpenID Connect Core 3.1.3.7):
   holds several;
 - ``exp`` in the future and ``iat`` not in the future, 60 s of leeway;
 - ``nonce`` equal to the attempt's, ``sub`` a non-empty string of at most
-  255 characters.
+  255 characters;
+- at most ``MAX_ID_TOKEN_BYTES`` long. joserfc's own default (about 128 KB)
+  is far too small for a provider that puts the account's picture in the
+  token as a ``data:`` URI, as Authentik does with an uploaded avatar: the
+  image is base64 in the URI and base64 again in the token. The token
+  response, which with Authentik also holds an access token carrying the same
+  claims, is read up to ``MAX_TOKEN_RESPONSE_BYTES`` and no further.
 """
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ from authlib.oauth2.rfc7636 import create_s256_code_challenge
 from joserfc import jwt
 from joserfc.errors import JoseError
 from joserfc.jwk import KeySet
+from joserfc.jws import JWSRegistry
 
 from .settings import ProviderSettings
 
@@ -49,7 +56,14 @@ LEEWAY_SECONDS = 60
 DISCOVERY_TTL_SECONDS = 3600.0
 JWKS_TTL_SECONDS = 3600.0
 HTTP_TIMEOUT_SECONDS = 10.0
+# Discovery and JWKS documents.
 MAX_RESPONSE_BYTES = 512 * 1024
+# The whole compact ID token: room for a picture of about 550 KB as a data:
+# URI (4/3 for the URI's base64, 4/3 again for the token's).
+MAX_ID_TOKEN_BYTES = 1024 * 1024
+# The token response: the ID token, an access token that may carry the same
+# claims (Authentik's does), the JSON around them.
+MAX_TOKEN_RESPONSE_BYTES = 4 * MAX_ID_TOKEN_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +110,27 @@ def _client_basic_auth(client_id: str, secret: str) -> str:
     # RFC 6749 2.3.1: form-urlencode both before Basic.
     raw = f"{quote(client_id, safe='')}:{quote(secret, safe='')}".encode("utf-8")
     return "Basic " + base64.b64encode(raw).decode("ascii")
+
+
+class _IdTokenRegistry(JWSRegistry):
+    """joserfc's JWS registry with the ID token's size cap as its payload cap
+    (header and signature keep joserfc's)."""
+
+    max_payload_length = MAX_ID_TOKEN_BYTES
+
+
+async def _read_capped(answer: httpx.Response, limit: int) -> bytes | None:
+    """The body of a streamed answer, or None once it passes ``limit`` bytes."""
+
+    declared = answer.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        return None
+    body = bytearray()
+    async for chunk in answer.aiter_bytes():
+        body += chunk
+        if len(body) > limit:
+            return None
+    return bytes(body)
 
 
 @dataclass
@@ -240,23 +275,31 @@ class OidcProviderClient:
         )
         try:
             async with self._http() as http:
-                answer = await http.post(discovery.token_endpoint, content=body, headers=headers)
+                async with http.stream(
+                    "POST", discovery.token_endpoint, content=body, headers=headers
+                ) as answer:
+                    content = await _read_capped(answer, MAX_TOKEN_RESPONSE_BYTES)
         except httpx.HTTPError as exc:
             raise OidcError("provider_error", f"token endpoint: {type(exc).__name__}") from exc
+        try:
+            document = json.loads(content) if content is not None else None
+        except ValueError:
+            document = None
+        if answer.status_code == 200 and content is None:
+            # Tokens this large are refused as a token is.
+            raise OidcError(
+                "token_invalid",
+                f"the token response is larger than {MAX_TOKEN_RESPONSE_BYTES} bytes",
+            )
         if answer.status_code != 200:
             # The provider's error code only (invalid_grant, ...); never the body.
             error = ""
-            try:
-                error = str(answer.json().get("error", ""))[:64]
-            except ValueError, AttributeError:
-                pass
+            if isinstance(document, dict):
+                error = str(document.get("error", ""))[:64]
             raise OidcError(
                 "provider_error", f"token endpoint: HTTP {answer.status_code} {error}"
             )
-        try:
-            id_token = answer.json().get("id_token")
-        except ValueError, AttributeError:
-            id_token = None
+        id_token = document.get("id_token") if isinstance(document, dict) else None
         if not isinstance(id_token, str) or not id_token:
             raise OidcError("token_invalid", "the token response has no id_token")
         return id_token
@@ -269,6 +312,10 @@ class OidcProviderClient:
         *,
         nonce: str,
     ) -> VerifiedIdentity:
+        if len(id_token) > MAX_ID_TOKEN_BYTES:
+            raise OidcError(
+                "token_invalid", f"the ID token is larger than {MAX_ID_TOKEN_BYTES} bytes"
+            )
         try:
             header = _b64_json(id_token.split(".", 1)[0])
         except (ValueError, UnicodeDecodeError) as exc:
@@ -281,7 +328,9 @@ class OidcProviderClient:
             # A rotated key: fetch the set once more before refusing.
             keys = await self.keys(discovery, fresh=True)
         try:
-            claims = jwt.decode(id_token, keys, algorithms=list(discovery.algorithms)).claims
+            # The registry names the algorithms: joserfc ignores ``algorithms`` beside one.
+            registry = _IdTokenRegistry(algorithms=list(discovery.algorithms))
+            claims = jwt.decode(id_token, keys, registry=registry).claims
         except (JoseError, ValueError) as exc:
             raise OidcError("token_invalid", f"signature: {type(exc).__name__}") from exc
         return _checked_identity(

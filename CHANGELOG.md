@@ -5,6 +5,26 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Fixed
+
+- An ID token made large by its claims signs in: Authentik sends an
+  uploaded avatar as a `data:` URI in `picture`, and an image of a few
+  hundred KB made a token past joserfc's default cap (about 128 KB), so
+  every sign-in of that account failed with `sso_error=token_invalid`
+  (`signature: ExceededSizeError`). The ID token may now be up to 1 MiB
+  (`MAX_ID_TOKEN_BYTES`), and its picture becomes the avatar as any `data:`
+  picture does. A larger token is still refused as `token_invalid`, logged
+  as "the ID token is larger than … bytes".
+- The token response, until now read whole whatever its size, is read up to
+  4 MiB (`MAX_TOKEN_RESPONSE_BYTES`: the ID token and Authentik's access
+  token, which carries the same claims) and refused as `token_invalid`
+  past it.
+
+### Added
+
+- `FakeOidcProvider.access_token_with_claims`: the access token as
+  Authentik hands it out, a JWT with the ID token's claims.
+
 ## 2.23.1 — 2026-11-29
 
 A patch release: the provider's picture as Authentik sends it. No
