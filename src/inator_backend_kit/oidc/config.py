@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 import httpx
 
-from ..outbound_targets import OutboundTargetPolicy, outbound_policy_from_env
+from ..outbound_targets import AddressResolver, OutboundTargetPolicy, outbound_policy_from_env
 from ..password_login import PasswordLoginPolicy, break_glass_from_env
 from .pictures import PICTURE_MAX_BYTES, PICTURE_TIMEOUT_SECONDS
 from .settings import PICTURE_POLICY_PREFIX, ProviderSettings, sso_settings_from_env
@@ -73,6 +73,8 @@ class OidcConfig:
     picture_allow_http: bool = False
     picture_timeout_seconds: float = PICTURE_TIMEOUT_SECONDS
     picture_max_bytes: int = PICTURE_MAX_BYTES
+    # The picture policy's resolver, for tests only (None: the system's).
+    picture_resolve: AddressResolver | None = None
 
     def enabled_provider(self, slug: str | None = None) -> ProviderSettings | None:
         """The provider while it is enabled (and named ``slug``, if given)."""

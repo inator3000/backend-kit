@@ -23,22 +23,41 @@ cookie, a credential or the host's proxy. Nothing about the picture can fail
 a sign-in: a refusal or an error is a warning in the log, which names the
 host and never the URL (a provider may sign its picture URLs), and the
 previous avatar stays.
+
+What a provider such as Authentik sends besides an ``https`` URL:
+
+- A ``data:`` URI (``data:image/png;base64,...``) is read in place, without
+  any connection: only PNG, JPEG, WebP or GIF, base64, within the same size
+  cap and decoded the same way. The identity keeps its fingerprint
+  (``data:<type>;sha256=<hex>``), not the URI, so an unchanged picture is not
+  decoded again.
+- SVG (a ``data:image/svg+xml`` URI, or an answer of that type) is never
+  stored and counts as no picture: Authentik's generated initials are SVG,
+  the account's own initials already show without a picture, and SVG can
+  carry script. So does a Gravatar address with no picture behind it: the
+  kit asks Gravatar with ``d=404``, so its default image is a 404, not a
+  picture. No picture is not a warning; the previous avatar stays.
+- A GIF (a Gravatar upload may be one) is its first frame.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import hashlib
 import logging
+import warnings
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import anyio
 import httpx
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..outbound_targets import OutboundTargetPolicy
+from ..outbound_targets import AddressResolver, OutboundTargetPolicy
 from ..uow import SQLAlchemyUnitOfWork
 
 logger = logging.getLogger(__name__)
@@ -49,10 +68,69 @@ PICTURE_MAX_REDIRECTS = 3
 # The longest URL taken (``OidcIdentityPictureMixin.picture_url``).
 PICTURE_URL_MAX_LENGTH = 2048
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
+# What a ``data:`` picture may be; SVG is no picture at all (``NoPicture``).
+DATA_PICTURE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+_SVG = "image/svg+xml"
+# A GIF is decoded at most this many pixels (its first frame only).
+_GIF_MAX_PIXELS = 4096 * 4096
 
 
 class PictureRefused(Exception):
     """Why a picture was not fetched, in words that name a host at most."""
+
+
+class NoPicture(Exception):
+    """What was sent is no picture to use (SVG, a Gravatar without one):
+    like a sign-in without ``picture``, not a failure."""
+
+
+def _is_data(url: str) -> bool:
+    return url[:5].lower() == "data:"
+
+
+def _is_gravatar(url: str) -> bool:
+    host = _host(url).lower()
+    return host == "gravatar.com" or host.endswith(".gravatar.com")
+
+
+def gravatar_without_default(url: str) -> str:
+    """A Gravatar URL asking for a 404 instead of Gravatar's default image
+    (``d=404``, replacing any ``d``/``default``); any other URL as it is."""
+
+    if not _is_gravatar(url):
+        return url
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+             if k not in ("d", "default")]
+    query.append(("d", "404"))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+
+def read_data_picture(uri: str, max_bytes: int) -> tuple[str, bytes]:
+    """The media type and bytes of a ``data:`` picture; raises
+    :class:`NoPicture` for SVG and :class:`PictureRefused` for the rest."""
+
+    header, comma, payload = uri[5:].partition(",")
+    if not comma:
+        raise PictureRefused("a data: picture without data")
+    params = [part.strip().lower() for part in header.split(";")]
+    kind = params[0] or "text/plain"
+    if kind == _SVG:
+        raise NoPicture("an SVG picture (generated initials) is not used")
+    if kind not in DATA_PICTURE_TYPES:
+        raise PictureRefused(f"a data: picture of type {kind[:40]!r} is not taken")
+    if "base64" not in params[1:]:
+        raise PictureRefused("a data: picture must be base64")
+    # Refused before decoding: base64 is 4 characters per 3 bytes.
+    if len(payload) > (max_bytes + 2) // 3 * 4:
+        raise PictureRefused(f"the data: picture is larger than {max_bytes} bytes")
+    try:
+        data = base64.b64decode(payload, validate=True)
+    except (binascii.Error, ValueError):
+        raise PictureRefused("the data: picture is not valid base64") from None
+    if len(data) > max_bytes:
+        raise PictureRefused(f"the data: picture is larger than {max_bytes} bytes")
+    return kind, data
 
 
 def has_picture_columns(identity_model: type) -> bool:
@@ -60,6 +138,8 @@ def has_picture_columns(identity_model: type) -> bool:
 
 
 def _host(url: str) -> str:
+    if _is_data(url):
+        return "a data: URI"
     try:
         return urlsplit(url).hostname or "(no host)"
     except ValueError:
@@ -75,10 +155,14 @@ class PictureFetcher:
     timeout_seconds: float = PICTURE_TIMEOUT_SECONDS
     max_bytes: int = PICTURE_MAX_BYTES
     max_redirects: int = PICTURE_MAX_REDIRECTS
+    # The policy's resolver, for tests (a Gravatar name on a local server).
+    resolve: AddressResolver | None = None
 
     async def fetch(self, url: str) -> bytes:
-        """The picture's bytes; raises :class:`PictureRefused`."""
+        """The picture's bytes; raises :class:`PictureRefused`, or
+        :class:`NoPicture` for an SVG answer or a Gravatar without one."""
 
+        url = gravatar_without_default(url)
         try:
             async with asyncio.timeout(self.timeout_seconds):
                 return await self._fetch(url)
@@ -125,7 +209,7 @@ class PictureFetcher:
             raise PictureRefused(f"{host}: the picture URL must use https")
         if parts.username is not None or parts.password is not None:
             raise PictureRefused(f"{host}: the picture URL carries credentials")
-        checked = await self.policy.checked_url(url)
+        checked = await self.policy.checked_url(url, resolve=self.resolve)
         if checked.problem is not None:
             raise PictureRefused(f"refused: {checked.problem}")
         if not checked.addresses:
@@ -138,9 +222,13 @@ class PictureFetcher:
 
     async def _body(self, url: str, answer: httpx.Response) -> bytes:
         host = _host(url)
+        if answer.status_code == 404 and _is_gravatar(url):
+            raise NoPicture("Gravatar has no picture for this account")
         if answer.status_code != 200:
             raise PictureRefused(f"{host} answered {answer.status_code}")
         kind = answer.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if kind == _SVG:
+            raise NoPicture(f"{host} sent an SVG picture, which is not used")
         if not kind.startswith("image/"):
             raise PictureRefused(f"{host} sent {kind or 'no type'}, not an image")
         length = answer.headers.get("content-length")
@@ -154,12 +242,34 @@ class PictureFetcher:
         return bytes(body)
 
 
+def _first_gif_frame(data: bytes) -> bytes:
+    """A GIF's first frame as a PNG (the avatar decoder takes no GIF);
+    anything else as it is."""
+
+    if not data.startswith((b"GIF87a", b"GIF89a")):
+        return data
+    from io import BytesIO
+
+    from PIL import Image
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        with Image.open(BytesIO(data), formats=["GIF"]) as image:
+            width, height = image.size
+            if width * height > _GIF_MAX_PIXELS:
+                raise ValueError("the GIF is too large")
+            frame = image.convert("RGBA")
+    out = BytesIO()
+    frame.save(out, "PNG")
+    return out.getvalue()
+
+
 def _avatar(data: bytes) -> bytes:
     # Imported here: the photos extra (Pillow) is needed only when a picture comes.
     from ..avatars import make_avatar
     from ..photos import Crop
 
-    return make_avatar(data, Crop(0.0, 0.0, 1.0, 1.0))
+    return make_avatar(_first_gif_frame(data), Crop(0.0, 0.0, 1.0, 1.0))
 
 
 @dataclass(frozen=True)
@@ -185,6 +295,7 @@ class PictureSync:
             allow_http=cfg.picture_allow_http,
             timeout_seconds=cfg.picture_timeout_seconds,
             max_bytes=cfg.picture_max_bytes,
+            resolve=getattr(cfg, "picture_resolve", None),
         )
 
     async def after_sign_in(
@@ -196,6 +307,8 @@ class PictureSync:
             return
         try:
             await self._sync(session, user_id, issuer, subject, picture)
+        except NoPicture as exc:
+            logger.info("SSO picture skipped: %s", exc)
         except PictureRefused as exc:
             logger.warning("SSO picture not used: %s", exc)
         except Exception as exc:  # noqa: BLE001  (a picture never fails a sign-in)
@@ -227,8 +340,15 @@ class PictureSync:
     async def _sync(
         self, session: AsyncSession, user_id: Any, issuer: str, subject: str, picture: str
     ) -> None:
-        if len(picture) > PICTURE_URL_MAX_LENGTH:
+        inline: bytes | None = None
+        if _is_data(picture):
+            kind, inline = read_data_picture(picture, self.config.picture_max_bytes)
+            # The URI can be far longer than the column: its fingerprint stands for it.
+            source = f"data:{kind};sha256={hashlib.sha256(inline).hexdigest()}"
+        elif len(picture) > PICTURE_URL_MAX_LENGTH:
             raise PictureRefused(f"{_host(picture)}: the picture URL is too long")
+        else:
+            source = picture
         async with SQLAlchemyUnitOfWork(session) as uow:
             identity, current = await self._state(uow.session, user_id, issuer, subject)
         if identity is None or identity.user_id != user_id:
@@ -236,9 +356,9 @@ class PictureSync:
         if current is not None:
             if current != identity.picture_sha256:
                 return  # The user's own picture.
-            if identity.picture_url == picture:
+            if identity.picture_url == source:
                 return  # The provider's picture, as it was.
-        data = await self.fetcher.fetch(picture)
+        data = inline if inline is not None else await self.fetcher.fetch(picture)
         try:
             image = await anyio.to_thread.run_sync(_avatar, data)
         except Exception:
@@ -258,7 +378,7 @@ class PictureSync:
             await uow.session.execute(
                 update(identity_model)
                 .where(identity_model.issuer == issuer, identity_model.subject == subject)
-                .values(picture_url=picture, picture_sha256=digest)
+                .values(picture_url=source, picture_sha256=digest)
             )
             await uow.commit()
 
@@ -267,6 +387,10 @@ __all__ = [
     "PICTURE_MAX_BYTES",
     "PICTURE_MAX_REDIRECTS",
     "PICTURE_TIMEOUT_SECONDS",
+    "DATA_PICTURE_TYPES",
+    "NoPicture",
+    "gravatar_without_default",
+    "read_data_picture",
     "PictureFetcher",
     "PictureRefused",
     "PictureSync",
