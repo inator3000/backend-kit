@@ -145,7 +145,10 @@ the userinfo endpoint).
     initials the app shows without a picture, and SVG can carry script.
   - A Gravatar URL (`gravatar.com` and its subdomains) is asked with `d=404`
     (replacing any `d`/`default`), so an address without a Gravatar is a 404,
-    which counts as no picture, instead of Gravatar's default image.
+    which counts as no picture, instead of Gravatar's default image. An
+    answer of no picture is remembered for the day (UTC): the same URL is not
+    asked again until the next, so an account without a Gravatar does not
+    wait for Gravatar at every sign-in.
   - A GIF becomes its first frame.
 
 Authentik's default `profile` scope sends `picture` from its *Avatars*

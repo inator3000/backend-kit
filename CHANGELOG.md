@@ -21,6 +21,8 @@ migration; nothing to change in an application.
   logged as a warning (2.23.0 warned "not a picture").
 - A Gravatar URL is fetched with `d=404`, so an address without a Gravatar
   is no picture instead of Gravatar's default image becoming the avatar.
+  No picture is remembered for the day (UTC) on the identity's
+  `picture_url`, so the same URL is asked at most once a day.
 - A GIF picture becomes its first frame (the upload decoder takes no GIF).
 - docs/oidc.md said Authentik's default `profile` scope sends no `picture`;
   it does, from its Avatars setting.

@@ -36,7 +36,8 @@ What a provider such as Authentik sends besides an ``https`` URL:
   the account's own initials already show without a picture, and SVG can
   carry script. So does a Gravatar address with no picture behind it: the
   kit asks Gravatar with ``d=404``, so its default image is a 404, not a
-  picture. No picture is not a warning; the previous avatar stays.
+  picture. No picture is not a warning; the previous avatar stays, and the
+  same URL is not asked again the same day (UTC).
 - A GIF (a Gravatar upload may be one) is its first frame.
 """
 
@@ -47,6 +48,7 @@ import base64
 import binascii
 import hashlib
 import logging
+import time
 import warnings
 from dataclasses import dataclass
 from typing import Any
@@ -82,6 +84,16 @@ class PictureRefused(Exception):
 class NoPicture(Exception):
     """What was sent is no picture to use (SVG, a Gravatar without one):
     like a sign-in without ``picture``, not a failure."""
+
+
+def _day() -> int:
+    return int(time.time() // 86400)
+
+
+def _no_picture_mark(source: str) -> str:
+    """What ``picture_url`` holds after ``source`` answered no picture today."""
+
+    return f"none:{_day()}:{hashlib.sha256(source.encode()).hexdigest()}"
 
 
 def _is_data(url: str) -> bool:
@@ -358,7 +370,23 @@ class PictureSync:
                 return  # The user's own picture.
             if identity.picture_url == source:
                 return  # The provider's picture, as it was.
-        data = inline if inline is not None else await self.fetcher.fetch(picture)
+        if identity.picture_url == _no_picture_mark(source):
+            return  # Asked today: there is no picture behind this URL.
+        try:
+            data = inline if inline is not None else await self.fetcher.fetch(picture)
+        except NoPicture:
+            # Remembered for the day, so an account without a Gravatar does
+            # not wait for Gravatar at every sign-in; picture_sha256 stays,
+            # so a provider avatar already shown is still the provider's.
+            async with SQLAlchemyUnitOfWork(session) as uow:
+                identity_model = self.identity_model
+                await uow.session.execute(
+                    update(identity_model)
+                    .where(identity_model.issuer == issuer, identity_model.subject == subject)
+                    .values(picture_url=_no_picture_mark(source))
+                )
+                await uow.commit()
+            raise
         try:
             image = await anyio.to_thread.run_sync(_avatar, data)
         except Exception:

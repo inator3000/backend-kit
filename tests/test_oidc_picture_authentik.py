@@ -172,3 +172,39 @@ async def test_only_gravatar_urls_are_rewritten():
         == "https://secure.gravatar.com/avatar/h?size=158&d=404"
     )
     assert gravatar_without_default("https://gravatar.com/avatar/h") == "https://gravatar.com/avatar/h?d=404"
+
+
+async def test_an_address_without_a_gravatar_is_asked_once_a_day(tmp_path, server, monkeypatch):
+    from inator_backend_kit.oidc import pictures
+
+    sso, base = await _gravatar(tmp_path, server)
+    server.routes["/avatar/none"] = (404, {}, b"")
+    url = f"{base}/avatar/none"
+    for _ in range(2):
+        await (await _sign_in(sso, url))[2].aclose()
+    assert server.hits["/avatar/none"] == 1
+    # The next day it is asked again: the address may have a Gravatar now.
+    today = pictures._day()
+    monkeypatch.setattr(pictures, "_day", lambda: today + 1)
+    server.image("/avatar/none", BLUE)
+    me, headers, browser = await _sign_in(sso, url)
+    async with _closing(browser):
+        assert await _colour(browser, headers, me) == "blue"
+    assert server.hits["/avatar/none"] == 2
+
+
+async def test_no_gravatar_keeps_the_provider_avatar_the_provider_s(tmp_path, server):
+    # A provider avatar already shown stays the provider's after a "no
+    # picture" answer: a later picture still replaces it.
+    sso, base = await _gravatar(tmp_path, server)
+    server.image("/avatar/a", RED)
+    await (await _sign_in(sso, f"{base}/avatar/a"))[2].aclose()
+    server.routes["/avatar/a"] = (404, {}, b"")
+    await (await _sign_in(sso, f"{base}/avatar/a"))[2].aclose()
+    assert server.hits["/avatar/a"] == 1  # Same URL as the stored picture: not asked.
+    # An unknown Gravatar path answers 404: no picture, remembered.
+    await (await _sign_in(sso, f"{base}/avatar/gone"))[2].aclose()
+    server.image("/avatar/b", BLUE)
+    me, headers, browser = await _sign_in(sso, f"{base}/avatar/b")
+    async with _closing(browser):
+        assert await _colour(browser, headers, me) == "blue"
