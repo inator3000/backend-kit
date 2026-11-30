@@ -35,6 +35,7 @@ from inator_backend_kit.oidc import (
     BrowserSessionOidcMixin,
     OidcConfig,
     OidcIdentityPictureMixin,
+    OidcIdentityRolesMixin,
     ProviderSettings,
     UUIDv7OidcIdentityMixin,
 )
@@ -58,6 +59,12 @@ class User(UUIDv7AuthUserMixin, AdminUserFieldsMixin, Base):
 
 class BrowserSession(UUIDv7BrowserSessionMixin, Base):
     __tablename__ = "browser_sessions"
+
+
+class RolesOidcIdentity(UUIDv7OidcIdentityMixin, OidcIdentityRolesMixin, Base):
+    """An identity table that remembers an admin role the groups gave."""
+
+    __tablename__ = "roles_oidc_identities"
 
 
 class SsoBrowserSession(

@@ -20,6 +20,17 @@
 - ``OIDC_SYNC_EMAIL``: ``on`` makes each single sign-on copy the provider's
   verified email (``email_verified`` true) to the account, unless another
   account already has that address; off by default.
+- ``OIDC_GROUPS_CLAIM``: the ID token claim that lists the account's groups
+  at the provider (default ``groups``, which Authentik sends with the
+  ``profile`` scope). Read only when one of the two below is set.
+- ``OIDC_ADMIN_GROUPS``: comma-separated group names. Set, each single
+  sign-on makes a member an admin and takes the admin role from a
+  non-member whose role came from these groups (``roles``). Unset: admins
+  are not managed by single sign-on.
+- ``OIDC_ALLOWED_GROUPS``: comma-separated group names. Set, a single
+  sign-on of an account in none of them (nor in ``OIDC_ADMIN_GROUPS``) is
+  refused with ``sso_error=not_allowed``. Unset: anyone the provider lets
+  through.
 - ``OIDC_LOGOUT_AT_PROVIDER``: on by default: signing out of a session that
   single sign-on started also sends the browser to the provider's
   ``end_session_endpoint`` (``logout``), so the provider can end its own
@@ -57,6 +68,11 @@ SYNC_PICTURE_ENV = "OIDC_SYNC_PICTURE"
 PICTURE_ALLOW_HTTP_ENV = "OIDC_PICTURE_ALLOW_HTTP"
 LOGOUT_AT_PROVIDER_ENV = "OIDC_LOGOUT_AT_PROVIDER"
 SYNC_EMAIL_ENV = "OIDC_SYNC_EMAIL"
+GROUPS_CLAIM_ENV = "OIDC_GROUPS_CLAIM"
+ADMIN_GROUPS_ENV = "OIDC_ADMIN_GROUPS"
+ALLOWED_GROUPS_ENV = "OIDC_ALLOWED_GROUPS"
+DEFAULT_GROUPS_CLAIM = "groups"
+GROUP_NAME_MAX_LENGTH = 255
 PICTURE_POLICY_PREFIX = "OIDC_PICTURE"
 
 DEFAULT_SLUG = "sso"
@@ -104,6 +120,24 @@ class SsoSettings:
     picture_allow_http: bool = False
     logout_at_provider: bool = True
     sync_email: bool = False
+    groups_claim: str = DEFAULT_GROUPS_CLAIM
+    admin_groups: frozenset[str] | None = None
+    allowed_groups: frozenset[str] | None = None
+
+
+def group_names(environ: Mapping[str, str], name: str) -> frozenset[str] | None:
+    """A comma-separated list of group names; None when unset or empty."""
+
+    value = environ.get(name, "").strip()
+    if not value:
+        return None
+    names = frozenset(part.strip() for part in value.split(",") if part.strip())
+    if not names:
+        return None
+    too_long = [n for n in names if len(n) > GROUP_NAME_MAX_LENGTH]
+    if too_long:
+        raise ValueError(f"{name}: a group name takes at most {GROUP_NAME_MAX_LENGTH} characters")
+    return names
 
 
 def issuer_problem(issuer: str, *, allow_insecure_issuer: bool = False) -> str | None:
@@ -170,4 +204,14 @@ def sso_settings_from_env(
         picture_allow_http=_switch(env, PICTURE_ALLOW_HTTP_ENV, False),
         logout_at_provider=_switch(env, LOGOUT_AT_PROVIDER_ENV, True),
         sync_email=_switch(env, SYNC_EMAIL_ENV, False),
+        groups_claim=_groups_claim(env),
+        admin_groups=group_names(env, ADMIN_GROUPS_ENV),
+        allowed_groups=group_names(env, ALLOWED_GROUPS_ENV),
     )
+
+
+def _groups_claim(env: Mapping[str, str]) -> str:
+    claim = env.get(GROUPS_CLAIM_ENV, "").strip() or DEFAULT_GROUPS_CLAIM
+    if len(claim) > 64 or not re.fullmatch(r"[A-Za-z0-9_.:/-]+", claim):
+        raise ValueError(f"{GROUPS_CLAIM_ENV} must be a claim name, not {claim!r}")
+    return claim

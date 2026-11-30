@@ -30,9 +30,10 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .._account_state import is_account_disabled
+from .._account_state import is_account_disabled, revoke_unused_invites
 from ..auth import AuthConfig
 from ..ids import entity_id_parser_for_model
+from ..kit_settings import read_instance_settings
 from ..password_login import NO_PASSWORD, PasswordLoginPolicy, has_password
 from ..security import verify_password
 from .config import OidcConfig, safe_next_path
@@ -423,7 +424,10 @@ class OidcService:
                 discovery, provider, client_secret=self._cfg.client_secret, code=code,
                 redirect_uri=self._f.redirect_uri(slug), code_verifier=attempt.code_verifier,
             )
-            verified = await port.verify_id_token(discovery, provider, id_token, nonce=attempt.nonce)
+            verified = await port.verify_id_token(
+                discovery, provider, id_token, nonce=attempt.nonce,
+                groups_claim=self._cfg.groups_claim,
+            )
         except OidcError as exc:
             logger.warning("SSO callback (%s): %s", provider.issuer, exc.reason)
             return fail(exc.code)
@@ -496,6 +500,8 @@ class OidcService:
                 return fail("linked" if linked.user_id == owner.id else "identity_in_use")
             if any(i.issuer == verified.issuer for i in await uow.accounts.identities_of(owner.id)):
                 return fail("already_linked")
+            if not self._allowed(verified):
+                return fail("not_allowed")
             owner_id = owner.id
             try:
                 await uow.accounts.add_identity(
@@ -524,20 +530,26 @@ class OidcService:
                 user = await uow.accounts.user(linked.user_id)
                 if user is None or is_account_disabled(user):
                     return fail("account_disabled")
+                if not self._allowed(verified):
+                    return fail("not_allowed")
+                await self._admin_from_groups(uow, user, linked, verified)
                 linked.last_login_at = now
                 if verified.email is not None:
                     linked.email = verified.email
             else:
+                if not self._allowed(verified):
+                    return fail("not_allowed")
                 if not self._cfg.registration:
                     return fail("not_linked")
                 try:
                     user = await self._register(uow, verified)
                     if user is None:
                         return fail("registration_unavailable")
-                    await uow.accounts.add_identity(
+                    identity = await uow.accounts.add_identity(
                         user_id=user.id, provider=provider.slug, issuer=verified.issuer,
                         subject=verified.subject, email=verified.email, last_login_at=now,
                     )
+                    await self._admin_from_groups(uow, user, identity, verified)
                 except IntegrityError:
                     # A concurrent first sign-in of the same identity, or a name taken meanwhile.
                     return fail("registration_unavailable")
@@ -552,6 +564,61 @@ class OidcService:
         await self._sync_email(user_id, verified)
         await self._sync_picture(user_id, verified)
         return Redirect(slug, attempt.next_path, clear_state=True, session=session)
+
+    def _allowed(self, verified: VerifiedIdentity) -> bool:
+        """Whether ``OIDC_ALLOWED_GROUPS`` lets the identity sign in: unset,
+        or it is in one of them or of ``OIDC_ADMIN_GROUPS``."""
+
+        allowed = self._cfg.allowed_groups
+        if allowed is None:
+            return True
+        admins = self._cfg.admin_groups or frozenset()
+        if (verified.groups or frozenset()) & (allowed | admins):
+            return True
+        logger.info(
+            "SSO refused: the identity is in none of OIDC_ALLOWED_GROUPS (%s)", verified.issuer
+        )
+        return False
+
+    async def _admin_from_groups(
+        self, uow: OidcUnitOfWork, user: Any, identity: Any, verified: VerifiedIdentity
+    ) -> None:
+        """``OIDC_ADMIN_GROUPS`` at a sign-in, in its transaction.
+
+        A member becomes an admin, and the identity remembers the role came
+        from the groups (``admin_from_groups``). A non-member loses only a
+        role so given, and never as the last enabled admin. An admin made
+        any other way (bootstrap, another admin, before the groups were
+        set) is left as it is.
+        """
+
+        groups = self._cfg.admin_groups
+        if groups is None:
+            return
+        if (verified.groups or frozenset()) & groups:
+            if not user.is_admin:
+                user.is_admin = True
+                identity.admin_from_groups = True
+                logger.info("SSO sign-in: account %s is an admin (OIDC_ADMIN_GROUPS)", user.id)
+            return
+        if not identity.admin_from_groups:
+            return
+        if user.is_admin:
+            if not await uow.accounts.another_enabled_admin(user.id):
+                logger.warning(
+                    "SSO sign-in: account %s left OIDC_ADMIN_GROUPS but is the last admin; "
+                    "it stays one until another admin exists",
+                    user.id,
+                )
+                return
+            user.is_admin = False
+            # As when an admin takes the role: an invite made as an admin is
+            # not one a member may make.
+            settings = await read_instance_settings(uow.session, self._f.auth.setting_model)
+            if settings.invite_creators == "admins":
+                await revoke_unused_invites(uow.session, self._f.auth.invite_model, user.id)
+            logger.info("SSO sign-in: account %s is no longer an admin (OIDC_ADMIN_GROUPS)", user.id)
+        identity.admin_from_groups = False
 
     async def _sync_email(self, user_id: Any, verified: VerifiedIdentity) -> None:
         """The provider's verified email as the account's (``sync_email``),

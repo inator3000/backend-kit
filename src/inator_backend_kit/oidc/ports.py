@@ -47,7 +47,13 @@ class OidcProviderPort(Protocol):
     ) -> str: ...
 
     async def verify_id_token(
-        self, discovery: Discovery, provider: ProviderSettings, id_token: str, *, nonce: str
+        self,
+        discovery: Discovery,
+        provider: ProviderSettings,
+        id_token: str,
+        *,
+        nonce: str,
+        groups_claim: str = "groups",
     ) -> VerifiedIdentity: ...
 
     async def verify_logout_token(

@@ -32,6 +32,7 @@ from .models import (
     BrowserSessionOidcMixin,
     IntegerUserOidcIdentityMixin,
     OidcIdentityPictureMixin,
+    OidcIdentityRolesMixin,
     UUIDv7OidcIdentityMixin,
 )
 from .provider import ASYMMETRIC_ALGORITHMS, OidcError, OidcProviderClient
@@ -52,11 +53,14 @@ from .logout import ProviderLogout, provider_logout_for
 from .ports import OidcProviderPort, SessionIssuer
 from .service import OidcFeature, OidcService, Redirect
 from .settings import (
+    ADMIN_GROUPS_ENV,
+    ALLOWED_GROUPS_ENV,
     AUTO_REGISTER_ENV,
     BUTTON_LABEL_ENV,
     CLIENT_ID_ENV,
     CLIENT_SECRET_ENV,
     ENABLED_ENV,
+    GROUPS_CLAIM_ENV,
     ISSUER_ENV,
     LOGOUT_AT_PROVIDER_ENV,
     PASSWORD_LOGIN_ENV,
@@ -71,6 +75,8 @@ from .usernames import normalized_username, transliterate, username_candidates
 
 __all__ = [
     "ASYMMETRIC_ALGORITHMS",
+    "ADMIN_GROUPS_ENV",
+    "ALLOWED_GROUPS_ENV",
     "AUTO_REGISTER_ENV",
     "BREAK_GLASS_ENV",
     "BUTTON_LABEL_ENV",
@@ -78,6 +84,7 @@ __all__ = [
     "CLIENT_ID_ENV",
     "CLIENT_SECRET_ENV",
     "ENABLED_ENV",
+    "GROUPS_CLAIM_ENV",
     "ISSUER_ENV",
     "IntegerUserOidcIdentityMixin",
     "LAST_SIGN_IN_METHOD",
@@ -86,6 +93,7 @@ __all__ = [
     "OidcError",
     "OidcFeature",
     "OidcIdentityPictureMixin",
+    "OidcIdentityRolesMixin",
     "OidcProviderClient",
     "OidcProviderPort",
     "OidcService",

@@ -12,7 +12,12 @@ from ..outbound_targets import AddressResolver, OutboundTargetPolicy, outbound_p
 from ..password_login import PasswordLoginPolicy, break_glass_from_env
 from .pictures import PICTURE_MAX_BYTES, PICTURE_TIMEOUT_SECONDS
 from .provider import OidcProviderClient
-from .settings import PICTURE_POLICY_PREFIX, ProviderSettings, sso_settings_from_env
+from .settings import (
+    DEFAULT_GROUPS_CLAIM,
+    PICTURE_POLICY_PREFIX,
+    ProviderSettings,
+    sso_settings_from_env,
+)
 
 
 @dataclass
@@ -60,6 +65,12 @@ class OidcConfig:
                       sends the browser on to the provider's end-session
                       endpoint (``OIDC_LOGOUT_AT_PROVIDER``, on by default;
                       ``logout``).
+    groups_claim:     the ID token claim listing the account's groups
+                      (``OIDC_GROUPS_CLAIM``, default ``groups``).
+    admin_groups:     groups whose members are admins (``OIDC_ADMIN_GROUPS``);
+                      None: single sign-on does not manage admins (``roles``).
+    allowed_groups:   groups whose members may sign in with single sign-on
+                      (``OIDC_ALLOWED_GROUPS``); None: anyone.
     sync_email:       each single sign-on copies the provider's verified
                       email to the account unless another account has it
                       (``OIDC_SYNC_EMAIL``, off by default).
@@ -86,6 +97,9 @@ class OidcConfig:
     picture_resolve: AddressResolver | None = None
     logout_at_provider: bool = True
     sync_email: bool = False
+    groups_claim: str = DEFAULT_GROUPS_CLAIM
+    admin_groups: frozenset[str] | None = None
+    allowed_groups: frozenset[str] | None = None
 
     def enabled_provider(self, slug: str | None = None) -> ProviderSettings | None:
         """The provider while it is enabled (and named ``slug``, if given)."""
@@ -114,6 +128,9 @@ def oidc_config_from_env(identity_model: type, **overrides: Any) -> OidcConfig:
         "picture_allow_http": settings.picture_allow_http,
         "logout_at_provider": settings.logout_at_provider,
         "sync_email": settings.sync_email,
+        "groups_claim": settings.groups_claim,
+        "admin_groups": settings.admin_groups,
+        "allowed_groups": settings.allowed_groups,
     }
     if "picture_policy" not in overrides:
         try:

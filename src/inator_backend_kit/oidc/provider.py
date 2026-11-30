@@ -111,6 +111,9 @@ class VerifiedIdentity:
     picture: str | None = None
     # The ``sid`` claim: the provider's session this sign-in belongs to.
     sid: str | None = None
+    # The groups claim (``OidcConfig.groups_claim``); None when the token has
+    # none (or not a list of names).
+    groups: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -375,6 +378,7 @@ class OidcProviderClient:
         id_token: str,
         *,
         nonce: str,
+        groups_claim: str = "groups",
     ) -> VerifiedIdentity:
         if len(id_token) > MAX_ID_TOKEN_BYTES:
             raise OidcError(
@@ -399,12 +403,28 @@ class OidcProviderClient:
             raise OidcError("token_invalid", f"signature: {type(exc).__name__}") from exc
         return _checked_identity(
             claims, issuer=discovery.issuer, client_id=provider.client_id,
-            nonce=nonce, now=self.clock(),
+            nonce=nonce, now=self.clock(), groups_claim=groups_claim,
         )
 
 
+def _groups(value: Any) -> frozenset[str] | None:
+    """A list of group names (one name alone counts as a list of one)."""
+
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return None
+    return frozenset(v for v in value if isinstance(v, str) and v)
+
+
 def _checked_identity(
-    claims: dict[str, Any], *, issuer: str, client_id: str, nonce: str, now: float
+    claims: dict[str, Any],
+    *,
+    issuer: str,
+    client_id: str,
+    nonce: str,
+    now: float,
+    groups_claim: str = "groups",
 ) -> VerifiedIdentity:
     def refuse(reason: str) -> OidcError:
         return OidcError("token_invalid", reason)
@@ -444,6 +464,7 @@ def _checked_identity(
         name=name if isinstance(name, str) else None,
         picture=picture if isinstance(picture, str) and picture else None,
         sid=sid if isinstance(sid, str) and 0 < len(sid) <= 255 else None,
+        groups=_groups(claims.get(groups_claim)),
     )
 
 

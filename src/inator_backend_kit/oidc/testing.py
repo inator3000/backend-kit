@@ -114,6 +114,8 @@ class FakeOidcProvider:
         preferred_username: str | None = "fake-user",
         deny: bool = False,
         sid: str | None = None,
+        groups: list[str] | None = None,
+        groups_claim: str = "groups",
     ) -> str:
         """The callback URL a browser would be sent to after signing in here."""
 
@@ -131,6 +133,9 @@ class FakeOidcProvider:
             # Authentik's: a digest of its own session, the same in the
             # logout token that ends it.
             claims["sid"] = sid
+        if groups is not None:
+            # Authentik sends the account's group names with ``profile``.
+            claims[groups_claim] = groups
         if email is not None:
             claims["email"] = email
             claims["email_verified"] = email_verified

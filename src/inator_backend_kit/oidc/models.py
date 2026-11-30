@@ -12,6 +12,7 @@ from ..oidc_models import (
     BrowserSessionOidcMixin,
     IntegerUserOidcIdentityMixin,
     OidcIdentityPictureMixin,
+    OidcIdentityRolesMixin,
     UUIDv7OidcIdentityMixin,
 )
 
@@ -19,5 +20,6 @@ __all__ = [
     "BrowserSessionOidcMixin",
     "IntegerUserOidcIdentityMixin",
     "OidcIdentityPictureMixin",
+    "OidcIdentityRolesMixin",
     "UUIDv7OidcIdentityMixin",
 ]

@@ -108,3 +108,40 @@ def test_email_sync_is_off_unless_the_environment_switches_it_on(monkeypatch):
     monkeypatch.setenv("OIDC_CLIENT_ID", "thing")
     monkeypatch.setenv("OIDC_SYNC_EMAIL", "yes")
     assert oidc_config_from_env(object).sync_email is True
+
+
+def test_groups_are_not_managed_unless_named():
+    settings = sso_settings_from_env({"OIDC_ISSUER": ISSUER, "OIDC_CLIENT_ID": "thing"})
+    assert (settings.groups_claim, settings.admin_groups, settings.allowed_groups) == (
+        "groups", None, None,
+    )
+    assert sso_settings_from_env({"OIDC_ADMIN_GROUPS": " , "}).admin_groups is None
+
+
+def test_group_lists_are_comma_separated_names(monkeypatch):
+    settings = sso_settings_from_env(
+        {
+            "OIDC_ADMIN_GROUPS": "inator-admins, authentik Admins ,",
+            "OIDC_ALLOWED_GROUPS": "family",
+            "OIDC_GROUPS_CLAIM": "roles",
+        }
+    )
+    assert settings.admin_groups == frozenset({"inator-admins", "authentik Admins"})
+    assert settings.allowed_groups == frozenset({"family"})
+    assert settings.groups_claim == "roles"
+    monkeypatch.setenv("OIDC_ISSUER", ISSUER)
+    monkeypatch.setenv("OIDC_CLIENT_ID", "thing")
+    monkeypatch.setenv("OIDC_ALLOWED_GROUPS", "a,b")
+    assert oidc_config_from_env(object).allowed_groups == frozenset({"a", "b"})
+
+
+@pytest.mark.parametrize(
+    ("env", "named"),
+    [
+        ({"OIDC_GROUPS_CLAIM": "a claim"}, "OIDC_GROUPS_CLAIM"),
+        ({"OIDC_ADMIN_GROUPS": "x" * 256}, "OIDC_ADMIN_GROUPS"),
+    ],
+)
+def test_a_groups_setting_that_cannot_be_used_stops_startup_naming_it(env, named):
+    with pytest.raises(ValueError, match=named):
+        sso_settings_from_env(env)
