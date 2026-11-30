@@ -265,6 +265,7 @@ jobs:
         tests/test_migration_lock_timeout_postgres.py
         tests/test_database_locale_postgres.py
         tests/test_testing_postgres.py
+        tests/test_testing_schema_postgres.py
         tests/test_testing_migrated_postgres.py
         tests/test_leases_postgres.py
         tests/test_notifications_postgres.py

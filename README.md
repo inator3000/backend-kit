@@ -2143,7 +2143,7 @@ PostgreSQL switch:
 - `postgres_schema_database`: a scratch database of the test's own that
   already holds the application's schema and no rows. The schema is built
   once per session (per xdist worker) into a template; each test gets a
-  copy (`CREATE DATABASE ... TEMPLATE`, a file copy instead of every
+  copy (`CREATE DATABASE ... TEMPLATE`, a block copy instead of every
   `CREATE TABLE` again), so rows and schema changes a test leaves never
   reach the next. Name the builder in `conftest.py`:
 

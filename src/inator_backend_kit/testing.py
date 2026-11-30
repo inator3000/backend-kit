@@ -193,9 +193,11 @@ def create_test_database(
 
     With ``template`` (the name of a database this function made earlier)
     the new database is a copy of that one instead, tables and rows
-    included: ``CREATE DATABASE ... TEMPLATE``, which copies files and needs
-    no connection to the template while it runs. The copy keeps the
-    template's encoding and locale, so it is not checked again.
+    included: ``CREATE DATABASE ... TEMPLATE`` copies the template's blocks
+    (the default ``WAL_LOG`` strategy: no ``CREATE TABLE`` runs again, and
+    no checkpoint is forced) and needs no connection to the template while
+    it runs. The copy keeps the template's encoding and locale, so it is not
+    checked again.
 
     The database is created as a plain ``CREATE DATABASE`` would make it
     (the server's ``template1``, encoding and locale) when that database
@@ -302,8 +304,8 @@ class ScratchDatabases:
     """The scratch databases of one test session (one xdist worker).
 
     Every database it hands out is a copy of a template it built once:
-    ``CREATE DATABASE ... TEMPLATE`` copies files, where building a schema
-    runs every ``CREATE TABLE`` again. The empty template is a plain
+    ``CREATE DATABASE ... TEMPLATE`` copies the template's blocks, where
+    building a schema runs every ``CREATE TABLE`` again. The empty template is a plain
     :func:`create_test_database`; a schema template is that, then the
     builder. A template takes no connections (``ALLOW_CONNECTIONS false``),
     so nothing can change it or keep it from being copied.
@@ -406,9 +408,13 @@ class ScratchDatabases:
                 drop_test_database(server.set(database=name), self.server_url)
             except BaseException as failure:
                 self._failures.append(failure)
-        if self._failures:
-            failure, self._failures = self._failures[0], []
-            raise failure
+        failures, self._failures = self._failures, []
+        if len(failures) == 1:
+            raise failures[0]
+        if failures:
+            raise BaseExceptionGroup(
+                f"{len(failures)} scratch databases could not be dropped", failures
+            )
 
 
 @pytest.fixture(scope="session")

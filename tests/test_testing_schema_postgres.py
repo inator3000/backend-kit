@@ -9,11 +9,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.engine import make_url
 
-from inator_backend_kit.testing import (
-    ScratchDatabases,
-    metadata_schema_builder,
-    postgres_test_url,
-)
+from inator_backend_kit.testing import ScratchDatabases, metadata_schema_builder
 
 pytest_plugins = ["inator_backend_kit.testing"]
 
@@ -101,10 +97,58 @@ def test_each_test_gets_the_schema_with_nothing_in_it(
     _seen.append(name)
 
 
-def test_the_schema_was_built_once_for_the_session() -> None:
-    if postgres_test_url() is None:
-        pytest.skip("INATOR_TEST_POSTGRES_URL is not set")
+def test_the_session_template_serves_every_test(postgres_schema_database: str) -> None:
+    assert _scalar(postgres_schema_database, "SELECT count(*) FROM notes") == 0
     assert len(builds) == 1
+
+
+def test_a_schema_is_built_once_however_many_copies(postgres_url: str) -> None:
+    made: list[str] = []
+
+    def counting(database_url: str) -> None:
+        made.append(database_url)
+        _build(database_url)
+
+    databases = ScratchDatabases(postgres_url)
+    try:
+        copies = [databases.create(counting) for _ in range(3)]
+        for copy in copies:
+            databases.discard(copy)
+    finally:
+        databases.close()
+
+    assert len(made) == 1
+    assert len(set(copies)) == 3
+
+
+def test_a_builder_that_keeps_a_connection_open_still_gives_copies(
+    postgres_url: str,
+) -> None:
+    # An application's builder on a pooled engine it never disposes leaves a
+    # connection to the template open; copying a database someone is
+    # connected to fails with "being accessed by other users".
+    kept: list[tuple[sa.Engine, sa.Connection]] = []
+
+    def leaky(database_url: str) -> None:
+        _build(database_url)
+        engine = _sync(database_url)
+        connection = engine.connect()
+        connection.execute(sa.text("SELECT 1"))
+        kept.append((engine, connection))
+
+    databases = ScratchDatabases(postgres_url)
+    try:
+        copy = databases.create(leaky)
+        assert _scalar(copy, "SELECT count(*) FROM notes") == 0
+        databases.discard(copy)
+    finally:
+        databases.close()
+        for engine, connection in kept:
+            try:
+                connection.close()
+            except sa.exc.DBAPIError:
+                pass  # the template's connections were ended
+            engine.dispose()
 
 
 def test_an_empty_database_is_empty_beside_a_schema_template(
@@ -164,10 +208,21 @@ def test_a_failing_builder_leaves_no_template_behind(postgres_url: str) -> None:
     assert _databases(postgres_url, made) == 0
 
 
+def _not_plain(postgres_url: str, name: str) -> str:
+    return make_url(postgres_url).set(database=name).render_as_string(hide_password=False)
+
+
 def test_a_failed_drop_is_reported_when_the_session_closes(postgres_url: str) -> None:
     databases = ScratchDatabases(postgres_url)
-    databases.discard(
-        make_url(postgres_url).set(database="Not Plain").render_as_string(hide_password=False)
-    )
+    databases.discard(_not_plain(postgres_url, "Not Plain"))
     with pytest.raises(ValueError, match="plain lowercase"):
         databases.close()
+
+
+def test_every_failed_drop_is_reported(postgres_url: str) -> None:
+    databases = ScratchDatabases(postgres_url)
+    databases.discard(_not_plain(postgres_url, "Not Plain"))
+    databases.discard(_not_plain(postgres_url, "Also Not"))
+    with pytest.raises(BaseExceptionGroup, match="2 scratch databases") as raised:
+        databases.close()
+    assert len(raised.value.exceptions) == 2
