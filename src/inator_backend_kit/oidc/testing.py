@@ -21,6 +21,7 @@ token that must be refused (wrong audience, nonce, key, algorithm...).
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -71,6 +72,8 @@ class FakeOidcProvider:
     access_token_with_claims: bool = False
     # Make an endpoint fail: {"discovery": 500, "token": 400, ...}.
     failures: dict[str, int] = field(default_factory=dict)
+    # Make an endpoint answer only after so many seconds: {"discovery": 30}.
+    delays: dict[str, float] = field(default_factory=dict)
     discovery_overrides: dict[str, Any] = field(default_factory=dict)
     requests: list[httpx.Request] = field(default_factory=list)
     _codes: dict[str, _Grant] = field(default_factory=dict)
@@ -81,7 +84,19 @@ class FakeOidcProvider:
 
     @property
     def transport(self) -> httpx.MockTransport:
-        return httpx.MockTransport(self._handle)
+        return httpx.MockTransport(self._handle_async)
+
+    async def _handle_async(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.rstrip("/")
+        base_path = urlsplit(self.base).path
+        endpoint = {
+            base_path + "/.well-known/openid-configuration": "discovery",
+            base_path + "/jwks": "jwks",
+            base_path + "/token": "token",
+        }.get(path)
+        if endpoint in self.delays:
+            await asyncio.sleep(self.delays[endpoint])
+        return self._handle(request)
 
     def jwks(self) -> dict[str, Any]:
         return KeySet([self.key]).as_dict(private=False)

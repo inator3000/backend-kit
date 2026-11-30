@@ -47,7 +47,7 @@ from ..dependency_error_responses import (
 from ..http_error_responses import application_error_responses
 from ..ids import entity_id_parser_for_model
 from ..rate_limit import SlidingWindowRateLimiter
-from .config import OidcConfig, password_login_policy_for
+from .config import OidcConfig, password_login_policy_for, provider_client_for
 from .contracts import (
     AdminSsoOut,
     AdminSsoTestOut,
@@ -107,6 +107,7 @@ def create_oidc_routers(
     auth_prefix: str = "/auth",
     admin_prefix: str = "/admin",
     avatar_model: type | None = None,
+    provider_client: OidcProviderClient | None = None,
 ) -> tuple[APIRouter, APIRouter, APIRouter]:
     browser = auth.browser_session
     if browser is None or browser.session_model is None:
@@ -138,9 +139,7 @@ def create_oidc_routers(
         oidc=oidc,
         auth=auth,
         policy=auth.password_login_policy or password_login_policy_for(oidc, U),
-        provider=OidcProviderClient(
-            transport=oidc.transport, clock=oidc.clock, allow_insecure=oidc.allow_insecure_issuer
-        ),
+        provider=provider_client or provider_client_for(oidc),
         new_session=runtime.new_session,
         state_key=state_signing_key(auth.security.secret),
         redirect_uri=lambda slug: origin + callback_path(slug),

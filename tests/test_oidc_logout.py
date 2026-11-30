@@ -9,9 +9,12 @@ out of the application only, as before.
 
 from __future__ import annotations
 
+import time
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+
+from inator_backend_kit.oidc import logout, provider
 
 from inator_backend_kit.oidc.testing import FakeOidcProvider
 
@@ -92,10 +95,12 @@ async def test_a_provider_without_an_end_session_endpoint_signs_out_of_the_appli
         assert await refreshed_user(browser) is None
 
 
-async def test_a_provider_that_cannot_be_reached_does_not_fail_the_sign_out(tmp_path):
+async def test_a_provider_that_cannot_be_reached_does_not_fail_the_sign_out(tmp_path, monkeypatch):
     sso = await _with_linked_admin(tmp_path)
     async with sso.client() as browser:
         await _sign_in_by_sso(sso, browser)
+        # Past the discovery cache's hour, and the provider is down.
+        monkeypatch.setattr(provider, "DISCOVERY_TTL_SECONDS", 0.0)
         sso.idp.failures["discovery"] = 503
         assert (await _logout(browser)).get("provider_logout_url") is None
         assert await refreshed_user(browser) is None
@@ -111,3 +116,35 @@ async def test_a_session_already_ended_is_not_sent_to_the_provider(tmp_path):
         for name, value in cookies.items():
             browser.cookies.set(name, value)
         assert (await _logout(browser)).get("provider_logout_url") is None
+
+
+async def test_a_plain_http_end_session_endpoint_is_not_followed(tmp_path):
+    idp = FakeOidcProvider(discovery_overrides={"end_session_endpoint": "http://idp.test/end-session/"})
+    sso = await _with_linked_admin(tmp_path, idp=idp)
+    async with sso.client() as browser:
+        await _sign_in_by_sso(sso, browser)
+        assert (await _logout(browser)).get("provider_logout_url") is None
+        assert await refreshed_user(browser) is None
+
+
+async def test_a_provider_that_hangs_holds_the_sign_out_only_briefly(tmp_path, monkeypatch):
+    monkeypatch.setattr(logout, "DISCOVERY_TIMEOUT_SECONDS", 0.2)
+    sso = await _with_linked_admin(tmp_path)
+    async with sso.client() as browser:
+        await _sign_in_by_sso(sso, browser)
+        # Past the discovery cache's hour: the sign-out must fetch it again.
+        sso.idp.delays["discovery"] = 30
+        monkeypatch.setattr(provider, "DISCOVERY_TTL_SECONDS", 0.0)
+        started = time.monotonic()
+        assert (await _logout(browser)).get("provider_logout_url") is None
+        assert time.monotonic() - started < 5
+        assert await refreshed_user(browser) is None
+
+
+async def test_the_sign_out_reads_the_discovery_the_sign_in_fetched(tmp_path):
+    sso = await _with_linked_admin(tmp_path)
+    async with sso.client() as browser:
+        await _sign_in_by_sso(sso, browser)
+        # The provider cannot be reached any more, but its discovery is cached.
+        sso.idp.failures["discovery"] = 503
+        assert (await _logout(browser))["provider_logout_url"].startswith(sso.idp.base)

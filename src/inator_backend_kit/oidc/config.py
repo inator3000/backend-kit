@@ -11,6 +11,7 @@ import httpx
 from ..outbound_targets import AddressResolver, OutboundTargetPolicy, outbound_policy_from_env
 from ..password_login import PasswordLoginPolicy, break_glass_from_env
 from .pictures import PICTURE_MAX_BYTES, PICTURE_TIMEOUT_SECONDS
+from .provider import OidcProviderClient
 from .settings import PICTURE_POLICY_PREFIX, ProviderSettings, sso_settings_from_env
 
 
@@ -116,6 +117,15 @@ def oidc_config_from_env(identity_model: type, **overrides: Any) -> OidcConfig:
             raise ValueError(str(exc)) from None
     values.update(overrides)
     return OidcConfig(identity_model=identity_model, **values)
+
+
+def provider_client_for(oidc: OidcConfig) -> OidcProviderClient:
+    """The application's one client of the provider: its discovery and JWKS
+    caches serve sign-in and sign-out alike."""
+
+    return OidcProviderClient(
+        transport=oidc.transport, clock=oidc.clock, allow_insecure=oidc.allow_insecure_issuer
+    )
 
 
 def password_login_policy_for(oidc: OidcConfig, user_model: type) -> PasswordLoginPolicy:

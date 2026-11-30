@@ -34,7 +34,12 @@ from .models import (
     UUIDv7OidcIdentityMixin,
 )
 from .provider import ASYMMETRIC_ALGORITHMS, OidcError, OidcProviderClient
-from .config import OidcConfig, oidc_config_from_env, password_login_policy_for
+from .config import (
+    OidcConfig,
+    oidc_config_from_env,
+    password_login_policy_for,
+    provider_client_for,
+)
 from .errors import (
     LAST_SIGN_IN_METHOD,
     SSO_ERROR_CATALOG,
@@ -99,6 +104,7 @@ __all__ = [
     "normalized_username",
     "oidc_config_from_env",
     "password_login_policy_for",
+    "provider_client_for",
     "provider_logout_for",
     "sso_settings_from_env",
     "transliterate",

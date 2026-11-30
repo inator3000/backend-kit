@@ -462,13 +462,19 @@ def create_auth_bundle(
     )
     password_login_policy: PasswordLoginPolicy | None = None
     provider_logout: Any = None
+    provider_client: Any = None
     if oidc is not None:
         # Imported here: the oidc extra (Authlib) is needed only by its users.
-        from .oidc import password_login_policy_for, provider_logout_for
+        from .oidc import password_login_policy_for, provider_client_for, provider_logout_for
 
         password_login_policy = password_login_policy_for(oidc, user_model)
+        # One client of the provider: sign-in warms the discovery cache the
+        # sign-out reads.
+        provider_client = provider_client_for(oidc)
         provider_logout = provider_logout_for(
-            oidc, browser_session.public_origin if browser_session is not None else None
+            oidc,
+            browser_session.public_origin if browser_session is not None else None,
+            client=provider_client,
         )
     auth_config = AuthConfig(
         user_model=user_model,
@@ -511,7 +517,9 @@ def create_auth_bundle(
         from .oidc import create_oidc_routers
 
         # The provider's picture becomes the avatar in the same table.
-        sso_routers = create_oidc_routers(oidc, auth_config, avatar_model=avatar_model)
+        sso_routers = create_oidc_routers(
+            oidc, auth_config, avatar_model=avatar_model, provider_client=provider_client
+        )
     return AuthBundle(
         auth_router=create_auth_router(auth_config, prefix="/auth"),
         sso_routers=sso_routers,

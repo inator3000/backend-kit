@@ -33,14 +33,21 @@ page once that URI is registered with it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from urllib.parse import urlencode
 
-from .config import OidcConfig
+from .config import OidcConfig, provider_client_for
 from .provider import OidcError, OidcProviderClient
 
 logger = logging.getLogger(__name__)
+
+# The sign-out has ended the application's session already: a provider that
+# hangs may hold its answer this long and no longer. Discovery is normally
+# cached from the sign-in (one client per application), so this is the rare
+# cold fetch.
+DISCOVERY_TIMEOUT_SECONDS = 3.0
 
 
 @dataclass
@@ -50,15 +57,14 @@ class ProviderLogout:
     oidc: OidcConfig
     # The application's public origin (``BROWSER_SESSION_PUBLIC_ORIGIN``).
     origin: str
-    client: OidcProviderClient = field(init=False)
+    # The application's client of the provider (``provider_client_for``),
+    # shared with sign-in; None makes one.
+    client: OidcProviderClient | None = None
 
     def __post_init__(self) -> None:
         self.origin = self.origin.rstrip("/")
-        self.client = OidcProviderClient(
-            transport=self.oidc.transport,
-            clock=self.oidc.clock,
-            allow_insecure=self.oidc.allow_insecure_issuer,
-        )
+        if self.client is None:
+            self.client = provider_client_for(self.oidc)
 
     @property
     def post_logout_redirect_uri(self) -> str:
@@ -74,10 +80,17 @@ class ProviderLogout:
         provider = self.oidc.enabled_provider()
         if provider is None or not self.oidc.logout_at_provider:
             return None
+        assert self.client is not None
+        timeout = DISCOVERY_TIMEOUT_SECONDS
         try:
-            discovery = await self.client.discover(provider.issuer)
+            discovery = await asyncio.wait_for(self.client.discover(provider.issuer), timeout)
         except OidcError as exc:
             logger.warning("SSO sign-out (%s): %s", provider.issuer, exc.reason)
+            return None
+        except TimeoutError:
+            logger.warning(
+                "SSO sign-out (%s): discovery took over %.1f s", provider.issuer, timeout
+            )
             return None
         endpoint = discovery.end_session_endpoint
         if endpoint is None:
@@ -91,9 +104,11 @@ class ProviderLogout:
         return f"{endpoint}{'&' if '?' in endpoint else '?'}{query}"
 
 
-def provider_logout_for(oidc: OidcConfig, public_origin: str | None) -> ProviderLogout | None:
+def provider_logout_for(
+    oidc: OidcConfig, public_origin: str | None, *, client: OidcProviderClient | None = None
+) -> ProviderLogout | None:
     """The sign-out step at the provider, or None where there can be none."""
 
     if public_origin is None:
         return None
-    return ProviderLogout(oidc=oidc, origin=public_origin)
+    return ProviderLogout(oidc=oidc, origin=public_origin, client=client)
