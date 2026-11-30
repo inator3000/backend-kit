@@ -366,3 +366,92 @@ async def test_the_environment_switches_it_off(monkeypatch):
     policy = oidc_config_from_env(Identity).picture_policy
     assert policy.address_problem(ipaddress.ip_address("192.168.1.7")) is None
     assert policy.address_problem(ipaddress.ip_address("10.0.0.7")) is not None
+
+
+# -- where the avatar came from (``avatar_source`` in /auth/me) ----------------
+
+
+def _source(me: dict[str, Any]) -> tuple[str | None, str | None]:
+    return me["avatar_source"], me["avatar_sso_label"]
+
+
+async def test_a_synced_picture_says_it_comes_from_the_provider(tmp_path, server):
+    sso, _ = await _deploy(tmp_path)
+    me, _, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    await browser.aclose()
+    assert me["avatar"] is not None
+    assert _source(me) == ("sso", "Authentik")
+
+
+async def test_the_provider_is_named_by_its_button_label(tmp_path, server):
+    sso, _ = await _deploy(tmp_path, label="Company login")
+    me, _, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    await browser.aclose()
+    assert _source(me) == ("sso", "Company login")
+
+
+async def test_an_uploaded_picture_says_it_was_uploaded(tmp_path, server):
+    sso, _ = await _deploy(tmp_path)
+    url = server.image("/rei.png", RED)
+    me, headers, browser = await _sign_in(sso, url)
+    async with _closing(browser):
+        await _upload(browser, headers, GREEN)
+        me = (await browser.get("/api/auth/me", headers=headers)).json()
+        assert _source(me) == ("upload", None)
+    # The next sign-in keeps the upload, and says so.
+    me, _, browser = await _sign_in(sso, url)
+    await browser.aclose()
+    assert _source(me) == ("upload", None)
+
+
+async def test_removing_the_upload_says_nothing_until_the_provider_one_is_back(tmp_path, server):
+    sso, _ = await _deploy(tmp_path)
+    url = server.image("/rei.png", RED)
+    me, headers, browser = await _sign_in(sso, url)
+    async with _closing(browser):
+        await _upload(browser, headers, GREEN)
+        assert (await browser.delete("/api/auth/avatar", headers=headers)).status_code == 204
+        me = (await browser.get("/api/auth/me", headers=headers)).json()
+        assert me["avatar"] is None
+        assert _source(me) == (None, None)
+    me, _, browser = await _sign_in(sso, url)
+    await browser.aclose()
+    assert _source(me) == ("sso", "Authentik")
+
+
+async def test_an_account_without_a_picture_has_no_source(tmp_path, server):
+    sso, admin = await _deploy(tmp_path)
+    async with sso.client() as http:
+        me = (await http.get("/api/auth/me", headers=admin)).json()
+    assert _source(me) == (None, None)
+
+
+async def test_a_picture_uploaded_before_linking_stays_an_upload(tmp_path, server):
+    sso, admin = await _deploy(tmp_path)
+    sso.idp.id_token_claims["picture"] = server.image("/misaka.png", BLUE)
+    async with sso.client() as http:
+        await _upload(http, admin, GREEN)
+        assert (await link(http, admin, sso.idp, subject="misaka-sub")).status_code == 303
+        me = (await http.get("/api/auth/me", headers=admin)).json()
+    assert _source(me) == ("upload", None)
+
+
+async def test_without_the_picture_columns_every_picture_is_an_upload(tmp_path, server):
+    sso, admin = await _deploy(tmp_path, identity_model=PlainIdentity)
+    async with sso.client() as http:
+        await _upload(http, admin, GREEN)
+        me = (await http.get("/api/auth/me", headers=admin)).json()
+    assert _source(me) == ("upload", None)
+
+
+async def test_the_source_is_in_the_me_schema(tmp_path):
+    # Applications generate their client types from the OpenAPI document.
+    sso, _ = await _deploy(tmp_path)
+    schema = sso.app.openapi()
+    me = schema["paths"]["/api/auth/me"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    name = me["$ref"].rsplit("/", 1)[-1]
+    properties = schema["components"]["schemas"][name]["properties"]
+    source = properties["avatar_source"]
+    assert sorted(v for option in source["anyOf"] for v in option.get("enum", [])) == ["sso", "upload"]
+    assert {"type": "null"} in source["anyOf"]
+    assert {"type": "null"} in properties["avatar_sso_label"]["anyOf"]

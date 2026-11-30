@@ -128,7 +128,8 @@ async def deploy(
     on SQLite in ``tmp_path`` unless ``database_url`` names another database.
 
     ``avatars`` adds the account pictures (``avatar_model``, the avatar
-    routes and ``avatar`` in ``/auth/me``); ``oidc_options`` go to the
+    routes and ``avatar``, ``avatar_source`` and ``avatar_sso_label`` in
+    ``/auth/me``); ``oidc_options`` go to the
     ``OidcConfig``."""
 
     idp = idp or FakeOidcProvider(client_secret=client_secret)
@@ -151,6 +152,11 @@ async def deploy(
         security=SecurityConfig(secret=SECRET),
         browser_session_model=session_model,
     )
+    oidc = OidcConfig(
+        identity_model=identity_model, provider=provider, client_secret=client_secret,
+        registration=registration, password_login=password_login, transport=idp.transport,
+        **oidc_options,
+    )
     bundle = create_auth_bundle(
         user_model=User,
         invite_model=Invite,
@@ -165,12 +171,8 @@ async def deploy(
         registration_rate_limit_per_minute=None,
         login_rate_limit_per_minute=1000,
         avatar_model=UserAvatar if avatars else None,
-        me_extra_fn=avatar_me_extra(UserAvatar) if avatars else None,
-        oidc=(oidc := OidcConfig(
-            identity_model=identity_model, provider=provider, client_secret=client_secret,
-            registration=registration, password_login=password_login, transport=idp.transport,
-            **oidc_options,
-        )),
+        me_extra_fn=avatar_me_extra(UserAvatar, oidc=oidc) if avatars else None,
+        oidc=oidc,
     )
     app = FastAPI()
     setup_inator_app(
