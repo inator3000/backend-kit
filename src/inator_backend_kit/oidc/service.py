@@ -574,7 +574,7 @@ class OidcService:
                     return
                 if (user.email or "").lower() == email.lower():
                     return
-                if await uow.accounts.email_taken(email, other_than=user.id):
+                if await uow.accounts.email_taken(email):
                     logger.warning(
                         "SSO sign-in: the provider's email of account %s is another "
                         "account's; the account keeps its own",
@@ -589,6 +589,13 @@ class OidcService:
                 "SSO sign-in: the provider's email of account %s was taken meanwhile; "
                 "the account keeps its own",
                 user_id,
+            )
+        except Exception as exc:  # an email never fails a sign-in
+            logger.warning(
+                "SSO sign-in: the provider's email of account %s was not stored (%s); "
+                "the account keeps its own",
+                user_id,
+                type(exc).__name__,
             )
 
     async def _sync_picture(self, user_id: Any, verified: VerifiedIdentity) -> None:

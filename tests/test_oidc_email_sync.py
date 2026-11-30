@@ -6,6 +6,9 @@ from __future__ import annotations
 import logging
 
 import pytest
+from sqlalchemy.exc import OperationalError
+
+from inator_backend_kit.oidc.sql import SQLOidcAccounts
 
 from _oidc_deploy import (
     deploy,
@@ -83,3 +86,39 @@ async def test_another_accounts_address_is_never_taken_and_the_sign_in_goes_on(t
 async def test_the_same_address_in_another_letter_case_is_left_as_the_account_has_it(tmp_path):
     sso, _ = await _ready(tmp_path, sync_email=True)
     assert (await _sign_in(sso, email="MISAKA@old.example"))["email"] == "misaka@old.example"
+
+
+async def test_an_address_too_long_to_store_keeps_the_accounts(tmp_path):
+    sso, _ = await _ready(tmp_path, sync_email=True)
+    long_address = "m" * 244 + "@example.org"
+    assert len(long_address) == 256
+    assert (await _sign_in(sso, email=long_address))["email"] == "misaka@old.example"
+
+
+async def test_an_address_taken_meanwhile_keeps_the_accounts_and_the_sign_in_goes_on(
+    tmp_path, monkeypatch
+):
+    sso, admin = await _ready(tmp_path, sync_email=True)
+    other = await invited(sso, admin, "kuroko")
+    async with sso.client() as http:
+        taken = await http.patch("/api/auth/me", json={"email": "kuroko@example.org"}, headers=other)
+        assert taken.status_code == 200, taken.text
+
+    # The check saw the address free; another account took it before the write.
+    async def free(self, email):
+        return False
+
+    monkeypatch.setattr(SQLOidcAccounts, "email_taken", free)
+    assert (await _sign_in(sso, email="kuroko@example.org"))["email"] == "misaka@old.example"
+
+
+async def test_a_database_failure_while_copying_the_email_does_not_fail_the_sign_in(
+    tmp_path, monkeypatch
+):
+    sso, _ = await _ready(tmp_path, sync_email=True)
+
+    async def down(self, email):
+        raise OperationalError("SELECT", {}, Exception("statement timeout"))
+
+    monkeypatch.setattr(SQLOidcAccounts, "email_taken", down)
+    assert (await _sign_in(sso, email="misaka@new.example"))["email"] == "misaka@old.example"

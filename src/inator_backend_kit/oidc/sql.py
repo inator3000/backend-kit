@@ -72,16 +72,14 @@ class SQLOidcAccounts:
         await self._db.delete(identity)
         await self._db.flush()
 
-    async def email_taken(self, email: str, *, other_than: Any | None = None) -> bool:
-        """Whether an account (other than ``other_than``) has ``email``, in
-        any letter case; True where accounts have no email at all."""
+    async def email_taken(self, email: str) -> bool:
+        """Whether an account has ``email``, in any letter case; True where
+        accounts have no email at all."""
 
         U = self._user
         if not hasattr(U, "email"):
             return True
         query = select(U.id).where(func.lower(U.email) == email.lower())
-        if other_than is not None:
-            query = query.where(U.id != other_than)
         return (await self._db.execute(query.limit(1))).first() is not None
 
     async def taken_usernames(self, candidates: Sequence[str]) -> set[str]:
