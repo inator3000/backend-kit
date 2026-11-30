@@ -97,4 +97,24 @@ class OidcIdentityPictureMixin:
     picture_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
 
 
-__all__ = ["IntegerUserOidcIdentityMixin", "OidcIdentityPictureMixin", "UUIDv7OidcIdentityMixin"]
+class BrowserSessionOidcMixin:
+    """The provider's session a browser session belongs to (optional).
+
+    On the application's browser-session model, next to its
+    ``*BrowserSessionMixin``, with a migration that adds the one nullable,
+    indexed column. A single sign-on records the ID token's ``sid`` claim
+    (Authentik's: a digest of its own session) in ``oidc_sid``, and a
+    back-channel logout naming that ``sid`` ends exactly the sessions it
+    started (``inator_backend_kit.oidc.backchannel``). Without it, a logout
+    token ends every session single sign-on started for its ``sub``.
+    """
+
+    oidc_sid: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+
+
+__all__ = [
+    "BrowserSessionOidcMixin",
+    "IntegerUserOidcIdentityMixin",
+    "OidcIdentityPictureMixin",
+    "UUIDv7OidcIdentityMixin",
+]

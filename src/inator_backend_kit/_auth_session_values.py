@@ -36,6 +36,9 @@ class SessionSignIn:
 
     method: str
     provider: str | None = None
+    # The provider's session (the ID token's ``sid``), recorded where the
+    # session model has ``BrowserSessionOidcMixin``.
+    oidc_sid: str | None = None
 
 
 PASSWORD_SIGN_IN = SessionSignIn(SIGN_IN_PASSWORD)

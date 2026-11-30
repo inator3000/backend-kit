@@ -15,6 +15,8 @@ Under ``/auth`` (this module):
 - ``POST /identities/{id}/unlink``: with the current password.
 - ``POST /password/remove``: with the current password, the caller's account
   goes without one (an admin's reset code gives it one again).
+- ``POST /oidc/{slug}/backchannel-logout``: the provider ends sessions,
+  server to server (``logout_token``; ``service.backchannel_logout``).
 
 Under ``/auth`` (``redirects``): ``GET /oidc/{slug}/start`` and
 ``GET /oidc/{slug}/callback``, the browser's round trip to the provider.
@@ -34,8 +36,10 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .._auth_session_runtime import _BrowserAuthRuntime
@@ -67,7 +71,7 @@ from .errors import (
     SSO_PROVIDER_ERROR,
 )
 from .pictures import PictureSync, has_picture_columns
-from .provider import OidcProviderClient
+from .provider import MAX_LOGOUT_TOKEN_BYTES, OidcError, OidcProviderClient
 from .settings import SLUG_PATTERN
 from .redirects import create_redirect_router, set_state_cookie
 from .service import OidcFeature, OidcService
@@ -226,6 +230,56 @@ def create_oidc_routers(
     ) -> SignInMethodsOut:
         password_request(request)
         return await service.remove_password(user.id, payload.current_password)
+
+    @auth_router.post(
+        "/oidc/{slug}/backchannel-logout",
+        status_code=200,
+        response_class=Response,
+        responses={
+            200: {"description": "The sessions the logout token names are ended"},
+            400: {"description": "The logout token is refused (OAuth 2.0 error JSON)"},
+            503: {"description": "The provider's keys could not be had; the provider may retry"},
+        },
+    )
+    async def backchannel_logout(
+        request: Request,
+        slug: str = Path(pattern=SLUG_PATTERN),
+        service: OidcService = Depends(sso_service),
+    ) -> Response:
+        """The provider ends sessions (OpenID Connect Back-Channel Logout 1.0).
+
+        Server to server: a form POST with one ``logout_token``, signed by the
+        provider's JWKS. No cookie, no Origin.
+        """
+
+        headers = {"Cache-Control": "no-store"}
+
+        def refused(status: int, error: str, reason: str) -> Response:
+            return JSONResponse(
+                {"error": error, "error_description": reason[:200]}, status, headers=headers
+            )
+
+        media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if media_type != "application/x-www-form-urlencoded":
+            return refused(400, "invalid_request", "a form POST is expected")
+        body = await request.body()
+        if len(body) > 2 * MAX_LOGOUT_TOKEN_BYTES:
+            return refused(400, "invalid_request", "the request is too large")
+        try:
+            form = parse_qs(body.decode("ascii"), max_num_fields=8, strict_parsing=False)
+        except (UnicodeDecodeError, ValueError):
+            return refused(400, "invalid_request", "the form cannot be read")
+        tokens = form.get("logout_token", [])
+        if len(tokens) != 1 or not tokens[0]:
+            return refused(400, "invalid_request", "one logout_token is expected")
+        try:
+            await service.backchannel_logout(slug, tokens[0])
+        except OidcError as exc:
+            logger.warning("SSO back-channel logout refused: %s", exc.reason)
+            if exc.code == "provider_error":
+                return refused(503, "temporarily_unavailable", exc.reason)
+            return refused(400, "invalid_request", exc.reason)
+        return Response(status_code=200, headers=headers)
 
     async def require_admin(user: Any = Depends(auth.get_current_user)) -> Any:
         if not getattr(user, "is_admin", False):

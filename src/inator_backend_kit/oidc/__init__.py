@@ -29,6 +29,7 @@ from ..password_login import (
     PasswordLoginPolicy,
 )
 from .models import (
+    BrowserSessionOidcMixin,
     IntegerUserOidcIdentityMixin,
     OidcIdentityPictureMixin,
     UUIDv7OidcIdentityMixin,
@@ -72,6 +73,7 @@ __all__ = [
     "AUTO_REGISTER_ENV",
     "BREAK_GLASS_ENV",
     "BUTTON_LABEL_ENV",
+    "BrowserSessionOidcMixin",
     "CLIENT_ID_ENV",
     "CLIENT_SECRET_ENV",
     "ENABLED_ENV",

@@ -9,9 +9,15 @@ layer that must stay transport-free imports
 from __future__ import annotations
 
 from ..oidc_models import (
+    BrowserSessionOidcMixin,
     IntegerUserOidcIdentityMixin,
     OidcIdentityPictureMixin,
     UUIDv7OidcIdentityMixin,
 )
 
-__all__ = ["IntegerUserOidcIdentityMixin", "OidcIdentityPictureMixin", "UUIDv7OidcIdentityMixin"]
+__all__ = [
+    "BrowserSessionOidcMixin",
+    "IntegerUserOidcIdentityMixin",
+    "OidcIdentityPictureMixin",
+    "UUIDv7OidcIdentityMixin",
+]

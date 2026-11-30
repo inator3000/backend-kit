@@ -64,6 +64,16 @@ MAX_ID_TOKEN_BYTES = 1024 * 1024
 # The token response: the ID token, an access token that may carry the same
 # claims (Authentik's does), the JSON around them.
 MAX_TOKEN_RESPONSE_BYTES = 4 * MAX_ID_TOKEN_BYTES
+# A logout token carries a handful of short claims.
+MAX_LOGOUT_TOKEN_BYTES = 16 * 1024
+# How old a logout token may be (its ``iat``); the replay guard remembers a
+# ``jti`` this long, plus the leeway.
+LOGOUT_TOKEN_MAX_AGE_SECONDS = 600
+BACKCHANNEL_LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
+# A key id the JWKS does not have makes it be fetched again at most this
+# often: an unauthenticated request must not make the application hammer
+# the provider.
+JWKS_REFETCH_COOLDOWN_SECONDS = 60.0
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +109,18 @@ class VerifiedIdentity:
     name: str | None
     # The ``picture`` claim: where the provider serves the account's picture.
     picture: str | None = None
+    # The ``sid`` claim: the provider's session this sign-in belongs to.
+    sid: str | None = None
+
+
+@dataclass(frozen=True)
+class LogoutClaims:
+    """A verified back-channel logout token (``verify_logout_token``)."""
+
+    issuer: str
+    jti: str
+    subject: str | None
+    sid: str | None
 
 
 def _b64_json(segment: str) -> dict[str, Any]:
@@ -314,6 +336,38 @@ class OidcProviderClient:
             raise OidcError("token_invalid", "the token response has no id_token")
         return id_token
 
+    async def verify_logout_token(
+        self, discovery: Discovery, provider: ProviderSettings, logout_token: str
+    ) -> LogoutClaims:
+        """A back-channel logout token's claims, checked as OpenID Connect
+        Back-Channel Logout 1.0 (2.6) says; ``OidcError`` otherwise."""
+
+        if len(logout_token) > MAX_LOGOUT_TOKEN_BYTES:
+            raise OidcError("token_invalid", "the logout token is too large")
+        try:
+            header = _b64_json(logout_token.split(".", 1)[0])
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise OidcError("token_invalid", "the logout token is not a JWS") from exc
+        if header.get("alg") not in discovery.algorithms:
+            raise OidcError("token_invalid", f"algorithm {header.get('alg')!r} refused")
+        keys = await self.keys(discovery)
+        kid = header.get("kid")
+        cached = self._jwks.get(discovery.jwks_uri)
+        if (
+            kid is not None
+            and not any(k.kid == kid for k in keys.keys)
+            and (cached is None or self.clock() - cached.fetched_at >= JWKS_REFETCH_COOLDOWN_SECONDS)
+        ):
+            keys = await self.keys(discovery, fresh=True)
+        try:
+            registry = JWSRegistry(algorithms=list(discovery.algorithms))
+            claims = jwt.decode(logout_token, keys, registry=registry).claims
+        except (JoseError, ValueError) as exc:
+            raise OidcError("token_invalid", f"signature: {type(exc).__name__}") from exc
+        return _checked_logout(
+            claims, issuer=discovery.issuer, client_id=provider.client_id, now=self.clock()
+        )
+
     async def verify_id_token(
         self,
         discovery: Discovery,
@@ -380,6 +434,7 @@ def _checked_identity(
     username = claims.get("preferred_username")
     name = claims.get("name")
     picture = claims.get("picture")
+    sid = claims.get("sid")
     return VerifiedIdentity(
         issuer=issuer,
         subject=subject,
@@ -388,4 +443,48 @@ def _checked_identity(
         preferred_username=username if isinstance(username, str) else None,
         name=name if isinstance(name, str) else None,
         picture=picture if isinstance(picture, str) and picture else None,
+        sid=sid if isinstance(sid, str) and 0 < len(sid) <= 255 else None,
     )
+
+
+def _short_string(value: Any) -> str | None:
+    return value if isinstance(value, str) and 0 < len(value) <= 255 else None
+
+
+def _checked_logout(
+    claims: dict[str, Any], *, issuer: str, client_id: str, now: float
+) -> LogoutClaims:
+    def refuse(reason: str) -> OidcError:
+        return OidcError("token_invalid", reason)
+
+    if claims.get("iss") != issuer:
+        raise refuse("iss does not match the issuer")
+    audience = claims.get("aud")
+    audiences = [audience] if isinstance(audience, str) else audience
+    if not isinstance(audiences, list) or client_id not in audiences:
+        raise refuse("aud does not name this client")
+    iat = claims.get("iat")
+    if not isinstance(iat, (int, float)) or isinstance(iat, bool):
+        raise refuse("iat missing")
+    if iat - LEEWAY_SECONDS > now:
+        raise refuse("issued in the future")
+    if iat + LOGOUT_TOKEN_MAX_AGE_SECONDS + LEEWAY_SECONDS <= now:
+        raise refuse("issued too long ago")
+    exp = claims.get("exp")
+    if exp is not None and (
+        not isinstance(exp, (int, float)) or isinstance(exp, bool) or exp + LEEWAY_SECONDS <= now
+    ):
+        raise refuse("expired")
+    events = claims.get("events")
+    if not isinstance(events, dict) or not isinstance(events.get(BACKCHANNEL_LOGOUT_EVENT), dict):
+        raise refuse("events does not name a back-channel logout")
+    if "nonce" in claims:
+        # An ID token is never a logout token.
+        raise refuse("a logout token carries no nonce")
+    jti = _short_string(claims.get("jti"))
+    if jti is None:
+        raise refuse("jti missing")
+    subject, sid = _short_string(claims.get("sub")), _short_string(claims.get("sid"))
+    if subject is None and sid is None:
+        raise refuse("neither sub nor sid")
+    return LogoutClaims(issuer=issuer, jti=jti, subject=subject, sid=sid)

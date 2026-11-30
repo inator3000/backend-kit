@@ -25,6 +25,17 @@ Releases before this file existed are described in their
   only.
 - `FakeOidcProvider.delays` (`{"discovery": 30}`): an endpoint answers only
   after so many seconds, for tests of a slow provider.
+- Back-channel logout (OpenID Connect Back-Channel Logout 1.0):
+  `POST /auth/oidc/<slug>/backchannel-logout` takes the provider's signed
+  `logout_token` (JWKS signature, `iss`, `aud`, `iat`, `exp`, `events`, no
+  `nonce`, `jti` once, `sub`/`sid`) and ends the browser sessions it names.
+  New optional `BrowserSessionOidcMixin` (`oidc_sid`, nullable, indexed; a
+  migration that adds it): single sign-on records the ID token's `sid`, and a
+  logout naming it ends exactly those sessions; without it the `sub`'s
+  single sign-on sessions end. In Authentik: provider *Logout URI* =
+  `https://<app>/api/auth/oidc/sso/backchannel-logout`, *Logout Method*
+  Back-channel (also sent when a user is deactivated).
+- `FakeOidcProvider.logout_token(...)` and `authorize(..., sid=...)`.
 
 ## 2.24.0 — 2026-11-30
 

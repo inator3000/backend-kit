@@ -113,6 +113,7 @@ class FakeOidcProvider:
         email_verified: bool = True,
         preferred_username: str | None = "fake-user",
         deny: bool = False,
+        sid: str | None = None,
     ) -> str:
         """The callback URL a browser would be sent to after signing in here."""
 
@@ -126,6 +127,10 @@ class FakeOidcProvider:
             return f"{redirect_uri}?{urlencode(params)}"
         code = secrets.token_urlsafe(24)
         claims: dict[str, Any] = {"sub": subject, "preferred_username": preferred_username}
+        if sid is not None:
+            # Authentik's: a digest of its own session, the same in the
+            # logout token that ends it.
+            claims["sid"] = sid
         if email is not None:
             claims["email"] = email
             claims["email_verified"] = email_verified
@@ -164,6 +169,35 @@ class FakeOidcProvider:
             return jwt.encode(header, claims, key, algorithms=algorithms,
                               registry=JWSRegistry(algorithms=algorithms))
         return jwt.encode(header, claims, key, algorithms=algorithms)
+
+    def logout_token(
+        self,
+        *,
+        subject: str | None = None,
+        sid: str | None = None,
+        header: dict[str, Any] | None = None,
+        **claims: Any,
+    ) -> str:
+        """A back-channel logout token as Authentik sends one (``typ``
+        ``logout+jwt``, ``iss``, ``aud``, ``iat``, ``exp``, ``jti``,
+        ``events``, ``sub``/``sid``); ``claims`` change it (None deletes)."""
+
+        now = int(time.time())
+        body: dict[str, Any] = {
+            "iss": self.issuer,
+            "aud": self.client_id,
+            "iat": now,
+            "exp": now + 300,
+            "jti": secrets.token_hex(16),
+            "events": {"http://schemas.openid.net/event/backchannel-logout": {}},
+            "sub": subject,
+            "sid": sid,
+        }
+        body.update(claims)
+        body = {k: v for k, v in body.items() if v is not None}
+        jws_header = {"alg": "RS256", "kid": self.key.kid, "typ": "logout+jwt", **(header or {})}
+        key = self.sign_with if self.sign_with is not None else self.key
+        return jwt.encode(jws_header, body, key, algorithms=[jws_header["alg"]])
 
     def _json(self, status: int, body: Any) -> httpx.Response:
         return httpx.Response(status, content=json.dumps(body).encode(),

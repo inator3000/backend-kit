@@ -8,11 +8,13 @@ command that entered it.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .._auth_session_values import SIGN_IN_SSO
 from ..bootstrap import has_users
 from ..uow import SQLAlchemyUnitOfWork
 
@@ -102,6 +104,35 @@ class SQLOidcAccounts:
         if hasattr(U, "disabled_at"):
             query = query.where(U.disabled_at.is_(None))
         return int((await self._db.execute(query)).scalar_one())
+
+    async def end_browser_sessions(
+        self, session_model: type, *, user_id: Any | None, sid: str | None
+    ) -> int:
+        """End the live browser sessions a back-channel logout names; how many.
+
+        With ``sid`` and ``BrowserSessionOidcMixin``: the sessions started in
+        that provider session (of ``user_id`` too, when given). Otherwise,
+        with ``user_id``: every session single sign-on started for it (every
+        session of it, without ``BrowserSessionSignInMixin``). Nothing else.
+        """
+
+        S = session_model
+        conditions = [S.revoked_at.is_(None)]
+        if sid is not None and hasattr(S, "oidc_sid"):
+            conditions.append(S.oidc_sid == sid)
+            if user_id is not None:
+                conditions.append(S.user_id == user_id)
+        elif user_id is not None:
+            conditions.append(S.user_id == user_id)
+            if hasattr(S, "auth_method"):
+                conditions.append(S.auth_method == SIGN_IN_SSO)
+        else:
+            return 0
+        now = datetime.now(timezone.utc)
+        ended = await self._db.execute(
+            update(S).where(*conditions).values(revoked_at=now, updated_at=now)
+        )
+        return int(ended.rowcount or 0)
 
     async def reload(self, row: Any) -> None:
         await self._db.flush()

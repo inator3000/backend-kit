@@ -24,7 +24,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
@@ -56,7 +56,13 @@ from .errors import (
 from .._auth_session_values import SIGN_IN_SSO, SessionClient, SessionSignIn
 from .pictures import PictureSync
 from .ports import OidcProviderPort, SessionIssuer
-from .provider import ASYMMETRIC_KEY_TYPES, OidcError, VerifiedIdentity
+from .provider import (
+    ASYMMETRIC_KEY_TYPES,
+    LEEWAY_SECONDS,
+    LOGOUT_TOKEN_MAX_AGE_SECONDS,
+    OidcError,
+    VerifiedIdentity,
+)
 from .settings import DEFAULT_SLUG, ProviderSettings
 from .sql import OidcUnitOfWork
 from .state import ConsumedStates, SignInAttempt, states_match, unseal
@@ -105,6 +111,13 @@ class OidcFeature:
     consumed: ConsumedStates = field(default_factory=ConsumedStates)
     # The provider's picture as the account avatar (``pictures``); None: off.
     pictures: PictureSync | None = None
+    # Back-channel logout tokens already acted on (their ``jti``), for as
+    # long as one is accepted at all.
+    consumed_logouts: ConsumedStates = field(
+        default_factory=lambda: ConsumedStates(
+            ttl=timedelta(seconds=LOGOUT_TOKEN_MAX_AGE_SECONDS + 2 * LEEWAY_SECONDS)
+        )
+    )
 
     def __post_init__(self) -> None:
         self.parse_user_id = entity_id_parser_for_model(self.auth.user_model, self.auth.id_parser)
@@ -415,6 +428,40 @@ class OidcService:
             return await self._link(slug, attempt, provider, verified, fail)
         return await self._sign_in(slug, attempt, provider, verified, fail, client)
 
+    async def backchannel_logout(self, slug: str, logout_token: str) -> int:
+        """End the sessions a provider's back-channel logout token names
+        (OpenID Connect Back-Channel Logout 1.0); how many ended.
+
+        ``OidcError`` when the token is refused (``token_invalid``) or the
+        provider's keys cannot be had (``provider_error``). A token naming
+        nobody known here ends nothing and is no error.
+        """
+
+        provider = self._cfg.enabled_provider(slug)
+        if provider is None:
+            raise OidcError("not_configured", "single sign-on is not enabled")
+        port = self._f.provider
+        discovery = await port.discover(provider.issuer)
+        claims = await port.verify_logout_token(discovery, provider, logout_token)
+        if not self._f.consumed_logouts.consume(f"{claims.issuer} {claims.jti}"):
+            raise OidcError("token_invalid", "the logout token was used before")
+        session_model = self._f.auth.browser_session.session_model
+        async with self._unit_of_work() as uow:
+            user_id = None
+            if claims.subject is not None:
+                identity = await uow.accounts.identity_by_subject(claims.issuer, claims.subject)
+                if identity is None:
+                    return 0
+                user_id = identity.user_id
+            ended = await uow.accounts.end_browser_sessions(
+                session_model, user_id=user_id, sid=claims.sid
+            )
+            await uow.commit()
+        logger.info(
+            "SSO back-channel logout (%s): %d session(s) ended", provider.issuer, ended
+        )
+        return ended
+
     async def _link(
         self,
         slug: str,
@@ -485,7 +532,7 @@ class OidcService:
                 user.id,
                 uow.session,
                 client=client,
-                sign_in=SessionSignIn(SIGN_IN_SSO, provider.label),
+                sign_in=SessionSignIn(SIGN_IN_SSO, provider.label, oidc_sid=verified.sid),
             )
             user_id = user.id
             await uow.commit()

@@ -1,0 +1,182 @@
+"""The provider ends sessions: OpenID Connect Back-Channel Logout 1.0.
+
+Authentik POSTs a signed ``logout_token`` to
+``/api/auth/oidc/<slug>/backchannel-logout`` when a user signs out there,
+an admin ends their session, or the user is deactivated. A token that
+passes every check ends the sessions it names; anything else is a 400 and
+ends nothing.
+"""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from inator_backend_kit.oidc.testing import FakeOidcProvider, other_rsa_key
+
+from _oidc_deploy import (
+    PASSWORD,
+    BrowserSession,
+    SsoBrowserSession,
+    bearer,
+    deploy,
+    first_admin,
+    link,
+    refreshed_user,
+    sso_round_trip,
+)
+
+pytestmark = pytest.mark.asyncio
+
+ENDPOINT = "/api/auth/oidc/sso/backchannel-logout"
+EVENT = "http://schemas.openid.net/event/backchannel-logout"
+
+
+async def _ready(tmp_path, **options):
+    """An admin who linked ``misaka-sub``."""
+
+    options.setdefault("session_model", SsoBrowserSession)
+    sso = await deploy(tmp_path, **options)
+    async with sso.client() as http:
+        admin = await first_admin(http)
+        assert (await link(http, admin, sso.idp, subject="misaka-sub")).status_code == 303
+    return sso, admin
+
+
+async def _post(sso, token, *, content_type="application/x-www-form-urlencoded"):
+    # Server to server: no cookie, no Origin.
+    async with sso.client() as server:
+        del server.headers["Origin"]
+        body = f"logout_token={token}" if token is not None else ""
+        return await server.post(ENDPOINT, content=body, headers={"Content-Type": content_type})
+
+
+async def test_a_logout_naming_the_providers_session_ends_the_sessions_it_started(tmp_path):
+    sso, _ = await _ready(tmp_path)
+    async with sso.client() as laptop, sso.client("203.0.113.20") as phone:
+        await sso_round_trip(laptop, sso.idp, subject="misaka-sub", sid="authentik-session-1")
+        await sso_round_trip(phone, sso.idp, subject="misaka-sub", sid="authentik-session-2")
+        refreshed = await laptop.post("/api/auth/refresh")
+        access = bearer(refreshed)
+        answer = await _post(sso, sso.idp.logout_token(subject="misaka-sub", sid="authentik-session-1"))
+        assert answer.status_code == 200, answer.text
+        assert answer.headers["cache-control"] == "no-store"
+        assert await refreshed_user(laptop) is None
+        # The access token the ended session handed out is refused at once.
+        assert (await laptop.get("/api/auth/me", headers=access)).status_code == 401
+        # The provider's other session is another browser: it stays.
+        assert (await refreshed_user(phone))["username"] == "misaka"
+
+
+async def test_a_logout_naming_only_the_subject_ends_every_session_single_sign_on_started(tmp_path):
+    sso, _ = await _ready(tmp_path)
+    async with sso.client() as laptop, sso.client("203.0.113.20") as phone, sso.client() as password:
+        await sso_round_trip(laptop, sso.idp, subject="misaka-sub", sid="s1")
+        await sso_round_trip(phone, sso.idp, subject="misaka-sub")
+        await first_admin_login(password)
+        assert (await _post(sso, sso.idp.logout_token(subject="misaka-sub"))).status_code == 200
+        assert await refreshed_user(laptop) is None
+        assert await refreshed_user(phone) is None
+        # A password session is not the provider's to end.
+        assert (await refreshed_user(password))["username"] == "misaka"
+
+
+async def first_admin_login(http):
+    response = await http.post("/api/auth/login", json={"username": "misaka", "password": PASSWORD})
+    assert response.status_code == 200, response.text
+
+
+async def test_a_logout_naming_only_the_providers_session_ends_it(tmp_path):
+    sso, _ = await _ready(tmp_path)
+    async with sso.client() as laptop:
+        await sso_round_trip(laptop, sso.idp, subject="misaka-sub", sid="s1")
+        assert (await _post(sso, sso.idp.logout_token(sid="s1"))).status_code == 200
+        assert await refreshed_user(laptop) is None
+
+
+async def test_without_the_session_column_the_subjects_sessions_end(tmp_path):
+    sso, _ = await _ready(tmp_path, session_model=BrowserSession)
+    async with sso.client() as laptop:
+        await sso_round_trip(laptop, sso.idp, subject="misaka-sub", sid="s1")
+        assert (await _post(sso, sso.idp.logout_token(subject="misaka-sub", sid="s1"))).status_code == 200
+        assert await refreshed_user(laptop) is None
+
+
+async def test_a_logout_for_someone_unknown_ends_nothing_and_is_accepted(tmp_path):
+    sso, _ = await _ready(tmp_path)
+    async with sso.client() as laptop:
+        await sso_round_trip(laptop, sso.idp, subject="misaka-sub", sid="s1")
+        assert (await _post(sso, sso.idp.logout_token(subject="stranger", sid="s1"))).status_code == 200
+        assert (await refreshed_user(laptop))["username"] == "misaka"
+
+
+def _refused_tokens(idp: FakeOidcProvider):
+    now = int(time.time())
+    return {
+        "another issuer": idp.logout_token(subject="misaka-sub", iss="https://evil.test/"),
+        "another audience": idp.logout_token(subject="misaka-sub", aud="other-client"),
+        "issued in the future": idp.logout_token(subject="misaka-sub", iat=now + 3600),
+        "issued long ago": idp.logout_token(subject="misaka-sub", iat=now - 3600, exp=now + 300),
+        "expired": idp.logout_token(subject="misaka-sub", exp=now - 3600),
+        "no events": idp.logout_token(subject="misaka-sub", events=None),
+        "another event": idp.logout_token(subject="misaka-sub", events={"urn:other": {}}),
+        "an event that is no object": idp.logout_token(subject="misaka-sub", events={EVENT: "x"}),
+        "a nonce (an ID token)": idp.logout_token(subject="misaka-sub", nonce="n"),
+        "no jti": idp.logout_token(subject="misaka-sub", jti=None),
+        "neither sub nor sid": idp.logout_token(),
+        "signed by another key": _signed_by_another_key(idp),
+        "HS256": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJtaXNha2Etc3ViIn0.c2ln",
+        "not a JWT": "not-a-token",
+    }
+
+
+def _signed_by_another_key(idp: FakeOidcProvider) -> str:
+    own = idp.sign_with
+    idp.sign_with = other_rsa_key()
+    try:
+        return idp.logout_token(subject="misaka-sub", header={"kid": idp.key.kid})
+    finally:
+        idp.sign_with = own
+
+
+async def test_a_token_failing_any_check_is_refused_and_ends_nothing(tmp_path):
+    sso, _ = await _ready(tmp_path)
+    async with sso.client() as laptop:
+        await sso_round_trip(laptop, sso.idp, subject="misaka-sub", sid="s1")
+        for case, token in _refused_tokens(sso.idp).items():
+            answer = await _post(sso, token)
+            assert answer.status_code == 400, case
+            assert answer.json()["error"] == "invalid_request", case
+        assert (await refreshed_user(laptop))["username"] == "misaka"
+
+
+async def test_a_token_is_acted_on_once(tmp_path):
+    sso, _ = await _ready(tmp_path)
+    token = sso.idp.logout_token(subject="misaka-sub", sid="s1")
+    assert (await _post(sso, token)).status_code == 200
+    async with sso.client() as laptop:
+        await sso_round_trip(laptop, sso.idp, subject="misaka-sub", sid="s1")
+        replayed = await _post(sso, token)
+        assert replayed.status_code == 400
+        assert (await refreshed_user(laptop))["username"] == "misaka"
+
+
+async def test_a_request_that_is_not_one_logout_token_form_is_refused(tmp_path):
+    sso, _ = await _ready(tmp_path)
+    token = sso.idp.logout_token(subject="misaka-sub")
+    assert (await _post(sso, token, content_type="application/json")).status_code == 400
+    assert (await _post(sso, None)).status_code == 400
+
+
+async def test_a_provider_whose_keys_cannot_be_had_is_told_to_retry(tmp_path):
+    idp = FakeOidcProvider(failures={"discovery": 503})
+    sso = await deploy(tmp_path, idp=idp, session_model=SsoBrowserSession)
+    answer = await _post(sso, idp.logout_token(subject="misaka-sub"))
+    assert answer.status_code == 503
+    assert answer.json()["error"] == "temporarily_unavailable"
+
+
+async def test_single_sign_on_switched_off_refuses_it(tmp_path):
+    sso = await deploy(tmp_path, enabled=False, session_model=SsoBrowserSession)
+    assert (await _post(sso, sso.idp.logout_token(subject="misaka-sub"))).status_code == 400

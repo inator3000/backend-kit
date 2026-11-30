@@ -32,6 +32,7 @@ from inator_backend_kit import (
     uuid7_foreign_key,
 )
 from inator_backend_kit.oidc import (
+    BrowserSessionOidcMixin,
     OidcConfig,
     OidcIdentityPictureMixin,
     ProviderSettings,
@@ -59,8 +60,11 @@ class BrowserSession(UUIDv7BrowserSessionMixin, Base):
     __tablename__ = "browser_sessions"
 
 
-class SsoBrowserSession(UUIDv7BrowserSessionMixin, BrowserSessionSignInMixin, Base):
-    """A session table that records how it signed in, as applications' do."""
+class SsoBrowserSession(
+    UUIDv7BrowserSessionMixin, BrowserSessionSignInMixin, BrowserSessionOidcMixin, Base
+):
+    """A session table that records how it signed in and the provider's
+    session, as applications' do."""
 
     __tablename__ = "sso_browser_sessions"
 

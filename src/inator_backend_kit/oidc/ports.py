@@ -15,7 +15,7 @@ from joserfc.jwk import KeySet
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .._auth_session_values import SessionClient, SessionSignIn
-from .provider import Discovery, VerifiedIdentity
+from .provider import Discovery, LogoutClaims, VerifiedIdentity
 from .settings import ProviderSettings
 
 
@@ -49,6 +49,10 @@ class OidcProviderPort(Protocol):
     async def verify_id_token(
         self, discovery: Discovery, provider: ProviderSettings, id_token: str, *, nonce: str
     ) -> VerifiedIdentity: ...
+
+    async def verify_logout_token(
+        self, discovery: Discovery, provider: ProviderSettings, logout_token: str
+    ) -> LogoutClaims: ...
 
 
 class SessionIssuer(Protocol):

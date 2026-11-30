@@ -104,13 +104,18 @@ class _BrowserAuthRuntime:
         )
 
     def _sign_in_values(self, sign_in: SessionSignIn | None) -> dict[str, Any]:
-        if sign_in is None or not self.records_sign_in:
+        if sign_in is None:
             return {}
+        values: dict[str, Any] = {}
+        if sign_in.oidc_sid is not None and hasattr(self.session_model, "oidc_sid"):
+            values["oidc_sid"] = sign_in.oidc_sid
+        if not self.records_sign_in:
+            return values
         # OIDC_BUTTON_LABEL is refused beyond the column's length at start-up,
         # but a ProviderSettings built in code is not: cut its name to fit
         # rather than fail every single sign-on on the column.
         provider = sign_in.provider[:AUTH_PROVIDER_MAX_LENGTH] if sign_in.provider else None
-        return {"auth_method": sign_in.method, "auth_provider": provider}
+        return {**values, "auth_method": sign_in.method, "auth_provider": provider}
 
     async def _revoke_api_tokens(self, user_id: EntityId, db: AsyncSession) -> None:
         """Delete every API token of the user, in the caller's transaction.

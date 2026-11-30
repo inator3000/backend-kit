@@ -143,6 +143,51 @@ accepts `client_id` with a registered `post_logout_redirect_uri` (Keycloak,
 for one) sends the browser straight back to the login page once
 `https://<app>/login` is registered with it.
 
+## Back-channel logout (the provider ends sessions)
+
+`POST /api/auth/oidc/sso/backchannel-logout` is OpenID Connect Back-Channel
+Logout 1.0: the provider posts a signed `logout_token` (form field) server to
+server, without a browser. The kit checks it as the specification says:
+
+- signed with an asymmetric algorithm by a key of the provider's JWKS (a key
+  id it does not know fetches the JWKS again at most once a minute);
+- `iss` is the issuer, `aud` names the client id;
+- `iat` not in the future and at most 10 minutes old (60 s of leeway), `exp`
+  (if present) not passed;
+- `events` holds `http://schemas.openid.net/event/backchannel-logout` as an
+  object, and there is **no** `nonce` (an ID token is never a logout token);
+- a `jti`, not used before (remembered by the process for as long as the token
+  could be accepted), and a `sub`, a `sid`, or both.
+
+Then it ends sessions, with no other effect (API tokens and push
+subscriptions stay):
+
+- with `sid` and the session table's `BrowserSessionOidcMixin` (one nullable,
+  indexed `oidc_sid` column, set from the ID token's `sid` at each single
+  sign-on): exactly the sessions started in that provider session;
+- otherwise with `sub`: every session single sign-on started for the
+  account linked to it (every session of it, without
+  `BrowserSessionSignInMixin`). Password sessions are not the provider's.
+
+An ended session's access token is refused at once, its refresh cookie too.
+A token naming nobody known ends nothing and is answered 200. A refused
+token is 400 `{"error": "invalid_request"}`; a provider whose discovery or
+keys cannot be fetched is 503 `temporarily_unavailable` (it may retry).
+Sessions started before `oidc_sid` existed have none: a `sid`-only token
+does not find them, one with `sub` (Authentik always sends it) ends them
+when the table has no such column, and otherwise they last until they expire
+or the user signs out.
+
+**In Authentik** (2025.8 or later), on the OAuth2 provider: *Logout URI*
+`https://<app>/api/auth/oidc/sso/backchannel-logout`, *Logout Method*
+**Back-channel**. Authentik then sends a logout token when the user signs out
+of Authentik, when an admin deletes the user's session, and when the user
+is **deactivated** (or their session expires or is revoked); each ends the
+application sessions started from that Authentik session. A deactivated
+user also cannot sign in again with single sign-on, since Authentik refuses
+them; a password the account has still works until an admin disables the
+account in the application.
+
 ## The provider's picture
 
 With `OidcIdentityPictureMixin` on the identity model and an avatar model
@@ -257,6 +302,9 @@ admin and fix what is wrong, then remove it and restart again.
 `inator_backend_kit.oidc.testing.FakeOidcProvider` is a provider in memory
 (discovery, JWKS, token endpoint with PKCE and client-secret checks). Pass its
 `transport` as `OidcConfig.transport` and play the browser with `authorize()`.
+`authorize(..., sid=...)` puts a provider session in the ID token and
+`logout_token(subject=..., sid=..., **claims)` makes the back-channel logout
+token that ends it (a claim of None is left out).
 Its `id_token_claims` adds claims to every ID token (`{"picture": url}`); a
 test that serves the picture from a local server opens loopback with
 `OidcConfig(picture_policy=OutboundTargetPolicy(allowed_networks=...),
