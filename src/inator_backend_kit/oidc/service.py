@@ -70,6 +70,9 @@ from .usernames import username_candidates
 
 logger = logging.getLogger(__name__)
 
+# ``users.email`` (``AuthUserMixin``): String(255).
+EMAIL_MAX_LENGTH = 255
+
 
 @dataclass(frozen=True)
 class Redirect:
@@ -546,8 +549,47 @@ class OidcService:
             )
             user_id = user.id
             await uow.commit()
+        await self._sync_email(user_id, verified)
         await self._sync_picture(user_id, verified)
         return Redirect(slug, attempt.next_path, clear_state=True, session=session)
+
+    async def _sync_email(self, user_id: Any, verified: VerifiedIdentity) -> None:
+        """The provider's verified email as the account's (``sync_email``),
+        after the sign-in committed: nothing in it can fail the sign-in.
+
+        Kept as it is when the provider does not vouch for the address, when
+        it is the same in any letter case, or when another account has it
+        (logged: two accounts never share an address)."""
+
+        email = verified.email
+        if not (self._cfg.sync_email and verified.email_verified and email):
+            return
+        if len(email) > EMAIL_MAX_LENGTH:
+            logger.warning("SSO sign-in: the provider's email is too long to store; kept the account's")
+            return
+        try:
+            async with self._unit_of_work() as uow:
+                user = await uow.accounts.user(user_id, for_update=True)
+                if user is None or not hasattr(user, "email"):
+                    return
+                if (user.email or "").lower() == email.lower():
+                    return
+                if await uow.accounts.email_taken(email, other_than=user.id):
+                    logger.warning(
+                        "SSO sign-in: the provider's email of account %s is another "
+                        "account's; the account keeps its own",
+                        user.id,
+                    )
+                    return
+                user.email = email
+                await uow.commit()
+        except IntegrityError:
+            # Another account took the address meanwhile.
+            logger.warning(
+                "SSO sign-in: the provider's email of account %s was taken meanwhile; "
+                "the account keeps its own",
+                user_id,
+            )
 
     async def _sync_picture(self, user_id: Any, verified: VerifiedIdentity) -> None:
         """The provider's picture as the avatar, after the sign-in committed:

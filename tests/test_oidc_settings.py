@@ -96,3 +96,15 @@ def test_it_is_on_unless_the_environment_switches_it_off(monkeypatch):
     monkeypatch.setenv("OIDC_CLIENT_ID", "thing")
     monkeypatch.setenv("OIDC_LOGOUT_AT_PROVIDER", "no")
     assert oidc_config_from_env(object).logout_at_provider is False
+
+
+def test_email_sync_is_off_unless_the_environment_switches_it_on(monkeypatch):
+    base = {"OIDC_ISSUER": ISSUER, "OIDC_CLIENT_ID": "thing"}
+    assert sso_settings_from_env(base).sync_email is False
+    assert sso_settings_from_env({**base, "OIDC_SYNC_EMAIL": "on"}).sync_email is True
+    with pytest.raises(ValueError, match="OIDC_SYNC_EMAIL"):
+        sso_settings_from_env({**base, "OIDC_SYNC_EMAIL": "verified"})
+    monkeypatch.setenv("OIDC_ISSUER", ISSUER)
+    monkeypatch.setenv("OIDC_CLIENT_ID", "thing")
+    monkeypatch.setenv("OIDC_SYNC_EMAIL", "yes")
+    assert oidc_config_from_env(object).sync_email is True

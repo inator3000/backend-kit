@@ -60,6 +60,9 @@ class OidcConfig:
                       sends the browser on to the provider's end-session
                       endpoint (``OIDC_LOGOUT_AT_PROVIDER``, on by default;
                       ``logout``).
+    sync_email:       each single sign-on copies the provider's verified
+                      email to the account unless another account has it
+                      (``OIDC_SYNC_EMAIL``, off by default).
     """
 
     identity_model: type
@@ -82,6 +85,7 @@ class OidcConfig:
     # The picture policy's resolver, for tests only (None: the system's).
     picture_resolve: AddressResolver | None = None
     logout_at_provider: bool = True
+    sync_email: bool = False
 
     def enabled_provider(self, slug: str | None = None) -> ProviderSettings | None:
         """The provider while it is enabled (and named ``slug``, if given)."""
@@ -109,6 +113,7 @@ def oidc_config_from_env(identity_model: type, **overrides: Any) -> OidcConfig:
         "sync_picture": settings.sync_picture,
         "picture_allow_http": settings.picture_allow_http,
         "logout_at_provider": settings.logout_at_provider,
+        "sync_email": settings.sync_email,
     }
     if "picture_policy" not in overrides:
         try:

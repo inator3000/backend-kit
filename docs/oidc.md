@@ -70,6 +70,7 @@ Nothing changes until `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set.
 | `PASSWORD_LOGIN_BREAK_GLASS` | `off` | Emergency only, see below. |
 | `OIDC_SYNC_PICTURE` | `on` | `off` stops using the provider's picture as the account avatar. |
 | `OIDC_PICTURE_ALLOW_HTTP` | `off` | `on` fetches `http://` pictures too: local development only. |
+| `OIDC_SYNC_EMAIL` | `off` | `on`: each sign-in copies the provider's verified email to the account (see "The account's email"). |
 | `OIDC_LOGOUT_AT_PROVIDER` | `on` | Signing out of a session that single sign-on started sends the browser on to the provider's end-session page (see "Signing out"). `off`: the application only. |
 | `OIDC_PICTURE_ALLOWED_NETWORKS` | unset | Networks a picture may come from besides public addresses (a provider on the LAN: `192.168.1.0/24`). Loopback only when listed; cloud metadata never. `OIDC_PICTURE_BLOCKED_NETWORKS` and `OIDC_PICTURE_NAT64_NETWORKS` as for every outbound policy. |
 
@@ -142,6 +143,27 @@ every sign-out would end on its "invalid request" page. A provider that
 accepts `client_id` with a registered `post_logout_redirect_uri` (Keycloak,
 for one) sends the browser straight back to the login page once
 `https://<app>/login` is registered with it.
+
+## The account's email
+
+With `OIDC_SYNC_EMAIL=on`, each single sign-on (not a link) copies the ID
+token's `email` to the account when the provider vouches for it
+(`email_verified: true`). The account keeps its own address when the
+provider sends none, does not vouch for it, sends the same address in
+another letter case, or when **another account already has it** in any case:
+two accounts never share an address, and the kit logs a warning naming the
+account (not the address). The copy happens after the sign-in committed, so
+it can never fail a sign-in. Accounts made by `OIDC_AUTO_REGISTER` get the
+verified address at once, as before. The identity's own `email` (shown with
+the linked identity in Settings → Account) is always the provider's last.
+
+**In Authentik** 2025.10 and later the `email` scope sends
+`email_verified: false` unless told otherwise, and then nothing is copied.
+Either set up its email verification (Authentik docs, "Verify email
+addresses"), or, if every address in Authentik is one you trust, give the
+provider a scope mapping for `email` that returns
+`{"email": request.user.email, "email_verified": True}` in place of the
+default one.
 
 ## Back-channel logout (the provider ends sessions)
 

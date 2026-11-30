@@ -36,6 +36,11 @@ Releases before this file existed are described in their
   `https://<app>/api/auth/oidc/sso/backchannel-logout`, *Logout Method*
   Back-channel (also sent when a user is deactivated).
 - `FakeOidcProvider.logout_token(...)` and `authorize(..., sid=...)`.
+- `OIDC_SYNC_EMAIL` (off by default; `OidcConfig.sync_email`): each single
+  sign-on copies the provider's verified email (`email_verified: true`) to
+  the account, unless another account has it in any letter case (kept and
+  logged). After the sign-in commits: it never fails one. Authentik 2025.10+
+  sends `email_verified: false` by default (docs/oidc.md).
 
 ## 2.24.0 — 2026-11-30
 

@@ -17,6 +17,9 @@
   and an admin has linked their own account (``password_login``).
 - ``OIDC_SYNC_PICTURE``: ``off`` stops storing the provider's ``picture``
   as the account avatar at sign-in (``pictures``); on by default.
+- ``OIDC_SYNC_EMAIL``: ``on`` makes each single sign-on copy the provider's
+  verified email (``email_verified`` true) to the account, unless another
+  account already has that address; off by default.
 - ``OIDC_LOGOUT_AT_PROVIDER``: on by default: signing out of a session that
   single sign-on started also sends the browser to the provider's
   ``end_session_endpoint`` (``logout``), so the provider can end its own
@@ -53,6 +56,7 @@ PASSWORD_LOGIN_ENV = "PASSWORD_LOGIN"
 SYNC_PICTURE_ENV = "OIDC_SYNC_PICTURE"
 PICTURE_ALLOW_HTTP_ENV = "OIDC_PICTURE_ALLOW_HTTP"
 LOGOUT_AT_PROVIDER_ENV = "OIDC_LOGOUT_AT_PROVIDER"
+SYNC_EMAIL_ENV = "OIDC_SYNC_EMAIL"
 PICTURE_POLICY_PREFIX = "OIDC_PICTURE"
 
 DEFAULT_SLUG = "sso"
@@ -99,6 +103,7 @@ class SsoSettings:
     sync_picture: bool = True
     picture_allow_http: bool = False
     logout_at_provider: bool = True
+    sync_email: bool = False
 
 
 def issuer_problem(issuer: str, *, allow_insecure_issuer: bool = False) -> str | None:
@@ -164,4 +169,5 @@ def sso_settings_from_env(
         sync_picture=_switch(env, SYNC_PICTURE_ENV, True),
         picture_allow_http=_switch(env, PICTURE_ALLOW_HTTP_ENV, False),
         logout_at_provider=_switch(env, LOGOUT_AT_PROVIDER_ENV, True),
+        sync_email=_switch(env, SYNC_EMAIL_ENV, False),
     )
