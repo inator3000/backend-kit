@@ -5,6 +5,8 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.26.0 — 2026-11-30
+
 ### Added
 
 - `postgres_schema_database`: a PostgreSQL database of its own for each test
