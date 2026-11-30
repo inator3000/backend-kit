@@ -30,7 +30,8 @@ removes it, and ``GET /avatars/{user id}/{version}`` serves it to a signed-in
 account ``can_view`` admits. The version is the start of the picture's
 SHA-256, so the URL changes with the picture and can be cached for good; an
 old URL answers 404. :func:`avatar_me_extra` adds ``avatar`` (that URL, or
-``null``) to ``/auth/me``; :func:`avatar_urls` gives the URLs of many
+``null``) to ``/auth/me``, and with the application's ``OidcConfig`` where
+it came from (``avatar_source``: ``sso`` or ``upload``); :func:`avatar_urls` gives the URLs of many
 accounts at once (a members list) without loading their pictures.
 """
 
@@ -39,7 +40,7 @@ from __future__ import annotations
 import math
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 import anyio
@@ -64,6 +65,9 @@ from .photos import Crop, PhotoDecoder, sha256
 from .rate_limit import RATE_LIMITED, SlidingWindowRateLimiter
 from .request_body_limits import MiB, read_multipart_form, request_body_limit
 from .uow import SQLAlchemyUnitOfWork
+
+if TYPE_CHECKING:
+    from .oidc.config import OidcConfig
 
 AVATAR_EDGE = 256
 AVATAR_TYPE = "image/webp"
@@ -155,26 +159,80 @@ class AvatarOut(StrictResponseModel):
     avatar: str | None
 
 
+class AvatarSourceOut(AvatarOut):
+    # Where the picture came from: ``sso`` while it is the one the sign-in
+    # provider sent, ``upload`` for any other; null without a picture.
+    avatar_source: Literal["upload", "sso"] | None
+    # The provider's sign-in button label (``OIDC_BUTTON_LABEL``) while the
+    # picture is the provider's; null otherwise, or with no provider set.
+    avatar_sso_label: str | None
+
+
+async def avatar_source(
+    db: AsyncSession, model: type, oidc: OidcConfig, user_id: Any
+) -> tuple[Literal["upload", "sso"] | None, str | None]:
+    """Where ``user_id``'s picture came from and, when it is the sign-in
+    provider's, that provider's button label: ``(None, None)`` without a
+    picture, ``("upload", None)`` for an uploaded one.
+
+    The picture is the provider's while its SHA-256 is the one an identity
+    of the account recorded for it (``OidcIdentityPictureMixin``); with
+    an identity model without those columns every picture was uploaded."""
+
+    digest = (await SQLAvatars(db, model).digests([user_id])).get(user_id)
+    if digest is None:
+        return None, None
+    identity = oidc.identity_model
+    if not (hasattr(identity, "picture_sha256") and hasattr(identity, "issuer")):
+        return "upload", None
+    issuer = (
+        await db.execute(
+            select(identity.issuer)
+            .where(identity.user_id == user_id, identity.picture_sha256 == digest)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if issuer is None:
+        return "upload", None
+    provider = oidc.provider
+    label = provider.label if provider is not None and provider.issuer == issuer else None
+    return "sso", label
+
+
 def avatar_me_extra(
     model: type,
     inner: Callable[[Any, Any], Awaitable[dict[str, Any]]] | None = None,
     *,
     prefix: str = "/api",
+    oidc: OidcConfig | None = None,
 ) -> Callable[[Any, Any], Awaitable[dict[str, Any]]]:
     """An ``AuthConfig.me_extra_fn`` that adds ``avatar`` to ``/auth/me``,
-    after ``inner``'s own fields (e.g. the workspaces)."""
+    after ``inner``'s own fields (e.g. the workspaces).
+
+    With ``oidc`` (the application's ``OidcConfig``) it also adds
+    ``avatar_source`` (``"sso"`` while the picture is the one the sign-in
+    provider sent, ``"upload"`` for another, null without one) and
+    ``avatar_sso_label`` (the provider's button label while it is the
+    provider's), so the account page can say where the picture came from."""
 
     async def me_extra(user: Any, db: AsyncSession) -> dict[str, Any]:
         result = dict(await inner(user, db)) if inner is not None else {}
         urls = await avatar_urls(db, model, [user.id], prefix=prefix)
         result["avatar"] = urls.get(user.id)
+        if oidc is not None:
+            result["avatar_source"], result["avatar_sso_label"] = (
+                await avatar_source(db, model, oidc, user.id)
+                if result["avatar"] is not None
+                else (None, None)
+            )
         return result
 
+    own_model: type[BaseModel] = AvatarSourceOut if oidc is not None else AvatarOut
     inner_model: type[BaseModel] | None = getattr(inner, "__inator_response_model__", None)
     me_extra.__inator_response_model__ = (  # type: ignore[attr-defined]
-        create_model("AvatarMeOut", __base__=(inner_model, AvatarOut))
+        create_model("AvatarMeOut", __base__=(inner_model, own_model))
         if inner_model is not None
-        else AvatarOut
+        else own_model
     )
     return me_extra
 
@@ -474,6 +532,7 @@ __all__ = [
     "AVATAR_TYPE",
     "AVATAR_UNSUPPORTED_TYPE",
     "AvatarOut",
+    "AvatarSourceOut",
     "AvatarRouterConfig",
     "AvatarService",
     "IntegerUserAvatarMixin",
@@ -481,6 +540,7 @@ __all__ = [
     "StoredAvatar",
     "UUIDv7UserAvatarMixin",
     "avatar_me_extra",
+    "avatar_source",
     "avatar_url",
     "avatar_urls",
     "avatar_version",

@@ -50,6 +50,8 @@ leave one row and both answer 200.
    ```
 
 3. `/auth/me`: `create_auth_bundle(..., me_extra_fn=avatar_me_extra(UserAvatar, workspace_me_extra))`.
+   With single sign-on, `avatar_me_extra(UserAvatar, workspace_me_extra, oidc=sso)` also says whether the
+   picture is the provider's (`avatar_source`, `avatar_sso_label`; docs/oidc.md "The provider's picture").
 4. Lists of people: `await avatar_urls(db, UserAvatar, user_ids)` → `{user_id: url}`; put it in each row as `avatar`.
 5. The admin's Users page: `create_auth_bundle(..., setting_model=KitSetting, avatar_model=UserAvatar)`; each
    `/admin/users` row (and the row a change answers) has `avatar`, null without a picture. `avatar_prefix` is the

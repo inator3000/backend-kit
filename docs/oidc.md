@@ -134,6 +134,13 @@ the userinfo endpoint).
   naming the host and never the URL (it may be signed), and the previous
   avatar stays. The fetch runs after the sign-in has committed, so it holds
   no transaction, but the browser's redirect waits for it (5 seconds at most).
+- **The account page can say so.** `avatar_me_extra(UserAvatar, ..., oidc=sso)`
+  (the same `OidcConfig` given to `create_auth_bundle`) adds two fields to
+  `/auth/me`: `avatar_source` is `"sso"` while the avatar is the provider's,
+  `"upload"` for any other, null without one; `avatar_sso_label` is the
+  provider's button label (`OIDC_BUTTON_LABEL`) while it is the provider's,
+  null otherwise. ui-kit's `SettingsAccountPage` reads them (`avatarSource`,
+  `avatarSsoLabel`): it marks the synced picture and turns off Remove for it.
 
 - **What else a provider sends.**
   - A `data:` URI (`data:image/png;base64,...`) is read in place, with no
