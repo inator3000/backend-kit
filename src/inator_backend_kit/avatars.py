@@ -183,20 +183,20 @@ async def avatar_source(
     if digest is None:
         return None, None
     identity = oidc.identity_model
-    if not (hasattr(identity, "picture_sha256") and hasattr(identity, "issuer")):
+    if not hasattr(identity, "picture_sha256"):
         return "upload", None
-    issuer = (
+    found = (
         await db.execute(
-            select(identity.issuer)
+            select(identity.provider, identity.issuer)
             .where(identity.user_id == user_id, identity.picture_sha256 == digest)
             .limit(1)
         )
-    ).scalar_one_or_none()
-    if issuer is None:
+    ).first()
+    if found is None:
         return "upload", None
     provider = oidc.provider
-    label = provider.label if provider is not None and provider.issuer == issuer else None
-    return "sso", label
+    ours = provider is not None and (found.provider == provider.slug or found.issuer == provider.issuer)
+    return "sso", provider.label if ours else None
 
 
 def avatar_me_extra(
