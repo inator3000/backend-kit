@@ -12,11 +12,13 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from io import BytesIO
+from dataclasses import replace
 from typing import Any
 
 import pytest
 from httpx import AsyncClient
 from PIL import Image
+from sqlalchemy import select, update
 
 from inator_backend_kit.oidc import oidc_config_from_env
 from inator_backend_kit.outbound_targets import OutboundTargetPolicy
@@ -26,6 +28,7 @@ from inator_backend_kit.oidc import UUIDv7OidcIdentityMixin
 from _oidc_deploy import (
     Base,
     OidcIdentity,
+    UserAvatar,
     bearer,
     deploy,
     first_admin,
@@ -455,3 +458,64 @@ async def test_the_source_is_in_the_me_schema(tmp_path):
     assert sorted(v for option in source["anyOf"] for v in option.get("enum", [])) == ["sso", "upload"]
     assert {"type": "null"} in source["anyOf"]
     assert {"type": "null"} in properties["avatar_sso_label"]["anyOf"]
+
+
+async def test_with_the_sync_off_the_provider_picture_is_the_account_s_own(tmp_path, server):
+    # Removing it would stick: nothing brings it back.
+    sso, _ = await _deploy(tmp_path)
+    me, headers, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    async with _closing(browser):
+        assert _source(me) == ("sso", "Authentik")
+        sso.oidc.sync_picture = False
+        me = (await browser.get("/api/auth/me", headers=headers)).json()
+        assert _source(me) == ("upload", None)
+
+
+async def test_with_the_provider_switched_off_the_provider_picture_is_the_account_s_own(tmp_path, server):
+    sso, _ = await _deploy(tmp_path)
+    me, headers, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    async with _closing(browser):
+        sso.oidc.provider = replace(sso.oidc.provider, enabled=False)
+        me = (await browser.get("/api/auth/me", headers=headers)).json()
+        assert _source(me) == ("upload", None)
+
+
+async def test_a_picture_from_another_issuer_is_the_account_s_own(tmp_path, server):
+    # The configured provider would not bring back what another one sent.
+    sso, _ = await _deploy(tmp_path)
+    me, headers, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    async with _closing(browser):
+        async with sso.sessions() as db:
+            await db.execute(update(OidcIdentity).values(issuer="https://other.example.test"))
+            await db.commit()
+        me = (await browser.get("/api/auth/me", headers=headers)).json()
+        assert _source(me) == ("upload", None)
+
+
+async def test_another_account_s_provider_picture_does_not_make_an_upload_synced(tmp_path, server):
+    # rei's provider picture and misaka's upload are the same picture.
+    sso, admin = await _deploy(tmp_path)
+    me, _, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    await browser.aclose()
+    assert _source(me) == ("sso", "Authentik")
+    async with sso.client() as http:
+        await _upload(http, admin, RED)
+        mine = (await http.get("/api/auth/me", headers=admin)).json()
+    async with sso.sessions() as db:
+        digests = (await db.execute(select(UserAvatar.sha256))).scalars().all()
+    assert len(digests) == 2 and len(set(digests)) == 1, "the same picture"
+    assert _source(mine) == ("upload", None)
+
+
+async def test_without_oidc_me_and_its_schema_are_unchanged(tmp_path, server):
+    sso = await deploy(tmp_path, registration=True, avatars=True, avatar_source=False)
+    async with sso.client() as http:
+        admin = await first_admin(http)
+        me = (await http.get("/api/auth/me", headers=admin)).json()
+    assert "avatar" in me
+    assert "avatar_source" not in me and "avatar_sso_label" not in me
+    schema = sso.app.openapi()
+    ref = schema["paths"]["/api/auth/me"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    properties = schema["components"]["schemas"][ref["$ref"].rsplit("/", 1)[-1]]["properties"]
+    assert "avatar" in properties
+    assert "avatar_source" not in properties and "avatar_sso_label" not in properties

@@ -136,11 +136,16 @@ the userinfo endpoint).
   no transaction, but the browser's redirect waits for it (5 seconds at most).
 - **The account page can say so.** `avatar_me_extra(UserAvatar, ..., oidc=sso)`
   (the same `OidcConfig` given to `create_auth_bundle`) adds two fields to
-  `/auth/me`: `avatar_source` is `"sso"` while the avatar is the provider's,
-  `"upload"` for any other, null without one; `avatar_sso_label` is the
-  provider's button label (`OIDC_BUTTON_LABEL`) while it is the provider's,
-  null otherwise. ui-kit's `SettingsAccountPage` reads them (`avatarSource`,
-  `avatarSsoLabel`): it marks the synced picture and turns off Remove for it.
+  `/auth/me`. `avatar_source` is `"sso"` while the avatar is the provider's
+  picture and the next sign-in would bring it back if it were removed: the
+  account's own identity of the configured provider (by issuer) recorded it,
+  the provider is enabled and `sync_picture` is on. Any other avatar is
+  `"upload"`, the account's own, whose removal sticks (a picture the provider
+  once sent, with the sync or the provider off, too); null without one.
+  `avatar_sso_label` is the provider's button label (`OIDC_BUTTON_LABEL`)
+  with `"sso"`, null otherwise. Meant for an account page that marks the
+  synced picture and offers no Remove for it (ui-kit 2.47.0,
+  `SettingsAccountPage` `avatarSource` / `avatarSsoLabel`, inator3000/ui-kit#399).
 
 - **What else a provider sends.**
   - A `data:` URI (`data:image/png;base64,...`) is read in place, with no

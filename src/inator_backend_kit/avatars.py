@@ -160,8 +160,9 @@ class AvatarOut(StrictResponseModel):
 
 
 class AvatarSourceOut(AvatarOut):
-    # Where the picture came from: ``sso`` while it is the one the sign-in
-    # provider sent, ``upload`` for any other; null without a picture.
+    # ``sso`` while the picture is the sign-in provider's and the next
+    # sign-in would bring it back if it were removed; ``upload`` for the
+    # account's own; null without a picture.
     avatar_source: Literal["upload", "sso"] | None
     # The provider's sign-in button label (``OIDC_BUTTON_LABEL``) while the
     # picture is the provider's; null otherwise, or with no provider set.
@@ -171,32 +172,39 @@ class AvatarSourceOut(AvatarOut):
 async def avatar_source(
     db: AsyncSession, model: type, oidc: OidcConfig, user_id: Any
 ) -> tuple[Literal["upload", "sso"] | None, str | None]:
-    """Where ``user_id``'s picture came from and, when it is the sign-in
-    provider's, that provider's button label: ``(None, None)`` without a
-    picture, ``("upload", None)`` for an uploaded one.
+    """Whether ``user_id``'s picture is the sign-in provider's, which the
+    next sign-in would bring back if it were removed: ``("sso", <the
+    provider's button label>)``; ``("upload", None)`` for the account's own
+    picture, whose removal sticks; ``(None, None)`` without a picture.
 
     The picture is the provider's while its SHA-256 is the one an identity
-    of the account recorded for it (``OidcIdentityPictureMixin``); with
-    an identity model without those columns every picture was uploaded."""
+    of this account, of the configured provider, recorded for it
+    (``OidcIdentityPictureMixin``), the provider is enabled and
+    ``sync_picture`` is on. A picture the provider once sent, with the sync
+    off or the provider switched off, counts as the account's own."""
 
     digest = (await SQLAvatars(db, model).digests([user_id])).get(user_id)
     if digest is None:
         return None, None
+    from .oidc.pictures import has_picture_columns  # the oidc extra, given ``oidc``
+
+    provider = oidc.enabled_provider()
     identity = oidc.identity_model
-    if not hasattr(identity, "picture_sha256"):
+    if provider is None or not oidc.sync_picture or not has_picture_columns(identity):
         return "upload", None
     found = (
         await db.execute(
-            select(identity.provider, identity.issuer)
-            .where(identity.user_id == user_id, identity.picture_sha256 == digest)
+            select(identity.id)
+            .where(
+                identity.user_id == user_id,
+                identity.picture_sha256 == digest,
+                # A sign-in finds its identity by issuer and subject.
+                identity.issuer == provider.issuer,
+            )
             .limit(1)
         )
     ).first()
-    if found is None:
-        return "upload", None
-    provider = oidc.provider
-    ours = provider is not None and (found.provider == provider.slug or found.issuer == provider.issuer)
-    return "sso", provider.label if ours else None
+    return ("sso", provider.label) if found is not None else ("upload", None)
 
 
 def avatar_me_extra(
@@ -210,10 +218,10 @@ def avatar_me_extra(
     after ``inner``'s own fields (e.g. the workspaces).
 
     With ``oidc`` (the application's ``OidcConfig``) it also adds
-    ``avatar_source`` (``"sso"`` while the picture is the one the sign-in
-    provider sent, ``"upload"`` for another, null without one) and
-    ``avatar_sso_label`` (the provider's button label while it is the
-    provider's), so the account page can say where the picture came from."""
+    ``avatar_source`` and ``avatar_sso_label`` (:func:`avatar_source`):
+    ``"sso"`` and the provider's button label while the picture is the
+    provider's and would come back at the next sign-in if removed, so the
+    account page can mark it and not offer to remove it."""
 
     async def me_extra(user: Any, db: AsyncSession) -> dict[str, Any]:
         result = dict(await inner(user, db)) if inner is not None else {}

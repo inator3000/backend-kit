@@ -122,6 +122,7 @@ async def deploy(
     label: str = "Authentik",
     avatars: bool = False,
     identity_model: type = OidcIdentity,
+    avatar_source: bool = True,
     **oidc_options: Any,
 ) -> SsoApp:
     """The application as the environment would configure it (``settings``),
@@ -129,7 +130,8 @@ async def deploy(
 
     ``avatars`` adds the account pictures (``avatar_model``, the avatar
     routes and ``avatar``, ``avatar_source`` and ``avatar_sso_label`` in
-    ``/auth/me``); ``oidc_options`` go to the
+    ``/auth/me``; ``avatar_source=False`` leaves the last two out);
+    ``oidc_options`` go to the
     ``OidcConfig``."""
 
     idp = idp or FakeOidcProvider(client_secret=client_secret)
@@ -171,7 +173,9 @@ async def deploy(
         registration_rate_limit_per_minute=None,
         login_rate_limit_per_minute=1000,
         avatar_model=UserAvatar if avatars else None,
-        me_extra_fn=avatar_me_extra(UserAvatar, oidc=oidc) if avatars else None,
+        me_extra_fn=(
+            avatar_me_extra(UserAvatar, oidc=oidc if avatar_source else None) if avatars else None
+        ),
         oidc=oidc,
     )
     app = FastAPI()

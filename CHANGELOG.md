@@ -13,13 +13,16 @@ sign-on sent. No migration; an application opts in with one argument.
 ### Added
 
 - `avatar_me_extra(..., oidc=sso)`: with the application's `OidcConfig`,
-  `/auth/me` also has `avatar_source` (`"sso"` while the avatar is the
-  provider's picture, `"upload"` for any other, null without one) and
-  `avatar_sso_label` (the provider's `OIDC_BUTTON_LABEL` while it is the
-  provider's, null otherwise), in its OpenAPI schema too. Without `oidc`,
-  `/auth/me` is unchanged. `avatars.avatar_source()` gives the same for any
-  account. ui-kit's `SettingsAccountPage` (`avatarSource`, `avatarSsoLabel`)
-  marks a synced picture and turns off Remove for it.
+  `/auth/me` also has `avatar_source` and `avatar_sso_label`, in its
+  OpenAPI schema too. `"sso"` (with the provider's `OIDC_BUTTON_LABEL`)
+  while the avatar is the provider's picture and the next sign-in would
+  bring it back if removed (this account's identity of the configured
+  issuer recorded it, the provider is enabled, `OIDC_SYNC_PICTURE` on);
+  `"upload"` for any other avatar, whose removal sticks; null without one.
+  Without `oidc`, `/auth/me` is unchanged. `avatars.avatar_source()` gives
+  the same for any account. Meant for ui-kit 2.47.0's
+  `SettingsAccountPage` (`avatarSource`, `avatarSsoLabel`), which marks a
+  synced picture and offers no Remove for it.
 
 ## 2.23.2 — 2026-11-29
 
