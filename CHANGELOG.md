@@ -5,6 +5,34 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Added
+
+- `postgres_schema_database`: a PostgreSQL database of its own for each test
+  that already holds the application's schema and no rows. The schema is
+  built once per session (per xdist worker) into a template, by the builder
+  the application returns from the session fixture `postgres_schema_builder`
+  (`metadata_schema_builder(Base.metadata)`, or a function that runs
+  `migrate_test_database`); each test gets a copy (`CREATE DATABASE ...
+  TEMPLATE`), so rows and schema changes a test leaves never reach the next.
+  A test that built its schema with `create_all` on `postgres_database`
+  saves that build and the `drop_all` after it.
+- `ScratchDatabases` (session fixture `postgres_test_databases`): the
+  session's templates and scratch databases, for tests that need more than
+  one database or a schema of their own (`create(build, key=...)`).
+- `create_test_database(..., template=name)` copies a database made earlier.
+
+### Changed
+
+- `postgres_database` is a copy of an empty template built once per session,
+  still empty and still its own per test; the Unicode check of a new
+  database runs once per session instead of once per test.
+- Scratch databases are dropped on a thread of their own, at most 8 waiting,
+  and the last of them when the session ends: `DROP DATABASE` waits for a
+  checkpoint, which a test no longer waits for (thinginator's PostgreSQL
+  leg wrote 1534 forced checkpoints for 1543 tests). A database a test used
+  can therefore still exist for a moment after that test; one a failed drop
+  left behind fails the session's last teardown.
+
 ## 2.25.0 — 2026-11-30
 
 ### Added

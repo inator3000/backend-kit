@@ -1,5 +1,5 @@
 """``postgres_database``: a scratch database per test on the server
-``INATOR_TEST_POSTGRES_URL`` names, dropped afterwards. Skipped without it;
+``INATOR_TEST_POSTGRES_URL`` names, dropped afterwards (by the session's end). Skipped without it;
 CI's PostgreSQL job runs it."""
 
 from __future__ import annotations
@@ -39,21 +39,7 @@ async def test_each_test_gets_an_empty_database_of_its_own(
     _seen.append(url.database)
 
 
-def test_the_scratch_databases_are_dropped(postgres_url: str) -> None:
-    engine = sa.create_engine(
-        make_url(postgres_url).set(drivername="postgresql+psycopg2")
-    )
-    try:
-        with engine.connect() as connection:
-            left = connection.scalar(
-                sa.text("SELECT count(*) FROM pg_database WHERE datname = ANY(:names)"),
-                {"names": _seen},
-            )
-    finally:
-        engine.dispose()
-
-    assert len(_seen) == 2
-    assert left == 0
+# That they are dropped by the session's end: test_testing_schema_postgres.py.
 
 
 # A server initialised with the C locale (initdb --no-locale); CI runs one as

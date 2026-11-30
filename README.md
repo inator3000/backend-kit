@@ -2140,6 +2140,28 @@ PostgreSQL switch:
   ASCII even on a server initialised with the `C` locale
   (`create_test_database` recreates them from `template0` with `C.UTF-8`
   there), so `lower()` tests mean the same thing as in production.
+- `postgres_schema_database`: a scratch database of the test's own that
+  already holds the application's schema and no rows. The schema is built
+  once per session (per xdist worker) into a template; each test gets a
+  copy (`CREATE DATABASE ... TEMPLATE`, a file copy instead of every
+  `CREATE TABLE` again), so rows and schema changes a test leaves never
+  reach the next. Name the builder in `conftest.py`:
+
+  ```python
+  @pytest.fixture(scope="session")
+  def postgres_schema_builder():
+      import app.models  # every table on Base.metadata
+      return metadata_schema_builder(Base.metadata)
+  ```
+
+  A builder is any `callable(database_url)`; one that runs
+  `migrate_test_database(url, "alembic.ini")` gives copies of the Alembic
+  head instead. `postgres_database` is a copy of an empty template in the
+  same way. Scratch databases are dropped on a thread of their own (at most
+  8 waiting, the rest when the session ends): `DROP DATABASE` waits for a
+  checkpoint, and tests no longer wait for it. `postgres_test_databases`
+  (`ScratchDatabases`) gives a test more databases or another template
+  (`create(build, key=...)`).
 - `postgres_migrated_database`: the application's Alembic head, migrated once
   per session (not `create_all`, so model/migration drift shows), and put
   back before every test to what the migrations left: tables emptied with

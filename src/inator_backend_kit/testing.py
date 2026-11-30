@@ -20,6 +20,17 @@ environment variable for the opt-in PostgreSQL suite and its own ASGI client.
   ``INATOR_TEST_POSTGRES_REQUIRED=1`` (set it in CI) a missing URL fails the
   test instead of skipping it. Scratch databases fold case beyond ASCII even
   on a server initialised with the ``C`` locale (:func:`create_test_database`).
+- ``postgres_schema_database``: a scratch database per test that already
+  has the application's schema and no rows. The schema is built once per
+  session (per xdist worker) into a template by the builder the application
+  names in the ``postgres_schema_builder`` fixture
+  (:func:`metadata_schema_builder`, or a function that runs
+  :func:`migrate_test_database`), and each test gets a copy of it
+  (``CREATE DATABASE ... TEMPLATE``): what one test leaves behind, rows or
+  schema changes, never reaches the next. ``postgres_database`` is a copy of
+  an empty template the same way. Both drop their databases on a thread of
+  their own (:class:`ScratchDatabases`): ``DROP DATABASE`` waits for a
+  checkpoint, and the tests no longer wait for it.
 - ``postgres_migrated_database``: the application's Alembic head, migrated
   once per session into a scratch database, and put back before every test
   to the state the migrations left: every table emptied, the rows the
@@ -40,8 +51,10 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+import queue
 import re
 import secrets
+import threading
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -173,8 +186,16 @@ def _unicode_problem(connection: Connection) -> str | None:
     )
 
 
-def create_test_database(server_url: str | URL, name: str | None = None) -> str:
+def create_test_database(
+    server_url: str | URL, name: str | None = None, *, template: str | None = None
+) -> str:
     """Create an empty database on ``server_url``'s server; its URL.
+
+    With ``template`` (the name of a database this function made earlier)
+    the new database is a copy of that one instead, tables and rows
+    included: ``CREATE DATABASE ... TEMPLATE``, which copies files and needs
+    no connection to the template while it runs. The copy keeps the
+    template's encoding and locale, so it is not checked again.
 
     The database is created as a plain ``CREATE DATABASE`` would make it
     (the server's ``template1``, encoding and locale) when that database
@@ -205,6 +226,18 @@ def create_test_database(server_url: str | URL, name: str | None = None) -> str:
         except BaseException:
             drop_test_database(database, server)
             raise
+
+    if template is not None:
+        if not _DATABASE_NAME.fullmatch(template):
+            raise ValueError(f"not a plain lowercase database name: {template!r}")
+        _on_connection(
+            server,
+            lambda connection: connection.execute(
+                sa.text(f'CREATE DATABASE "{name}" TEMPLATE "{template}"')
+            ),
+            autocommit=True,
+        )
+        return database.render_as_string(hide_password=False)
 
     problem = create(f'CREATE DATABASE "{name}"')
     if problem is None:
@@ -259,15 +292,195 @@ def postgres_url() -> str:
     return _postgres_url_or_skip()
 
 
+SchemaBuilder = Callable[[str], None]
+"""Builds an application's schema into the empty database whose URL it gets."""
+
+_EMPTY = object()
+
+
+class ScratchDatabases:
+    """The scratch databases of one test session (one xdist worker).
+
+    Every database it hands out is a copy of a template it built once:
+    ``CREATE DATABASE ... TEMPLATE`` copies files, where building a schema
+    runs every ``CREATE TABLE`` again. The empty template is a plain
+    :func:`create_test_database`; a schema template is that, then the
+    builder. A template takes no connections (``ALLOW_CONNECTIONS false``),
+    so nothing can change it or keep it from being copied.
+
+    A database given back with :meth:`discard` is dropped by a thread of
+    its own: ``DROP DATABASE`` waits for a checkpoint, and a test should not.
+    At most ``backlog`` databases wait for it, so a run never piles them up
+    on a small server; :meth:`close` drops the rest and then the templates.
+    """
+
+    def __init__(self, server_url: str | URL, *, backlog: int = 8) -> None:
+        self.server_url = (
+            server_url
+            if isinstance(server_url, str)
+            else server_url.render_as_string(hide_password=False)
+        )
+        self._templates: dict[object, str] = {}
+        self._queue: queue.Queue[str | None] = queue.Queue(maxsize=max(1, backlog))
+        self._failures: list[BaseException] = []
+        self._dropper: threading.Thread | None = None
+
+    def template(self, build: SchemaBuilder | None = None, *, key: object = None) -> str:
+        """The name of the template ``build`` makes (the empty one without it).
+
+        Built on first use and kept for the session, one per ``key``
+        (default: the builder itself).
+        """
+
+        key = _EMPTY if build is None else (build if key is None else key)
+        name = self._templates.get(key)
+        if name is not None:
+            return name
+        url = create_test_database(
+            self.server_url, f"inator_test_template_{secrets.token_hex(6)}"
+        )
+        name = make_url(url).database or ""
+        try:
+            if build is not None:
+                build(url)
+            server = make_url(self.server_url)
+            _on_connection(
+                server,
+                lambda connection: connection.execute(
+                    sa.text(
+                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                        "WHERE datname = :name AND pid <> pg_backend_pid()"
+                    ),
+                    {"name": name},
+                ),
+                autocommit=True,
+            )
+            _on_connection(
+                server,
+                lambda connection: connection.execute(
+                    sa.text(f'ALTER DATABASE "{name}" WITH ALLOW_CONNECTIONS false')
+                ),
+                autocommit=True,
+            )
+        except BaseException:
+            drop_test_database(url, self.server_url)
+            raise
+        self._templates[key] = name
+        return name
+
+    def create(self, build: SchemaBuilder | None = None, *, key: object = None) -> str:
+        """A new database for one test: empty, or with ``build``'s schema; its URL."""
+
+        return create_test_database(
+            self.server_url, template=self.template(build, key=key)
+        )
+
+    def discard(self, database_url: str) -> None:
+        """Drop the database soon, on the dropping thread."""
+
+        if self._dropper is None:
+            self._dropper = threading.Thread(
+                target=self._drop_queued, name="inator-test-database-drops", daemon=True
+            )
+            self._dropper.start()
+        self._queue.put(database_url)
+
+    def _drop_queued(self) -> None:
+        while (database_url := self._queue.get()) is not None:
+            try:
+                drop_test_database(database_url, self.server_url)
+            except BaseException as failure:  # reported by close()
+                self._failures.append(failure)
+
+    def close(self) -> None:
+        """Drop every database still waiting, then the templates."""
+
+        if self._dropper is not None:
+            self._queue.put(None)
+            self._dropper.join()
+            self._dropper = None
+        server = make_url(self.server_url)
+        while self._templates:
+            _key, name = self._templates.popitem()
+            try:
+                drop_test_database(server.set(database=name), self.server_url)
+            except BaseException as failure:
+                self._failures.append(failure)
+        if self._failures:
+            failure, self._failures = self._failures[0], []
+            raise failure
+
+
+@pytest.fixture(scope="session")
+def postgres_test_databases() -> Iterator[ScratchDatabases]:
+    """This session's :class:`ScratchDatabases` on ``INATOR_TEST_POSTGRES_URL``."""
+
+    databases = ScratchDatabases(_postgres_url_or_skip())
+    try:
+        yield databases
+    finally:
+        databases.close()
+
+
 @pytest.fixture
-def postgres_database(postgres_url: str) -> Iterator[str]:
+def postgres_database(
+    postgres_url: str, postgres_test_databases: ScratchDatabases
+) -> Iterator[str]:
     """A fresh, empty database on that server for one test, dropped after it."""
 
-    database = create_test_database(postgres_url)
+    database = postgres_test_databases.create()
     try:
         yield database
     finally:
-        drop_test_database(database, postgres_url)
+        postgres_test_databases.discard(database)
+
+
+@pytest.fixture(scope="session")
+def postgres_schema_builder() -> SchemaBuilder:
+    """Builds the application's schema into an empty database (its URL).
+
+    Override it in ``conftest.py`` to use ``postgres_schema_database``, for
+    example with :func:`metadata_schema_builder` or a function that runs
+    :func:`migrate_test_database`.
+    """
+
+    pytest.fail(
+        "postgres_schema_database needs the application's schema: override "
+        "the session fixture postgres_schema_builder in conftest.py, e.g. "
+        "return metadata_schema_builder(Base.metadata)",
+        pytrace=False,
+    )
+
+
+@pytest.fixture
+def postgres_schema_database(
+    postgres_url: str,
+    postgres_test_databases: ScratchDatabases,
+    postgres_schema_builder: SchemaBuilder,
+) -> Iterator[str]:
+    """A database of its own for one test with the application's schema and
+    nothing in it, dropped after it: a copy of a template
+    ``postgres_schema_builder`` filled once per session."""
+
+    database = postgres_test_databases.create(postgres_schema_builder)
+    try:
+        yield database
+    finally:
+        postgres_test_databases.discard(database)
+
+
+def metadata_schema_builder(metadata: sa.MetaData) -> SchemaBuilder:
+    """A schema builder that runs ``metadata.create_all``.
+
+    It connects through the synchronous driver (``psycopg2``), as
+    :func:`migrate_test_database` does, so it also works from a fixture of
+    a test that runs an event loop.
+    """
+
+    def build(database_url: str) -> None:
+        _on_connection(resolve_sync_database_url(database_url), metadata.create_all)
+
+    return build
 
 
 _SYSTEM_SCHEMAS = (
@@ -579,15 +792,21 @@ __all__ = [
     "MigratedTestDatabase",
     "POSTGRES_REQUIRED_ENV",
     "POSTGRES_URL_ENV",
+    "SchemaBuilder",
+    "ScratchDatabases",
     "UNICODE_TEST_LOCALE",
     "asgi_client",
     "create_test_database",
     "drop_test_database",
+    "metadata_schema_builder",
     "migrate_test_database",
     "postgres_alembic_config",
     "postgres_database",
     "postgres_migrated_database",
     "postgres_migrated_session_database",
+    "postgres_schema_builder",
+    "postgres_schema_database",
+    "postgres_test_databases",
     "postgres_test_url",
     "postgres_url",
     "sign_in",
