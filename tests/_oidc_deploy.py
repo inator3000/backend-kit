@@ -17,6 +17,7 @@ from inator_backend_kit import (
     AdminUserFieldsMixin,
     Bootstrap,
     BrowserSessionConfig,
+    BrowserSessionSignInMixin,
     CreatedAtMixin,
     InviteCodeHintMixin,
     KitSettingMixin,
@@ -56,6 +57,12 @@ class User(UUIDv7AuthUserMixin, AdminUserFieldsMixin, Base):
 
 class BrowserSession(UUIDv7BrowserSessionMixin, Base):
     __tablename__ = "browser_sessions"
+
+
+class SsoBrowserSession(UUIDv7BrowserSessionMixin, BrowserSessionSignInMixin, Base):
+    """A session table that records how it signed in, as applications' do."""
+
+    __tablename__ = "sso_browser_sessions"
 
 
 class Invite(UUIDv7InviteCodeMixin, InviteCodeHintMixin, Base):

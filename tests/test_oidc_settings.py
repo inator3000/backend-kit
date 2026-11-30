@@ -84,3 +84,15 @@ def test_a_slug_no_route_or_cookie_path_can_carry_stops_startup(slug):
 def test_a_plain_slug_is_kept(slug):
     settings = sso_settings_from_env({"OIDC_ISSUER": ISSUER, "OIDC_CLIENT_ID": "thing"}, slug=slug)
     assert settings.provider.slug == slug
+
+
+def test_it_is_on_unless_the_environment_switches_it_off(monkeypatch):
+    base = {"OIDC_ISSUER": ISSUER, "OIDC_CLIENT_ID": "thing"}
+    assert sso_settings_from_env(base).logout_at_provider is True
+    assert sso_settings_from_env({**base, "OIDC_LOGOUT_AT_PROVIDER": "off"}).logout_at_provider is False
+    with pytest.raises(ValueError, match="OIDC_LOGOUT_AT_PROVIDER"):
+        sso_settings_from_env({**base, "OIDC_LOGOUT_AT_PROVIDER": "sometimes"})
+    monkeypatch.setenv("OIDC_ISSUER", ISSUER)
+    monkeypatch.setenv("OIDC_CLIENT_ID", "thing")
+    monkeypatch.setenv("OIDC_LOGOUT_AT_PROVIDER", "no")
+    assert oidc_config_from_env(object).logout_at_provider is False

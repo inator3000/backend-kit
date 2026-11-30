@@ -461,11 +461,15 @@ def create_auth_bundle(
         else None
     )
     password_login_policy: PasswordLoginPolicy | None = None
+    provider_logout: Any = None
     if oidc is not None:
         # Imported here: the oidc extra (Authlib) is needed only by its users.
-        from .oidc import password_login_policy_for
+        from .oidc import password_login_policy_for, provider_logout_for
 
         password_login_policy = password_login_policy_for(oidc, user_model)
+        provider_logout = provider_logout_for(
+            oidc, browser_session.public_origin if browser_session is not None else None
+        )
     auth_config = AuthConfig(
         user_model=user_model,
         get_db=deps.get_db,
@@ -499,6 +503,7 @@ def create_auth_bundle(
         bootstrap=bootstrap,
         push_subscription_model=push_subscription_model,
         password_login_policy=password_login_policy,
+        provider_logout=provider_logout,
     )
     sso_routers: tuple[Any, ...] = ()
     if oidc is not None:

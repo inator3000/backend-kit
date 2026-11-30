@@ -103,7 +103,7 @@ from ._auth_browser import (
     cleanup_browser_sessions,
 )
 from ._auth_session_runtime import _BrowserAuthRuntime, session_client
-from ._auth_session_values import PASSWORD_SIGN_IN
+from ._auth_session_values import PASSWORD_SIGN_IN, SIGN_IN_SSO
 from ._auth_models import (
     AUTH_PROFILE_FIELD_MAX_LENGTHS as AUTH_PROFILE_FIELD_MAX_LENGTHS,
     BCRYPT_PASSWORD_MAX_BYTES as BCRYPT_PASSWORD_MAX_BYTES,
@@ -497,6 +497,7 @@ class AuthConfig:
     bootstrap: Bootstrap | None = None
     push_subscription_model: type | None = None
     password_login_policy: PasswordLoginPolicy | None = None
+    provider_logout: Any = None
 
 
 _AccessTokenOut = AuthAccessTokenOut
@@ -894,9 +895,12 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     async def _revoke_browser_session(
         refresh_token: str,
         db: AsyncSession,
-    ) -> None:
+    ) -> str | None:
+        """Revoke the family; how its session signed in, if it was live."""
+
         if browser_runtime is not None:
-            await browser_runtime.revoke_session(refresh_token, db)
+            return await browser_runtime.revoke_session(refresh_token, db)
+        return None
 
     async def _revoke_all_browser_sessions(
         user_id: EntityId,
@@ -1294,8 +1298,11 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             request: Request,
             refresh_cookie: str | None,
             db: AsyncSession,
-        ) -> None:
+        ) -> set[str]:
             """Revoke the family of every refresh cookie and hint the request carries.
+
+            Answers how the sessions it ended had signed in (``password``,
+            ``sso``; empty without ``BrowserSessionSignInMixin``).
 
             Every occurrence, not only the last: the clear that follows reaches
             only this host's cookies, so with a tossed cookie in the header,
@@ -1311,10 +1318,14 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
                 )
                 if reference
             )
+            methods: set[str] = set()
             for family_reference in family_references:
-                await _revoke_browser_session(family_reference, db)
+                method = await _revoke_browser_session(family_reference, db)
+                if method is not None:
+                    methods.add(method)
+            return methods
 
-        @router.post("/logout", response_model=_LogoutOut)
+        @router.post("/logout", response_model=_LogoutOut, response_model_exclude_none=True)
         async def logout_browser_session(
             request: Request,
             response: Response,
@@ -1322,14 +1333,19 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             db: AsyncSession = Depends(cfg.get_db),
         ) -> _LogoutOut:
             _validate_browser_request(request)
-            await _revoke_presented_browser_sessions(request, refresh_cookie, db)
+            methods = await _revoke_presented_browser_sessions(request, refresh_cookie, db)
             if browser_runtime is None:
                 raise RuntimeError("Browser session persistence is not configured")
             browser_runtime.set_private_response_headers(response)
             browser_runtime.clear_refresh_cookie(response, clear_family=True)
-            return _LogoutOut(ok=True)
+            provider_logout_url = None
+            if cfg.provider_logout is not None and SIGN_IN_SSO in methods:
+                # After the session ended: the provider is asked nothing
+                # before, and its answer cannot keep the session alive.
+                provider_logout_url = await cfg.provider_logout.url()
+            return _LogoutOut(ok=True, provider_logout_url=provider_logout_url)
 
-        @router.post("/revoke-all", response_model=_LogoutOut)
+        @router.post("/revoke-all", response_model=_LogoutOut, response_model_exclude_none=True)
         async def revoke_all_browser_sessions(
             request: Request,
             response: Response,

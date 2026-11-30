@@ -447,16 +447,20 @@ class _BrowserAuthRuntime:
         self,
         refresh_token: str,
         db: AsyncSession,
-    ) -> None:
-        """Revoke every in-flight generation of the signed token family."""
+    ) -> str | None:
+        """Revoke every in-flight generation of the signed token family.
+
+        Answers how the session had signed in (``auth_method``) when this
+        call ended it, with ``BrowserSessionSignInMixin``; None otherwise.
+        """
 
         try:
             decoded = self._decode_family_claims(refresh_token)
             user_id = self.parse_user_id(decoded["sub"])
             session_id = self.parse_session_id(decoded["sid"])
         except HTTPException, KeyError, InvalidEntityId, ValueError, TypeError:
-            return
-        await db.execute(
+            return None
+        statement = (
             update(self.session_model)
             .where(
                 self.session_model.id == session_id,
@@ -465,7 +469,15 @@ class _BrowserAuthRuntime:
             )
             .values(revoked_at=func.now(), updated_at=func.now())
         )
+        method = None
+        if self.records_sign_in:
+            method = (
+                await db.execute(statement.returning(self.session_model.auth_method))
+            ).scalar_one_or_none()
+        else:
+            await db.execute(statement)
         await db.commit()
+        return method
 
     async def change_password(
         self,

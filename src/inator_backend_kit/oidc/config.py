@@ -54,6 +54,11 @@ class OidcConfig:
                       (``OIDC_PICTURE_ALLOW_HTTP``, local development only).
     picture_timeout_seconds, picture_max_bytes:
                       the whole fetch's time and the largest picture read.
+    logout_at_provider:
+                      signing out of a session single sign-on started
+                      sends the browser on to the provider's end-session
+                      endpoint (``OIDC_LOGOUT_AT_PROVIDER``, on by default;
+                      ``logout``).
     """
 
     identity_model: type
@@ -75,6 +80,7 @@ class OidcConfig:
     picture_max_bytes: int = PICTURE_MAX_BYTES
     # The picture policy's resolver, for tests only (None: the system's).
     picture_resolve: AddressResolver | None = None
+    logout_at_provider: bool = True
 
     def enabled_provider(self, slug: str | None = None) -> ProviderSettings | None:
         """The provider while it is enabled (and named ``slug``, if given)."""
@@ -101,6 +107,7 @@ def oidc_config_from_env(identity_model: type, **overrides: Any) -> OidcConfig:
         "password_login": settings.password_login,
         "sync_picture": settings.sync_picture,
         "picture_allow_http": settings.picture_allow_http,
+        "logout_at_provider": settings.logout_at_provider,
     }
     if "picture_policy" not in overrides:
         try:

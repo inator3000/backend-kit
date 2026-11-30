@@ -13,7 +13,9 @@ endpoint with ``authorize``::
 The token endpoint checks what a real one checks: the code is single-use,
 belongs to this client and redirect URI, and the PKCE verifier matches the
 S256 challenge; with ``client_secret`` set it requires HTTP Basic client
-authentication. ``id_token_claims`` and ``sign_with`` let a test hand out a
+authentication. Discovery names an ``end_session_endpoint`` as Authentik's
+does (``discovery_overrides={"end_session_endpoint": None}`` names none).
+``id_token_claims`` and ``sign_with`` let a test hand out a
 token that must be refused (wrong audience, nonce, key, algorithm...).
 """
 
@@ -164,6 +166,8 @@ class FakeOidcProvider:
                 "authorization_endpoint": self.base + "/authorize",
                 "token_endpoint": self.base + "/token",
                 "jwks_uri": self.base + "/jwks",
+                # As Authentik's: /application/o/<slug>/end-session/.
+                "end_session_endpoint": self.base + "/end-session/",
                 "id_token_signing_alg_values_supported": list(self.algorithms),
                 "response_types_supported": ["code"],
                 "code_challenge_methods_supported": ["S256"],

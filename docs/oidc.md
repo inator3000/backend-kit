@@ -70,6 +70,7 @@ Nothing changes until `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set.
 | `PASSWORD_LOGIN_BREAK_GLASS` | `off` | Emergency only, see below. |
 | `OIDC_SYNC_PICTURE` | `on` | `off` stops using the provider's picture as the account avatar. |
 | `OIDC_PICTURE_ALLOW_HTTP` | `off` | `on` fetches `http://` pictures too: local development only. |
+| `OIDC_LOGOUT_AT_PROVIDER` | `on` | Signing out of a session that single sign-on started sends the browser on to the provider's end-session page (see "Signing out"). `off`: the application only. |
 | `OIDC_PICTURE_ALLOWED_NETWORKS` | unset | Networks a picture may come from besides public addresses (a provider on the LAN: `192.168.1.0/24`). Loopback only when listed; cloud metadata never. `OIDC_PICTURE_BLOCKED_NETWORKS` and `OIDC_PICTURE_NAT64_NETWORKS` as for every outbound policy. |
 
 Switches take `on`/`off` (or `1`/`0`, `true`/`false`, `yes`/`no`). Put the
@@ -104,6 +105,40 @@ signed with an asymmetric algorithm.
    Settings → Account. With it off, an account without a linked identity has
    no way in (an admin's reset code gives a password nobody may use). The
    admin page counts them (`accounts_without_sso`).
+
+## Signing out
+
+`POST /api/auth/logout` ends the application's session as always. When that
+session started with single sign-on (the session table has
+`BrowserSessionSignInMixin`) and the provider's discovery document names an
+`end_session_endpoint`, the answer also carries `provider_logout_url`:
+
+```
+<end_session_endpoint>?client_id=<OIDC_CLIENT_ID>&post_logout_redirect_uri=<BROWSER_SESSION_PUBLIC_ORIGIN>/login
+```
+
+ui-kit's sign-out sends the browser there once the application's session has
+ended (OpenID Connect RP-Initiated Logout 1.0). A password session, a provider
+without an end-session endpoint or one that cannot be reached, and
+`OIDC_LOGOUT_AT_PROVIDER=off` answer `provider_logout_url: null` and sign out
+of the application only, as before.
+
+The kit names the application with `client_id`, not `id_token_hint`: it keeps
+no ID token. Storing one would keep a credential per session, and Authentik's
+can be up to a mebibyte with an uploaded avatar in it (`picture` as a `data:`
+URI), far past what a URL can carry.
+
+**In Authentik** (2025.8 or later), with *Post logout redirect URIs* left
+**empty** on the provider, Authentik shows its own page: "You've logged out of
+<application>", with *Go back to overview*, *Log out of authentik* and *Log
+back into <application>*. That last button opens the application's *Launch
+URL*: set it to `https://<app>/login` (Applications → <app> → UI settings).
+Do not register `https://<app>/login` as a post-logout redirect URI there:
+Authentik accepts a registered one only together with `id_token_hint`, so
+every sign-out would end on its "invalid request" page. A provider that
+accepts `client_id` with a registered `post_logout_redirect_uri` (Keycloak,
+for one) sends the browser straight back to the login page once
+`https://<app>/login` is registered with it.
 
 ## The provider's picture
 

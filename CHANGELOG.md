@@ -5,6 +5,19 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Added
+
+- Signing out of a session that single sign-on started signs out at the
+  provider too (OpenID Connect RP-Initiated Logout 1.0): `POST /auth/logout`
+  answers `provider_logout_url`, the provider's `end_session_endpoint` with
+  `client_id` and `post_logout_redirect_uri` (the login page), and ui-kit's
+  sign-out sends the browser there. On by default; `OIDC_LOGOUT_AT_PROVIDER=off`
+  signs out of the application only. A password session, a provider without
+  an end-session endpoint, or a session table without
+  `BrowserSessionSignInMixin` answer `null` and sign out as before. No
+  migration. In Authentik leave *Post logout redirect URIs* empty to get its
+  "You've logged out" page (docs/oidc.md, "Signing out").
+
 ## 2.24.0 — 2026-11-30
 
 A minor release: `/auth/me` can say whether the avatar is the one single

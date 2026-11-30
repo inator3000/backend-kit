@@ -84,6 +84,9 @@ class Discovery:
     token_endpoint: str
     jwks_uri: str
     algorithms: tuple[str, ...]
+    # Where RP-initiated logout sends the browser (OpenID Connect RP-Initiated
+    # Logout 1.0); None when the provider names none (``logout``).
+    end_session_endpoint: str | None = None
 
 
 @dataclass(frozen=True)
@@ -206,7 +209,14 @@ class OidcProviderClient:
                 "the provider signs ID tokens with no asymmetric algorithm "
                 "(in Authentik: pick a signing key in the provider)",
             )
-        discovery = Discovery(issuer=issuer, algorithms=algorithms, **endpoints)
+        end_session = document.get("end_session_endpoint")
+        # Optional: a provider without one (or with an unusable one) signs
+        # out of the application only, as before.
+        if not isinstance(end_session, str) or not end_session.startswith(schemes):
+            end_session = None
+        discovery = Discovery(
+            issuer=issuer, algorithms=algorithms, end_session_endpoint=end_session, **endpoints
+        )
         self._discovery[issuer] = _Cached(discovery, now)
         return discovery
 

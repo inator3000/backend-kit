@@ -92,6 +92,11 @@ class _RefreshIn(BaseModel):
 
 class _LogoutOut(StrictResponseModel):
     ok: Literal[True]
+    # Where the browser goes next to sign out at the single sign-on provider
+    # too (``POST /auth/logout`` of a session single sign-on started). Left
+    # out of the answer otherwise: the sign-out is complete, and the body is
+    # ``{"ok": true}`` as it always was.
+    provider_logout_url: str | None = None
 
 
 def _canonicalize_username_input(value: Any) -> Any:

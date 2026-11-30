@@ -6,7 +6,8 @@ migration (the ``oidc_identities`` table) and passes
 Everything is configured in the environment (``settings``): nothing changes
 until ``OIDC_ISSUER`` and ``OIDC_CLIENT_ID`` are set. ``service`` describes
 the routes and the lockout guard, ``state`` the attempt cookie,
-``provider`` the ID-token checks, ``pictures`` the provider's picture as
+``provider`` the ID-token checks, ``logout`` signing out at the provider
+too, ``pictures`` the provider's picture as
 the account avatar, ``usernames`` the names of accounts it makes, ``testing`` a fake provider for tests.
 
 The feature is laid out as the kit's shared feature modules are
@@ -41,6 +42,7 @@ from .errors import (
     install_sso_error_handler,
 )
 from .http import create_oidc_routers
+from .logout import ProviderLogout, provider_logout_for
 from .ports import OidcProviderPort, SessionIssuer
 from .service import OidcFeature, OidcService, Redirect
 from .settings import (
@@ -50,6 +52,7 @@ from .settings import (
     CLIENT_SECRET_ENV,
     ENABLED_ENV,
     ISSUER_ENV,
+    LOGOUT_AT_PROVIDER_ENV,
     PASSWORD_LOGIN_ENV,
     PICTURE_ALLOW_HTTP_ENV,
     SYNC_PICTURE_ENV,
@@ -70,6 +73,7 @@ __all__ = [
     "ISSUER_ENV",
     "IntegerUserOidcIdentityMixin",
     "LAST_SIGN_IN_METHOD",
+    "LOGOUT_AT_PROVIDER_ENV",
     "OidcConfig",
     "OidcError",
     "OidcFeature",
@@ -81,6 +85,7 @@ __all__ = [
     "PASSWORD_LOGIN_ENV",
     "PICTURE_ALLOW_HTTP_ENV",
     "PasswordLoginPolicy",
+    "ProviderLogout",
     "ProviderSettings",
     "Redirect",
     "SSO_ERROR_CATALOG",
@@ -94,6 +99,7 @@ __all__ = [
     "normalized_username",
     "oidc_config_from_env",
     "password_login_policy_for",
+    "provider_logout_for",
     "sso_settings_from_env",
     "transliterate",
     "username_candidates",
