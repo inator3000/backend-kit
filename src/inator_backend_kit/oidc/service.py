@@ -443,20 +443,30 @@ class OidcService:
         port = self._f.provider
         discovery = await port.discover(provider.issuer)
         claims = await port.verify_logout_token(discovery, provider, logout_token)
-        if not self._f.consumed_logouts.consume(f"{claims.issuer} {claims.jti}"):
+        token_id = f"{claims.issuer} {claims.jti}"
+        if not self._f.consumed_logouts.consume(token_id):
             raise OidcError("token_invalid", "the logout token was used before")
         session_model = self._f.auth.browser_session.session_model
-        async with self._unit_of_work() as uow:
-            user_id = None
-            if claims.subject is not None:
-                identity = await uow.accounts.identity_by_subject(claims.issuer, claims.subject)
-                if identity is None:
-                    return 0
-                user_id = identity.user_id
-            ended = await uow.accounts.end_browser_sessions(
-                session_model, user_id=user_id, sid=claims.sid
-            )
-            await uow.commit()
+        try:
+            async with self._unit_of_work() as uow:
+                user_id = None
+                if claims.subject is not None:
+                    identity = await uow.accounts.identity_by_subject(
+                        claims.issuer, claims.subject
+                    )
+                    if identity is None:
+                        return 0
+                    user_id = identity.user_id
+                ended = await uow.accounts.end_browser_sessions(
+                    session_model, user_id=user_id, sid=claims.sid
+                )
+                await uow.commit()
+        except BaseException:
+            # Nothing was ended: the provider's retry of the same token must
+            # be acted on. Ending sessions again is harmless, so a duplicate
+            # in flight meanwhile is too.
+            self._f.consumed_logouts.release(token_id)
+            raise
         logger.info(
             "SSO back-channel logout (%s): %d session(s) ended", provider.issuer, ended
         )

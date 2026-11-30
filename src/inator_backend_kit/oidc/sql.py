@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import exists, func, select, update
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .._auth_session_values import SIGN_IN_SSO
@@ -111,21 +111,26 @@ class SQLOidcAccounts:
         """End the live browser sessions a back-channel logout names; how many.
 
         With ``sid`` and ``BrowserSessionOidcMixin``: the sessions started in
-        that provider session (of ``user_id`` too, when given). Otherwise,
-        with ``user_id``: every session single sign-on started for it (every
-        session of it, without ``BrowserSessionSignInMixin``). Nothing else.
+        that provider session, and with ``user_id`` also its single sign-on
+        sessions that recorded no provider session (started before the
+        column, or from an ID token without ``sid``), which no ``sid`` could
+        otherwise reach. Otherwise, with ``user_id``: every session single
+        sign-on started for it (every session of it, without
+        ``BrowserSessionSignInMixin``). Nothing else.
         """
 
         S = session_model
         conditions = [S.revoked_at.is_(None)]
+        sso_only = [S.auth_method == SIGN_IN_SSO] if hasattr(S, "auth_method") else []
         if sid is not None and hasattr(S, "oidc_sid"):
-            conditions.append(S.oidc_sid == sid)
-            if user_id is not None:
+            if user_id is None:
+                conditions.append(S.oidc_sid == sid)
+            else:
                 conditions.append(S.user_id == user_id)
+                conditions.append(or_(S.oidc_sid == sid, and_(S.oidc_sid.is_(None), *sso_only)))
         elif user_id is not None:
             conditions.append(S.user_id == user_id)
-            if hasattr(S, "auth_method"):
-                conditions.append(S.auth_method == SIGN_IN_SSO)
+            conditions.extend(sso_only)
         else:
             return 0
         now = datetime.now(timezone.utc)

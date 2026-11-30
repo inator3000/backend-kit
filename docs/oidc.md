@@ -164,7 +164,8 @@ subscriptions stay):
 
 - with `sid` and the session table's `BrowserSessionOidcMixin` (one nullable,
   indexed `oidc_sid` column, set from the ID token's `sid` at each single
-  sign-on): exactly the sessions started in that provider session;
+  sign-on): exactly the sessions started in that provider session (and the
+  `sub`'s single sign-on sessions that recorded none, see below);
 - otherwise with `sub`: every session single sign-on started for the
   account linked to it (every session of it, without
   `BrowserSessionSignInMixin`). Password sessions are not the provider's.
@@ -173,10 +174,12 @@ An ended session's access token is refused at once, its refresh cookie too.
 A token naming nobody known ends nothing and is answered 200. A refused
 token is 400 `{"error": "invalid_request"}`; a provider whose discovery or
 keys cannot be fetched is 503 `temporarily_unavailable` (it may retry).
-Sessions started before `oidc_sid` existed have none: a `sid`-only token
-does not find them, one with `sub` (Authentik always sends it) ends them
-when the table has no such column, and otherwise they last until they expire
-or the user signs out.
+Sessions that recorded no provider session (started before `oidc_sid`
+existed, or from an ID token without `sid`) are ended by a token whose `sub`
+is their account, whatever its `sid`: Authentik always sends `sub`, so
+deactivating a user reaches them too. A `sid`-only token cannot find them.
+A token whose sessions could not be ended (the database failed) is not
+remembered as used: the provider's retry of it is acted on.
 
 **In Authentik** (2025.8 or later), on the OAuth2 provider: *Logout URI*
 `https://<app>/api/auth/oidc/sso/backchannel-logout`, *Logout Method*

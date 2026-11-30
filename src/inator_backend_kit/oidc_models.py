@@ -105,8 +105,10 @@ class BrowserSessionOidcMixin:
     indexed column. A single sign-on records the ID token's ``sid`` claim
     (Authentik's: a digest of its own session) in ``oidc_sid``, and a
     back-channel logout naming that ``sid`` ends exactly the sessions it
-    started (``inator_backend_kit.oidc.backchannel``). Without it, a logout
-    token ends every session single sign-on started for its ``sub``.
+    started (``POST /auth/oidc/{slug}/backchannel-logout``,
+    ``OidcService.backchannel_logout``), with those of its ``sub`` that
+    recorded none. Without it, a logout token ends every session single
+    sign-on started for its ``sub``.
     """
 
     oidc_sid: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)

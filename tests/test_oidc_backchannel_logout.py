@@ -12,7 +12,9 @@ from __future__ import annotations
 import time
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
+from inator_backend_kit.oidc.sql import SQLOidcAccounts
 from inator_backend_kit.oidc.testing import FakeOidcProvider, other_rsa_key
 
 from _oidc_deploy import (
@@ -180,3 +182,40 @@ async def test_a_provider_whose_keys_cannot_be_had_is_told_to_retry(tmp_path):
 async def test_single_sign_on_switched_off_refuses_it(tmp_path):
     sso = await deploy(tmp_path, enabled=False, session_model=SsoBrowserSession)
     assert (await _post(sso, sso.idp.logout_token(subject="misaka-sub"))).status_code == 400
+
+
+async def test_a_session_that_recorded_no_provider_session_is_ended_by_its_subject(tmp_path):
+    sso, _ = await _ready(tmp_path)
+    async with sso.client() as old, sso.client("203.0.113.20") as other:
+        # Signed in before the column existed, or with an ID token without sid.
+        await sso_round_trip(old, sso.idp, subject="misaka-sub")
+        await sso_round_trip(other, sso.idp, subject="misaka-sub", sid="authentik-session-2")
+        token = sso.idp.logout_token(subject="misaka-sub", sid="authentik-session-1")
+        assert (await _post(sso, token)).status_code == 200
+        assert await refreshed_user(old) is None
+        assert (await refreshed_user(other))["username"] == "misaka"
+
+
+async def test_a_token_whose_sessions_could_not_be_ended_is_acted_on_when_sent_again(
+    tmp_path, monkeypatch
+):
+    sso, _ = await _ready(tmp_path)
+    end = SQLOidcAccounts.end_browser_sessions
+    calls = []
+
+    async def fails_once(self, *args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OperationalError("UPDATE", {}, Exception("database is locked"))
+        return await end(self, *args, **kwargs)
+
+    monkeypatch.setattr(SQLOidcAccounts, "end_browser_sessions", fails_once)
+    async with sso.client() as laptop:
+        await sso_round_trip(laptop, sso.idp, subject="misaka-sub", sid="s1")
+        token = sso.idp.logout_token(subject="misaka-sub", sid="s1")
+        with pytest.raises(OperationalError):
+            await _post(sso, token)
+        assert (await refreshed_user(laptop))["username"] == "misaka"
+        # The provider retries the same token.
+        assert (await _post(sso, token)).status_code == 200
+        assert await refreshed_user(laptop) is None

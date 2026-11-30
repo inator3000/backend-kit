@@ -151,3 +151,10 @@ class ConsumedStates:
                 return False
             self._seen[digest] = now
             return True
+
+    def release(self, state: str) -> None:
+        """Forget ``state``: what it was consumed for did not happen."""
+
+        digest = hashlib.sha256(state.encode("utf-8")).hexdigest()
+        with self._lock:
+            self._seen.pop(digest, None)
