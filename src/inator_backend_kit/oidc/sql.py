@@ -82,21 +82,6 @@ class SQLOidcAccounts:
         query = select(U.id).where(func.lower(U.email) == email.lower())
         return (await self._db.execute(query.limit(1))).first() is not None
 
-    async def another_enabled_admin(self, user_id: Any) -> bool:
-        """Whether an enabled admin other than ``user_id`` remains.
-
-        Locks every enabled admin row first, in id order as the admin
-        feature does: a concurrent demotion waits here, then counts what
-        this one left.
-        """
-
-        U = self._user
-        query = select(U.id).where(U.is_admin.is_(True))
-        if hasattr(U, "disabled_at"):
-            query = query.where(U.disabled_at.is_(None))
-        admins = (await self._db.execute(query.order_by(U.id).with_for_update())).scalars()
-        return any(admin != user_id for admin in admins)
-
     async def taken_usernames(self, candidates: Sequence[str]) -> set[str]:
         U = self._user
         name = func.lower(func.trim(U.username))

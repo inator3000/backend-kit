@@ -41,14 +41,15 @@ Releases before this file existed are described in their
   the account, unless another account has it in any letter case (kept and
   logged). After the sign-in commits: it never fails one. Authentik 2025.10+
   sends `email_verified: false` by default (docs/oidc.md).
-- Roles from the provider's groups (`OIDC_GROUPS_CLAIM`, default `groups`):
-  `OIDC_ALLOWED_GROUPS` refuses a single sign-on, link or auto-registration
-  outside them (and outside the admin groups) with `not_allowed`;
-  `OIDC_ADMIN_GROUPS` makes members admins at each sign-in and takes the role
-  from a non-member only when the groups gave it, never from the last enabled
-  admin, never from a bootstrap or otherwise-made admin. It needs the new
-  `OidcIdentityRolesMixin` (`admin_from_groups`, `NOT NULL DEFAULT false`;
-  startup refuses without it). Both unset: nothing changes.
+- Roles from the provider's groups (`OIDC_GROUPS_CLAIM`, default `groups`),
+  strict as in Grafana, Gitea and Portainer: `OIDC_ALLOWED_GROUPS` refuses a
+  single sign-on, link or auto-registration outside them with `not_allowed`,
+  and one whose token has no groups claim with `groups_missing`;
+  `OIDC_ADMIN_GROUPS` makes the admin role of an account signing in with
+  single sign-on mirror the groups exactly (no exception for the bootstrap
+  or last admin), changes nothing when the claim is missing, and logs each
+  change at WARNING with the groups seen. Password sign-ins change no role.
+  No schema change. Both unset: nothing changes.
   `FakeOidcProvider.authorize(..., groups=[...])`.
 
 ## 2.24.0 — 2026-11-30

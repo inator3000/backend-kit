@@ -500,8 +500,8 @@ class OidcService:
                 return fail("linked" if linked.user_id == owner.id else "identity_in_use")
             if any(i.issuer == verified.issuer for i in await uow.accounts.identities_of(owner.id)):
                 return fail("already_linked")
-            if not self._allowed(verified):
-                return fail("not_allowed")
+            if (refused := self._refusal(verified)) is not None:
+                return fail(refused)
             owner_id = owner.id
             try:
                 await uow.accounts.add_identity(
@@ -530,26 +530,26 @@ class OidcService:
                 user = await uow.accounts.user(linked.user_id)
                 if user is None or is_account_disabled(user):
                     return fail("account_disabled")
-                if not self._allowed(verified):
-                    return fail("not_allowed")
-                await self._admin_from_groups(uow, user, linked, verified)
+                if (refused := self._refusal(verified)) is not None:
+                    return fail(refused)
+                await self._admin_from_groups(uow, user, verified)
                 linked.last_login_at = now
                 if verified.email is not None:
                     linked.email = verified.email
             else:
-                if not self._allowed(verified):
-                    return fail("not_allowed")
+                if (refused := self._refusal(verified)) is not None:
+                    return fail(refused)
                 if not self._cfg.registration:
                     return fail("not_linked")
                 try:
                     user = await self._register(uow, verified)
                     if user is None:
                         return fail("registration_unavailable")
-                    identity = await uow.accounts.add_identity(
+                    await uow.accounts.add_identity(
                         user_id=user.id, provider=provider.slug, issuer=verified.issuer,
                         subject=verified.subject, email=verified.email, last_login_at=now,
                     )
-                    await self._admin_from_groups(uow, user, identity, verified)
+                    await self._admin_from_groups(uow, user, verified)
                 except IntegrityError:
                     # A concurrent first sign-in of the same identity, or a name taken meanwhile.
                     return fail("registration_unavailable")
@@ -565,60 +565,72 @@ class OidcService:
         await self._sync_picture(user_id, verified)
         return Redirect(slug, attempt.next_path, clear_state=True, session=session)
 
-    def _allowed(self, verified: VerifiedIdentity) -> bool:
-        """Whether ``OIDC_ALLOWED_GROUPS`` lets the identity sign in: unset,
-        or it is in one of them or of ``OIDC_ADMIN_GROUPS``."""
+    def _refusal(self, verified: VerifiedIdentity) -> str | None:
+        """Why ``OIDC_ALLOWED_GROUPS`` refuses the identity, or None.
+
+        Unset: nobody is refused. Set: the identity must be in one of them
+        (``OIDC_ADMIN_GROUPS`` does not widen it); a token without the
+        groups claim is refused as ``groups_missing``, since a missing claim
+        is a provider misconfiguration, not proof of membership.
+        """
 
         allowed = self._cfg.allowed_groups
         if allowed is None:
-            return True
-        admins = self._cfg.admin_groups or frozenset()
-        if (verified.groups or frozenset()) & (allowed | admins):
-            return True
-        logger.info(
-            "SSO refused: the identity is in none of OIDC_ALLOWED_GROUPS (%s)", verified.issuer
+            return None
+        if verified.groups is None:
+            logger.warning(
+                "SSO refused: OIDC_ALLOWED_GROUPS is set but the ID token from %s has no %r "
+                "claim; check the provider's scope mapping",
+                verified.issuer, self._cfg.groups_claim,
+            )
+            return "groups_missing"
+        if verified.groups & allowed:
+            return None
+        logger.warning(
+            "SSO refused: subject %s of %s is in none of OIDC_ALLOWED_GROUPS (groups seen: %s)",
+            verified.subject, verified.issuer, _names(verified.groups),
         )
-        return False
+        return "not_allowed"
 
     async def _admin_from_groups(
-        self, uow: OidcUnitOfWork, user: Any, identity: Any, verified: VerifiedIdentity
+        self, uow: OidcUnitOfWork, user: Any, verified: VerifiedIdentity
     ) -> None:
-        """``OIDC_ADMIN_GROUPS`` at a sign-in, in its transaction.
+        """``OIDC_ADMIN_GROUPS`` at a single sign-on, in its transaction.
 
-        A member becomes an admin, and the identity remembers the role came
-        from the groups (``admin_from_groups``). A non-member loses only a
-        role so given, and never as the last enabled admin. An admin made
-        any other way (bootstrap, another admin, before the groups were
-        set) is left as it is.
+        The admin role mirrors the groups exactly: a member is an admin, a
+        non-member is not, whoever made the role and however many admins
+        remain. A token without the groups claim changes nothing (a missing
+        claim is a mapping problem, not "not a member"). Each change and
+        each missing claim is logged as a warning. Password sign-ins never
+        come here, so an account that never uses single sign-on keeps its
+        role.
         """
 
         groups = self._cfg.admin_groups
         if groups is None:
             return
-        if (verified.groups or frozenset()) & groups:
-            if not user.is_admin:
-                user.is_admin = True
-                identity.admin_from_groups = True
-                logger.info("SSO sign-in: account %s is an admin (OIDC_ADMIN_GROUPS)", user.id)
+        who = _who(user)
+        if verified.groups is None:
+            logger.warning(
+                "SSO sign-in: OIDC_ADMIN_GROUPS is set but the ID token for %s has no %r claim; "
+                "the admin role is left as it is (check the provider's scope mapping)",
+                who, self._cfg.groups_claim,
+            )
             return
-        if not identity.admin_from_groups:
+        member = bool(verified.groups & groups)
+        if bool(user.is_admin) == member:
             return
-        if user.is_admin:
-            if not await uow.accounts.another_enabled_admin(user.id):
-                logger.warning(
-                    "SSO sign-in: account %s left OIDC_ADMIN_GROUPS but is the last admin; "
-                    "it stays one until another admin exists",
-                    user.id,
-                )
-                return
-            user.is_admin = False
+        user.is_admin = member
+        if not member:
             # As when an admin takes the role: an invite made as an admin is
             # not one a member may make.
             settings = await read_instance_settings(uow.session, self._f.auth.setting_model)
             if settings.invite_creators == "admins":
                 await revoke_unused_invites(uow.session, self._f.auth.invite_model, user.id)
-            logger.info("SSO sign-in: account %s is no longer an admin (OIDC_ADMIN_GROUPS)", user.id)
-        identity.admin_from_groups = False
+        logger.warning(
+            "SSO sign-in: %s %s admin by OIDC_ADMIN_GROUPS (groups seen: %s)",
+            who, "is now an" if member else "is no longer an", _names(verified.groups),
+        )
 
     async def _sync_email(self, user_id: Any, verified: VerifiedIdentity) -> None:
         """The provider's verified email as the account's (``sync_email``),
@@ -698,3 +710,12 @@ class OidcService:
         if self._f.auth.after_register_fn is not None:
             await self._f.auth.after_register_fn(user, uow.session)
         return user
+
+
+def _names(groups: frozenset[str]) -> str:
+    return ", ".join(sorted(groups)) or "none"
+
+
+def _who(user: Any) -> str:
+    name = getattr(user, "username", None)
+    return f"account {user.id} ({name})" if name else f"account {user.id}"

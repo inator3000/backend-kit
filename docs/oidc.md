@@ -72,8 +72,8 @@ Nothing changes until `OIDC_ISSUER` and `OIDC_CLIENT_ID` are set.
 | `OIDC_PICTURE_ALLOW_HTTP` | `off` | `on` fetches `http://` pictures too: local development only. |
 | `OIDC_SYNC_EMAIL` | `off` | `on`: each sign-in copies the provider's verified email to the account (see "The account's email"). |
 | `OIDC_GROUPS_CLAIM` | `groups` | The ID token claim listing the account's groups (Authentik sends `groups` with the `profile` scope). |
-| `OIDC_ADMIN_GROUPS` | unset | Comma-separated group names whose members are admins (see "Roles from the provider's groups"). Unset: admins are not managed by single sign-on. |
-| `OIDC_ALLOWED_GROUPS` | unset | Comma-separated group names; a single sign-on outside them (and outside `OIDC_ADMIN_GROUPS`) is refused with `sso_error=not_allowed`. Unset: anyone the provider lets through. |
+| `OIDC_ADMIN_GROUPS` | unset | Comma-separated group names; at each single sign-on a member is an admin and a non-member is not (see "Roles from the provider's groups"). Unset: admins are not managed by single sign-on. |
+| `OIDC_ALLOWED_GROUPS` | unset | Comma-separated group names; a single sign-on outside them is refused with `sso_error=not_allowed`, one whose token has no groups claim with `sso_error=groups_missing`. Unset: anyone the provider lets through. |
 | `OIDC_LOGOUT_AT_PROVIDER` | `on` | Signing out of a session that single sign-on started sends the browser on to the provider's end-session page (see "Signing out"). `off`: the application only. |
 | `OIDC_PICTURE_ALLOWED_NETWORKS` | unset | Networks a picture may come from besides public addresses (a provider on the LAN: `192.168.1.0/24`). Loopback only when listed; cloud metadata never. `OIDC_PICTURE_BLOCKED_NETWORKS` and `OIDC_PICTURE_NAT64_NETWORKS` as for every outbound policy. |
 
@@ -173,40 +173,56 @@ default one.
 The kit has one instance-wide role, admin (`users.is_admin`); workspace
 roles belong to each workspace and are not the provider's to give. Both
 settings read the ID token's groups claim (`OIDC_GROUPS_CLAIM`), a list of
-group names matched exactly (letter case included). A token without the
-claim counts as no groups. Changes apply at each single sign-on; nothing
-happens between sign-ins.
+group names matched exactly (letter case included). Changes apply at each
+single sign-on; nothing happens between sign-ins, and a password sign-in
+never changes a role. The behaviour is that of Grafana, Gitea and Portainer:
+strict, with no hidden exceptions.
 
 **`OIDC_ALLOWED_GROUPS`**: a single sign-on (and a link, and an account
-`OIDC_AUTO_REGISTER` would make) of an identity in none of these groups nor
-of `OIDC_ADMIN_GROUPS` is refused: the login page gets
-`sso_error=not_allowed` ("Your <provider> account is not in a group that may
-use this app. Ask an admin."), the account page `sso_link=not_allowed`.
-Password sign-in is not affected.
+`OIDC_AUTO_REGISTER` would make) of an identity in none of these groups is
+refused: the login page gets `sso_error=not_allowed` ("Your <provider>
+account is not in a group that may use this app. Ask an admin."), the
+account page `sso_link=not_allowed`. `OIDC_ADMIN_GROUPS` does not widen it:
+list the admin groups here too if their members are not otherwise allowed.
+A token **without the groups claim** is refused as well, with
+`sso_error=groups_missing` / `sso_link=groups_missing` ("<provider> did not
+say which groups you are in. Ask an admin to check the sign-in settings."),
+and a warning in the log: a missing claim is a mapping problem, not a
+membership. Password sign-in is not affected.
 
-**`OIDC_ADMIN_GROUPS`** needs `OidcIdentityRolesMixin` on the identity
-model (one `admin_from_groups` boolean, `NOT NULL DEFAULT false`; the
-application stops at startup without it). At each single sign-on:
+**`OIDC_ADMIN_GROUPS`**: at each single sign-on the account's admin role
+mirrors the groups exactly: in one of them, an admin; in none, not an admin.
+There is no exception, not for the bootstrap admin, an admin another admin
+made, nor the last admin. Losing the role revokes the unused invites the
+account made, as an admin's demotion does while only admins may invite.
+Safety is explicit instead:
 
-- a member who is not an admin becomes one, and the identity remembers that
-  the groups gave the role;
-- a non-member loses the admin role **only if the groups gave it**, and never
-  as the last enabled admin (it stays an admin, with a warning in the log,
-  until another admin exists; the next sign-in then takes it). Losing it
-  revokes the unused invites the account made, as an admin's demotion does
-  while only admins may invite;
-- an admin made any other way (the bootstrap admin, one another admin made,
-  one from before the setting) keeps the role whatever their groups:
-  password and bootstrap admins are never locked out by it.
+- every change of the role is logged at WARNING with the account (id and
+  username) and the groups the token carried;
+- a token **without the groups claim** changes no role (WARNING in the log);
+  only a token that lists the groups, even an empty list, can take the role;
+- accounts that never sign in with single sign-on (password-only, the
+  break-glass admin) are never touched: keep one such admin if the provider
+  should not be able to take every admin away.
 
-An admin may still change a role in Settings → Users; while the account is
-in the groups the next sign-in gives the role back.
+An admin may still change a role in Settings → Users; the next single
+sign-on of that account sets it back to what the groups say.
+
+**Recovery.** Unsetting `OIDC_ADMIN_GROUPS` (and restarting) stops single
+sign-on from managing roles; it does not give back a role already taken.
+To re-grant admin: another admin does it in Settings → Users; if no admin is
+left, there is no kit command for it: set it in the database, e.g.
+`UPDATE users SET is_admin = true WHERE username = '<name>';` (the
+application's own user table), then sign in again. `BOOTSTRAP_CODE` only
+works on an empty database, and break-glass (`PASSWORD_LOGIN_BREAK_GLASS`)
+only helps an account that is still an admin.
 
 **In Authentik**, the `profile` scope sends `groups` (the names of the
 user's groups) when the provider's *Include claims in id_token* is on (the
 default). Create the groups (e.g. `inator-admins`, `inator-users`), add the
 users, and set `OIDC_ADMIN_GROUPS=inator-admins` and/or
-`OIDC_ALLOWED_GROUPS=inator-users` in the application's environment.
+`OIDC_ALLOWED_GROUPS=inator-users,inator-admins` in the application's
+environment.
 
 ## Back-channel logout (the provider ends sessions)
 

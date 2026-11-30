@@ -44,6 +44,7 @@ IDENTITY_NOT_FOUND = "identity_not_found"
 SIGN_IN_CODES = (
     "state_invalid", "cancelled", "provider_error", "token_invalid", "not_linked",
     "account_disabled", "registration_unavailable", "not_configured", "rate_limited",
+    "not_allowed", "groups_missing",
 )
 LINK_CODES = ("linked", "identity_in_use", "already_linked", *SIGN_IN_CODES)
 

@@ -122,14 +122,8 @@ def create_oidc_routers(
             "(BROWSER_SESSION_PUBLIC_ORIGIN): the redirect URI is built from it"
         )
     U = auth.user_model
-    if oidc.admin_groups is not None:
-        if not hasattr(oidc.identity_model, "admin_from_groups"):
-            raise ValueError(
-                "OIDC_ADMIN_GROUPS needs OidcIdentityRolesMixin on "
-                f"{oidc.identity_model.__name__} (and its migration)"
-            )
-        if not hasattr(U, "is_admin"):
-            raise ValueError(f"OIDC_ADMIN_GROUPS needs an is_admin column on {U.__name__}")
+    if oidc.admin_groups is not None and not hasattr(U, "is_admin"):
+        raise ValueError(f"OIDC_ADMIN_GROUPS needs an is_admin column on {U.__name__}")
     runtime = _BrowserAuthRuntime(
         config=browser,
         security=auth.security,

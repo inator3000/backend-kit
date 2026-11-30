@@ -23,14 +23,14 @@
 - ``OIDC_GROUPS_CLAIM``: the ID token claim that lists the account's groups
   at the provider (default ``groups``, which Authentik sends with the
   ``profile`` scope). Read only when one of the two below is set.
-- ``OIDC_ADMIN_GROUPS``: comma-separated group names. Set, each single
-  sign-on makes a member an admin and takes the admin role from a
-  non-member whose role came from these groups (``roles``). Unset: admins
-  are not managed by single sign-on.
+- ``OIDC_ADMIN_GROUPS``: comma-separated group names. Set, at each single
+  sign-on the admin role mirrors them exactly (a member is an admin, a
+  non-member is not); a token without the groups claim changes nothing.
+  Unset: admins are not managed by single sign-on.
 - ``OIDC_ALLOWED_GROUPS``: comma-separated group names. Set, a single
-  sign-on of an account in none of them (nor in ``OIDC_ADMIN_GROUPS``) is
-  refused with ``sso_error=not_allowed``. Unset: anyone the provider lets
-  through.
+  sign-on of an account in none of them is refused with
+  ``sso_error=not_allowed``, one whose token has no groups claim with
+  ``sso_error=groups_missing``. Unset: anyone the provider lets through.
 - ``OIDC_LOGOUT_AT_PROVIDER``: on by default: signing out of a session that
   single sign-on started also sends the browser to the provider's
   ``end_session_endpoint`` (``logout``), so the provider can end its own

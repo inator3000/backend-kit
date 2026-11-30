@@ -32,7 +32,6 @@ from .models import (
     BrowserSessionOidcMixin,
     IntegerUserOidcIdentityMixin,
     OidcIdentityPictureMixin,
-    OidcIdentityRolesMixin,
     UUIDv7OidcIdentityMixin,
 )
 from .provider import ASYMMETRIC_ALGORITHMS, OidcError, OidcProviderClient
@@ -93,7 +92,6 @@ __all__ = [
     "OidcError",
     "OidcFeature",
     "OidcIdentityPictureMixin",
-    "OidcIdentityRolesMixin",
     "OidcProviderClient",
     "OidcProviderPort",
     "OidcService",

@@ -25,16 +25,7 @@ from datetime import datetime
 from typing import Any, Optional
 from uuid import UUID
 
-from sqlalchemy import (
-    Boolean,
-    DateTime,
-    ForeignKey,
-    Integer,
-    String,
-    UniqueConstraint,
-    Uuid,
-    false,
-)
+from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, declared_attr, mapped_column
 
 from .models import CreatedAtMixin, UUIDv7PrimaryKeyMixin
@@ -106,23 +97,6 @@ class OidcIdentityPictureMixin:
     picture_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
 
 
-class OidcIdentityRolesMixin:
-    """Whether the account's admin role came from the provider's groups (optional).
-
-    Needed by ``OIDC_ADMIN_GROUPS`` (the routers refuse to start without it):
-    a single sign-on that makes a member of those groups an admin sets
-    ``admin_from_groups``, and only an admin role so given is taken away
-    when the account leaves the groups. An admin made at bootstrap, by
-    another admin, or before the groups were set is never demoted by them.
-    One boolean column, ``NOT NULL DEFAULT false``, added by a migration that
-    only adds it.
-    """
-
-    admin_from_groups: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=false()
-    )
-
-
 class BrowserSessionOidcMixin:
     """The provider's session a browser session belongs to (optional).
 
@@ -144,6 +118,5 @@ __all__ = [
     "BrowserSessionOidcMixin",
     "IntegerUserOidcIdentityMixin",
     "OidcIdentityPictureMixin",
-    "OidcIdentityRolesMixin",
     "UUIDv7OidcIdentityMixin",
 ]
