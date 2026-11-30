@@ -24,6 +24,7 @@ from _oidc_deploy import (
     bearer,
     deploy,
     first_admin,
+    invited,
     link,
     refreshed_user,
     sso_round_trip,
@@ -185,15 +186,29 @@ async def test_single_sign_on_switched_off_refuses_it(tmp_path):
 
 
 async def test_a_session_that_recorded_no_provider_session_is_ended_by_its_subject(tmp_path):
-    sso, _ = await _ready(tmp_path)
-    async with sso.client() as old, sso.client("203.0.113.20") as other:
+    sso, admin = await _ready(tmp_path)
+    kuroko = await invited(sso, admin, "kuroko")
+    async with sso.client() as http:
+        assert (await link(http, kuroko, sso.idp, subject="kuroko-sub")).status_code == 303
+    async with (
+        sso.client() as old,
+        sso.client("203.0.113.20") as other,
+        sso.client("203.0.113.21") as password,
+        sso.client("203.0.113.22") as someone_else,
+    ):
         # Signed in before the column existed, or with an ID token without sid.
         await sso_round_trip(old, sso.idp, subject="misaka-sub")
         await sso_round_trip(other, sso.idp, subject="misaka-sub", sid="authentik-session-2")
+        await first_admin_login(password)
+        # Another account's single sign-on session without a recorded sid.
+        await sso_round_trip(someone_else, sso.idp, subject="kuroko-sub")
         token = sso.idp.logout_token(subject="misaka-sub", sid="authentik-session-1")
         assert (await _post(sso, token)).status_code == 200
         assert await refreshed_user(old) is None
         assert (await refreshed_user(other))["username"] == "misaka"
+        # Neither the account's password session nor another account's.
+        assert (await refreshed_user(password))["username"] == "misaka"
+        assert (await refreshed_user(someone_else))["username"] == "kuroko"
 
 
 async def test_a_token_whose_sessions_could_not_be_ended_is_acted_on_when_sent_again(
