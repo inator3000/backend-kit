@@ -96,7 +96,7 @@ async def test_an_address_too_long_to_store_keeps_the_accounts(tmp_path):
 
 
 async def test_an_address_taken_meanwhile_keeps_the_accounts_and_the_sign_in_goes_on(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, caplog
 ):
     sso, admin = await _ready(tmp_path, sync_email=True)
     other = await invited(sso, admin, "kuroko")
@@ -109,7 +109,10 @@ async def test_an_address_taken_meanwhile_keeps_the_accounts_and_the_sign_in_goe
         return False
 
     monkeypatch.setattr(SQLOidcAccounts, "email_taken", free)
-    assert (await _sign_in(sso, email="kuroko@example.org"))["email"] == "misaka@old.example"
+    with caplog.at_level(logging.WARNING):
+        assert (await _sign_in(sso, email="kuroko@example.org"))["email"] == "misaka@old.example"
+    # The log says why, as when the check itself sees the address taken.
+    assert any("taken meanwhile" in r.getMessage() for r in caplog.records)
 
 
 async def test_a_database_failure_while_copying_the_email_does_not_fail_the_sign_in(
