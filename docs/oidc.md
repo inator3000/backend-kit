@@ -122,6 +122,9 @@ ended (OpenID Connect RP-Initiated Logout 1.0). A password session, a provider
 without an end-session endpoint or one that cannot be reached, and
 `OIDC_LOGOUT_AT_PROVIDER=off` answer `provider_logout_url: null` and sign out
 of the application only, as before.
+A provider that does not answer delays the sign-out by at most 3 s: the
+discovery document is fetched with that limit (and cached, shared with
+sign-in through `provider_client_for`), and past it the answer is `null`.
 
 The kit names the application with `client_id`, not `id_token_hint`: it keeps
 no ID token. Storing one would keep a credential per session, and Authentik's

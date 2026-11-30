@@ -17,6 +17,14 @@ Releases before this file existed are described in their
   `BrowserSessionSignInMixin` answer `null` and sign out as before. No
   migration. In Authentik leave *Post logout redirect URIs* empty to get its
   "You've logged out" page (docs/oidc.md, "Signing out").
+- `provider_client_for(oidc)`: the application's one `OidcProviderClient`,
+  whose discovery and JWKS caches sign-in and sign-out share;
+  `create_oidc_routers(provider_client=)` and `provider_logout_for(client=)`
+  take it (default: one made from the `OidcConfig`). The sign-out waits at most
+  3 s for the provider's discovery document, then signs out of the application
+  only.
+- `FakeOidcProvider.delays` (`{"discovery": 30}`): an endpoint answers only
+  after so many seconds, for tests of a slow provider.
 
 ## 2.24.0 — 2026-11-30
 
