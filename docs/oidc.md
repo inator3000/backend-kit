@@ -186,7 +186,7 @@ account page `sso_link=not_allowed`. `OIDC_ADMIN_GROUPS` does not widen it:
 list the admin groups here too if their members are not otherwise allowed.
 A token **without the groups claim** is refused as well, with
 `sso_error=groups_missing` / `sso_link=groups_missing` ("<provider> did not
-say which groups you are in. Ask an admin to check the sign-in settings."),
+say which groups you are in. Ask an admin to check the single sign-on settings."),
 and a warning in the log: a missing claim is a mapping problem, not a
 membership. Password sign-in is not affected.
 
