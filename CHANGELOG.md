@@ -5,6 +5,8 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.25.0 — 2026-11-30
+
 ### Added
 
 - Signing out of a session that single sign-on started signs out at the
