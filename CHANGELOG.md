@@ -51,6 +51,9 @@ Releases before this file existed are described in their
   single sign-on mirror the groups exactly (no exception for the bootstrap
   or last admin), changes nothing when the claim is missing, and logs each
   change at WARNING with the groups seen. Password sign-ins change no role.
+  A sign-in `OIDC_ALLOWED_GROUPS` refuses still takes the admin role from an
+  account outside the admin groups, never gives it. A claim that is not a
+  list of names (or a list with no name in it) counts as missing.
   No schema change. Both unset: nothing changes.
   `FakeOidcProvider.authorize(..., groups=[...])`.
 

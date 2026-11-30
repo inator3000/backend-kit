@@ -531,6 +531,10 @@ class OidcService:
                 if user is None or is_account_disabled(user):
                     return fail("account_disabled")
                 if (refused := self._refusal(verified)) is not None:
+                    # Removed from every group, the account is refused; the
+                    # admin role the groups no longer give goes all the same.
+                    if await self._admin_from_groups(uow, user, verified, grant=False):
+                        await uow.commit()
                     return fail(refused)
                 await self._admin_from_groups(uow, user, verified)
                 linked.last_login_at = now
@@ -593,9 +597,10 @@ class OidcService:
         return "not_allowed"
 
     async def _admin_from_groups(
-        self, uow: OidcUnitOfWork, user: Any, verified: VerifiedIdentity
-    ) -> None:
-        """``OIDC_ADMIN_GROUPS`` at a single sign-on, in its transaction.
+        self, uow: OidcUnitOfWork, user: Any, verified: VerifiedIdentity, *, grant: bool = True
+    ) -> bool:
+        """``OIDC_ADMIN_GROUPS`` at a single sign-on, in its transaction;
+        whether the role changed.
 
         The admin role mirrors the groups exactly: a member is an admin, a
         non-member is not, whoever made the role and however many admins
@@ -603,12 +608,13 @@ class OidcService:
         claim is a mapping problem, not "not a member"). Each change and
         each missing claim is logged as a warning. Password sign-ins never
         come here, so an account that never uses single sign-on keeps its
-        role.
+        role. ``grant=False`` (a sign-in ``OIDC_ALLOWED_GROUPS`` refuses)
+        only takes the role: a refused account is never made an admin.
         """
 
         groups = self._cfg.admin_groups
         if groups is None:
-            return
+            return False
         who = _who(user)
         if verified.groups is None:
             logger.warning(
@@ -616,10 +622,10 @@ class OidcService:
                 "the admin role is left as it is (check the provider's scope mapping)",
                 who, self._cfg.groups_claim,
             )
-            return
+            return False
         member = bool(verified.groups & groups)
-        if bool(user.is_admin) == member:
-            return
+        if bool(user.is_admin) == member or (member and not grant):
+            return False
         user.is_admin = member
         if not member:
             # As when an admin takes the role: an invite made as an admin is
@@ -631,6 +637,7 @@ class OidcService:
             "SSO sign-in: %s %s admin by OIDC_ADMIN_GROUPS (groups seen: %s)",
             who, "is now an" if member else "is no longer an", _names(verified.groups),
         )
+        return True
 
     async def _sync_email(self, user_id: Any, verified: VerifiedIdentity) -> None:
         """The provider's verified email as the account's (``sync_email``),

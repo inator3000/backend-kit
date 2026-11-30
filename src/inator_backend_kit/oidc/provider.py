@@ -408,13 +408,21 @@ class OidcProviderClient:
 
 
 def _groups(value: Any) -> frozenset[str] | None:
-    """A list of group names (one name alone counts as a list of one)."""
+    """A list of group names (one name alone counts as a list of one).
+
+    None, read as a missing claim, when it is not a list or is a non-empty
+    list with no name in it (objects instead of names: a mapping mistake,
+    not "in no group"). An empty list is "in no group".
+    """
 
     if isinstance(value, str):
         value = [value]
     if not isinstance(value, list):
         return None
-    return frozenset(v for v in value if isinstance(v, str) and v)
+    names = frozenset(v for v in value if isinstance(v, str) and v)
+    if value and not names:
+        return None
+    return names
 
 
 def _checked_identity(

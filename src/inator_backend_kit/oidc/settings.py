@@ -22,7 +22,8 @@
   account already has that address; off by default.
 - ``OIDC_GROUPS_CLAIM``: the ID token claim that lists the account's groups
   at the provider (default ``groups``, which Authentik sends with the
-  ``profile`` scope). Read only when one of the two below is set.
+  ``profile`` scope). Always checked: a value that is not a claim name
+  stops startup even while the two below are unset.
 - ``OIDC_ADMIN_GROUPS``: comma-separated group names. Set, at each single
   sign-on the admin role mirrors them exactly (a member is an admin, a
   non-member is not); a token without the groups claim changes nothing.

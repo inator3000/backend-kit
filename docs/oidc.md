@@ -173,7 +173,10 @@ default one.
 The kit has one instance-wide role, admin (`users.is_admin`); workspace
 roles belong to each workspace and are not the provider's to give. Both
 settings read the ID token's groups claim (`OIDC_GROUPS_CLAIM`), a list of
-group names matched exactly (letter case included). Changes apply at each
+group names matched exactly (letter case included; one name alone counts as
+a list of one). A claim that is not a list, or a list with no name in it
+(objects instead of names), counts as **missing**; an empty list means "in
+no group". Changes apply at each
 single sign-on; nothing happens between sign-ins, and a password sign-in
 never changes a role. The behaviour is that of Grafana, Gitea and Portainer:
 strict, with no hidden exceptions.
@@ -195,6 +198,10 @@ mirrors the groups exactly: in one of them, an admin; in none, not an admin.
 There is no exception, not for the bootstrap admin, an admin another admin
 made, nor the last admin. Losing the role revokes the unused invites the
 account made, as an admin's demotion does while only admins may invite.
+With both settings set, a sign-in `OIDC_ALLOWED_GROUPS` refuses still takes
+the admin role from an account in none of the admin groups (someone removed
+from every group in the provider is refused **and** no longer an admin, also
+for the password), and never gives it.
 Safety is explicit instead:
 
 - every change of the role is logged at WARNING with the account (id and

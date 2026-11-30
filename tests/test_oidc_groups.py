@@ -11,8 +11,12 @@ nothing changes.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
+
+from inator_backend_kit.oidc import create_oidc_routers
 
 from _oidc_deploy import (
     PASSWORD,
@@ -264,3 +268,82 @@ async def test_the_groups_claim_can_have_another_name(tmp_path):
 async def test_admin_groups_need_no_extra_column(tmp_path):
     sso, _ = await _ready(tmp_path, admin_groups=frozenset({"inator-admins"}))
     assert (await _sign_in(sso, groups=["inator-admins"]))[1]["is_admin"] is True
+
+
+async def test_an_admin_removed_from_every_group_is_refused_and_no_longer_an_admin(tmp_path):
+    sso, _ = await _ready(
+        tmp_path,
+        allowed_groups=frozenset({"inator-users"}),
+        admin_groups=frozenset({"inator-admins"}),
+    )
+    (path, _), me = await _sign_in(sso, groups=["inator-users", "inator-admins"])
+    assert (path, me["is_admin"]) == ("/", True)
+    landed, me = await _sign_in(sso, groups=[])
+    assert (landed, me) == (("/login", {"sso_error": "not_allowed"}), None)
+    # The password still signs in, as a member only.
+    kuroko = await _password_sign_in(sso, "kuroko")
+    async with sso.client() as http:
+        assert (await http.get("/api/admin/users", headers=kuroko)).status_code == 403
+
+
+async def test_a_refused_sign_in_never_makes_an_admin(tmp_path):
+    sso, misaka = await _ready(
+        tmp_path,
+        allowed_groups=frozenset({"inator-users"}),
+        admin_groups=frozenset({"inator-admins"}),
+    )
+    landed, _ = await _sign_in(sso, groups=["inator-admins"])
+    assert landed == ("/login", {"sso_error": "not_allowed"})
+    assert await _is_admin(sso, misaka, "kuroko") is False
+
+
+@pytest.mark.parametrize("groups", [[{"name": "inator-admins"}], [""]])
+async def test_a_list_with_no_group_names_counts_as_a_missing_claim(tmp_path, groups):
+    sso, _ = await _ready(tmp_path, admin_groups=frozenset({"inator-admins"}))
+    assert (await _sign_in(sso, groups=["inator-admins"]))[1]["is_admin"] is True
+    (path, _), me = await _sign_in(sso, groups=groups)
+    assert (path, me["is_admin"]) == ("/", True)
+    (tmp_path / "allowed").mkdir()
+    allowed, _ = await _ready(tmp_path / "allowed", allowed_groups=frozenset({"inator-users"}))
+    landed, _ = await _sign_in(allowed, groups=groups)
+    assert landed == ("/login", {"sso_error": "groups_missing"})
+
+
+async def test_one_group_name_alone_counts_as_a_list_of_one(tmp_path):
+    sso, _ = await _ready(tmp_path, admin_groups=frozenset({"inator-admins"}))
+    assert (await _sign_in(sso, groups="inator-admins"))[1]["is_admin"] is True
+
+
+async def test_while_everyone_may_invite_a_demotion_keeps_the_invites(tmp_path):
+    sso, misaka = await _ready(tmp_path, admin_groups=frozenset({"inator-admins"}))
+    async with sso.client() as http:
+        switched = await http.patch(
+            "/api/admin/settings", json={"invite_creators": "all"}, headers=misaka
+        )
+        assert switched.status_code == 200, switched.text
+    await _sign_in(sso, groups=["inator-admins"])
+    async with sso.client() as http:
+        made = await http.post("/api/invites", json={}, headers=await _password_sign_in(sso, "kuroko"))
+        assert made.status_code == 200, made.text
+    assert (await _sign_in(sso, groups=[]))[1]["is_admin"] is False
+    async with sso.client("203.0.113.88") as stranger:
+        used = await stranger.post(
+            "/api/auth/register",
+            json={"username": "uiharu", "password": PASSWORD, "invite_code": made.json()["code"]},
+        )
+    assert used.status_code == 200, used.text
+
+
+async def test_admin_groups_with_a_user_model_without_the_admin_role_stop_startup(tmp_path):
+    sso = await deploy(tmp_path)
+
+    class Account:  # an application's user table with no admin role
+        id = None
+
+    auth = SimpleNamespace(
+        browser_session=SimpleNamespace(session_model=object, public_origin="https://app.example"),
+        user_model=Account,
+    )
+    oidc = replace(sso.oidc, admin_groups=frozenset({"inator-admins"}))
+    with pytest.raises(ValueError, match="OIDC_ADMIN_GROUPS needs an is_admin column on Account"):
+        create_oidc_routers(oidc, auth)
