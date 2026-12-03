@@ -21,14 +21,17 @@ notification quiet hours' zone stands in for the zone when the account saved one
 A new account does not wait for that first report. `/auth/register` (open sign-up, an invite, the
 bootstrap claim) and the first single sign-on of an account store the locale its sign-up named as
 `detected_locale`, in the registration's transaction. The locale is the body's optional `locale`
-(a BCP 47 tag; a malformed one is refused with 422), else the request's `Accept-Language` (its
-highest-`q` tag; `*`, `q=0` and malformed headers count as none). A notice written between the
+(for API clients and forms that name it; a malformed BCP 47 tag is refused with 422), else the
+request's `Accept-Language` (its highest-`q` tag; `*`, `q=0` and malformed headers count as none),
+which every browser sends. `/auth/register` also stores the request's `X-Timezone` (the UI kit's
+API client sends it) as `detected_time_zone`. An SSO first sign-in has no zone: the provider's
+redirect back carries no `X-Timezone`, so its zone waits for the browser's first report. A notice written between the
 sign-up and the browser's first signed-in load (a digest run, an account made by SSO or an API
-client) is already in the account's way: `Dec 2, 2026` from an en-US browser. The browser's reports
-replace it as before; no choice is touched. The account routes find the table through
+client) is already in the account's way: `Dec 2, 2026, 10:30 PM` from an en-US browser in New
+York. The browser's reports replace both as before; no choice is touched. The account routes find the table through
 `AuthConfig.preferences_model`, else through the `me_extra_fn` that `preferences_me_extra` made
-(every application wired as below). Without a usable language nothing is stored, and the fallback
-above is unchanged.
+(every application wired as below). Without a usable language or zone nothing is stored for it, and
+the fallback above is unchanged.
 
 Everything the server does on an account's own clock without a request to name it climbs one
 ladder, `preferences.preferred_time_zone(chosen, detected, default)` (`account_time_zone` reads it

@@ -66,7 +66,12 @@ from .dependency_error_responses import (
     declare_dependency_error_responses,
 )
 from .deps import _require_browser_session_binding
-from .preferences import PREFERENCES_MODEL_ATTRIBUTE, seed_detected_locale, signup_locale
+from .preferences import (
+    PREFERENCES_MODEL_ATTRIBUTE,
+    SQLPreferences,
+    header_time_zone,
+    signup_locale,
+)
 from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .database_errors import is_unique_violation
 from .persistence import commit_or_409
@@ -465,9 +470,10 @@ class AuthConfig:
                        account (``/auth/register``, an SSO first sign-in)
                        gets the locale its sign-up named (the body's
                        ``locale``, else ``Accept-Language``) as
-                       ``detected_locale``, in the registration's
-                       transaction, so its dates are right before its
-                       browser's first report. ``None``: the model
+                       ``detected_locale`` and, on ``/auth/register``, the
+                       ``X-Timezone`` zone as ``detected_time_zone``, in the
+                       registration's transaction, so its dates are right
+                       before its browser's first report. ``None``: the model
                        ``me_extra_fn`` reads when it is
                        ``preferences_me_extra``'s, else off.
     """
@@ -1119,9 +1125,11 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             if cfg.after_register_fn is not None:
                 await cfg.after_register_fn(user, db)
             if preferences_model is not None:
-                locale = signup_locale(request, getattr(payload, "locale", None))
-                if locale is not None:
-                    await seed_detected_locale(db, preferences_model, user.id, locale)
+                await SQLPreferences(db, preferences_model).seed_detected(
+                    user.id,
+                    locale=signup_locale(request, getattr(payload, "locale", None)),
+                    time_zone=header_time_zone(request),
+                )
 
             if invite is not None:
                 invite.used_by_user_id = user.id

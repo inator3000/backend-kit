@@ -33,15 +33,17 @@ goes back to Auto) and answers all of them; :func:`preferences_me_extra` adds
 write the dates they name in the recipient's format and zone (see
 ``Notifier.notify``'s ``dates``).
 
-A new account's Auto starts from the locale its sign-up named: the
-registration's ``locale`` (the UI kit's sign-up form sends the browser's),
-else the sign-up request's ``Accept-Language`` (an SSO first sign-in, an API
-client). The account routes store it as ``detected_locale`` when
+A new account's Auto starts from what its sign-up named: the locale is the
+registration's ``locale`` (for API clients and forms that name it), else the
+request's ``Accept-Language`` (every browser sends it); the zone is the
+request's ``X-Timezone``. The account routes store them as
+``detected_locale`` and ``detected_time_zone`` when
 ``AuthConfig.preferences_model`` is set or ``me_extra_fn`` is
 :func:`preferences_me_extra`'s (:func:`signup_locale`,
-:func:`seed_detected_locale`), so a notice written before the browser's
-first report is already in the account's way; the browser's reports replace
-it as before.
+:meth:`SQLPreferences.seed_detected`), so a notice written before the
+browser's first report is already in the account's way; the browser's reports
+replace them as before. An SSO first sign-in has the locale only: the
+provider's redirect back carries no ``X-Timezone``.
 
 The viewer's "today": the UI kit's API client (2.40.0, ui-kit #385) names the
 page's zone in ``X-Timezone`` on every request (the zone chosen in Settings, else the
@@ -364,6 +366,42 @@ class SQLPreferences:
             )
         )
 
+    async def seed_detected(
+        self, user_id: Any, *, locale: str | None = None, time_zone: str | None = None
+    ) -> None:
+        """A new account's browser locale and zone as its sign-up named them.
+
+        The row is made with every choice on Auto; a row that exists keeps
+        its choices, and each of the two it already holds. ``None`` stores
+        nothing. ``ValueError`` for a malformed locale or an unknown zone.
+        """
+
+        given = {
+            name: value
+            for name, value in (("detected_locale", locale), ("detected_time_zone", time_zone))
+            if value is not None
+        }
+        if not given:
+            return
+        # Checked (and the zone made canonical) as a whole first.
+        checked = DateTimePreferences(**given)
+        values = {name: getattr(checked, name) for name in given}
+        model = self._model
+        dialect = postgresql if self._db.get_bind().dialect.name == "postgresql" else sqlite
+        insert = dialect.insert(model).values(user_id=user_id, **values)
+        await self._db.execute(
+            insert.on_conflict_do_update(
+                index_elements=[model.user_id],
+                set_={
+                    **{
+                        name: func.coalesce(getattr(model, name), getattr(insert.excluded, name))
+                        for name in values
+                    },
+                    "updated_at": func.now(),
+                },
+            )
+        )
+
 
 class PreferencesService:
     """The one command, in its own unit of work on the request's session."""
@@ -429,27 +467,6 @@ def signup_locale(connection: HTTPConnection, named: str | None = None) -> str |
     if named is not None and _is_locale(named):
         return named
     return accept_language_locale(connection.headers.get("accept-language"))
-
-
-async def seed_detected_locale(db: AsyncSession, model: type, user_id: Any, locale: str) -> None:
-    """Record ``locale`` as ``user_id``'s browser locale unless one is known.
-
-    For a new account, in its sign-up's transaction (nothing here commits):
-    the row is made with every choice on Auto; a row that exists keeps its
-    choices, and its ``detected_locale`` when it has one.
-    """
-
-    if not _is_locale(locale):
-        raise ValueError("detected_locale must be a BCP 47 language tag")
-    dialect = postgresql if db.get_bind().dialect.name == "postgresql" else sqlite
-    insert = dialect.insert(model).values(user_id=user_id, detected_locale=locale)
-    await db.execute(
-        insert.on_conflict_do_update(
-            index_elements=[model.user_id],
-            set_={"detected_locale": insert.excluded.detected_locale, "updated_at": func.now()},
-            where=model.detected_locale.is_(None),
-        )
-    )
 
 
 def header_time_zone(connection: HTTPConnection) -> str | None:
@@ -671,7 +688,6 @@ __all__ = [
     "preferred_time_zone",
     "request_time_zone",
     "request_today",
-    "seed_detected_locale",
     "signup_locale",
     "today_in",
 ]

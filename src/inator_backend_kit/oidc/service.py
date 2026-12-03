@@ -35,7 +35,7 @@ from ..auth import AuthConfig
 from ..ids import entity_id_parser_for_model
 from ..kit_settings import read_instance_settings
 from ..password_login import NO_PASSWORD, PasswordLoginPolicy, has_password
-from ..preferences import seed_detected_locale
+from ..preferences import SQLPreferences
 from ..security import verify_password
 from .config import OidcConfig, safe_next_path
 from .contracts import (
@@ -726,8 +726,8 @@ class OidcService:
         if self._f.auth.after_register_fn is not None:
             await self._f.auth.after_register_fn(user, uow.session)
         preferences_model = self._f.auth.account_preferences_model
-        if preferences_model is not None and locale is not None:
-            await seed_detected_locale(uow.session, preferences_model, user.id, locale)
+        if preferences_model is not None:
+            await SQLPreferences(uow.session, preferences_model).seed_detected(user.id, locale=locale)
         return user
 
 

@@ -96,7 +96,9 @@ async def account_id(http: AsyncClient, headers: dict[str, str]) -> UUID:
     return UUID(me.json()["id"])
 
 
-async def notice_body(sso: SsoApp, user_id: UUID) -> str:
+async def notice_body(
+    sso: SsoApp, user_id: UUID, body: str = "Overdue since {due:date}", due: date | datetime = date(2026, 12, 2)
+) -> str:
     """What a notice written now, before any browser report, says."""
 
     async with sso.engine.begin() as connection:
@@ -105,7 +107,7 @@ async def notice_body(sso: SsoApp, user_id: UUID) -> str:
     async with sso.sessions() as db, db.begin():
         await notifier.notify(
             db, user_id=user_id, event="thing.overdue", dedupe_key=f"overdue:{user_id}", now=NOW,
-            title="Filter", body="Overdue since {due:date}", dates={"due": date(2026, 12, 2)},
+            title="Filter", body=body, dates={"due": due},
         )
     async with sso.sessions() as db:
         return (
@@ -113,10 +115,15 @@ async def notice_body(sso: SsoApp, user_id: UUID) -> str:
         ).scalar_one()
 
 
-async def sign_up(sso: SsoApp, accept_language: str | None = None, **body) -> tuple[UUID, dict[str, str]]:
-    """The first account (BOOTSTRAP_CODE), from a browser sending ``accept_language``."""
+async def sign_up(
+    sso: SsoApp, accept_language: str | None = None, time_zone: str | None = None, **body
+) -> tuple[UUID, dict[str, str]]:
+    """The first account (BOOTSTRAP_CODE), from a browser sending ``accept_language``
+    and, as the UI kit's API client does, its zone in ``X-Timezone``."""
 
     async with browser(sso, accept_language) as http:
+        if time_zone is not None:
+            http.headers["X-Timezone"] = time_zone
         response = await http.post(
             "/api/auth/register",
             json={"username": "misaka", "password": PASSWORD, "invite_code": BOOTSTRAP_CODE, **body},
@@ -130,6 +137,14 @@ async def test_an_account_signed_up_in_a_us_browser_gets_us_dates_before_its_bro
     sso = await deploy(tmp_path, preferences=True)
     user, _ = await sign_up(sso, "en-US,en;q=0.9")
     assert await notice_body(sso, user) == US
+
+
+async def test_a_us_sign_up_in_new_york_gets_the_day_and_hour_of_new_york(tmp_path):
+    sso = await deploy(tmp_path, preferences=True)
+    user, _ = await sign_up(sso, "en-US", "America/New_York")
+    # 03:30 UTC on the 3rd is 22:30 on the 2nd in New York.
+    due = datetime(2026, 12, 3, 3, 30, tzinfo=UTC)
+    assert await notice_body(sso, user, "Due {due:datetime}", due) == "Due Dec 2, 2026, 10:30 PM"
 
 
 async def test_an_invited_account_starts_with_its_browsers_locale(tmp_path):
@@ -181,11 +196,13 @@ async def test_a_malformed_locale_in_the_sign_up_is_refused_and_no_account_is_ma
 @pytest.mark.parametrize("accept_language", [None, "*", "q=1;;,", "en;q=0", "x" * 2000])
 async def test_without_a_usable_language_the_fallback_is_unchanged(tmp_path, accept_language):
     sso = await deploy(tmp_path, preferences=True)
-    user, headers = await sign_up(sso, accept_language)
+    # A zone the header cannot name (an offset) is none too.
+    user, headers = await sign_up(sso, accept_language, "+02:00")
     assert await notice_body(sso, user) == FALLBACK
     async with browser(sso, None) as http:
         me = (await http.get("/api/auth/me", headers=headers)).json()
     assert me["preferences"]["detected_locale"] is None
+    assert me["preferences"]["detected_time_zone"] is None
 
 
 async def test_a_chosen_date_format_beats_the_sign_up_locale(tmp_path):
@@ -199,14 +216,21 @@ async def test_a_chosen_date_format_beats_the_sign_up_locale(tmp_path):
 
 async def test_the_browsers_first_report_replaces_the_sign_up_locale(tmp_path):
     sso = await deploy(tmp_path, preferences=True)
-    user, headers = await sign_up(sso, "en-US")
+    user, headers = await sign_up(sso, "en-US", "America/New_York")
     async with browser(sso, None) as http:
         me = (await http.get("/api/auth/me", headers=headers)).json()
         assert me["preferences"]["detected_locale"] == "en-US"
-        assert me["preferences"]["date_format"] == "auto"
-        reported = await http.patch("/api/auth/preferences", json={"detected_locale": "de-DE"}, headers=headers)
+        assert me["preferences"]["detected_time_zone"] == "America/New_York"
+        assert (me["preferences"]["date_format"], me["preferences"]["time_zone"]) == ("auto", None)
+        reported = await http.patch(
+            "/api/auth/preferences", json={"detected_locale": "de-DE", "detected_time_zone": "Europe/Berlin"},
+            headers=headers,
+        )
         assert reported.status_code == 200, reported.text
     assert await notice_body(sso, user) == "Overdue since 02.12.2026"
+    async with browser(sso, None) as http:
+        me = (await http.get("/api/auth/me", headers=headers)).json()
+    assert me["preferences"]["detected_time_zone"] == "Europe/Berlin"
 
 
 async def test_an_application_without_preferences_signs_up_as_before(tmp_path):

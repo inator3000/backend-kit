@@ -253,8 +253,9 @@ def _build_register_schema(
             Optional[Annotated[str, storable_text()]],
             Field(default=None, max_length=INVITE_CODE_MAX_LENGTH),
         )
-    # The browser's locale (``navigator.language``), for the new account's
-    # Auto dates before its first report; without it, ``Accept-Language``.
+    # The new account's locale (a BCP 47 tag), for its Auto dates before its
+    # browser's first report: for API clients and forms that name it; browsers
+    # are covered by ``Accept-Language`` without it.
     field_map["locale"] = (Optional[LocaleTag], None)
     for name in extra_fields:
         max_length = AUTH_PROFILE_FIELD_MAX_LENGTHS.get(name)

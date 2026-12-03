@@ -9,20 +9,25 @@ Releases before this file existed are described in their
 
 ### Changed
 
-- A new account starts with its sign-up's locale as `detected_locale`, so Auto dates are
-  in its way before its browser's first report. Without this, a notice written between the
-  sign-up and the first signed-in load (a digest or rule run, an account made by SSO, an
-  invite or an API client) said `2 Dec 2026` for good instead of `Dec 2, 2026`.
+- A new account starts with its sign-up's locale as `detected_locale` and its sign-up's
+  `X-Timezone` as `detected_time_zone`. Its Auto dates are then in its way, on its clock,
+  before its browser's first report. Without this, a notice written between the sign-up and
+  the first signed-in load said `2 Dec 2026` (in UTC) for good instead of `Dec 2, 2026`.
+  That covers a digest or rule run, and accounts made by SSO, an invite or an API client.
   `/auth/register` (open sign-up, an invite, the bootstrap claim) and the first single
-  sign-on store it in the registration's transaction. The locale comes from the body's new
-  optional `locale` (a BCP 47 tag; a malformed one answers 422), else from the request's
-  `Accept-Language`. Choices are never touched, and the browser's reports replace the
-  locale as before. With no usable language, nothing changes. Applications pass
-  `preferences_me_extra(...)` as `me_extra_fn`, and the routes find the table through it,
-  so no application code changes. `AuthConfig.preferences_model` names the table
-  otherwise. `RegisterIn` gains `locale`: regenerate the OpenAPI contract on repin.
-- New in `preferences`: `accept_language_locale`, `signup_locale`, `seed_detected_locale`,
-  `PREFERENCES_MODEL_ATTRIBUTE`.
+  sign-on store both in the registration's transaction.
+  - The locale comes from the body's new optional `locale` (for API clients; a malformed one
+    answers 422), else from the request's `Accept-Language`, which every browser sends.
+  - The zone comes from `X-Timezone`, which the UI kit's API client sends. An SSO first
+    sign-in has the locale only.
+  - Choices are never touched, and the browser's reports replace both as before. With no
+    usable language or zone, nothing changes for it.
+  - Applications pass `preferences_me_extra(...)` as `me_extra_fn`, and the routes find the
+    table through it, so no application code changes. `AuthConfig.preferences_model` names
+    the table otherwise.
+  - `RegisterIn` gains `locale`: regenerate the OpenAPI contract on repin.
+- New in `preferences`: `accept_language_locale`, `signup_locale`,
+  `SQLPreferences.seed_detected`, `PREFERENCES_MODEL_ATTRIBUTE`.
 
 ## 2.28.0 — 2026-12-03
 
