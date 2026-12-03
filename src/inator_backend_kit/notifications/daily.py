@@ -31,11 +31,15 @@ Every look (:meth:`DailyNotices.run`):
 
 - takes each account that is not disabled (``users.disabled_at``, when the
   class has it) whose time has come today on its zone's clock: the zone
-  chosen in Preferences, else the one its browser reported, else
-  ``default_time_zone`` (:func:`~inator_backend_kit.preferences.preferred_time_zone`);
+  chosen in Preferences, else the one its browser reported, else the zone
+  saved with its quiet hours, else ``default_time_zone``
+  (:func:`~inator_backend_kit.preferences.preferred_time_zone`; the ladder
+  quiet hours and a notification's dates are on too);
 - a time in the day's last minutes can have no look between it and
   midnight: the looks up to two intervals after it, on the next day, still
   tell that day (the late look). A day missed beyond that is not caught up;
+- skips the workspaces it has already told that day (no claim, no
+  ``prefilter``);
 - for each workspace the account is a member of (``prefilter`` permitting),
   claims the (account, workspace, day) and calls ``tell`` in one
   transaction of its own: a restart or a second replica never tells a day
@@ -154,17 +158,24 @@ class DailyNotices:
         insert = _insert(db, self.settings).values(user_id=user_id, send_at=send_at)
         await db.execute(insert.on_conflict_do_update(index_elements=["user_id"], set_={"send_at": send_at}))
 
-    async def time_zone(self, db: AsyncSession, user_id: Any, preferences_model: Any = None) -> str:
-        """The zone the account's time is on (its Preferences zone)."""
+    async def time_zone(
+        self, db: AsyncSession, user_id: Any, preferences_model: Any = None, saved_zone: str | None = None
+    ) -> str:
+        """The zone the account's time is on: its Preferences zone, with the
+        zone saved with its quiet hours (``saved_zone``), else
+        ``default_time_zone``, standing in when it has none."""
 
+        fallback = saved_zone or self.default_time_zone
         if preferences_model is None:
-            return self.default_time_zone
-        return await account_time_zone(db, preferences_model, user_id, self.default_time_zone)
+            return fallback
+        return await account_time_zone(db, preferences_model, user_id, fallback)
 
-    async def view(self, db: AsyncSession, user_id: Any, preferences_model: Any = None) -> dict[str, Any]:
+    async def view(
+        self, db: AsyncSession, user_id: Any, preferences_model: Any = None, saved_zone: str | None = None
+    ) -> dict[str, Any]:
         return {
             "send_at": await self.send_at(db, user_id),
-            "time_zone": await self.time_zone(db, user_id, preferences_model),
+            "time_zone": await self.time_zone(db, user_id, preferences_model, saved_zone),
         }
 
     # -- the look -------------------------------------------------------------
@@ -195,32 +206,41 @@ class DailyNotices:
         return taken.rowcount == 1
 
     async def _plans(
-        self, db: AsyncSession, preferences_model: Any, instant: datetime
+        self, db: AsyncSession, notifier: Notifier, instant: datetime
     ) -> list[tuple[Any, UUID, str, date, date]]:
         u, s = self.users, self.settings
-        columns: list[Any] = [u.id, s.send_at]
-        query = sa.select(*columns).outerjoin(s, s.user_id == u.id)
+        quiet = notifier.tables.settings
+        preferences_model = notifier.preferences_model
+        query = (
+            sa.select(u.id, s.send_at, quiet.time_zone)
+            .outerjoin(s, s.user_id == u.id)
+            .outerjoin(quiet, quiet.user_id == u.id)
+        )
         if preferences_model is not None:
             p = preferences_model
             query = query.add_columns(p.time_zone, p.detected_time_zone).outerjoin(p, p.user_id == u.id)
         if hasattr(u, "disabled_at"):
             # A disabled account gets nothing, though its devices keep their subscriptions.
             query = query.where(u.disabled_at.is_(None))
-        w, m = self.workspaces, self.memberships
+        w, m, state = self.workspaces, self.memberships, self.state
         plans = []
         for row in list(await db.execute(query)):
             user_id, send_at = row[0], row[1] or self.default_send_at
-            chosen, detected = (row[2], row[3]) if preferences_model is not None else (None, None)
-            zone = iana_timezone(preferred_time_zone(chosen, detected, self.default_time_zone))
+            chosen, detected = (row[3], row[4]) if preferences_model is not None else (None, None)
+            # The ladder of quiet hours and of the dates written in a notification.
+            fallback = preferred_time_zone(row[2], None, self.default_time_zone)
+            zone = iana_timezone(preferred_time_zone(chosen, detected, fallback))
             day = due_day(instant, zone, send_at, self.late_look)
             if day is None:
                 continue
             # Told as of the look: notices stored past midnight say what is due now.
             today = instant.astimezone(zone).date()
+            # A workspace already told this day is left alone until the next.
             memberships = await db.execute(
                 sa.select(w.id, w.name)
                 .join(m, m.workspace_id == w.id)
-                .where(m.user_id == user_id)
+                .outerjoin(state, (state.user_id == user_id) & (state.workspace_id == w.id))
+                .where(m.user_id == user_id, sa.or_(state.last_sent_on.is_(None), state.last_sent_on < day))
                 .order_by(w.name, w.id)
             )
             for workspace_id, name in list(memberships):
@@ -240,7 +260,7 @@ class DailyNotices:
 
         instant = now or notifier.clock()
         async with sessions() as db:
-            plans = await self._plans(db, notifier.preferences_model, instant)
+            plans = await self._plans(db, notifier, instant)
         digests = 0
         for user_id, workspace_id, name, day, today in plans:
             try:

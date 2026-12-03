@@ -15,7 +15,11 @@ Releases before this file existed are described in their
   workspaces. The kit runs the look (`DAILY_JOB`, every 300 s, from
   `periodic_jobs()` when `notifications_for_installation(..., daily=...)`),
   the after-midnight late look, the per (account, workspace, day) claim in
-  the same transaction as the notifications, and skips disabled accounts.
+  the same transaction as the notifications, and skips disabled accounts
+  and workspaces already told that day. The zone ladder is that of quiet
+  hours and a notification's dates: chosen, the browser's, the zone saved
+  with the quiet hours, `default_time_zone`. The UI is `@inator/ui-kit`
+  2.52.0's "Time of the day's notices" row (ui-kit #410).
   New mixins `DailyNoticeSettingsMixin` (`user_id`, `send_at`) and
   `DailyNoticeStateMixin` (`user_id`, `workspace_id`, `last_sent_on`) take
   Thinginator's existing tables without a migration.

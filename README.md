@@ -2164,12 +2164,15 @@ notifications = notifications_for_installation(
 
 - **The look** (`DailyNotices.run`, the job): every account that is not
   disabled whose time has come today on its zone's clock. The zone is the
-  one chosen in Preferences, else the one its browser reported, else
-  `default_time_zone`; a name the server cannot read is passed over
+  one chosen in Preferences, else the one its browser reported, else the
+  zone saved with its quiet hours, else `default_time_zone` (the ladder
+  quiet hours and a notification's dates are on); a name the server cannot
+  read is passed over
   (`preferences.preferred_time_zone`, `account_time_zone`). A time in the
   day's last minutes still tells that day from the looks up to two
   intervals after it (the late look); a day missed beyond that is not
-  caught up.
+  caught up. A workspace already told that day is skipped (no claim, no
+  `prefilter`) until the next.
 - **Once**: per workspace the account is a member of (and `prefilter`
   passes), one transaction claims the (account, workspace, day) in the
   state table and runs `tell`: a restart or a second replica never tells a
@@ -2181,7 +2184,8 @@ notifications = notifications_for_installation(
   now), the workspace's `name` and the look's `instant`.
 - **Settings → Notifications**: the preferences answer
   `daily: {send_at, time_zone}` (null without daily notices; the UI kit's
-  "Time of the day's notices" row shows only then) and take
+  "Time of the day's notices" row, `@inator/ui-kit` 2.52.0 (ui-kit #410),
+  shows only then) and take
   `daily: {send_at: "07:30"}` (seconds dropped;
   `notification.daily_unavailable` without daily notices).
 - **Tables**: the mixins' columns are Thinginator's

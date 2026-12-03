@@ -390,6 +390,39 @@ async def test_without_a_zone_of_its_own_the_account_is_on_its_browsers_then_the
     assert (teller.calls[-1]["name"], teller.calls[-1]["day"]) == ("Browser", DEC)
 
 
+@pytest.mark.asyncio
+async def test_without_preferences_the_account_is_on_the_zone_saved_with_its_quiet_hours(db) -> None:
+    teller = Teller()
+    d = daily(teller)
+    user = await an_account(db)
+    async with db() as session, session.begin():
+        session.add(NotificationSettings(user_id=user, time_zone="Asia/Tokyo"))
+
+    assert await look(db, d, utc(2026, 12, 2, 23, 55)) == 0  # 08:55 in Tokyo
+    assert await look(db, d, utc(2026, 12, 3, 0, 5)) == 1  # 09:05 in Tokyo, 02:05 in Kyiv
+    async with client(app_for(db, notifier(d)), user) as http:
+        assert (await http.get("/notifications/preferences")).json()["daily"]["time_zone"] == "Asia/Tokyo"
+
+
+@pytest.mark.asyncio
+async def test_a_workspace_told_today_is_not_looked_at_again_until_tomorrow(db) -> None:
+    teller = Teller()
+    asked: list[date] = []
+
+    async def prefilter(session, *, workspace_id: UUID, today: date) -> bool:
+        asked.append(today)
+        return True
+
+    d = daily(teller, prefilter=prefilter)
+    await an_account(db, zone="Europe/Kyiv")
+    assert await look(db, d, utc(2026, 12, 3, 7, 5)) == 1
+    await look(db, d, utc(2026, 12, 3, 7, 10))
+    await look(db, d, utc(2026, 12, 3, 20, 0))
+    assert asked == [DEC]
+    assert await look(db, d, utc(2026, 12, 4, 7, 5)) == 1
+    assert asked == [DEC, date(2026, 12, 4)]
+
+
 # -- quiet hours on the Preferences zone ------------------------------------------------
 
 

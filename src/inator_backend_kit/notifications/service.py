@@ -494,6 +494,12 @@ class Notifier:
                     )
                 )
 
+    async def _saved_zone(self, session: AsyncSession, user_id: Any) -> str | None:
+        """The zone saved with the user's quiet hours; ``None`` without a row."""
+
+        row = await session.get(self.tables.settings, user_id)
+        return row.time_zone if row is not None else None
+
     async def quiet_hours(self, session: AsyncSession, user_id: Any) -> QuietHours:
         """The user's quiet hours on the zone they are held by: with
         ``preferences_model``, the user's Preferences zone (chosen, else their
@@ -659,7 +665,7 @@ class Notifier:
             # The time of the day's notices and the zone it is on; None: this
             # application sends none.
             "daily": (
-                await self.daily.view(session, user_id, self.preferences_model)
+                await self.daily.view(session, user_id, self.preferences_model, await self._saved_zone(session, user_id))
                 if self.daily is not None
                 else None
             ),
