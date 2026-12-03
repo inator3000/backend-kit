@@ -32,6 +32,8 @@ from inator_backend_kit.notifications import (
     Notifier,
 )
 
+from inator_backend_kit.preferences import SQLPreferences
+
 from _oidc_deploy import (
     BOOTSTRAP_CODE,
     PASSWORD,
@@ -231,6 +233,22 @@ async def test_the_browsers_first_report_replaces_the_sign_up_locale(tmp_path):
     async with browser(sso, None) as http:
         me = (await http.get("/api/auth/me", headers=headers)).json()
     assert me["preferences"]["detected_time_zone"] == "Europe/Berlin"
+
+
+async def test_a_row_the_application_made_at_registration_keeps_what_it_holds(tmp_path):
+    # An application's after_register_fn runs before the seed; what its row
+    # already names stays, and only what it left empty is filled.
+    async def write_preferences(user, db) -> None:
+        await SQLPreferences(db, UserPreferences).change(user.id, {"detected_locale": "de-DE"})
+
+    sso = await deploy(tmp_path, preferences=True, after_register_fn=write_preferences)
+    user, headers = await sign_up(sso, "en-US", "America/New_York")
+    async with browser(sso, None) as http:
+        me = (await http.get("/api/auth/me", headers=headers)).json()
+    assert (me["preferences"]["detected_locale"], me["preferences"]["detected_time_zone"]) == (
+        "de-DE", "America/New_York",
+    )
+    assert await notice_body(sso, user) == "Overdue since 02.12.2026"
 
 
 async def test_an_application_without_preferences_signs_up_as_before(tmp_path):

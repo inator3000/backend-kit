@@ -145,6 +145,7 @@ async def deploy(
     identity_model: type = OidcIdentity,
     avatar_source: bool = True,
     preferences: bool = False,
+    after_register_fn: Any = None,
     **oidc_options: Any,
 ) -> SsoApp:
     """The application as the environment would configure it (``settings``),
@@ -155,6 +156,7 @@ async def deploy(
     ``/auth/me``; ``avatar_source=False`` leaves the last two out);
     ``preferences`` adds the date preferences (``PATCH /auth/preferences``,
     ``preferences`` in ``/auth/me`` through ``preferences_me_extra``);
+    ``after_register_fn`` goes to ``create_auth_bundle``;
     ``oidc_options`` go to the ``OidcConfig``."""
 
     idp = idp or FakeOidcProvider(client_secret=client_secret)
@@ -195,6 +197,7 @@ async def deploy(
         bootstrap=Bootstrap(code=BOOTSTRAP_CODE),
         registration_rate_limit_per_minute=None,
         login_rate_limit_per_minute=1000,
+        after_register_fn=after_register_fn,
         avatar_model=UserAvatar if avatars else None,
         me_extra_fn=_me_extra(
             avatar_me_extra(UserAvatar, oidc=oidc if avatar_source else None) if avatars else None,
