@@ -19,7 +19,7 @@ with them on the server. Without either, the server writes `24 Oct 2026, 15:05` 
 notification quiet hours' zone stands in for the zone when the account saved one).
 
 Everything the server does on an account's own clock without a request to name it climbs one
-ladder, `preferences.preferred_time_zone(chosen, detected, bottom)` (`account_time_zone` reads it
+ladder, `preferences.preferred_time_zone(chosen, detected, default)` (`account_time_zone` reads it
 from the table): the zone chosen here, else the browser's, else a bottom that depends on who asks.
 Dates in a notification: the quiet hours' zone, else UTC. Quiet hours (with `preferences_model`):
 the zone saved with them. Daily notices: the zone saved with the quiet hours where a window is
