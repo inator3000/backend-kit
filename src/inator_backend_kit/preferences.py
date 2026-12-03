@@ -421,6 +421,36 @@ def request_today(
     return today_in(request_time_zone(connection, preferences), now=now)
 
 
+def preferred_time_zone(chosen: str | None, detected: str | None, default: str) -> str:
+    """An account's Preferences zone, as its pages read it: the zone it chose
+    in Preferences, else the one its browser reported (Auto), else
+    ``default`` (the application's). A name this server cannot read is
+    passed over. One rule for everything an account is told on its own clock
+    without a request to name it: daily notices, quiet hours."""
+
+    for name in (chosen, detected):
+        if name:
+            try:
+                return canonical_timezone_name(name)
+            except (InvalidTimezoneError, ValueError):
+                continue
+    return default
+
+
+async def account_time_zone(db: AsyncSession, model: type, user_id: Any, default: str) -> str:
+    """``user_id``'s :func:`preferred_time_zone` from the application's
+    preferences class ``model``; ``default`` without a row."""
+
+    row = (
+        await db.execute(
+            select(model.time_zone, model.detected_time_zone).where(model.user_id == user_id)
+        )
+    ).one_or_none()
+    if row is None:
+        return default
+    return preferred_time_zone(row[0], row[1], default)
+
+
 def today_in(time_zone: str, *, now: datetime | None = None) -> date:
     """The calendar date in ``time_zone`` (an IANA name, e.g. what
     :func:`create_request_time_zone_dependency` answers) at ``now``, an aware
@@ -549,11 +579,13 @@ __all__ = [
     "TIME_ZONE_HEADER",
     "UUIDv7UserPreferencesMixin",
     "WEEK_STARTS",
+    "account_time_zone",
     "create_preferences_router",
     "create_request_time_zone_dependency",
     "header_time_zone",
     "load_preferences",
     "preferences_me_extra",
+    "preferred_time_zone",
     "request_time_zone",
     "request_today",
     "today_in",

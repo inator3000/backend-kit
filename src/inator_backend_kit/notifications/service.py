@@ -18,7 +18,7 @@ import string
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -27,9 +27,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..datetimes import iana_timezone
 from ..ids import uuid7
-from ..preferences import DateTimeFormatter, DateTimePreferences, load_preferences
+from ..preferences import DateTimeFormatter, DateTimePreferences, account_time_zone, load_preferences
 from ..uow import SQLAlchemyUnitOfWork, close_clean_read_transaction
 from .errors import (
+    DailyNoticesUnavailable,
     InvalidCursor,
     InvalidNtfySettings,
     InvalidQuietHours,
@@ -49,6 +50,9 @@ from .models import (
 )
 from .ntfy import NtfyResult, NtfySender, NtfyTarget, ntfy_origin, ntfy_token_problem
 from .quiet import next_quiet_start, quiet_until
+
+if TYPE_CHECKING:
+    from .daily import DailyNotices
 
 READ_RETENTION = timedelta(days=90)
 UNREAD_RETENTION = timedelta(days=180)
@@ -199,13 +203,17 @@ class Notifier:
     ``clock`` is the time ``notify`` (given no ``now``) and the preferences
     view run at. ``preferences_model`` is the application's
     :mod:`~inator_backend_kit.preferences` class: the dates ``notify`` is
-    given are written in each recipient's format and zone."""
+    given are written in each recipient's format and zone, and quiet hours
+    are on the recipient's Preferences zone (the zone saved with them is the
+    fallback). ``daily`` (:class:`~.daily.DailyNotices`) puts the time of
+    the day's notices into Settings → Notifications."""
 
     events: EventRegistry
     tables: NotificationTables
     available: Collection[Channel] = field(default_factory=lambda: (Channel.INBOX,))
     clock: Callable[[], datetime] = field(default=lambda: datetime.now(UTC), repr=False)
     preferences_model: Any = None
+    daily: DailyNotices | None = None
 
     # -- producing ---------------------------------------------------------
 
@@ -487,10 +495,20 @@ class Notifier:
                 )
 
     async def quiet_hours(self, session: AsyncSession, user_id: Any) -> QuietHours:
+        """The user's quiet hours on the zone they are held by: with
+        ``preferences_model``, the user's Preferences zone (chosen, else their
+        browser's), else the zone saved with the window."""
+
         row = await session.get(self.tables.settings, user_id)
+        stored = row.time_zone if row is not None else DEFAULT_TIME_ZONE
+        zone = (
+            await account_time_zone(session, self.preferences_model, user_id, stored)
+            if self.preferences_model is not None
+            else stored
+        )
         if row is None:
-            return QuietHours(None, None)
-        return QuietHours(row.quiet_from, row.quiet_to, row.time_zone)
+            return QuietHours(None, None, zone)
+        return QuietHours(row.quiet_from, row.quiet_to, zone)
 
     async def set_quiet_hours(self, session: AsyncSession, user_id: Any, quiet: QuietHours) -> None:
         if (quiet.quiet_from is None) != (quiet.quiet_to is None):
@@ -638,6 +656,13 @@ class Notifier:
                 if ntfy is not None
                 else None
             ),
+            # The time of the day's notices and the zone it is on; None: this
+            # application sends none.
+            "daily": (
+                await self.daily.view(session, user_id, self.preferences_model)
+                if self.daily is not None
+                else None
+            ),
         }
 
     async def save_preferences(
@@ -649,6 +674,7 @@ class Notifier:
         *,
         ntfy: NtfySender | None = None,
         ntfy_update: NtfyUpdate | None = None,
+        daily_send_at: time | None = None,
     ) -> dict[str, Any]:
         """Save what Settings → Notifications sent and answer the saved view,
         built before the commit: an answer that cannot be built saves
@@ -672,6 +698,8 @@ class Notifier:
                 iana_timezone(quiet.time_zone)
             except ValueError:
                 raise InvalidQuietHours("Unknown time zone") from None
+        if daily_send_at is not None and self.daily is None:
+            raise DailyNoticesUnavailable()
         if ntfy_update is not None:
             if ntfy is None:
                 raise InvalidNtfySettings("ntfy is not available here")
@@ -687,6 +715,8 @@ class Notifier:
                 await self.set_quiet_hours(uow.session, user_id, quiet)
             if ntfy_update is not None:
                 await self.set_ntfy(uow.session, user_id, ntfy_update)
+            if daily_send_at is not None and self.daily is not None:
+                await self.daily.set_send_at(uow.session, user_id, daily_send_at)
             view = await self.preferences_view(uow.session, user_id, ntfy=ntfy)
             await uow.commit()
         return view

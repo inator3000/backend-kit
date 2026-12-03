@@ -29,6 +29,7 @@ NOTIFICATION_INVALID_QUIET_HOURS = "notification.invalid_quiet_hours"
 NOTIFICATION_INVALID_CURSOR = "notification.invalid_cursor"
 NOTIFICATION_INVALID_NTFY = "notification.invalid_ntfy"
 NOTIFICATION_NTFY_NOT_SET = "notification.ntfy_not_set"
+NOTIFICATION_DAILY_UNAVAILABLE = "notification.daily_unavailable"
 
 
 class NotificationError(ApplicationError):
@@ -77,6 +78,13 @@ class InvalidNtfySettings(NotificationError, InvalidInputError):
         super().__init__(NOTIFICATION_INVALID_NTFY, message)
 
 
+class DailyNoticesUnavailable(NotificationError, InvalidInputError):
+    """A time of the day's notices sent to an application without daily notices."""
+
+    def __init__(self) -> None:
+        super().__init__(NOTIFICATION_DAILY_UNAVAILABLE, "This application sends no daily notices")
+
+
 class NtfyNotSet(NotificationError, ConflictError):
     def __init__(self) -> None:
         super().__init__(NOTIFICATION_NTFY_NOT_SET, "Set an ntfy topic URL first")
@@ -91,6 +99,7 @@ NOTIFICATION_ERROR_CATALOG: Mapping[str, ApplicationErrorHttpSpec] = MappingProx
         NOTIFICATION_INVALID_CURSOR: application_error_http_spec(ErrorKind.INVALID_INPUT),
         NOTIFICATION_INVALID_NTFY: application_error_http_spec(ErrorKind.INVALID_INPUT),
         NOTIFICATION_NTFY_NOT_SET: application_error_http_spec(ErrorKind.CONFLICT),
+        NOTIFICATION_DAILY_UNAVAILABLE: application_error_http_spec(ErrorKind.INVALID_INPUT),
     }
 )
 """Every code the notification routes raise; the routes render it themselves."""
@@ -115,6 +124,7 @@ class NotificationErrorRoute(APIRoute):
 
 
 __all__ = [
+    "NOTIFICATION_DAILY_UNAVAILABLE",
     "NOTIFICATION_ERROR_CATALOG",
     "NOTIFICATION_INVALID_CURSOR",
     "NOTIFICATION_INVALID_NTFY",
@@ -123,6 +133,7 @@ __all__ = [
     "NOTIFICATION_NTFY_NOT_SET",
     "NOTIFICATION_UNKNOWN_CHANNEL",
     "NOTIFICATION_UNKNOWN_EVENT",
+    "DailyNoticesUnavailable",
     "InvalidCursor",
     "InvalidNtfySettings",
     "InvalidQuietHours",

@@ -11,7 +11,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import Field
+from pydantic import Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api_models import StrictResponseModel
@@ -19,6 +19,7 @@ from ..http_error_responses import application_error_responses
 from ..rate_limit import SlidingWindowRateLimiter
 from ..validation import StrictRequestModel
 from .errors import (
+    NOTIFICATION_DAILY_UNAVAILABLE,
     NOTIFICATION_ERROR_CATALOG,
     NOTIFICATION_INVALID_CURSOR,
     NOTIFICATION_INVALID_NTFY,
@@ -99,6 +100,28 @@ class QuietHoursOut(StrictResponseModel):
     next_start: datetime | None = None
 
 
+class DailyOut(StrictResponseModel):
+    """The time of the day's notices and the zone it is on (the account's
+    Preferences zone; read-only here, Preferences changes it)."""
+
+    send_at: time
+    time_zone: str
+
+
+class DailyIn(StrictRequestModel):
+    """``send_at``: the local time of the day's notices, on the account's
+    Preferences zone's clock; seconds are dropped."""
+
+    send_at: time
+
+    @field_validator("send_at")
+    @classmethod
+    def _whole_minutes(cls, value: time) -> time:
+        if value.tzinfo is not None:
+            raise ValueError("a local time, without an offset")
+        return value.replace(second=0, microsecond=0)
+
+
 class NtfySettingsOut(StrictResponseModel):
     """The caller's topic URL (None: no ntfy for them) and whether an access
     token is set. The token itself is never answered."""
@@ -112,6 +135,8 @@ class PreferencesOut(StrictResponseModel):
     channels: list[ChannelOut]
     quiet_hours: QuietHoursOut
     ntfy: NtfySettingsOut | None
+    # None: the application sends no daily notices.
+    daily: DailyOut | None = None
 
 
 class NtfyTestOut(StrictResponseModel):
@@ -131,6 +156,7 @@ class PreferencesIn(StrictRequestModel):
     events: dict[str, dict[str, bool]] = Field(default_factory=dict)
     quiet_hours: QuietHoursModel | None = None
     ntfy: NtfyIn | None = None
+    daily: DailyIn | None = None
 
 
 @dataclass(frozen=True)
@@ -232,6 +258,7 @@ def create_notifications_router(
             NOTIFICATION_UNKNOWN_CHANNEL,
             NOTIFICATION_INVALID_QUIET_HOURS,
             NOTIFICATION_INVALID_NTFY,
+            NOTIFICATION_DAILY_UNAVAILABLE,
         ),
     )
     async def put_preferences(
@@ -253,6 +280,7 @@ def create_notifications_router(
                 if given is not None
                 else None
             ),
+            daily_send_at=payload.daily.send_at if payload.daily is not None else None,
         )
 
     if ntfy is not None:

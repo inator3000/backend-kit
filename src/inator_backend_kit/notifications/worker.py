@@ -151,6 +151,12 @@ class DeliveryWorker:
             settings = (
                 await session.get(s, notification.user_id) if notification is not None else None
             )
+            # On the zone the window is held by (``Notifier.quiet_hours``).
+            quiet = (
+                await self.notifier.quiet_hours(session, notification.user_id)
+                if notification is not None
+                else None
+            )
             wanted = (
                 await self.notifier.channels_for(session, notification.user_id, notification.event)
                 if notification is not None and notification.event in self.notifier.events
@@ -162,10 +168,8 @@ class DeliveryWorker:
             if row.channel == Channel.PUSH.value and row.status == "sent":
                 return await self._withdraw(lease, now, notification)
             return await self._close(lease, now, Outcome("skipped", "withdrawn"))
-        if settings is not None:
-            ends = quiet_until(
-                now, iana_timezone(settings.time_zone), settings.quiet_from, settings.quiet_to
-            )
+        if settings is not None and quiet is not None:
+            ends = quiet_until(now, iana_timezone(quiet.time_zone), quiet.quiet_from, quiet.quiet_to)
             if ends is not None:
                 # Quiet hours set after the row was queued: wait, without spending an attempt.
                 async with self.sessions() as session, session.begin():

@@ -2081,6 +2081,10 @@ Notifications offers a random 24-character one.
   without a window), UTC, by the same rule (`quiet_until`,
   `next_quiet_start`) at the `Notifier`'s `clock`: a page can say "Paused
   until 08:00" and look again at either instant.
+  With `preferences_model` the window is on the user's Preferences zone
+  (chosen, else their browser's; `preferred_time_zone`), the zone saved with
+  it only the fallback, and `quiet_hours.time_zone` answers the zone the
+  window is actually held by. Without it, the saved zone.
 - **Push lifetime**: `NotificationEvent(..., push_ttl=900, push_urgency="high")`
   sends each push of the event with that urgency and with what is left of
   that Web Push TTL since the notification (an hour and `normal` without
@@ -2118,6 +2122,72 @@ Notifications offers a random 24-character one.
   beside the keyring (or `WEB_PUSH_VAPID_PRIVATE_KEY`). A user's ntfy
   token is the one secret in the tables (`notification_settings.ntfy_token`),
   write-only over HTTP and sealed where the application has a keyring.
+
+### Daily notices
+
+Once a day, at the time each account picks (09:00 until it picks one) on
+its Preferences zone's clock, the application tells it what each of its
+workspaces has for that day: a digest to its devices, dated entries to the
+inbox. The kit owns the clock and the once-a-day guarantee; the application
+owns `tell`, what to say for one (account, workspace, day).
+
+```python
+from inator_backend_kit.notifications import (
+    DailyNotices, DailyNoticeSettingsMixin, DailyNoticeStateMixin,
+)
+
+class DailyNoticeSettings(DailyNoticeSettingsMixin, Base):   # user_id, send_at
+    __tablename__ = "daily_notice_settings"
+
+class DailyNoticeState(DailyNoticeStateMixin, Base):         # user_id, workspace_id, last_sent_on
+    __tablename__ = "daily_notice_state"
+
+async def tell(db, notifier, *, user_id, workspace_id, name, day, today, instant) -> bool:
+    # notifier.notify(db, ...) for what the workspace has; dedupe keys on `day`.
+    return digest_was_told
+
+daily = DailyNotices(
+    tell,
+    settings=DailyNoticeSettings,
+    state=DailyNoticeState,
+    users=User,                    # `disabled_at`, when it has one, skips the account
+    workspaces=Workspace,          # id, name
+    memberships=WorkspaceMembership,
+    prefilter=None,                # optional: async (db, *, workspace_id, today) -> bool
+    default_time_zone="Europe/Kyiv",
+)
+notifications = notifications_for_installation(
+    EVENTS, TABLES, get_session(), push=push, preferences_model=UserPreferences, daily=daily,
+)
+# notifications.periodic_jobs() now holds "daily-notices" (DAILY_JOB, every 300 s).
+```
+
+- **The look** (`DailyNotices.run`, the job): every account that is not
+  disabled whose time has come today on its zone's clock. The zone is the
+  one chosen in Preferences, else the one its browser reported, else
+  `default_time_zone`; a name the server cannot read is passed over
+  (`preferences.preferred_time_zone`, `account_time_zone`). A time in the
+  day's last minutes still tells that day from the looks up to two
+  intervals after it (the late look); a day missed beyond that is not
+  caught up.
+- **Once**: per workspace the account is a member of (and `prefilter`
+  passes), one transaction claims the (account, workspace, day) in the
+  state table and runs `tell`: a restart or a second replica never tells a
+  day twice, and a `tell` that raises stores neither its notifications nor
+  the claim (it is logged; the next look tries again). One workspace's
+  failure does not keep the others from being told.
+- `tell` gets `day` (the day claimed: dedupe keys) and `today` (the
+  account's date at the look, the next day after midnight: what is due
+  now), the workspace's `name` and the look's `instant`.
+- **Settings → Notifications**: the preferences answer
+  `daily: {send_at, time_zone}` (null without daily notices; the UI kit's
+  "Time of the day's notices" row shows only then) and take
+  `daily: {send_at: "07:30"}` (seconds dropped;
+  `notification.daily_unavailable` without daily notices).
+- **Tables**: the mixins' columns are Thinginator's
+  `maintenance_digest_settings (user_id, send_at)` and
+  `maintenance_notice_state (user_id, workspace_id, last_sent_on)`, so
+  tables of that shape map onto them as they are, extra columns and all.
 
 ## Testing helpers
 

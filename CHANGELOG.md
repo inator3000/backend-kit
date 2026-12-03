@@ -5,6 +5,34 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.27.0 — 2026-12-03
+
+### Added
+
+- Daily notices (`notifications.daily`): `DailyNotices` tells each account,
+  once a day at the time it picked (09:00 by default) on its Preferences
+  zone's clock, what the application's `tell` says for each of its
+  workspaces. The kit runs the look (`DAILY_JOB`, every 300 s, from
+  `periodic_jobs()` when `notifications_for_installation(..., daily=...)`),
+  the after-midnight late look, the per (account, workspace, day) claim in
+  the same transaction as the notifications, and skips disabled accounts.
+  New mixins `DailyNoticeSettingsMixin` (`user_id`, `send_at`) and
+  `DailyNoticeStateMixin` (`user_id`, `workspace_id`, `last_sent_on`) take
+  Thinginator's existing tables without a migration.
+- The notification preferences answer `daily: {send_at, time_zone}` (null
+  without daily notices) and take `daily: {send_at}`; error code
+  `notification.daily_unavailable`.
+- `preferences.preferred_time_zone(chosen, detected, default)` and
+  `account_time_zone(db, model, user_id, default)`: the Preferences zone
+  rule in one place.
+
+### Changed
+
+- With `preferences_model`, quiet hours are held on the user's Preferences
+  zone (chosen, else their browser's); the zone saved with them is the
+  fallback, and `quiet_hours.time_zone` answers the zone actually used.
+  Without `preferences_model` nothing changes.
+
 ## 2.26.0 — 2026-11-30
 
 ### Added

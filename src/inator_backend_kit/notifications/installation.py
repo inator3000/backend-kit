@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..background_workers import PeriodicJob
 from ..env import _source
+from .daily import DAILY_JOB, DailyNotices
 from .events import Channel, EventRegistry
 from .ntfy import NtfySender, ntfy_policy_from_env
 from .router import NotificationsRouterConfig, create_notifications_router
@@ -88,6 +89,15 @@ class InstallationNotifications:
 
         return await self.delivery_worker.run_once()
 
+    async def daily_look(self) -> int:
+        """One look for the daily notices whose time has come (what the
+        daily-notices job runs); 0 without daily notices."""
+
+        daily = self.notifier.daily
+        if daily is None:
+            return 0
+        return await daily.run(self.notifier, self.sessions)
+
     async def prune(self) -> int:
         """Forget old notifications and finished deliveries, in one transaction."""
 
@@ -101,8 +111,10 @@ class InstallationNotifications:
         delivery_initial_delay_seconds: float = 10.0,
         prune_interval_seconds: float = DEFAULT_PRUNE_INTERVAL_SECONDS,
         prune_initial_delay_seconds: float = 600.0,
+        daily_initial_delay_seconds: float = 30.0,
     ) -> dict[str, PeriodicJob]:
-        """The delivery worker and the daily prune, for ``SupervisedWorkers.start``."""
+        """The delivery worker and the daily prune, for ``SupervisedWorkers.start``;
+        with daily notices also their look, every ``DailyNotices.interval_seconds``."""
 
         async def deliver() -> None:
             await self.deliver()
@@ -110,7 +122,10 @@ class InstallationNotifications:
         async def prune() -> None:
             await self.prune()
 
-        return {
+        async def daily_look() -> None:
+            await self.daily_look()
+
+        jobs = {
             DELIVERY_JOB: PeriodicJob(
                 DELIVERY_JOB,
                 deliver,
@@ -124,6 +139,15 @@ class InstallationNotifications:
                 initial_delay_seconds=prune_initial_delay_seconds,
             ),
         }
+        daily = self.notifier.daily
+        if daily is not None:
+            jobs[DAILY_JOB] = PeriodicJob(
+                DAILY_JOB,
+                daily_look,
+                daily.interval_seconds,
+                initial_delay_seconds=daily_initial_delay_seconds,
+            )
+        return jobs
 
     def router(
         self,
@@ -174,6 +198,7 @@ def notifications_for_installation(
     ntfy: NtfySender | bool = True,
     environ: Mapping[str, str] | None = None,
     preferences_model: Any = None,
+    daily: DailyNotices | None = None,
 ) -> InstallationNotifications:
     """The installation's notifications on ``tables``.
 
@@ -182,7 +207,10 @@ def notifications_for_installation(
     unless ``ntfy=False`` (``True`` builds :func:`ntfy_sender_from_env`; each
     account sets its own topic). ``sessions`` makes an ``AsyncSession``.
     ``preferences_model`` (:mod:`~inator_backend_kit.preferences`) writes the
-    dates a notification names in each recipient's format and zone.
+    dates a notification names in each recipient's format and zone, and puts
+    quiet hours and ``daily`` on their Preferences zone. ``daily``
+    (:class:`~.daily.DailyNotices`) adds the daily-notices job and the time
+    of the day's notices to the preferences routes.
     """
 
     channels = [Channel.INBOX]
@@ -198,7 +226,13 @@ def notifications_for_installation(
     if ntfy_sender is not None:
         channels.append(Channel.NTFY)
     return InstallationNotifications(
-        notifier=Notifier(events, tables, available=tuple(channels), preferences_model=preferences_model),
+        notifier=Notifier(
+            events,
+            tables,
+            available=tuple(channels),
+            preferences_model=preferences_model,
+            daily=daily,
+        ),
         sessions=sessions,
         push=push,
         ntfy=ntfy_sender,

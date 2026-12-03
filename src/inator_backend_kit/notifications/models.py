@@ -31,7 +31,7 @@ notification's link belongs.
 
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import date, datetime, time
 from typing import Any, ClassVar, Literal
 from uuid import UUID
 
@@ -39,6 +39,7 @@ from sqlalchemy import (
     Boolean,
     Text,
     CheckConstraint,
+    Date,
     DateTime,
     Index,
     Integer,
@@ -68,6 +69,8 @@ MAX_DEDUPE_KEY_LENGTH = 200
 MAX_TAG_LENGTH = 64
 MAX_ERROR_LENGTH = 2000
 DEFAULT_TIME_ZONE = "Europe/Kyiv"
+# The time of the day's notices until an account picks one.
+DEFAULT_SEND_AT = time(9, 0)
 
 DELIVERY_STATUSES = ("pending", "sent", "skipped", "failed")
 
@@ -243,8 +246,56 @@ class NotificationSettingsMixin(_UserOwned):
         )
 
 
+class DailyNoticeSettingsMixin(_UserOwned):
+    """The time of an account's daily notices, on its Preferences zone's
+    clock (:mod:`.daily`). One row per account, for every workspace it is a
+    member of; no row until it picks a time: :data:`DEFAULT_SEND_AT`.
+
+    The columns are Thinginator's ``maintenance_digest_settings``
+    (``user_id``, ``send_at``), so a table of that shape maps onto it as it
+    is; an application may add columns of its own.
+    """
+
+    @declared_attr
+    def user_id(cls) -> Mapped[Any]:
+        return _user_fk(cls, primary_key=True)
+
+    # No server default: a row is written with every field (a schema check
+    # cannot compare a time default).
+    send_at: Mapped[time] = mapped_column(Time, nullable=False, default=DEFAULT_SEND_AT)
+
+
+class DailyNoticeStateMixin(_UserOwned):
+    """The day an account was last told a workspace's daily notices: taken
+    in the transaction that stores them, so a restart or a second replica
+    never tells a day twice and a failure stores neither.
+
+    The columns are Thinginator's ``maintenance_notice_state``
+    (``user_id``, ``workspace_id``, ``last_sent_on``).
+    ``__workspace_table__`` (default ``workspaces``) is where the workspace
+    lives.
+    """
+
+    __workspace_table__: ClassVar[str] = "workspaces"
+
+    @declared_attr
+    def user_id(cls) -> Mapped[Any]:
+        return _user_fk(cls, primary_key=True)
+
+    @declared_attr
+    def workspace_id(cls) -> Mapped[UUID]:
+        return uuid7_foreign_key(
+            f"{cls.__workspace_table__}.id", ondelete="CASCADE", primary_key=True
+        )
+
+    last_sent_on: Mapped[date] = mapped_column(Date, nullable=False)
+
+
 __all__ = [
+    "DEFAULT_SEND_AT",
     "DEFAULT_TIME_ZONE",
+    "DailyNoticeSettingsMixin",
+    "DailyNoticeStateMixin",
     "DELIVERY_STATUSES",
     "MAX_BODY_LENGTH",
     "MAX_DEDUPE_KEY_LENGTH",
