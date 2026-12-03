@@ -5,6 +5,8 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.29.0 — 2026-12-03
+
 ### Changed
 
 - A new account starts with its sign-up's locale as `detected_locale`, so Auto dates are
