@@ -2166,8 +2166,8 @@ notifications = notifications_for_installation(
   disabled whose time has come today on its zone's clock. The zone is the
   one chosen in Preferences, else the one its browser reported, else the
   zone saved with its quiet hours where a window is set, else
-  `default_time_zone` (the ladder
-  quiet hours and a notification's dates are on); a name the server cannot
+  `default_time_zone` (the ladder of quiet hours and a notification's
+  dates, with its own bottom); a name the server cannot
   read is passed over
   (`preferences.preferred_time_zone`, `account_time_zone`). A time in the
   day's last minutes still tells that day from the looks up to two

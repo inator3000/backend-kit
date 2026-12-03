@@ -33,8 +33,8 @@ Every look (:meth:`DailyNotices.run`):
   class has it) whose time has come today on its zone's clock: the zone
   chosen in Preferences, else the one its browser reported, else the zone
   saved with its quiet hours (where a window is set), else ``default_time_zone``
-  (:func:`~inator_backend_kit.preferences.preferred_time_zone`; the ladder
-  quiet hours and a notification's dates are on too);
+  (:func:`~inator_backend_kit.preferences.preferred_time_zone`: the same
+  ladder as quiet hours and a notification's dates, with a bottom of its own);
 - a time in the day's last minutes can have no look between it and
   midnight: the looks up to two intervals after it, on the next day, still
   tell that day (the late look). A day missed beyond that is not caught up;
@@ -230,7 +230,7 @@ class DailyNotices:
         for row in list(await db.execute(query)):
             user_id, send_at = row[0], row[1] or self.default_send_at
             chosen, detected = (row[3], row[4]) if preferences_model is not None else (None, None)
-            # The ladder of quiet hours and of the dates written in a notification.
+            # The same ladder; the daily bottom: the zone saved with a window, else the app's.
             fallback = preferred_time_zone(row[2], None, self.default_time_zone)
             zone = iana_timezone(preferred_time_zone(chosen, detected, fallback))
             day = due_day(instant, zone, send_at, self.late_look)
