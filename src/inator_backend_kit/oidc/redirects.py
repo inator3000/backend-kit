@@ -18,6 +18,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .._auth_session_runtime import _BrowserAuthRuntime, session_client
+from ..preferences import accept_language_locale
 from ..rate_limit import SlidingWindowRateLimiter
 from .service import OidcFeature, OidcService, Redirect
 from .settings import SLUG_PATTERN
@@ -119,6 +120,7 @@ def create_redirect_router(
                 error=error,
                 rate_limited=not within_budget(request),
                 client=session_client(request),
+                locale=accept_language_locale(request.headers.get("accept-language")),
             )
         )
 

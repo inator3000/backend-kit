@@ -20,6 +20,7 @@ from pydantic import (
 )
 
 from .api_models import StrictResponseModel
+from .preferences import LocaleTag
 from .validation import storable_text
 
 USERNAME_MIN_LENGTH = 2
@@ -252,6 +253,9 @@ def _build_register_schema(
             Optional[Annotated[str, storable_text()]],
             Field(default=None, max_length=INVITE_CODE_MAX_LENGTH),
         )
+    # The browser's locale (``navigator.language``), for the new account's
+    # Auto dates before its first report; without it, ``Accept-Language``.
+    field_map["locale"] = (Optional[LocaleTag], None)
     for name in extra_fields:
         max_length = AUTH_PROFILE_FIELD_MAX_LENGTHS.get(name)
         field_map[name] = (

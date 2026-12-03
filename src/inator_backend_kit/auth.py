@@ -66,6 +66,7 @@ from .dependency_error_responses import (
     declare_dependency_error_responses,
 )
 from .deps import _require_browser_session_binding
+from .preferences import PREFERENCES_MODEL_ATTRIBUTE, seed_detected_locale, signup_locale
 from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for_model
 from .database_errors import is_unique_violation
 from .persistence import commit_or_409
@@ -460,6 +461,15 @@ class AuthConfig:
                        password (made by single sign-on, or whose owner
                        removed it) costs a dummy bcrypt like an unknown
                        username.
+    preferences_model: the application's ``preferences`` model. A new
+                       account (``/auth/register``, an SSO first sign-in)
+                       gets the locale its sign-up named (the body's
+                       ``locale``, else ``Accept-Language``) as
+                       ``detected_locale``, in the registration's
+                       transaction, so its dates are right before its
+                       browser's first report. ``None``: the model
+                       ``me_extra_fn`` reads when it is
+                       ``preferences_me_extra``'s, else off.
     """
 
     user_model: type
@@ -498,6 +508,17 @@ class AuthConfig:
     push_subscription_model: type | None = None
     password_login_policy: PasswordLoginPolicy | None = None
     provider_logout: Any = None
+    preferences_model: type | None = None
+
+    @property
+    def account_preferences_model(self) -> type | None:
+        """The preferences table a new account's locale goes to:
+        ``preferences_model``, else the one ``me_extra_fn`` reads when it is
+        ``preferences_me_extra``'s."""
+
+        if self.preferences_model is not None:
+            return self.preferences_model
+        return getattr(self.me_extra_fn, PREFERENCES_MODEL_ATTRIBUTE, None)
 
 
 _AccessTokenOut = AuthAccessTokenOut
@@ -672,6 +693,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     )
     U = cfg.user_model
     Invite = cfg.invite_model
+    preferences_model = cfg.account_preferences_model
     resettable = hasattr(U, "password_reset_hash")
     default_mode = "invite" if Invite is not None else "open"
     parse_user_id = entity_id_parser_for_model(U, cfg.id_parser)
@@ -1096,6 +1118,10 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
 
             if cfg.after_register_fn is not None:
                 await cfg.after_register_fn(user, db)
+            if preferences_model is not None:
+                locale = signup_locale(request, getattr(payload, "locale", None))
+                if locale is not None:
+                    await seed_detected_locale(db, preferences_model, user.id, locale)
 
             if invite is not None:
                 invite.used_by_user_id = user.id

@@ -18,6 +18,18 @@ A server cannot see the browser, so the UI kit reports `detected_time_zone` and
 with them on the server. Without either, the server writes `24 Oct 2026, 15:05` in UTC (the
 notification quiet hours' zone stands in for the zone when the account saved one).
 
+A new account does not wait for that first report. `/auth/register` (open sign-up, an invite, the
+bootstrap claim) and the first single sign-on of an account store the locale its sign-up named as
+`detected_locale`, in the registration's transaction. The locale is the body's optional `locale`
+(a BCP 47 tag; a malformed one is refused with 422), else the request's `Accept-Language` (its
+highest-`q` tag; `*`, `q=0` and malformed headers count as none). A notice written between the
+sign-up and the browser's first signed-in load (a digest run, an account made by SSO or an API
+client) is already in the account's way: `Dec 2, 2026` from an en-US browser. The browser's reports
+replace it as before; no choice is touched. The account routes find the table through
+`AuthConfig.preferences_model`, else through the `me_extra_fn` that `preferences_me_extra` made
+(every application wired as below). Without a usable language nothing is stored, and the fallback
+above is unchanged.
+
 Everything the server does on an account's own clock without a request to name it climbs one
 ladder, `preferences.preferred_time_zone(chosen, detected, default)` (`account_time_zone` reads it
 from the table): the zone chosen here, else the browser's, else a bottom that depends on who asks.

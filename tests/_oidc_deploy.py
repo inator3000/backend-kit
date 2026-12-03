@@ -45,6 +45,12 @@ from inator_backend_kit.avatars import (
     avatar_me_extra,
     create_avatar_router,
 )
+from inator_backend_kit.preferences import (
+    PreferencesRouterConfig,
+    UUIDv7UserPreferencesMixin,
+    create_preferences_router,
+    preferences_me_extra,
+)
 from sqlalchemy import String
 
 
@@ -83,6 +89,10 @@ class OidcIdentity(UUIDv7OidcIdentityMixin, OidcIdentityPictureMixin, Base):
 
 class UserAvatar(UUIDv7UserAvatarMixin, Base):
     __tablename__ = "user_avatars"
+
+
+class UserPreferences(UUIDv7UserPreferencesMixin, Base):
+    __tablename__ = "user_preferences"
 
 
 class ApiToken(UUIDv7PrimaryKeyMixin, CreatedAtMixin, Base):
@@ -134,6 +144,7 @@ async def deploy(
     avatars: bool = False,
     identity_model: type = OidcIdentity,
     avatar_source: bool = True,
+    preferences: bool = False,
     **oidc_options: Any,
 ) -> SsoApp:
     """The application as the environment would configure it (``settings``),
@@ -142,8 +153,9 @@ async def deploy(
     ``avatars`` adds the account pictures (``avatar_model``, the avatar
     routes and ``avatar``, ``avatar_source`` and ``avatar_sso_label`` in
     ``/auth/me``; ``avatar_source=False`` leaves the last two out);
-    ``oidc_options`` go to the
-    ``OidcConfig``."""
+    ``preferences`` adds the date preferences (``PATCH /auth/preferences``,
+    ``preferences`` in ``/auth/me`` through ``preferences_me_extra``);
+    ``oidc_options`` go to the ``OidcConfig``."""
 
     idp = idp or FakeOidcProvider(client_secret=client_secret)
     provider = (
@@ -184,8 +196,9 @@ async def deploy(
         registration_rate_limit_per_minute=None,
         login_rate_limit_per_minute=1000,
         avatar_model=UserAvatar if avatars else None,
-        me_extra_fn=(
-            avatar_me_extra(UserAvatar, oidc=oidc if avatar_source else None) if avatars else None
+        me_extra_fn=_me_extra(
+            avatar_me_extra(UserAvatar, oidc=oidc if avatar_source else None) if avatars else None,
+            preferences,
         ),
         oidc=oidc,
     )
@@ -202,7 +215,19 @@ async def deploy(
             )),
             prefix="/api",
         )
+    if preferences:
+        app.include_router(
+            create_preferences_router(PreferencesRouterConfig(
+                model=UserPreferences, get_db=dependencies.get_db,
+                get_current_user=dependencies.get_current_user,
+            )),
+            prefix="/api",
+        )
     return SsoApp(app=app, idp=idp, sessions=sessions, engine=engine, oidc=oidc)
+
+
+def _me_extra(inner: Any, preferences: bool) -> Any:
+    return preferences_me_extra(UserPreferences, inner) if preferences else inner
 
 
 def bearer(response: Response) -> dict[str, str]:

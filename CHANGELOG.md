@@ -5,6 +5,23 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Changed
+
+- A new account starts with its sign-up's locale as `detected_locale`, so Auto dates are
+  in its way before its browser's first report. Without this, a notice written between the
+  sign-up and the first signed-in load (a digest or rule run, an account made by SSO, an
+  invite or an API client) said `2 Dec 2026` for good instead of `Dec 2, 2026`.
+  `/auth/register` (open sign-up, an invite, the bootstrap claim) and the first single
+  sign-on store it in the registration's transaction. The locale comes from the body's new
+  optional `locale` (a BCP 47 tag; a malformed one answers 422), else from the request's
+  `Accept-Language`. Choices are never touched, and the browser's reports replace the
+  locale as before. With no usable language, nothing changes. Applications pass
+  `preferences_me_extra(...)` as `me_extra_fn`, and the routes find the table through it,
+  so no application code changes. `AuthConfig.preferences_model` names the table
+  otherwise. `RegisterIn` gains `locale`: regenerate the OpenAPI contract on repin.
+- New in `preferences`: `accept_language_locale`, `signup_locale`, `seed_detected_locale`,
+  `PREFERENCES_MODEL_ATTRIBUTE`.
+
 ## 2.28.0 — 2026-12-03
 
 ### Changed

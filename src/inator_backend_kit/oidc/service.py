@@ -35,6 +35,7 @@ from ..auth import AuthConfig
 from ..ids import entity_id_parser_for_model
 from ..kit_settings import read_instance_settings
 from ..password_login import NO_PASSWORD, PasswordLoginPolicy, has_password
+from ..preferences import seed_detected_locale
 from ..security import verify_password
 from .config import OidcConfig, safe_next_path
 from .contracts import (
@@ -386,11 +387,14 @@ class OidcService:
         error: str | None,
         rate_limited: bool,
         client: SessionClient | None = None,
+        locale: str | None = None,
     ) -> Redirect:
         """Back from the provider: sign in, link or register, and say where to go.
 
         ``client`` is the browser that came back, recorded on the session it
-        starts (``BrowserSessionClientMixin``).
+        starts (``BrowserSessionClientMixin``). ``locale`` is its language
+        (``Accept-Language``): an account registered here starts with it as
+        its browser locale.
         """
 
         attempt = unseal(sealed_attempt, self._f.state_key)
@@ -433,7 +437,7 @@ class OidcService:
             return fail(exc.code)
         if linking:
             return await self._link(slug, attempt, provider, verified, fail)
-        return await self._sign_in(slug, attempt, provider, verified, fail, client)
+        return await self._sign_in(slug, attempt, provider, verified, fail, client, locale)
 
     async def backchannel_logout(self, slug: str, logout_token: str) -> int:
         """End the sessions a provider's back-channel logout token names
@@ -522,6 +526,7 @@ class OidcService:
         verified: VerifiedIdentity,
         fail: Callable[[str], Redirect],
         client: SessionClient | None = None,
+        locale: str | None = None,
     ) -> Redirect:
         now = datetime.fromtimestamp(self._cfg.clock(), timezone.utc)
         async with self._unit_of_work() as uow:
@@ -546,7 +551,7 @@ class OidcService:
                 if not self._cfg.registration:
                     return fail("not_linked")
                 try:
-                    user = await self._register(uow, verified)
+                    user = await self._register(uow, verified, locale)
                     if user is None:
                         return fail("registration_unavailable")
                     await uow.accounts.add_identity(
@@ -695,8 +700,12 @@ class OidcService:
             subject=verified.subject, picture=verified.picture,
         )
 
-    async def _register(self, uow: OidcUnitOfWork, identity: VerifiedIdentity) -> Any | None:
-        """A new account for ``identity`` (not committed); None when none can be made."""
+    async def _register(
+        self, uow: OidcUnitOfWork, identity: VerifiedIdentity, locale: str | None = None
+    ) -> Any | None:
+        """A new account for ``identity`` (not committed); None when none can be
+        made. ``locale`` becomes its browser locale (``detected_locale``) where
+        the application keeps preferences."""
 
         if not await uow.accounts.any_user():
             # The first account still registers with BOOTSTRAP_CODE.
@@ -716,6 +725,9 @@ class OidcService:
         user = await uow.accounts.add_user(**fields)
         if self._f.auth.after_register_fn is not None:
             await self._f.auth.after_register_fn(user, uow.session)
+        preferences_model = self._f.auth.account_preferences_model
+        if preferences_model is not None and locale is not None:
+            await seed_detected_locale(uow.session, preferences_model, user.id, locale)
         return user
 
 

@@ -33,6 +33,16 @@ goes back to Auto) and answers all of them; :func:`preferences_me_extra` adds
 write the dates they name in the recipient's format and zone (see
 ``Notifier.notify``'s ``dates``).
 
+A new account's Auto starts from the locale its sign-up named: the
+registration's ``locale`` (the UI kit's sign-up form sends the browser's),
+else the sign-up request's ``Accept-Language`` (an SSO first sign-in, an API
+client). The account routes store it as ``detected_locale`` when
+``AuthConfig.preferences_model`` is set or ``me_extra_fn`` is
+:func:`preferences_me_extra`'s (:func:`signup_locale`,
+:func:`seed_detected_locale`), so a notice written before the browser's
+first report is already in the account's way; the browser's reports replace
+it as before.
+
 The viewer's "today": the UI kit's API client (2.40.0, ui-kit #385) names the
 page's zone in ``X-Timezone`` on every request (the zone chosen in Settings, else the
 browser's). :func:`request_time_zone` and :func:`request_today` turn it into
@@ -77,6 +87,12 @@ TIME_ZONE_HEADER = "X-Timezone"
 # The longest zone a header may name: the preferences' column width. Longer
 # values are not parsed at all.
 _MAX_HEADER_TIME_ZONE = 64
+# The longest Accept-Language header read for a sign-up's locale; longer ones
+# are not parsed at all (browsers send well under 200 characters).
+_MAX_ACCEPT_LANGUAGE = 1024
+# Where preferences_me_extra leaves its model, so the account routes find the
+# preferences table without another setting.
+PREFERENCES_MODEL_ATTRIBUTE = "__inator_preferences_model__"
 
 DateFormat = Literal["auto", "named", "dotted", "iso"]
 Clock = Literal["auto", "24h", "12h"]
@@ -372,6 +388,70 @@ class PreferencesService:
 # -- the viewer's zone for one request ------------------------------------------------
 
 
+def _is_locale(value: str) -> bool:
+    return len(value) <= MAX_LOCALE_LENGTH and _LOCALE.fullmatch(value) is not None
+
+
+def accept_language_locale(value: str | None) -> str | None:
+    """The language tag an ``Accept-Language`` header prefers, or ``None``.
+
+    The highest ``q`` wins, the first of equals; ``*``, ``q=0`` and anything
+    that is no BCP 47 tag are passed over. A missing or over-long header is
+    none: a client's header never fails a request.
+    """
+
+    if not value or len(value) > _MAX_ACCEPT_LANGUAGE:
+        return None
+    best: str | None = None
+    best_q = 0.0
+    for item in value.split(","):
+        tag, _, params = item.partition(";")
+        tag = tag.strip()
+        q = 1.0
+        for param in params.split(";") if params else ():
+            name, _, number = param.partition("=")
+            if name.strip().lower() == "q":
+                try:
+                    q = float(number.strip())
+                except ValueError:
+                    q = 0.0
+        if not 0 < q <= 1 or not _is_locale(tag):
+            continue
+        if q > best_q:
+            best, best_q = tag, q
+    return best
+
+
+def signup_locale(connection: HTTPConnection, named: str | None = None) -> str | None:
+    """The locale a new account's Auto starts from: ``named`` (the sign-up's
+    ``locale``), else the request's ``Accept-Language`` choice, else ``None``."""
+
+    if named is not None and _is_locale(named):
+        return named
+    return accept_language_locale(connection.headers.get("accept-language"))
+
+
+async def seed_detected_locale(db: AsyncSession, model: type, user_id: Any, locale: str) -> None:
+    """Record ``locale`` as ``user_id``'s browser locale unless one is known.
+
+    For a new account, in its sign-up's transaction (nothing here commits):
+    the row is made with every choice on Auto; a row that exists keeps its
+    choices, and its ``detected_locale`` when it has one.
+    """
+
+    if not _is_locale(locale):
+        raise ValueError("detected_locale must be a BCP 47 language tag")
+    dialect = postgresql if db.get_bind().dialect.name == "postgresql" else sqlite
+    insert = dialect.insert(model).values(user_id=user_id, detected_locale=locale)
+    await db.execute(
+        insert.on_conflict_do_update(
+            index_elements=[model.user_id],
+            set_={"detected_locale": insert.excluded.detected_locale, "updated_at": func.now()},
+            where=model.detected_locale.is_(None),
+        )
+    )
+
+
 def header_time_zone(connection: HTTPConnection) -> str | None:
     """The canonical IANA zone ``X-Timezone`` names, or ``None``.
 
@@ -530,6 +610,7 @@ def preferences_me_extra(
         return result
 
     inner_model: type[BaseModel] | None = getattr(inner, "__inator_response_model__", None)
+    setattr(me_extra, PREFERENCES_MODEL_ATTRIBUTE, model)
     me_extra.__inator_response_model__ = (  # type: ignore[attr-defined]
         create_model("DateTimePreferencesMeExtraOut", __base__=(inner_model, DateTimePreferencesMeOut))
         if inner_model is not None
@@ -573,12 +654,14 @@ __all__ = [
     "DateTimePreferencesOut",
     "FALLBACK_TIME_ZONE",
     "IntegerUserPreferencesMixin",
+    "PREFERENCES_MODEL_ATTRIBUTE",
     "PreferencesRouterConfig",
     "PreferencesService",
     "SQLPreferences",
     "TIME_ZONE_HEADER",
     "UUIDv7UserPreferencesMixin",
     "WEEK_STARTS",
+    "accept_language_locale",
     "account_time_zone",
     "create_preferences_router",
     "create_request_time_zone_dependency",
@@ -588,5 +671,7 @@ __all__ = [
     "preferred_time_zone",
     "request_time_zone",
     "request_today",
+    "seed_detected_locale",
+    "signup_locale",
     "today_in",
 ]
