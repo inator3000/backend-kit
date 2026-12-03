@@ -5,6 +5,19 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.28.0 — 2026-12-03
+
+### Changed
+
+- A new account's personal workspace is now "<name>'s home" ("shinji's
+  home"), not "<name>'s workspace": the workspace switcher shows the shorter
+  name whole where it cut the longer one. A user with neither a display name
+  nor a username gets "My home" instead of "My workspace".
+  `default_personal_workspace_name` returns the new name; an application that
+  passes its own `personal_workspace_name` is unaffected. Only workspaces
+  created from now on are named this way: no existing workspace is renamed
+  and there is no data migration.
+
 ## 2.27.0 — 2026-12-03
 
 ### Added
