@@ -396,9 +396,25 @@ async def test_without_preferences_the_account_is_on_the_zone_saved_with_its_qui
     d = daily(teller)
     user = await an_account(db)
     async with db() as session, session.begin():
-        session.add(NotificationSettings(user_id=user, time_zone="Asia/Tokyo"))
+        session.add(
+            NotificationSettings(user_id=user, quiet_from=time(22, 0), quiet_to=time(7, 0), time_zone="Asia/Tokyo")
+        )
 
     assert await look(db, d, utc(2026, 12, 2, 23, 55)) == 0  # 08:55 in Tokyo
+    assert await look(db, d, utc(2026, 12, 3, 0, 5)) == 1  # 09:05 in Tokyo, 02:05 in Kyiv
+    async with client(app_for(db, notifier(d)), user) as http:
+        assert (await http.get("/notifications/preferences")).json()["daily"]["time_zone"] == "Asia/Tokyo"
+
+
+@pytest.mark.asyncio
+async def test_a_settings_row_without_quiet_hours_leaves_the_account_on_the_applications_zone(db) -> None:
+    # Saving an ntfy topic alone makes a settings row holding the column's default zone.
+    teller = Teller()
+    d = daily(teller, default_time_zone="Asia/Tokyo")
+    user = await an_account(db)
+    async with db() as session, session.begin():
+        session.add(NotificationSettings(user_id=user, ntfy_url="https://ntfy.sh/mine"))
+
     assert await look(db, d, utc(2026, 12, 3, 0, 5)) == 1  # 09:05 in Tokyo, 02:05 in Kyiv
     async with client(app_for(db, notifier(d)), user) as http:
         assert (await http.get("/notifications/preferences")).json()["daily"]["time_zone"] == "Asia/Tokyo"

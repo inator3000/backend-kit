@@ -32,7 +32,7 @@ Every look (:meth:`DailyNotices.run`):
 - takes each account that is not disabled (``users.disabled_at``, when the
   class has it) whose time has come today on its zone's clock: the zone
   chosen in Preferences, else the one its browser reported, else the zone
-  saved with its quiet hours, else ``default_time_zone``
+  saved with its quiet hours (where a window is set), else ``default_time_zone``
   (:func:`~inator_backend_kit.preferences.preferred_time_zone`; the ladder
   quiet hours and a notification's dates are on too);
 - a time in the day's last minutes can have no look between it and
@@ -211,8 +211,11 @@ class DailyNotices:
         u, s = self.users, self.settings
         quiet = notifier.tables.settings
         preferences_model = notifier.preferences_model
+        # The zone saved with the quiet hours counts only where a window is set:
+        # a row made for an ntfy topic alone holds the column's default.
+        saved = sa.case((quiet.quiet_from.is_not(None), quiet.time_zone), else_=None)
         query = (
-            sa.select(u.id, s.send_at, quiet.time_zone)
+            sa.select(u.id, s.send_at, saved)
             .outerjoin(s, s.user_id == u.id)
             .outerjoin(quiet, quiet.user_id == u.id)
         )

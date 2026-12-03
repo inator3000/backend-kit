@@ -2165,7 +2165,8 @@ notifications = notifications_for_installation(
 - **The look** (`DailyNotices.run`, the job): every account that is not
   disabled whose time has come today on its zone's clock. The zone is the
   one chosen in Preferences, else the one its browser reported, else the
-  zone saved with its quiet hours, else `default_time_zone` (the ladder
+  zone saved with its quiet hours where a window is set, else
+  `default_time_zone` (the ladder
   quiet hours and a notification's dates are on); a name the server cannot
   read is passed over
   (`preferences.preferred_time_zone`, `account_time_zone`). A time in the

@@ -495,10 +495,11 @@ class Notifier:
                 )
 
     async def _saved_zone(self, session: AsyncSession, user_id: Any) -> str | None:
-        """The zone saved with the user's quiet hours; ``None`` without a row."""
+        """The zone saved with the user's quiet hours; ``None`` without a
+        window (a row made for an ntfy topic alone holds the column's default)."""
 
         row = await session.get(self.tables.settings, user_id)
-        return row.time_zone if row is not None else None
+        return row.time_zone if row is not None and row.quiet_from is not None else None
 
     async def quiet_hours(self, session: AsyncSession, user_id: Any) -> QuietHours:
         """The user's quiet hours on the zone they are held by: with
