@@ -600,20 +600,22 @@ PERSONAL_WORKSPACE_NAME_MAX = 128
 
 
 def default_personal_workspace_name(user: Any) -> str:
-    """``"<display name or username>'s workspace"``, within the name column.
+    """``"<display name or username>'s home"``, within the name column.
 
     The user's ``display_name`` when it has a non-blank one, else its
-    ``username``; "My workspace" for a user with neither. A long name is cut
-    so the whole fits the 128 characters of ``WorkspaceMixin.name``.
+    ``username``; "My home" for a user with neither. A long name is cut so
+    the whole fits the 128 characters of ``WorkspaceMixin.name``. "home", not
+    "workspace": a switcher shows "shinji's home" whole where "shinji's
+    workspace" was cut.
     """
 
-    suffix = "'s workspace"
+    suffix = "'s home"
     for field in ("display_name", "username"):
         value = getattr(user, field, None)
         if isinstance(value, str) and value.strip():
             owner = value.strip()[: PERSONAL_WORKSPACE_NAME_MAX - len(suffix)]
             return f"{owner}{suffix}"
-    return "My workspace"
+    return "My home"
 
 
 def make_personal_workspace_provisioner(
@@ -624,7 +626,7 @@ def make_personal_workspace_provisioner(
     """Build an idempotent after-registration personal workspace hook.
 
     A new personal workspace is named by ``name_fn(user)``, by default
-    :func:`default_personal_workspace_name` ("asuka's workspace"), so a
+    :func:`default_personal_workspace_name` ("asuka's home"), so a
     workspace switcher shared with others tells them apart. An existing
     workspace keeps its name: the hook never renames one.
     """
