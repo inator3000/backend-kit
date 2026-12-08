@@ -15,6 +15,7 @@ from .auth import (
     DEFAULT_INVITE_FAILURE_WINDOW_SECONDS,
     AuthConfig,
     BrowserSessionConfig,
+    account_rules_for,
     create_auth_router,
 )
 from ._auth_models import _profile_field_type
@@ -27,6 +28,7 @@ from .invites import (
 from .ids import EntityIdParser, entity_id_parser_for_model, parse_entity_id
 from .security import PasswordWorkLimiter, SecurityConfig, security_config_from_env
 from .rate_limit import ClientKeyResolver, SlidingWindowRateLimiter, request_client_host
+from .accounts import AccountOperator
 from .release_canary import ReleaseCanary
 from .admin import AdminConfig, create_admin_router
 from .bootstrap import Bootstrap, check_bootstrap_at_startup
@@ -192,6 +194,9 @@ class AuthBundle:
     # Creates the release canary account as registration would
     # (``python -m inator_backend_kit.release_canary <module>:<bundle>``).
     release_canary: ReleaseCanary | None = None
+    # Creates accounts and sets passwords for the operator, by the rules of
+    # the routes (``python -m inator_backend_kit.accounts <module>:<bundle>``).
+    accounts: AccountOperator | None = None
     # ``/admin``, built when the bundle has a ``setting_model``.
     admin_router: Any = None
     # ``async (db, log_prefix)``: the startup check ``setup_inator_app`` runs
@@ -574,6 +579,16 @@ def create_auth_bundle(
             _bootstrap_check(user_model, bootstrap) if bootstrap is not None else None
         ),
         password_work_limiter=resolved_password_work_limiter,
+        accounts=(
+            AccountOperator(
+                rules=account_rules_for(auth_config),
+                session_factory=session_factory,
+                invite_model=invite_model,
+                password_work_limiter=resolved_password_work_limiter,
+            )
+            if session_factory is not None
+            else None
+        ),
         release_canary=(
             ReleaseCanary(
                 user_model=user_model,

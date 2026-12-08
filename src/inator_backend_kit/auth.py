@@ -68,7 +68,6 @@ from .dependency_error_responses import (
 from .deps import _require_browser_session_binding
 from .preferences import (
     PREFERENCES_MODEL_ATTRIBUTE,
-    SQLPreferences,
     header_time_zone,
     signup_locale,
 )
@@ -76,12 +75,20 @@ from .ids import EntityId, EntityIdParser, InvalidEntityId, entity_id_parser_for
 from .database_errors import is_unique_violation
 from .persistence import commit_or_409
 from .request_auth import get_request_auth_context
+from ._account_rules import (
+    BOOTSTRAP_ALREADY_CLAIMED as BOOTSTRAP_ALREADY_CLAIMED,
+    PASSWORD_POLICY_VIOLATION as PASSWORD_POLICY_VIOLATION,
+    USERNAME_INVALID as USERNAME_INVALID,
+    USERNAME_TAKEN as USERNAME_TAKEN,
+    AccountRules,
+    _coded_http_error as _coded_http_error,
+    _password_login_disabled as _password_login_disabled,
+    _password_policy_violation as _password_policy_violation,
+)
 from ._account_state import (
     ACCOUNT_DISABLED,
     hash_reset_code,
-    delete_user_push_subscriptions,
     is_account_disabled,
-    revoke_user_sessions,
 )
 from .bootstrap import Bootstrap, has_users
 from .invite_codes import (
@@ -92,10 +99,8 @@ from .invites import _invite_code_condition
 from .kit_settings import (
     InstanceSettings,
     read_instance_settings,
-    stage_bootstrap_claim,
 )
 from .password_login import (
-    PASSWORD_LOGIN_DISABLED,
     PasswordLoginPolicy,
 )
 from .rate_limit import (
@@ -124,7 +129,6 @@ from ._auth_models import (
     _LogoutOut,
     _meets_password_policy,
     _normalize_username,
-    _registration_username,
     _PasswordChangeIn,
     _PasswordResetIn,
     _RefreshIn,
@@ -140,7 +144,6 @@ DEFAULT_INVITE_FAILURE_WINDOW_SECONDS = 900.0
 INVITE_FAILURES_EXHAUSTED = "Too many invalid invite codes. Try again later."
 # Stable ``detail.code`` values of ``POST /auth/password`` refusals.
 CURRENT_PASSWORD_INVALID = "current_password_invalid"
-PASSWORD_POLICY_VIOLATION = "password_policy_violation"
 PASSWORD_CHANGE_RATE_LIMITED = "password_change_rate_limited"
 PASSWORD_CHANGE_REQUIRES_BROWSER_SESSION = "password_change_requires_browser_session"
 API_TOKEN_REVOCATION_UNAVAILABLE = "api_token_revocation_unavailable"
@@ -149,13 +152,10 @@ SESSIONS_REQUIRE_BROWSER_SESSION = "sessions_require_browser_session"
 SESSION_NOT_FOUND = "session_not_found"
 # Stable ``detail.code`` values of ``POST /auth/register`` and
 # ``POST /auth/login`` refusals; ``detail.message`` keeps the old text.
-USERNAME_TAKEN = "username_taken"
 USERNAME_OR_EMAIL_TAKEN = "username_or_email_taken"
-USERNAME_INVALID = "username_invalid"
 INVITE_CODE_INVALID = "invite_code_invalid"
 INVITE_FAILURES_EXHAUSTED_CODE = "invite_failures_exhausted"
 BOOTSTRAP_CODE_INVALID = "bootstrap_code_invalid"
-BOOTSTRAP_ALREADY_CLAIMED = "bootstrap_already_claimed"
 REGISTRATION_CLOSED = "registration_closed"
 PASSWORD_RESET_INVALID = "password_reset_invalid"
 REGISTRATION_RATE_LIMITED = "registration_rate_limited"
@@ -167,46 +167,9 @@ LOGIN_RATE_LIMITED = "login_rate_limited"
 REFRESH_COOKIE_AMBIGUOUS = "refresh_cookie_ambiguous"
 
 
-def _coded_http_error(
-    status_code: int,
-    code: str,
-    message: str,
-    *,
-    params: dict[str, Any] | None = None,
-    headers: dict[str, str] | None = None,
-) -> HTTPException:
-    """An HTTPException with the kit's canonical ``{code, message, params}``."""
-
-    detail: dict[str, Any] = {"code": code, "message": message}
-    if params:
-        detail["params"] = params
-    return HTTPException(status_code, detail, headers=headers)
-
-
-def _password_policy_violation(subject: str) -> HTTPException:
-    return _coded_http_error(
-        422,
-        PASSWORD_POLICY_VIOLATION,
-        f"{subject} must be at least {PASSWORD_MIN_LENGTH} "
-        f"characters and at most {BCRYPT_PASSWORD_MAX_BYTES} UTF-8 bytes",
-        params={
-            "min_length": PASSWORD_MIN_LENGTH,
-            "max_bytes": BCRYPT_PASSWORD_MAX_BYTES,
-        },
-    )
-
-
 def _invite_code_invalid() -> HTTPException:
     return _coded_http_error(
         400, INVITE_CODE_INVALID, "Invalid or unavailable invite code"
-    )
-
-
-def _password_login_disabled() -> HTTPException:
-    return _coded_http_error(
-        403,
-        PASSWORD_LOGIN_DISABLED,
-        "Password sign-in is switched off; use single sign-on",
     )
 
 
@@ -609,6 +572,30 @@ def _cookie_values(request: Request, name: str) -> list[str]:
     return values
 
 
+def account_rules_for(cfg: AuthConfig) -> AccountRules:
+    """The account rules of ``cfg``: what registration and a password reset use."""
+
+    return AccountRules(
+        user_model=cfg.user_model,
+        setting_model=cfg.setting_model,
+        bootstrap=cfg.bootstrap,
+        after_register_fn=cfg.after_register_fn,
+        preferences_model=cfg.account_preferences_model,
+        password_login_policy=cfg.password_login_policy,
+        session_model=(
+            cfg.browser_session.session_model if cfg.browser_session is not None else None
+        ),
+        # A reset ends the API tokens where a password change does; both
+        # need browser sessions (create_auth_router checks it).
+        revoked_token_model=(
+            cfg.token_model
+            if cfg.browser_session is not None and cfg.token_revoked_on_password_change
+            else None
+        ),
+        push_subscription_model=cfg.push_subscription_model,
+    )
+
+
 def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     if cfg.browser_session is None:
         warnings.warn(
@@ -794,6 +781,10 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         else None
     )
 
+    # Registration, the password reset and the operator command
+    # (``inator_backend_kit.accounts``) make accounts and set passwords alike.
+    account_rules = account_rules_for(cfg)
+
     async def _cleanup_browser_session_batch() -> None:
         if browser_runtime is None:
             return
@@ -970,27 +961,10 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
         db: AsyncSession = Depends(cfg.get_db),
     ):
         _validate_browser_request(request)
-        username = _registration_username(payload.username)
-        if username is None:
-            raise _coded_http_error(
-                422,
-                USERNAME_INVALID,
-                f"Username must contain between {USERNAME_MIN_LENGTH} and "
-                f"{USERNAME_MAX_LENGTH} letters, numbers, dots, underscores or "
-                "hyphens, and start and end with a letter or number",
-                params={
-                    "min_length": USERNAME_MIN_LENGTH,
-                    "max_length": USERNAME_MAX_LENGTH,
-                },
-            )
-        if not _meets_password_policy(payload.password):
-            raise _password_policy_violation("The password")
-        if cfg.password_login_policy is not None:
-            password_login_on = await cfg.password_login_policy.instance_enabled(db)
-            await db.rollback()
-            if not password_login_on:
-                # An account made here would have a password nobody may use.
-                raise _password_login_disabled()
+        username = account_rules.username(payload.username)
+        account_rules.check_password(payload.password)
+        # An account made where password sign-in is off could not sign in.
+        await account_rules.check_password_login(db)
         if registration_limiter is not None:
             _check_limit(
                 registration_limiter,
@@ -1083,54 +1057,28 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
                 await db.rollback()
                 raise _invite_code_invalid()
 
-        normalized_user = func.lower(func.trim(U.username))
-        existing = (
-            await db.execute(select(U).where(normalized_user == username).limit(1))
-        ).scalar_one_or_none()
-        if existing:
-            await db.rollback()
-            raise _coded_http_error(400, USERNAME_TAKEN, "Username already taken")
-
-        user_kwargs: dict[str, Any] = {
-            "username": username,
-            "password_hash": password_hash,
-        }
-        if claims_bootstrap:
-            user_kwargs["is_admin"] = True
-        for fname in cfg.extra_register_fields:
-            v = getattr(payload, fname, None)
-            if v is not None:
-                user_kwargs[fname] = v
-        user = U(**user_kwargs)
         browser_refresh_token: str | None = None
         browser_refresh_expires_at: datetime | None = None
         try:
-            db.add(user)
-            await db.flush()
-            if claims_bootstrap:
-                stage_bootstrap_claim(db, Setting, user.id)
-                try:
-                    await db.flush()
-                except IntegrityError:
-                    # Another first registration claimed the instance while
-                    # this one hashed its password; it is the admin.
-                    await db.rollback()
-                    raise _coded_http_error(
-                        409,
-                        BOOTSTRAP_ALREADY_CLAIMED,
-                        "This instance was just set up by another account: "
-                        "ask its admin for an invite",
-                    ) from None
-
-            if cfg.after_register_fn is not None:
-                await cfg.after_register_fn(user, db)
-            if preferences_model is not None:
-                await SQLPreferences(db, preferences_model).seed_detected(
-                    user.id,
-                    locale=signup_locale(request, getattr(payload, "locale", None)),
-                    time_zone=header_time_zone(request),
-                )
-
+            user = await account_rules.insert(
+                db,
+                username=username,
+                password_hash=password_hash,
+                claims_bootstrap=claims_bootstrap,
+                fields={
+                    name: value
+                    for name in cfg.extra_register_fields
+                    if (value := getattr(payload, name, None)) is not None
+                },
+                locale=(
+                    signup_locale(request, getattr(payload, "locale", None))
+                    if preferences_model is not None
+                    else None
+                ),
+                time_zone=(
+                    header_time_zone(request) if preferences_model is not None else None
+                ),
+            )
             if invite is not None:
                 invite.used_by_user_id = user.id
             if browser_session is not None:
@@ -1780,12 +1728,7 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             if claimed.rowcount != 1:
                 await db.rollback()
                 raise refused
-            await revoke_user_sessions(db, BrowserSession, target)
-            # A reset is how a taken-over account is recovered: where a new
-            # password ends the API tokens, this one does too.
-            if browser_runtime is not None and browser_runtime.revoke_tokens_on_password_change:
-                await browser_runtime._revoke_api_tokens(target, db)
-            await delete_user_push_subscriptions(db, cfg.push_subscription_model, target)
+            await account_rules.end_access_after_new_password(db, target)
             await db.commit()
             return Response(status_code=204)
 

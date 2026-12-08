@@ -29,6 +29,8 @@ from inator_backend_kit import (
     ensure_first_invite,
     setup_inator_app,
 )
+from inator_backend_kit.accounts import AccountOperator
+from inator_backend_kit._account_rules import AccountRules
 from inator_backend_kit.bootstrap_invite import main, read_bootstrap_invite
 from inator_backend_kit.datetimes import as_utc
 
@@ -256,3 +258,16 @@ def test_the_command_needs_a_database_url(monkeypatch) -> None:
     with pytest.raises(SystemExit) as raised:
         main([])
     assert raised.value.code == 2
+
+
+@pytest.mark.asyncio
+async def test_a_first_account_made_from_the_command_line_spends_the_invite(database) -> None:
+    url, sessions = database
+    await _seed(sessions)
+    operator = AccountOperator(
+        rules=AccountRules(user_model=User), session_factory=sessions, invite_model=InviteCode
+    )
+
+    await operator.create("misaka", "correct horse battery")
+
+    assert await read_bootstrap_invite(url) is None

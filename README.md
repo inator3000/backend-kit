@@ -1527,6 +1527,45 @@ registering transaction, and its primary key admits one (the other answers
 starts unchanged; one with an empty database (a fresh CI database) needs the
 variable to start.
 
+**Accounts from the command line.** The operator can make the first account
+without the bootstrap code, and set any account's password without the web
+page, in the app container, naming the bundle as the release canary does:
+
+```bash
+docker compose exec app /app/backend/.venv/bin/python -m inator_backend_kit.accounts \
+    app.main:auth create --username anna [--admin]
+docker compose exec app /app/backend/.venv/bin/python -m inator_backend_kit.accounts \
+    app.main:auth set-password --username anna
+docker compose exec app /app/backend/.venv/bin/python -m inator_backend_kit.accounts \
+    app.main:auth list
+```
+
+`AuthBundle.accounts` (set with the release canary's `session_factory`) runs
+the routes' own code (`_account_rules.AccountRules`, which `/auth/register`
+and `/auth/password-reset` use too).
+
+- `create` checks the username and password with the registration rules and
+  runs `after_register_fn` in one transaction. It skips the registration mode
+  and invites. The first account of an empty install is the admin and inserts
+  the `bootstrap.claim` row, as a registration with `BOOTSTRAP_CODE` does, so
+  the code opens nothing afterwards (a deprecated bootstrap invite is spent
+  too). `--admin` makes a later account an admin. Where password sign-in is
+  off it is refused, as registration is.
+- `set-password` ends what `/auth/password-reset` ends: the browser
+  sessions, the push subscriptions, and the API tokens with
+  `token_revoked_on_password_change`. A reset code issued before is void.
+- `list` prints `username`, `admin` or `-`, and the creation time (UTC),
+  tab-separated, oldest first.
+
+The password is never an argument (`ps`, shell history). On a terminal it is
+asked twice with no echo. `--password-stdin` reads it from stdin, dropping one
+trailing newline, for scripts (`printf '%s\n' "$pw" | docker compose exec -T
+app ... --password-stdin`). Nothing secret is printed. Exit statuses: 0 done,
+1 refused otherwise (password sign-in off, a concurrent first account, no
+bundle), 2 usage (a password given as an argument too: argparse's echo of it
+is suppressed), 3 username taken, 4 unknown username, 5 username or password
+against the rules (or the two entries differ), 6 database unreachable.
+
 **Instance settings** live in the `kit_settings` table (`KitSettingMixin`:
 `key` `String(64)` primary key, `value` JSON, `updated_at`), not in the
 environment, which stays for infrastructure and secrets. A key without a

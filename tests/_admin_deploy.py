@@ -90,6 +90,8 @@ class Deployment:
     sessions: async_sessionmaker
     # The application's JWT-or-API-token dependency.
     token_auth: Any
+    # Its create_auth_bundle(...) result.
+    auth: Any = None
 
 
 async def deploy(
@@ -150,6 +152,7 @@ async def deploy(
         engine=engine,
         sessions=sessions,
         token_auth=dependencies.get_current_user,
+        auth=bundle,
     )
 
 

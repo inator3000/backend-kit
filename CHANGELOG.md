@@ -5,6 +5,26 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.30.0 — 2026-12-08
+
+### Added
+
+- `python -m inator_backend_kit.accounts <module>:<bundle> create|set-password|list`, an
+  operator command for the app container (README, "Accounts from the command line"). An
+  install's first account no longer needs the bootstrap code over HTTP, and an operator can
+  set a forgotten password without the admin page.
+  - `create --username NAME [--admin]` makes the account as `/auth/register` does: the same
+    rules, `after_register_fn`, one transaction. The first account of an empty install is
+    the admin and claims it, so `BOOTSTRAP_CODE` opens nothing afterwards.
+  - `set-password --username NAME` ends what `/auth/password-reset` ends: sessions, push
+    subscriptions, and API tokens under `token_revoked_on_password_change`.
+  - `list` prints the usernames, admin flags and creation times.
+  - The password comes from a no-echo prompt asked twice, or from `--password-stdin`. It is
+    never an argument and never printed. Each refusal has its own exit status (3 taken,
+    4 unknown, 5 rules, 6 database).
+- `AuthBundle.accounts` (`AccountOperator`). Registration, the password reset and the
+  command share one `AccountRules`, so the command has no second account code.
+
 ## 2.29.0 — 2026-12-03
 
 ### Changed
