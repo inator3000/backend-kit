@@ -336,16 +336,37 @@ class _UsageError(Exception):
 
 
 class _Parser(argparse.ArgumentParser):
-    """Refusals go to the caller, and never repeat what was typed: a
-    password given as an argument would be echoed back."""
+    """Refusals go to the caller and never repeat what was typed: a password
+    given as an argument (``--password x``, ``--password=x``, a bare word)
+    would be echoed back. Options are never abbreviated, so ``--pass=x`` is
+    no ``--password-stdin``."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs["allow_abbrev"] = False
+        super().__init__(*args, **kwargs)
 
     def error(self, message: str) -> NoReturn:
-        if message.startswith("unrecognized arguments"):
-            message = (
-                "unrecognized arguments (a password is never an argument: it is "
-                "asked on the terminal, or piped in with --password-stdin)"
-            )
-        raise _UsageError(f"{self.format_usage()}{self.prog}: error: {message}")
+        raise _UsageError(
+            f"{self.format_usage()}{self.prog}: error: {_unechoed(message)}"
+        )
+
+
+def _unechoed(message: str) -> str:
+    """argparse's ``message`` without any value the caller typed."""
+
+    if message.startswith("the following arguments are required"):
+        return message  # names options only
+    if message.startswith("argument ") and ": " in message:
+        name, _, detail = message.removeprefix("argument ").partition(": ")
+        if detail == "expected one argument":
+            return message
+        return (
+            f"argument {name}: not accepted as given (what was typed is not repeated)"
+        )
+    return (
+        "unrecognized arguments (a password is never an argument: it is asked "
+        "on the terminal, or piped in with --password-stdin)"
+    )
 
 
 def _parser() -> argparse.ArgumentParser:

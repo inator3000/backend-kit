@@ -13,6 +13,7 @@ import io
 import sys
 import types
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -230,21 +231,34 @@ async def test_set_password_for_an_unknown_account_changes_nothing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["create", "--username", "misaka", "--password", PASSWORD],
+        ["create", "--username", "misaka", f"--password={PASSWORD}"],
+        ["create", "--username", "misaka", f"--pass={PASSWORD}"],
+        ["create", "--username", "misaka", f"--password-stdin={PASSWORD}"],
+        ["create", "--username", "misaka", PASSWORD],
+        [PASSWORD],
+    ],
+)
 async def test_a_password_cannot_be_given_as_an_argument(
-    tmp_path: Path, target: types.ModuleType, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    target: types.ModuleType,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
 ) -> None:
     deployment = await deploy(sqlite_url(tmp_path))
     try:
-        status, _out, _err = await accounts(
-            deployment, target, "create", "--username", "misaka", "--password", PASSWORD
-        )
+        status, out, err = await accounts(deployment, target, *argv)
         listed = await accounts(deployment, target, "list")
     finally:
         await deployment.engine.dispose()
 
     assert status == 2
     assert listed[1] == ""
-    assert PASSWORD not in _err + capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert PASSWORD not in out + err + captured.out + captured.err
 
 
 @pytest.mark.asyncio
@@ -307,3 +321,78 @@ async def test_an_unreachable_database_has_its_own_status(
 
     assert status == 6, err
     assert "database" in err and PASSWORD not in err
+
+
+class _PasswordSignInOff:
+    async def instance_enabled(self, db: Any) -> bool:
+        return False
+
+
+@pytest.mark.asyncio
+async def test_create_is_refused_where_password_sign_in_is_off(
+    tmp_path: Path, target: types.ModuleType
+) -> None:
+    deployment = await deploy(sqlite_url(tmp_path))
+    operator = deployment.auth.accounts
+    target.operator = replace(
+        operator,
+        rules=replace(operator.rules, password_login_policy=_PasswordSignInOff()),
+    )
+    try:
+        out, err = io.StringIO(), io.StringIO()
+        status = await run(
+            [
+                f"{TARGET_MODULE}:operator",
+                "create",
+                "--username",
+                "misaka",
+                "--password-stdin",
+            ],
+            stdin=io.StringIO(f"{PASSWORD}\n"),
+            stdout=out,
+            stderr=err,
+        )
+        listed = await accounts(deployment, target, "list")
+    finally:
+        await deployment.engine.dispose()
+
+    assert status == 1, err.getvalue()
+    assert "single sign-on" in err.getvalue()
+    assert listed[1] == ""
+
+
+@pytest.mark.asyncio
+async def test_set_password_voids_a_reset_code_issued_before(
+    tmp_path: Path, target: types.ModuleType
+) -> None:
+    deployment = await deploy(sqlite_url(tmp_path))
+    try:
+        async with client(deployment.app) as http:
+            admin = await first_admin(http)
+            await create(deployment, target, "rei")
+            users = (await http.get("/api/admin/users", headers=admin)).json()
+            rei = next(user["id"] for user in users if user["username"] == "rei")
+            code = (
+                await http.post(f"/api/admin/users/{rei}/password-reset", headers=admin)
+            ).json()["code"]
+            status, _out, err = await accounts(
+                deployment,
+                target,
+                "set-password",
+                "--username",
+                "rei",
+                "--password-stdin",
+                stdin=f"{NEW_PASSWORD}\n",
+            )
+            reset = await http.post(
+                "/api/auth/password-reset",
+                json={"code": code, "new_password": "yet another password"},
+            )
+            signed_in = await login(http, "rei", NEW_PASSWORD)
+    finally:
+        await deployment.engine.dispose()
+
+    assert status == 0, err
+    assert reset.status_code == 400
+    assert reset.json()["detail"]["code"] == "password_reset_invalid"
+    assert signed_in.status_code == 200

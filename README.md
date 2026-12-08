@@ -1563,7 +1563,7 @@ trailing newline, for scripts (`printf '%s\n' "$pw" | docker compose exec -T
 app ... --password-stdin`). Nothing secret is printed. Exit statuses: 0 done,
 1 refused otherwise (password sign-in off, a concurrent first account, no
 bundle), 2 usage (a password given as an argument too: argparse's echo of it
-is suppressed), 3 username taken, 4 unknown username, 5 username or password
+is suppressed, and options are never abbreviated, so `--password=...` is no `--password-stdin`), 3 username taken, 4 unknown username, 5 username or password
 against the rules (or the two entries differ), 6 database unreachable.
 
 **Instance settings** live in the `kit_settings` table (`KitSettingMixin`:
