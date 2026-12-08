@@ -240,6 +240,11 @@ async def test_set_password_for_an_unknown_account_changes_nothing(
         ["create", "--username", "misaka", f"--password-stdin={PASSWORD}"],
         ["create", "--username", "misaka", PASSWORD],
         [PASSWORD],
+        # Options are never abbreviated: a bare --password is not taken for
+        # --password-stdin (which would go on to read stdin), --user is no
+        # --username.
+        ["create", "--username", "misaka", "--password"],
+        ["create", "--user", "misaka", "--password-stdin"],
     ],
 )
 async def test_a_password_cannot_be_given_as_an_argument(
