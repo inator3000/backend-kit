@@ -158,7 +158,7 @@ async def test_revoke_token_openapi_matches_model_id_without_runtime_coercion(
         raise InvalidEntityId("invalid test id")
 
     async def get_user():
-        return User(id=11, username="misaka")
+        return User(id=11, username="jordan")
 
     async def get_workspace():
         return type("WorkspaceContext", (), {"id": uuid7()})()
@@ -204,7 +204,7 @@ async def test_revoke_token_openapi_matches_model_id_without_runtime_coercion(
 
 @pytest.mark.asyncio
 async def test_token_crud_uses_workspace_context_not_payload() -> None:
-    user = User(id=11, username="misaka")
+    user = User(id=11, username="jordan")
     workspace_id = uuid7()
     workspace = Workspace(id=workspace_id)
     context = WorkspaceContext(
@@ -270,7 +270,7 @@ async def test_token_crud_uses_workspace_context_not_payload() -> None:
 async def test_token_lifetime_that_is_zero_or_unrepresentable_is_refused(
     expires_in: str,
 ) -> None:
-    user = User(id=11, username="misaka")
+    user = User(id=11, username="jordan")
     context = WorkspaceContext(
         workspace=Workspace(id=uuid7()),
         membership=type("Membership", (), {"role": "owner"})(),
@@ -307,7 +307,7 @@ async def test_token_lifetime_that_is_zero_or_unrepresentable_is_refused(
 
 @pytest.mark.asyncio
 async def test_api_token_auth_preserves_token_scope_on_request_state() -> None:
-    user = User(id=3, username="asuka")
+    user = User(id=3, username="casey")
     workspace_id = uuid7()
     token = token_row(user.id, workspace_id)
     db = FakeSession(FakeResult(scalar=token), FakeResult(scalar=user))
@@ -324,7 +324,7 @@ async def test_api_token_auth_preserves_token_scope_on_request_state() -> None:
 
 @pytest.mark.asyncio
 async def test_combined_auth_marks_jwt_and_jwt_wins_over_api_token() -> None:
-    user = User(id=9, username="misaka")
+    user = User(id=9, username="jordan")
     security = SecurityConfig(secret="test-secret-that-is-at-least-32-bytes-long")
     dependency = make_jwt_or_token_auth(
         User,
@@ -351,7 +351,7 @@ async def test_combined_auth_marks_jwt_and_jwt_wins_over_api_token() -> None:
 
 @pytest.mark.asyncio
 async def test_whoami_names_the_workspace_a_token_acts_in() -> None:
-    user = User(id=3, username="asuka")
+    user = User(id=3, username="casey")
     workspace_id = uuid7()
     token = token_row(user.id, workspace_id)
     db = FakeSession(FakeResult(scalar=token), FakeResult(scalar=user))

@@ -120,7 +120,7 @@ async def test_an_id_past_64_bits_answers_the_routes_404(tmp_path: Path) -> None
         async with sessions() as db:
             db.add(
                 User(
-                    username="asuka",
+                    username="casey",
                     password_hash=bcrypt.hashpw(
                         password.encode(), bcrypt.gensalt(rounds=4)
                     ).decode(),
@@ -135,7 +135,7 @@ async def test_an_id_past_64_bits_answers_the_routes_404(tmp_path: Path) -> None
                 headers={"Origin": ORIGIN},
             ) as http:
                 login = await http.post(
-                    "/api/auth/login", json={"username": "asuka", "password": password}
+                    "/api/auth/login", json={"username": "casey", "password": password}
                 )
                 auth = {"Authorization": f"Bearer {login.json()['access_token']}"}
                 answers = {

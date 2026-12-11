@@ -102,13 +102,13 @@ async def test_parallel_posts_by_one_creator_cannot_pass_the_cap_together() -> N
                 )
             sessions = async_sessionmaker(engine, expire_on_commit=False)
             async with sessions() as db:
-                asuka = User(username="asuka", password_hash="unused")
-                db.add(asuka)
+                casey = User(username="casey", password_hash="unused")
+                db.add(casey)
                 await db.flush()
                 # One place left under the default cap of five.
                 for index in range(4):
                     db.add(
-                        InviteCode(code=f"WI-HELD-{index}", created_by_user_id=asuka.id)
+                        InviteCode(code=f"WI-HELD-{index}", created_by_user_id=casey.id)
                     )
                 await db.commit()
 
@@ -145,7 +145,7 @@ async def test_parallel_posts_by_one_creator_cannot_pass_the_cap_together() -> N
                         client.post(
                             "/invites",
                             json={},
-                            headers={"X-Test-User": str(asuka.id)},
+                            headers={"X-Test-User": str(casey.id)},
                         )
                         for _ in range(PARALLEL_POSTS)
                     )

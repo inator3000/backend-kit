@@ -95,7 +95,7 @@ async def test_the_table_holds_no_plaintext_and_the_list_shows_only_a_hint(
     try:
         async with running(deployment), client(deployment.app) as http:
             admin = await first_admin(http)
-            created = await http.post("/api/invites", json={"note": "Rei"}, headers=admin)
+            created = await http.post("/api/invites", json={"note": "Sam"}, headers=admin)
             listed = await http.get("/api/invites", headers=admin)
 
         assert created.status_code == 200, created.text
@@ -128,7 +128,7 @@ async def test_a_hashed_code_redeems_typed_in_lower_case_without_prefix(
             code = (await http.post("/api/invites", json={}, headers=admin)).json()["code"]
             loose = code.removeprefix("THING-").replace("-", " ").lower()
             async with client(deployment.app, "203.0.113.20") as guest:
-                redeemed = await register(guest, "rei", loose)
+                redeemed = await register(guest, "sam", loose)
                 again = await register(guest, "shinji", code)
 
         assert redeemed.status_code == 200, redeemed.text
@@ -149,7 +149,7 @@ async def test_an_invite_is_revoked_by_its_id(tmp_path: Path) -> None:
                 f"/api/invites/by-id/{created['id']}", headers=admin
             )
             async with client(deployment.app, "203.0.113.21") as guest:
-                refused = await register(guest, "rei", created["code"])
+                refused = await register(guest, "sam", created["code"])
 
         assert revoked.status_code == 200, revoked.text
         assert refused.status_code == 400
@@ -186,7 +186,7 @@ async def test_codes_handed_out_before_the_migration_still_redeem(
         connection.execute(
             text(
                 "INSERT INTO users (id, username, password_hash, locale, is_admin, created_at) "
-                "VALUES ('0192f2c4a1b27c3d8e9f0a1b2c3d4e60', 'misaka', 'x', 'en-US', 1, CURRENT_TIMESTAMP)"
+                "VALUES ('0192f2c4a1b27c3d8e9f0a1b2c3d4e60', 'jordan', 'x', 'en-US', 1, CURRENT_TIMESTAMP)"
             )
         )
         converted = hash_plaintext_invite_codes(connection, prefix="THING")
@@ -199,7 +199,7 @@ async def test_codes_handed_out_before_the_migration_still_redeem(
     deployment = await deploy(url, create_schema=False)
     try:
         async with running(deployment), client(deployment.app) as guest:
-            response = await register(guest, "rei", typed)
+            response = await register(guest, "sam", typed)
         assert response.status_code == 200, response.text
     finally:
         await deployment.engine.dispose()

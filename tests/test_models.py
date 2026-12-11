@@ -183,7 +183,7 @@ def test_uuid_mixins_use_uuid_columns_and_python_defaults() -> None:
     engine = create_engine("sqlite+pysqlite:///:memory:")
     UUIDBase.metadata.create_all(engine)
     with Session(engine) as session:
-        user = UUIDUser(username="asuka", password_hash="hash")
+        user = UUIDUser(username="casey", password_hash="hash")
         session.add(user)
         session.flush()
         workspace = UUIDWorkspace(
@@ -232,7 +232,7 @@ def test_model_specific_parser_rejects_wrong_identifier_kind() -> None:
     engine = create_engine("sqlite+pysqlite:///:memory:")
     UUIDBase.metadata.create_all(engine)
     with Session(engine) as session:
-        user = UUIDUser(username="misaka", password_hash="hash")
+        user = UUIDUser(username="jordan", password_hash="hash")
         session.add(user)
         session.flush()
         value = user.id

@@ -37,13 +37,13 @@ async def _with_linked_admin(tmp_path, **options):
     sso = await deploy(tmp_path, session_model=SsoBrowserSession, **options)
     async with sso.client() as http:
         admin = await first_admin(http)
-        assert (await link(http, admin, sso.idp, subject="misaka-sub")).status_code == 303
+        assert (await link(http, admin, sso.idp, subject="jordan-sub")).status_code == 303
     return sso
 
 
 async def _sign_in_by_sso(sso, browser) -> None:
-    await sso_round_trip(browser, sso.idp, subject="misaka-sub")
-    assert (await refreshed_user(browser))["username"] == "misaka"
+    await sso_round_trip(browser, sso.idp, subject="jordan-sub")
+    assert (await refreshed_user(browser))["username"] == "jordan"
 
 
 async def _logout(browser) -> dict:

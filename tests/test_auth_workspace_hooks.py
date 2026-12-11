@@ -170,7 +170,7 @@ def registration_limiter_app(
     return app
 
 
-def invalid_invite_payload(username: str = "asuka") -> dict[str, object]:
+def invalid_invite_payload(username: str = "casey") -> dict[str, object]:
     return {
         "username": username,
         "password": "correct horse",
@@ -208,7 +208,7 @@ async def test_register_hook_runs_after_user_flush_before_commit() -> None:
     RegisterIn = register.__annotations__["payload"]
 
     tokens = await register(
-        RegisterIn(username="asuka", password="correct horse", email="a@example.test"),
+        RegisterIn(username="casey", password="correct horse", email="a@example.test"),
         request=registration_request(),
         db=db,
     )
@@ -222,7 +222,7 @@ async def test_register_hook_runs_after_user_flush_before_commit() -> None:
 
 @pytest.mark.asyncio
 async def test_me_extra_projection_is_merged_for_get_and_patch() -> None:
-    user = User(id=8, username="misaka", password_hash="hash", email=None)
+    user = User(id=8, username="jordan", password_hash="hash", email=None)
     db = FakeSession()
 
     async def me_extra(_user, _db):
@@ -276,7 +276,7 @@ async def test_profile_update_translates_unique_conflict_to_409() -> None:
                 Exception("UNIQUE constraint failed: users.email"),
             )
 
-    user = User(id=8, username="misaka", password_hash="hash", email=None)
+    user = User(id=8, username="jordan", password_hash="hash", email=None)
     db = DuplicateSession()
     cfg = AuthConfig(
         user_model=User,
@@ -334,7 +334,7 @@ async def test_register_prechecks_then_atomically_claims_invite(
 
     await register(
         RegisterIn(
-            username="  AsUkA  ",
+            username="  CaSeY  ",
             password="correct horse",
             invite_code="invite",
             email=None,
@@ -344,7 +344,7 @@ async def test_register_prechecks_then_atomically_claims_invite(
     )
 
     created_user = next(value for value in db.added if isinstance(value, User))
-    assert created_user.username == "asuka"
+    assert created_user.username == "casey"
     assert created_user.password_hash == "password-hash"
     assert hash_calls == ["correct horse"]
     assert not getattr(db.statements[0], "is_update", False)
@@ -379,7 +379,7 @@ async def test_register_rolls_back_when_invite_claim_loses_race() -> None:
     with pytest.raises(HTTPException) as exc_info:
         await register(
             RegisterIn(
-                username="asuka",
+                username="casey",
                 password="correct horse",
                 invite_code="already-used",
                 email=None,
@@ -418,7 +418,7 @@ async def test_invalid_invite_is_rejected_before_bcrypt(
     with pytest.raises(HTTPException) as exc_info:
         await register(
             RegisterIn(
-                username="asuka",
+                username="casey",
                 password="correct horse",
                 invite_code="not-an-invite",
                 email=None,
@@ -461,7 +461,7 @@ async def test_register_translates_concurrent_unique_conflict() -> None:
     with pytest.raises(HTTPException) as exc_info:
         await register(
             RegisterIn(
-                username="ASUKA",
+                username="CASEY",
                 password="correct horse",
                 email=None,
             ),
@@ -537,21 +537,21 @@ async def _register(db: FakeSession, username: str, password: str):
 @pytest.mark.asyncio
 async def test_registration_canonicalizes_and_refuses_unsafe_usernames() -> None:
     db = FakeSession()
-    accepted = await _register(db, "  AsUkA.02  ", "correct horse")
+    accepted = await _register(db, "  CaSeY.02  ", "correct horse")
     assert accepted.status_code == 200, accepted.text
     assert [user.username for user in db.added if isinstance(user, User)] == [
-        "asuka.02"
+        "casey.02"
     ]
 
     for username in (
         " a ",
-        "/asuka",
-        "asuka/",
-        "asuka?admin",
-        "asuka#fragment",
-        "asuka%2Fadmin",
-        ".asuka",
-        "asuka-",
+        "/casey",
+        "casey/",
+        "casey?admin",
+        "casey#fragment",
+        "casey%2Fadmin",
+        ".casey",
+        "casey-",
         "アスカ",
         "a" * 65,
     ):
@@ -571,12 +571,12 @@ async def test_registration_canonicalizes_and_refuses_unsafe_usernames() -> None
 @pytest.mark.asyncio
 async def test_registration_enforces_the_bcrypt_utf8_byte_limit() -> None:
     for password in ("a" * 72, "🔥" * 18):
-        accepted = await _register(FakeSession(), "asuka", password)
+        accepted = await _register(FakeSession(), "casey", password)
         assert accepted.status_code == 200, accepted.text
 
     for password in ("a" * 73, "🔥" * 19, "abc"):
         db = FakeSession()
-        refused = await _register(db, "asuka", password)
+        refused = await _register(db, "casey", password)
         assert refused.status_code == 422, refused.text
         detail = refused.json()["detail"]
         assert detail["code"] == "password_policy_violation"
@@ -601,7 +601,7 @@ def test_registration_schema_matches_email_database_length() -> None:
     assert (
         len(
             RegisterIn(
-                username="asuka",
+                username="casey",
                 password="correct horse",
                 email="a" * 255,
             ).email
@@ -610,7 +610,7 @@ def test_registration_schema_matches_email_database_length() -> None:
     )
     with pytest.raises(ValidationError):
         RegisterIn(
-            username="asuka",
+            username="casey",
             password="correct horse",
             email="a" * 256,
         )
@@ -643,7 +643,7 @@ async def test_registration_contract_returns_422_for_invalid_credentials() -> No
         password_response = await client.post(
             "/auth/register",
             json={
-                "username": "asuka",
+                "username": "casey",
                 "password": "🔥" * 19,
                 "email": None,
             },
@@ -651,7 +651,7 @@ async def test_registration_contract_returns_422_for_invalid_credentials() -> No
         username_response = await client.post(
             "/auth/register",
             json={
-                "username": "asuka/admin",
+                "username": "casey/admin",
                 "password": "correct horse",
                 "email": None,
             },
@@ -793,11 +793,11 @@ async def test_login_rate_limit_rejects_before_repeated_database_work() -> None:
     ) as client:
         first = await client.post(
             "/auth/login",
-            json={"username": "asuka", "password": "wrong password"},
+            json={"username": "casey", "password": "wrong password"},
         )
         limited = await client.post(
             "/auth/login",
-            json={"username": "asuka", "password": "wrong password"},
+            json={"username": "casey", "password": "wrong password"},
         )
 
     assert first.status_code == 401
@@ -885,7 +885,7 @@ async def test_login_and_refresh_request_bodies_are_bounded() -> None:
         )
         password = await client.post(
             "/auth/login",
-            json={"username": "asuka", "password": "🔥" * 19},
+            json={"username": "casey", "password": "🔥" * 19},
         )
         refresh = await client.post(
             "/auth/refresh",
@@ -1113,7 +1113,7 @@ async def test_browser_session_register_refresh_rotation_and_logout(
             registered = await client.post(
                 "/auth/register",
                 json={
-                    "username": "asuka",
+                    "username": "casey",
                     "password": "correct horse",
                     "email": None,
                 },
@@ -1186,7 +1186,7 @@ async def test_browser_session_register_refresh_rotation_and_logout(
 
             relogged = await client.post(
                 "/auth/login",
-                json={"username": "asuka", "password": "correct horse"},
+                json={"username": "casey", "password": "correct horse"},
             )
             assert relogged.status_code == 200
             second_family_refresh = client.cookies.get("inator_refresh_token")
@@ -1215,7 +1215,7 @@ async def test_browser_session_register_refresh_rotation_and_logout(
 
             logged_in = await client.post(
                 "/auth/login",
-                json={"username": "asuka", "password": "correct horse"},
+                json={"username": "casey", "password": "correct horse"},
             )
             assert logged_in.status_code == 200
             assert set(logged_in.json()) == {"access_token"}
@@ -1432,7 +1432,7 @@ async def test_browser_session_rejects_missing_and_untrusted_origins() -> None:
     ) as client:
         missing = await client.post(
             "/auth/login",
-            json={"username": "asuka", "password": "correct horse"},
+            json={"username": "casey", "password": "correct horse"},
         )
         foreign = await client.post(
             "/auth/logout",
@@ -1926,7 +1926,7 @@ async def test_atomic_invite_claim_allows_only_one_registration(
                 except Exception as exc:
                     return exc
 
-        outcomes = await asyncio.gather(attempt("asuka"), attempt("misaka"))
+        outcomes = await asyncio.gather(attempt("casey"), attempt("jordan"))
         successes = [item for item in outcomes if not isinstance(item, Exception)]
         failures = [item for item in outcomes if isinstance(item, Exception)]
 
@@ -1978,7 +1978,7 @@ async def test_expired_sqlite_invite_is_not_claimed(tmp_path: Path) -> None:
             with pytest.raises(HTTPException) as exc_info:
                 await register(
                     RegisterIn(
-                        username="asuka",
+                        username="casey",
                         password="correct horse",
                         invite_code="expired",
                         email=None,
@@ -2014,11 +2014,11 @@ async def test_a_registration_the_policy_refuses_spends_no_rate_limit_attempt() 
         )
         weak = await client.post(
             "/auth/register",
-            json={**invalid_invite_payload("rei"), "password": "abc"},
+            json={**invalid_invite_payload("sam"), "password": "abc"},
         )
         accepted = await client.post(
             "/auth/register",
-            json={**invalid_invite_payload("rei"), "invite_code": "invite"},
+            json={**invalid_invite_payload("sam"), "invite_code": "invite"},
         )
 
     assert refused.json()["detail"]["code"] == "username_invalid"

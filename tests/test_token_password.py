@@ -1,6 +1,6 @@
 """``POST /tokens`` does not ask for the current password.
 
-Misaka dropped the gate: an account that signs in through OIDC has no
+The gate is gone: an account that signs in through OIDC has no
 password to give. An application still wired with the old option and an older
 UI kit still sending ``currentPassword`` keep working; the password change
 keeps asking for the current password.

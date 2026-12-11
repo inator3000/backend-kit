@@ -258,11 +258,11 @@ async def test_an_invite_lasts_seven_days_by_default(
 ) -> None:
     monkeypatch.delenv("INVITE_TTL_DAYS", raising=False)
     async with invite_api(tmp_path) as api:
-        asuka = await api.add_user("asuka")
-        admin = await api.add_user("misaka", is_admin=True)
+        casey = await api.add_user("casey")
+        admin = await api.add_user("jordan", is_admin=True)
 
-        await api.assert_lifetime(asuka, timedelta(days=7))
-        await api.assert_lifetime(admin, timedelta(days=7), note="for rei")
+        await api.assert_lifetime(casey, timedelta(days=7))
+        await api.assert_lifetime(admin, timedelta(days=7), note="for sam")
 
 
 # The request names no lifetime: one that does (an older UI kit's expiresIn,
@@ -277,9 +277,9 @@ async def test_a_request_that_names_a_lifetime_is_refused(
     tmp_path: Path, body: dict[str, Any]
 ) -> None:
     async with invite_api(tmp_path) as api:
-        asuka = await api.add_user("asuka")
+        casey = await api.add_user("casey")
 
-        response = await api.create(asuka, **body)
+        response = await api.create(casey, **body)
 
         assert response.status_code == 422
         assert await api.rows() == []
@@ -294,9 +294,9 @@ async def test_the_lifetime_comes_from_invite_ttl_days(
 ) -> None:
     monkeypatch.setenv("INVITE_TTL_DAYS", str(days))
     async with invite_api(tmp_path) as api:
-        asuka = await api.add_user("asuka")
+        casey = await api.add_user("casey")
 
-        await api.assert_lifetime(asuka, timedelta(days=days))
+        await api.assert_lifetime(casey, timedelta(days=days))
 
 
 @pytest.mark.parametrize(
@@ -344,10 +344,10 @@ async def test_creator_at_the_cap_gets_409_and_nothing_is_stored(
     tmp_path: Path,
 ) -> None:
     async with invite_api(tmp_path) as api:
-        asuka = await api.add_user("asuka")
-        await api.fill(asuka, 5)
+        casey = await api.add_user("casey")
+        await api.fill(casey, 5)
 
-        response = await api.create(asuka)
+        response = await api.create(casey)
 
         assert response.status_code == 409
         assert response.json() == cap_detail(5, 5)
@@ -357,17 +357,17 @@ async def test_creator_at_the_cap_gets_409_and_nothing_is_stored(
 @pytest.mark.asyncio
 async def test_a_redeemed_invite_frees_its_place(tmp_path: Path) -> None:
     async with invite_api(tmp_path) as api:
-        asuka = await api.add_user("asuka")
-        misaka = await api.add_user("misaka")
-        codes = await api.fill(asuka, 5)
+        casey = await api.add_user("casey")
+        jordan = await api.add_user("jordan")
+        codes = await api.fill(casey, 5)
         await api.set_columns(
             codes[0],
             used_at=datetime.now(timezone.utc),
-            used_by_user_id=misaka,
+            used_by_user_id=jordan,
         )
 
-        freed = await api.create(asuka)
-        over = await api.create(asuka)
+        freed = await api.create(casey)
+        over = await api.create(casey)
 
         assert freed.status_code == 200
         assert over.status_code == 409
@@ -377,12 +377,12 @@ async def test_a_redeemed_invite_frees_its_place(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_a_revoked_invite_frees_its_place(tmp_path: Path) -> None:
     async with invite_api(tmp_path) as api:
-        asuka = await api.add_user("asuka")
-        codes = await api.fill(asuka, 5)
-        await api.revoke(asuka, codes[0])
+        casey = await api.add_user("casey")
+        codes = await api.fill(casey, 5)
+        await api.revoke(casey, codes[0])
 
-        freed = await api.create(asuka)
-        over = await api.create(asuka)
+        freed = await api.create(casey)
+        over = await api.create(casey)
 
         assert freed.status_code == 200
         assert over.status_code == 409
@@ -392,15 +392,15 @@ async def test_a_revoked_invite_frees_its_place(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_an_expired_invite_frees_its_place(tmp_path: Path) -> None:
     async with invite_api(tmp_path) as api:
-        asuka = await api.add_user("asuka")
-        codes = await api.fill(asuka, 5)
+        casey = await api.add_user("casey")
+        codes = await api.fill(casey, 5)
         await api.set_columns(
             codes[0],
             expires_at=datetime.now(timezone.utc) - timedelta(minutes=1),
         )
 
-        freed = await api.create(asuka)
-        over = await api.create(asuka)
+        freed = await api.create(casey)
+        over = await api.create(casey)
 
         assert freed.status_code == 200
         assert over.status_code == 409
@@ -412,10 +412,10 @@ async def test_never_expiring_invites_from_before_the_cap_count(
     tmp_path: Path,
 ) -> None:
     async with invite_api(tmp_path) as api:
-        asuka = await api.add_user("asuka")
-        await api.add_legacy_invites(asuka, 7)
+        casey = await api.add_user("casey")
+        await api.add_legacy_invites(casey, 7)
 
-        response = await api.create(asuka)
+        response = await api.create(casey)
 
         assert response.status_code == 409
         assert response.json() == cap_detail(7, 5)
@@ -425,11 +425,11 @@ async def test_never_expiring_invites_from_before_the_cap_count(
 @pytest.mark.asyncio
 async def test_the_cap_is_per_creator(tmp_path: Path) -> None:
     async with invite_api(tmp_path) as api:
-        asuka = await api.add_user("asuka")
-        misaka = await api.add_user("misaka")
-        await api.fill(asuka, 5)
+        casey = await api.add_user("casey")
+        jordan = await api.add_user("jordan")
+        await api.fill(casey, 5)
 
-        response = await api.create(misaka)
+        response = await api.create(jordan)
 
         assert response.status_code == 200
 
@@ -437,7 +437,7 @@ async def test_the_cap_is_per_creator(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_the_cap_binds_admins_too(tmp_path: Path) -> None:
     async with invite_api(tmp_path) as api:
-        admin = await api.add_user("misaka", is_admin=True)
+        admin = await api.add_user("jordan", is_admin=True)
         await api.fill(admin, 5)
 
         response = await api.create(admin)
@@ -450,10 +450,10 @@ async def test_the_cap_binds_admins_too(tmp_path: Path) -> None:
 @pytest.mark.parametrize("cap", [1, 2])
 async def test_the_cap_comes_from_the_config(tmp_path: Path, cap: int) -> None:
     async with invite_api(tmp_path, max_unused_per_user=cap) as api:
-        asuka = await api.add_user("asuka")
-        await api.fill(asuka, cap)
+        casey = await api.add_user("casey")
+        await api.fill(casey, cap)
 
-        response = await api.create(asuka)
+        response = await api.create(casey)
 
         assert response.status_code == 409
         assert response.json() == cap_detail(cap, cap)
@@ -462,9 +462,9 @@ async def test_the_cap_comes_from_the_config(tmp_path: Path, cap: int) -> None:
 @pytest.mark.asyncio
 async def test_no_cap_allows_more_unused_invites(tmp_path: Path) -> None:
     async with invite_api(tmp_path, max_unused_per_user=None) as api:
-        asuka = await api.add_user("asuka")
+        casey = await api.add_user("casey")
 
-        await api.fill(asuka, 7)
+        await api.fill(casey, 7)
 
         assert len(await api.rows()) == 7
 
@@ -472,12 +472,12 @@ async def test_no_cap_allows_more_unused_invites(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_the_cap_counts_without_a_revoked_at_column(tmp_path: Path) -> None:
     async with invite_api(tmp_path, invite_model=InviteWithoutRevokedAt) as api:
-        asuka = await api.add_user("asuka")
-        codes = await api.fill(asuka, 5)
+        casey = await api.add_user("casey")
+        codes = await api.fill(casey, 5)
 
-        over = await api.create(asuka)
-        await api.revoke(asuka, codes[0])
-        freed = await api.create(asuka)
+        over = await api.create(casey)
+        await api.revoke(casey, codes[0])
+        freed = await api.create(casey)
 
         assert over.status_code == 409
         assert over.json() == cap_detail(5, 5)
@@ -553,14 +553,14 @@ async def test_auth_bundle_invites_expire_and_are_capped_by_default(
     tmp_path: Path,
 ) -> None:
     async with bundle_invite_api(tmp_path) as (client, sessions, security):
-        asuka = await bundle_user(sessions, security, "asuka")
+        casey = await bundle_user(sessions, security, "casey")
 
         before = datetime.now(timezone.utc)
         created = [
-            await client.post("/invites", json={}, headers=asuka) for _ in range(5)
+            await client.post("/invites", json={}, headers=casey) for _ in range(5)
         ]
         after = datetime.now(timezone.utc)
-        over = await client.post("/invites", json={}, headers=asuka)
+        over = await client.post("/invites", json={}, headers=casey)
 
         assert [response.status_code for response in created] == [200] * 5
         for response in created:
@@ -579,12 +579,12 @@ async def test_auth_bundle_forwards_the_cap_and_lasts_invite_ttl_days(
     async with bundle_invite_api(
         tmp_path, invite_max_unused_per_user=1
     ) as (client, sessions, security):
-        asuka = await bundle_user(sessions, security, "asuka")
+        casey = await bundle_user(sessions, security, "casey")
 
         before = datetime.now(timezone.utc)
-        created = await client.post("/invites", json={}, headers=asuka)
+        created = await client.post("/invites", json={}, headers=casey)
         after = datetime.now(timezone.utc)
-        over = await client.post("/invites", json={}, headers=asuka)
+        over = await client.post("/invites", json={}, headers=casey)
 
     assert created.status_code == 200
     expires = expiry(created.json()["expires"])
@@ -596,14 +596,14 @@ async def test_auth_bundle_forwards_the_cap_and_lasts_invite_ttl_days(
 
 @pytest.mark.asyncio
 async def test_the_list_says_when_an_invite_was_revoked(tmp_path: Path) -> None:
-    # Misaka (item 27): a deleted invite showed in All as "expired today".
+    # A deleted invite showed in All as "expired today".
     # The list carries revoked_at, so a revoked invite reads as revoked and an
     # expired one deleted afterwards can be told from one revoked in time.
     async with invite_api(tmp_path) as api:
-        asuka = await api.add_user("asuka")
-        live, gone = await api.fill(asuka, 2)
-        await api.revoke(asuka, gone)
-        listed = await api.client.get("/invites", headers={"X-Test-User": str(asuka)})
+        casey = await api.add_user("casey")
+        live, gone = await api.fill(casey, 2)
+        await api.revoke(casey, gone)
+        listed = await api.client.get("/invites", headers={"X-Test-User": str(casey)})
 
         rows = {row["code"]: row for row in listed.json()}
         assert rows[gone]["status"] == "revoked"

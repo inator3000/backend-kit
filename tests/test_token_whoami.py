@@ -1,6 +1,6 @@
 """``GET /tokens/whoami``: the request a new token's quick start shows.
 
-Misaka (item 25): the quick start after "Token created" pointed at a URL
+The quick start after "Token created" pointed at a URL
 that did not exist. This route answers the token alone (``X-API-Token``),
 says whose it is and which token, and refuses a request without one; a
 signed-in browser gets its own account.

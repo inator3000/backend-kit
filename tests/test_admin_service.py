@@ -60,7 +60,7 @@ async def deployment(tmp_path: Path) -> AsyncIterator[Deployment]:
         async with running(deployed):
             async with client(deployed.app) as http:
                 admin = await first_admin(http)
-                await invited_user(deployed, admin, "rei")
+                await invited_user(deployed, admin, "sam")
             yield deployed
     finally:
         await deployed.engine.dispose()
@@ -85,12 +85,12 @@ async def test_a_command_answers_a_finished_response_and_persists(
     users = await ids(deployment)
     async with deployment.sessions() as db:
         disabled = await AdminService.for_session(CONFIG, db).disable_user(
-            users["rei"], actor_id=users["misaka"]
+            users["sam"], actor_id=users["jordan"]
         )
     async with deployment.sessions() as db:
-        stored = await db.get(User, UUID(users["rei"]))
+        stored = await db.get(User, UUID(users["sam"]))
 
-    assert disabled.username == "rei"
+    assert disabled.username == "sam"
     assert disabled.disabled is True
     assert stored is not None and stored.disabled_at is not None
 
@@ -100,17 +100,17 @@ async def test_a_command_without_an_actor_answers_the_last_admins_row_as_the_las
     deployment: Deployment,
 ) -> None:
     # A CLI is no account: the only enabled admin's row says it is the last,
-    # after the command, whoever's it is; rei's (not an admin) does not.
+    # after the command, whoever's it is; sam's (not an admin) does not.
     users = await ids(deployment)
     async with deployment.sessions() as db:
         service = AdminService.for_session(CONFIG, db)
-        misaka = await service.enable_user(users["misaka"])
-        rei = await service.enable_user(users["rei"])
+        jordan = await service.enable_user(users["jordan"])
+        sam = await service.enable_user(users["sam"])
 
     last = "The instance’s last admin: make another account an admin first"
-    assert (misaka.can_change_admin, misaka.can_disable) == (False, False)
-    assert (misaka.reasons.change_admin, misaka.reasons.disable) == (last, last)
-    assert (rei.can_change_admin, rei.can_disable) == (True, True)
+    assert (jordan.can_change_admin, jordan.can_disable) == (False, False)
+    assert (jordan.reasons.change_admin, jordan.reasons.disable) == (last, last)
+    assert (sam.can_change_admin, sam.can_disable) == (True, True)
 
 
 @pytest.mark.asyncio
@@ -121,7 +121,7 @@ async def test_a_refused_command_raises_a_semantic_error_and_changes_nothing(
     async with deployment.sessions() as db:
         service = AdminService.for_session(CONFIG, db)
         with pytest.raises(ConflictError) as last:
-            await service.update_user(users["misaka"], is_admin=False)
+            await service.update_user(users["jordan"], is_admin=False)
     async with deployment.sessions() as db:
         service = AdminService.for_session(CONFIG, db)
         with pytest.raises(NotFoundError) as missing:
@@ -129,7 +129,7 @@ async def test_a_refused_command_raises_a_semantic_error_and_changes_nothing(
 
     assert last.value.code == "last_admin"
     assert missing.value.code == "user_not_found"
-    assert await admins(deployment) == {"misaka"}
+    assert await admins(deployment) == {"jordan"}
 
 
 @pytest.mark.asyncio
@@ -138,9 +138,9 @@ async def test_admin_request_bodies_refuse_unknown_fields(
 ) -> None:
     users = await ids(deployment)
     async with client(deployment.app) as http:
-        admin = bearer(await login(http, "misaka"))
+        admin = bearer(await login(http, "jordan"))
         promote = await http.patch(
-            f"/api/admin/users/{users['rei']}",
+            f"/api/admin/users/{users['sam']}",
             json={"is_admin": True, "is_superuser": True},
             headers=admin,
         )
@@ -153,5 +153,5 @@ async def test_admin_request_bodies_refuse_unknown_fields(
 
     assert promote.status_code == 422
     assert settings.status_code == 422
-    assert await admins(deployment) == {"misaka"}
+    assert await admins(deployment) == {"jordan"}
     assert mode["registration_mode"] == "invite"

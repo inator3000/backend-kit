@@ -89,16 +89,16 @@ async def test_a_disabled_account_is_sent_nothing(tmp_path: Path) -> None:
     try:
         async with running(deployed), client(deployed.app) as http:
             admin = await first_admin(http)
-            await invited_user(deployed, admin, "rei")
-            rei, misaka = await user_id(deployed, "rei"), await user_id(deployed, "misaka")
-            await store.save(rei, phone("reis-phone"))
-            await store.save(misaka, phone("misakas-phone"))
+            await invited_user(deployed, admin, "sam")
+            sam, jordan = await user_id(deployed, "sam"), await user_id(deployed, "jordan")
+            await store.save(sam, phone("reis-phone"))
+            await store.save(jordan, phone("jordans-phone"))
 
-            disabled = await http.post(f"/api/admin/users/{rei}/disable", headers=admin)
+            disabled = await http.post(f"/api/admin/users/{sam}/disable", headers=admin)
 
             assert disabled.status_code == 200, disabled.text
-            assert await delivered_to(store, rei) == []
-            assert await delivered_to(store, misaka) == ["/fcm/send/misakas-phone"]
+            assert await delivered_to(store, sam) == []
+            assert await delivered_to(store, jordan) == ["/fcm/send/jordans-phone"]
     finally:
         await deployed.engine.dispose()
 
@@ -109,16 +109,16 @@ async def test_sign_out_everywhere_forgets_the_accounts_devices(tmp_path: Path) 
     try:
         async with running(deployed), client(deployed.app) as http:
             admin = await first_admin(http)
-            rei = await invited_user(deployed, admin, "rei")
-            rei_id, misaka = await user_id(deployed, "rei"), await user_id(deployed, "misaka")
-            await store.save(rei_id, phone("reis-phone"))
-            await store.save(misaka, phone("misakas-phone"))
+            sam = await invited_user(deployed, admin, "sam")
+            sam_id, jordan = await user_id(deployed, "sam"), await user_id(deployed, "jordan")
+            await store.save(sam_id, phone("reis-phone"))
+            await store.save(jordan, phone("jordans-phone"))
 
-            signed_out = await http.post("/api/auth/revoke-all", headers=rei)
+            signed_out = await http.post("/api/auth/revoke-all", headers=sam)
 
             assert signed_out.status_code == 200, signed_out.text
-            assert await delivered_to(store, rei_id) == []
-            assert await delivered_to(store, misaka) == ["/fcm/send/misakas-phone"]
+            assert await delivered_to(store, sam_id) == []
+            assert await delivered_to(store, jordan) == ["/fcm/send/jordans-phone"]
     finally:
         await deployed.engine.dispose()
 
@@ -129,11 +129,11 @@ async def test_a_password_reset_forgets_the_accounts_devices(tmp_path: Path) -> 
     try:
         async with running(deployed), client(deployed.app) as http:
             admin = await first_admin(http)
-            await invited_user(deployed, admin, "rei")
-            rei = await user_id(deployed, "rei")
-            await store.save(rei, phone("reis-phone"))
+            await invited_user(deployed, admin, "sam")
+            sam = await user_id(deployed, "sam")
+            await store.save(sam, phone("reis-phone"))
             code = (
-                await http.post(f"/api/admin/users/{rei}/password-reset", headers=admin)
+                await http.post(f"/api/admin/users/{sam}/password-reset", headers=admin)
             ).json()["code"]
 
             reset = await http.post(
@@ -142,7 +142,7 @@ async def test_a_password_reset_forgets_the_accounts_devices(tmp_path: Path) -> 
             )
 
             assert reset.status_code == 204, reset.text
-            assert await delivered_to(store, rei) == []
+            assert await delivered_to(store, sam) == []
     finally:
         await deployed.engine.dispose()
 
@@ -153,17 +153,17 @@ async def test_a_password_change_keeps_the_device_it_was_made_on(tmp_path: Path)
     try:
         async with running(deployed), client(deployed.app) as http:
             admin = await first_admin(http)
-            rei = await invited_user(deployed, admin, "rei")
-            rei_id = await user_id(deployed, "rei")
-            await store.save(rei_id, phone("reis-phone"))
+            sam = await invited_user(deployed, admin, "sam")
+            sam_id = await user_id(deployed, "sam")
+            await store.save(sam_id, phone("reis-phone"))
 
             changed = await http.post(
                 "/api/auth/password",
                 json={"current_password": PASSWORD, "new_password": "a brand new password"},
-                headers=rei,
+                headers=sam,
             )
 
             assert changed.status_code == 204, changed.text
-            assert await delivered_to(store, rei_id) == ["/fcm/send/reis-phone"]
+            assert await delivered_to(store, sam_id) == ["/fcm/send/reis-phone"]
     finally:
         await deployed.engine.dispose()

@@ -561,17 +561,17 @@ async def test_personal_workspace_provisioner_is_idempotent() -> None:
 
 @pytest.mark.asyncio
 async def test_a_new_personal_workspace_is_named_after_its_owner() -> None:
-    # Misaka (item 20): every workspace was "Personal", so a switcher shared
+    # Every workspace was "Personal", so a switcher shared
     # with others could not tell them apart.
     user = User(id=8)
-    user.username = "asuka"
+    user.username = "casey"
     user.default_workspace_id = None
     provision = make_personal_workspace_provisioner(Workspace, Membership)
     workspace = await provision(user, FakeSession(FakeResult(scalar=None), FakeResult(scalar=None)))
-    assert workspace.name == "asuka's home"
+    assert workspace.name == "casey's home"
 
     named = User(id=9)
-    named.username = "rei"
+    named.username = "sam"
     named.display_name = "Rei Ayanami"
     named.default_workspace_id = None
     shown = await provision(named, FakeSession(FakeResult(scalar=None), FakeResult(scalar=None)))
@@ -591,7 +591,7 @@ async def test_a_new_personal_workspace_is_named_after_its_owner() -> None:
 
     own = make_personal_workspace_provisioner(Workspace, Membership, name_fn=lambda _u: "Home")
     other = User(id=11)
-    other.username = "misaka"
+    other.username = "jordan"
     other.default_workspace_id = None
     assert (await own(other, FakeSession(FakeResult(scalar=None), FakeResult(scalar=None)))).name == "Home"
 
@@ -599,12 +599,12 @@ async def test_a_new_personal_workspace_is_named_after_its_owner() -> None:
 @pytest.mark.asyncio
 async def test_an_existing_personal_workspace_keeps_its_name() -> None:
     user = User(id=12)
-    user.username = "asuka"
+    user.username = "casey"
     user.default_workspace_id = None
     provision = make_personal_workspace_provisioner(Workspace, Membership)
     # Neither the first default ("Personal") nor the one before "<name>'s
-    # home" ("asuka's workspace") is renamed: only new workspaces change.
-    for old_name in ("Personal", "asuka's workspace"):
+    # home" ("casey's workspace") is renamed: only new workspaces change.
+    for old_name in ("Personal", "casey's workspace"):
         existing = Workspace(name=old_name, kind="personal", personal_owner_user_id=user.id)
         membership = Membership(workspace_id=existing.id, user_id=user.id, role="owner")
         same = await provision(user, FakeSession(FakeResult(scalar=existing), FakeResult(scalar=membership)))

@@ -101,8 +101,8 @@ async def test_the_first_account_signs_in_as_admin_and_the_bootstrap_code_stops_
     deployment = await deploy(sqlite_url(tmp_path))
     try:
         async with running(deployment), client(deployment.app) as http:
-            status, out, err = await create(deployment, target, "Misaka")
-            signed_in = await login(http, "misaka")
+            status, out, err = await create(deployment, target, "Jordan")
+            signed_in = await login(http, "jordan")
             me = await http.get(
                 "/api/auth/me",
                 headers={"Authorization": f"Bearer {signed_in.json()['access_token']}"},
@@ -113,7 +113,7 @@ async def test_the_first_account_signs_in_as_admin_and_the_bootstrap_code_stops_
         await deployment.engine.dispose()
 
     assert status == 0, err
-    assert "misaka" in out and "admin" in out
+    assert "jordan" in out and "admin" in out
     assert PASSWORD not in out + err
     assert signed_in.status_code == 200, signed_in.text
     assert me.json()["is_admin"] is True
@@ -130,9 +130,9 @@ async def test_a_later_account_is_admin_only_when_asked_and_list_shows_it(
     try:
         async with client(deployment.app) as http:
             await first_admin(http)
-            plain = await create(deployment, target, "rei")
-            admin = await create(deployment, target, "asuka", "--admin")
-            signed_in = await login(http, "rei")
+            plain = await create(deployment, target, "sam")
+            admin = await create(deployment, target, "casey", "--admin")
+            signed_in = await login(http, "sam")
             listed = await accounts(deployment, target, "list")
     finally:
         await deployment.engine.dispose()
@@ -141,9 +141,9 @@ async def test_a_later_account_is_admin_only_when_asked_and_list_shows_it(
     assert signed_in.status_code == 200
     rows = [line.split("\t") for line in listed[1].splitlines()]
     assert [(name, flag) for name, flag, _created in rows] == [
-        ("misaka", "admin"),
-        ("rei", "-"),
-        ("asuka", "admin"),
+        ("jordan", "admin"),
+        ("sam", "-"),
+        ("casey", "admin"),
     ]
 
 
@@ -155,10 +155,10 @@ async def test_a_taken_name_or_a_weak_password_is_refused_with_its_own_status(
     try:
         async with client(deployment.app) as http:
             await first_admin(http)
-            taken = await create(deployment, target, " MISAKA ")
-            weak = await create(deployment, target, "rei", password="abc")
+            taken = await create(deployment, target, " JORDAN ")
+            weak = await create(deployment, target, "sam", password="abc")
             bad_name = await create(deployment, target, "no spaces")
-            not_made = await login(http, "rei", "abc")
+            not_made = await login(http, "sam", "abc")
     finally:
         await deployment.engine.dispose()
 
@@ -186,12 +186,12 @@ async def test_set_password_changes_sign_in_and_signs_the_account_out_everywhere
                 target,
                 "set-password",
                 "--username",
-                "misaka",
+                "jordan",
                 "--password-stdin",
                 stdin=f"{NEW_PASSWORD}\r\n",
             )
-            old = await login(http, "misaka", PASSWORD)
-            new = await login(http, "misaka", NEW_PASSWORD)
+            old = await login(http, "jordan", PASSWORD)
+            new = await login(http, "jordan", NEW_PASSWORD)
             session = await http.get("/api/auth/me", headers=admin)
         token_answer = await token_status(deployment, token["plaintext"])
     finally:
@@ -222,7 +222,7 @@ async def test_set_password_for_an_unknown_account_changes_nothing(
                 "--password-stdin",
                 stdin=f"{NEW_PASSWORD}\n",
             )
-            still = await login(http, "misaka")
+            still = await login(http, "jordan")
     finally:
         await deployment.engine.dispose()
 
@@ -234,17 +234,17 @@ async def test_set_password_for_an_unknown_account_changes_nothing(
 @pytest.mark.parametrize(
     "argv",
     [
-        ["create", "--username", "misaka", "--password", PASSWORD],
-        ["create", "--username", "misaka", f"--password={PASSWORD}"],
-        ["create", "--username", "misaka", f"--pass={PASSWORD}"],
-        ["create", "--username", "misaka", f"--password-stdin={PASSWORD}"],
-        ["create", "--username", "misaka", PASSWORD],
+        ["create", "--username", "jordan", "--password", PASSWORD],
+        ["create", "--username", "jordan", f"--password={PASSWORD}"],
+        ["create", "--username", "jordan", f"--pass={PASSWORD}"],
+        ["create", "--username", "jordan", f"--password-stdin={PASSWORD}"],
+        ["create", "--username", "jordan", PASSWORD],
         [PASSWORD],
         # Options are never abbreviated: a bare --password is not taken for
         # --password-stdin (which would go on to read stdin), --user is no
         # --username.
-        ["create", "--username", "misaka", "--password"],
-        ["create", "--user", "misaka", "--password-stdin"],
+        ["create", "--username", "jordan", "--password"],
+        ["create", "--user", "jordan", "--password-stdin"],
     ],
 )
 async def test_a_password_cannot_be_given_as_an_argument(
@@ -278,7 +278,7 @@ async def test_on_a_terminal_the_password_is_asked_twice_and_must_match(
             target,
             "create",
             "--username",
-            "misaka",
+            "jordan",
             stdin=Terminal(),
             ask=lambda _prompt: next(answers),
         )
@@ -293,13 +293,13 @@ async def test_on_a_terminal_the_password_is_asked_twice_and_must_match(
             target,
             "create",
             "--username",
-            "misaka",
+            "jordan",
             stdin=Terminal(),
             ask=ask,
         )
-        no_terminal = await accounts(deployment, target, "create", "--username", "rei")
+        no_terminal = await accounts(deployment, target, "create", "--username", "sam")
         async with client(deployment.app) as http:
-            signed_in = await login(http, "misaka")
+            signed_in = await login(http, "jordan")
     finally:
         await deployment.engine.dispose()
 
@@ -320,7 +320,7 @@ async def test_an_unreachable_database_has_its_own_status(
         f"sqlite+aiosqlite:///{tmp_path / 'missing' / 'app.db'}", create_schema=False
     )
     try:
-        status, _out, err = await create(unreachable, target, "misaka")
+        status, _out, err = await create(unreachable, target, "jordan")
     finally:
         await unreachable.engine.dispose()
 
@@ -350,7 +350,7 @@ async def test_create_is_refused_where_password_sign_in_is_off(
                 f"{TARGET_MODULE}:operator",
                 "create",
                 "--username",
-                "misaka",
+                "jordan",
                 "--password-stdin",
             ],
             stdin=io.StringIO(f"{PASSWORD}\n"),
@@ -374,18 +374,18 @@ async def test_set_password_voids_a_reset_code_issued_before(
     try:
         async with client(deployment.app) as http:
             admin = await first_admin(http)
-            await create(deployment, target, "rei")
+            await create(deployment, target, "sam")
             users = (await http.get("/api/admin/users", headers=admin)).json()
-            rei = next(user["id"] for user in users if user["username"] == "rei")
+            sam = next(user["id"] for user in users if user["username"] == "sam")
             code = (
-                await http.post(f"/api/admin/users/{rei}/password-reset", headers=admin)
+                await http.post(f"/api/admin/users/{sam}/password-reset", headers=admin)
             ).json()["code"]
             status, _out, err = await accounts(
                 deployment,
                 target,
                 "set-password",
                 "--username",
-                "rei",
+                "sam",
                 "--password-stdin",
                 stdin=f"{NEW_PASSWORD}\n",
             )
@@ -393,7 +393,7 @@ async def test_set_password_voids_a_reset_code_issued_before(
                 "/api/auth/password-reset",
                 json={"code": code, "new_password": "yet another password"},
             )
-            signed_in = await login(http, "rei", NEW_PASSWORD)
+            signed_in = await login(http, "sam", NEW_PASSWORD)
     finally:
         await deployment.engine.dispose()
 

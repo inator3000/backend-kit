@@ -35,17 +35,17 @@ class _Payload(StrictRequestModel):
 
 
 def test_strict_request_model_rejects_unknown_fields_and_bounds_values() -> None:
-    payload = _Payload(name="  Asuka  ", tags=["one", "two"])
-    assert payload.name == "Asuka"
+    payload = _Payload(name="  Casey  ", tags=["one", "two"])
+    assert payload.name == "Casey"
 
     with pytest.raises(ValidationError, match="Extra inputs"):
-        _Payload(name="Asuka", typo=True)
+        _Payload(name="Casey", typo=True)
     with pytest.raises(ValidationError, match="too_long"):
-        _Payload(name="Asuka", tags=["one", "two", "three"])
+        _Payload(name="Casey", tags=["one", "two", "three"])
     with pytest.raises(ValidationError, match="string_too_long"):
-        _Payload(name="Asuka", tags=["x" * 9])
+        _Payload(name="Casey", tags=["x" * 9])
     with pytest.raises(ValidationError, match="value must be at most 32 JSON bytes"):
-        _Payload(name="Asuka", metadata={"payload": "x" * 30})
+        _Payload(name="Casey", metadata={"payload": "x" * 30})
 
 
 def test_bounded_metadata_factories_validate_their_contract() -> None:

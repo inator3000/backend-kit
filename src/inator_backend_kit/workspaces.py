@@ -626,7 +626,7 @@ def make_personal_workspace_provisioner(
     """Build an idempotent after-registration personal workspace hook.
 
     A new personal workspace is named by ``name_fn(user)``, by default
-    :func:`default_personal_workspace_name` ("asuka's home"), so a
+    :func:`default_personal_workspace_name` ("casey's home"), so a
     workspace switcher shared with others tells them apart. An existing
     workspace keeps its name: the hook never renames one.
     """

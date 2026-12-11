@@ -163,7 +163,7 @@ async def deployment(tmp_path: Path) -> AsyncIterator[Deployment]:
         await deployed.engine.dispose()
 
 
-async def add_user(deployment: Deployment, username: str = "asuka") -> UUID:
+async def add_user(deployment: Deployment, username: str = "casey") -> UUID:
     async with deployment.sessions() as db:
         user = User(username=username, password_hash=PASSWORD_HASH)
         db.add(user)
@@ -201,7 +201,7 @@ def browser(app: FastAPI) -> AsyncClient:
     )
 
 
-async def login(client: AsyncClient, password: str, username: str = "asuka"):
+async def login(client: AsyncClient, password: str, username: str = "casey"):
     return await client.post(
         "/auth/login",
         json={"username": username, "password": password},
@@ -262,7 +262,7 @@ async def test_other_sessions_end_and_the_calling_session_keeps_working(
     deployment: Deployment,
 ) -> None:
     user_id = await add_user(deployment)
-    await add_user(deployment, "misaka")
+    await add_user(deployment, "jordan")
     await add_api_token(deployment, user_id)
     async with (
         browser(deployment.app) as laptop,
@@ -272,7 +272,7 @@ async def test_other_sessions_end_and_the_calling_session_keeps_working(
     ):
         laptop_token = await sign_in(laptop)
         phone_token = await sign_in(phone)
-        other_response = await login(someone_else, PASSWORD, username="misaka")
+        other_response = await login(someone_else, PASSWORD, username="jordan")
         other_token = other_response.json()["access_token"]
 
         assert (await change_password(laptop, laptop_token)).status_code == 204

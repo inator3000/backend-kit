@@ -128,7 +128,7 @@ async def sign_up(
             http.headers["X-Timezone"] = time_zone
         response = await http.post(
             "/api/auth/register",
-            json={"username": "misaka", "password": PASSWORD, "invite_code": BOOTSTRAP_CODE, **body},
+            json={"username": "jordan", "password": PASSWORD, "invite_code": BOOTSTRAP_CODE, **body},
         )
         assert response.status_code == 200, response.text
         headers = bearer(response)
@@ -156,7 +156,7 @@ async def test_an_invited_account_starts_with_its_browsers_locale(tmp_path):
         code = (await http.post("/api/invites", json={}, headers=admin)).json()["code"]
     async with browser(sso, "en-US", "203.0.113.77") as http:
         response = await http.post(
-            "/api/auth/register", json={"username": "rei", "password": PASSWORD, "invite_code": code}
+            "/api/auth/register", json={"username": "sam", "password": PASSWORD, "invite_code": code}
         )
         assert response.status_code == 200, response.text
         user = await account_id(http, bearer(response))
@@ -168,7 +168,7 @@ async def test_an_account_made_by_its_first_sso_sign_in_starts_with_its_browsers
     async with browser(sso, None) as http:
         await first_admin(http)
     async with browser(sso, "en-US,en;q=0.8") as http:
-        landed = await sso_round_trip(http, sso.idp, subject="n", preferred_username="Rei")
+        landed = await sso_round_trip(http, sso.idp, subject="n", preferred_username="Sam")
         assert landed.status_code == 303, landed.text
         refreshed = await http.post("/api/auth/refresh")
         assert refreshed.status_code == 200, refreshed.text
@@ -187,7 +187,7 @@ async def test_a_malformed_locale_in_the_sign_up_is_refused_and_no_account_is_ma
     async with browser(sso, "en-US") as http:
         response = await http.post(
             "/api/auth/register",
-            json={"username": "misaka", "password": PASSWORD, "invite_code": BOOTSTRAP_CODE,
+            json={"username": "jordan", "password": PASSWORD, "invite_code": BOOTSTRAP_CODE,
                   "locale": "<script>"},
         )
     assert response.status_code == 422
@@ -256,6 +256,6 @@ async def test_an_application_without_preferences_signs_up_as_before(tmp_path):
     async with browser(sso, "en-US") as http:
         response = await http.post(
             "/api/auth/register",
-            json={"username": "misaka", "password": PASSWORD, "invite_code": BOOTSTRAP_CODE, "locale": "en-US"},
+            json={"username": "jordan", "password": PASSWORD, "invite_code": BOOTSTRAP_CODE, "locale": "en-US"},
         )
     assert response.status_code == 200, response.text

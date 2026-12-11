@@ -77,7 +77,7 @@ async def api(tmp_path: Path):
         await connection.run_sync(Base.metadata.create_all)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     async with sessions() as db:
-        user = User(username="asuka", password_hash="unused")
+        user = User(username="casey", password_hash="unused")
         db.add(user)
         await db.flush()
         # A row as an application's migration leaves it: scopes NULL.

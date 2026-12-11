@@ -268,6 +268,6 @@ async def test_a_first_account_made_from_the_command_line_spends_the_invite(data
         rules=AccountRules(user_model=User), session_factory=sessions, invite_model=InviteCode
     )
 
-    await operator.create("misaka", "correct horse battery")
+    await operator.create("jordan", "correct horse battery")
 
     assert await read_bootstrap_invite(url) is None

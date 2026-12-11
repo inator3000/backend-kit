@@ -79,9 +79,9 @@ async def test_removing_the_password_and_unlinking_at_once_leave_a_way_in(tmp_pa
         try:
             async with sso.client() as http:
                 admin = await first_admin(http)
-            user = await invited(sso, admin, "asuka")
+            user = await invited(sso, admin, "casey")
             async with sso.client() as http:
-                await link(http, user, sso.idp, subject="asuka-sub")
+                await link(http, user, sso.idp, subject="casey-sub")
                 methods = (await http.get("/api/auth/sign-in-methods", headers=user)).json()
             [identity] = methods["identities"]
             assert methods["can_remove_password"] is True and identity["can_unlink"] is True
@@ -106,7 +106,7 @@ async def test_removing_the_password_and_unlinking_at_once_leave_a_way_in(tmp_pa
             removed, unlinked = await asyncio.gather(remove_password(), unlink())
             async with sso.sessions() as db:
                 account = (
-                    await db.execute(select(User).where(User.username == "asuka"))
+                    await db.execute(select(User).where(User.username == "casey"))
                 ).scalar_one()
                 identities = (
                     await db.execute(

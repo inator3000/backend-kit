@@ -157,7 +157,7 @@ async def _api(
             await connection.run_sync(Base.metadata.create_all)
         seed = async_sessionmaker(engine, expire_on_commit=False)
         async with seed() as db:
-            user = User(username="asuka", password_hash="x")
+            user = User(username="casey", password_hash="x")
             stranger = User(username="mari", password_hash="x")
             db.add_all([user, stranger])
             db.add_all(

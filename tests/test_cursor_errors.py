@@ -67,7 +67,7 @@ async def test_a_refused_cursor_answers_400_with_its_code(cursor: str, code: str
     assert good.json() == {"after": 7}
 
 
-# Netrun #87 / movie #86 (Rei): the 400 the handler answers was in no route's
+# Netrun #87 / movie #86: the 400 the handler answers was in no route's
 # contract, so a client generated from the document had no case for its codes.
 def test_a_cursor_route_documents_every_code_the_handler_answers() -> None:
     from inator_backend_kit import (

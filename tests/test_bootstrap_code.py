@@ -46,7 +46,7 @@ async def test_a_code_of_the_longest_accepted_length_registers_the_first_account
     )
     try:
         async with running(deployment), client(deployment.app) as http:
-            response = await register(http, "misaka", longest)
+            response = await register(http, "jordan", longest)
     finally:
         await deployment.engine.dispose()
 
@@ -92,7 +92,7 @@ async def test_an_unclaimed_install_refuses_a_code_too_short_to_stand_guessing(
                 pass
         # Where the startup check does not run, the code still opens nothing.
         async with client(deployment.app) as http:
-            response = await register(http, "misaka", code)
+            response = await register(http, "jordan", code)
     finally:
         await deployment.engine.dispose()
 
@@ -131,14 +131,14 @@ async def test_the_first_account_is_the_admin_and_later_ones_are_not(
     deployment = await deploy(sqlite_url(tmp_path))
     try:
         async with running(deployment), client(deployment.app) as http:
-            wrong = await register(http, "misaka", "not-the-code")
-            no_code = await register(http, "misaka")
+            wrong = await register(http, "jordan", "not-the-code")
+            no_code = await register(http, "jordan")
             mode = (await http.get("/api/auth/registration")).json()
             admin = await first_admin(http)
             me = await http.get("/api/auth/me", headers=admin)
             code = (await http.post("/api/invites", json={}, headers=admin)).json()["code"]
             async with client(deployment.app, "203.0.113.30") as guest:
-                second = await register(guest, "rei", code)
+                second = await register(guest, "sam", code)
                 second_me = await guest.get("/api/auth/me", headers=bearer(second))
 
         assert wrong.status_code == 400
@@ -158,7 +158,7 @@ async def test_the_code_is_ignored_once_a_user_exists(tmp_path: Path) -> None:
         async with running(deployment), client(deployment.app) as http:
             await first_admin(http)
             async with client(deployment.app, "203.0.113.31") as guest:
-                reused = await register(guest, "rei", BOOTSTRAP_CODE)
+                reused = await register(guest, "sam", BOOTSTRAP_CODE)
                 mode = (await guest.get("/api/auth/registration")).json()["mode"]
 
         assert reused.status_code == 400
@@ -218,7 +218,7 @@ async def test_neither_the_code_nor_a_link_reaches_the_logs(
     deployment = await deploy(url, create_schema=False)
     try:
         async with running(deployment), client(deployment.app) as http:
-            await register(http, "misaka", BOOTSTRAP_CODE[:-1])
+            await register(http, "jordan", BOOTSTRAP_CODE[:-1])
             await first_admin(http)
     finally:
         await deployment.engine.dispose()

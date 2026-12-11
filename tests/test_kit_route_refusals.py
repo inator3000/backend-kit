@@ -136,7 +136,7 @@ def _client(deployment: Deployment, *, origin: str | None = ORIGIN) -> AsyncClie
 
 async def _sign_in(client: AsyncClient) -> dict[str, str]:
     answer = await client.post(
-        "/api/auth/login", json={"username": "asuka", "password": PASSWORD}
+        "/api/auth/login", json={"username": "casey", "password": PASSWORD}
     )
     assert answer.status_code == 200, answer.text
     return {"Authorization": f"Bearer {answer.json()['access_token']}"}
@@ -160,14 +160,14 @@ class _Refusal:
 async def _login_with_a_wrong_password(deployment: Deployment) -> Response:
     async with _client(deployment) as tab:
         return await tab.post(
-            "/api/auth/login", json={"username": "asuka", "password": "a wrong guess"}
+            "/api/auth/login", json={"username": "casey", "password": "a wrong guess"}
         )
 
 
 async def _login_from_another_origin(deployment: Deployment) -> Response:
     async with _client(deployment, origin="https://elsewhere.test") as tab:
         return await tab.post(
-            "/api/auth/login", json={"username": "asuka", "password": PASSWORD}
+            "/api/auth/login", json={"username": "casey", "password": PASSWORD}
         )
 
 
@@ -175,12 +175,12 @@ async def _login_twice(deployment: Deployment) -> Response:
     async with _client(deployment) as tab:
         await _sign_in(tab)
         return await tab.post(
-            "/api/auth/login", json={"username": "asuka", "password": PASSWORD}
+            "/api/auth/login", json={"username": "casey", "password": PASSWORD}
         )
 
 
 def _registration() -> dict[str, str]:
-    return {"username": "rei", "password": PASSWORD, "invite_code": "NOPE-NOPE-NOPE"}
+    return {"username": "sam", "password": PASSWORD, "invite_code": "NOPE-NOPE-NOPE"}
 
 
 async def _register_with_an_unknown_invite(deployment: Deployment) -> Response:
@@ -201,14 +201,14 @@ async def _register_a_taken_username(deployment: Deployment) -> Response:
         ).json()
         return await tab.post(
             "/api/auth/register",
-            json={"username": " Asuka ", "password": PASSWORD, "invite_code": invite["code"]},
+            json={"username": " Casey ", "password": PASSWORD, "invite_code": invite["code"]},
         )
 
 
 async def _register_an_unusable_username(deployment: Deployment) -> Response:
     async with _client(deployment) as tab:
         return await tab.post(
-            "/api/auth/register", json={**_registration(), "username": "-rei-"}
+            "/api/auth/register", json={**_registration(), "username": "-sam-"}
         )
 
 
@@ -366,11 +366,11 @@ async def _update_the_profile_after_the_budget(deployment: Deployment) -> Respon
 
 async def _take_another_accounts_email(deployment: Deployment) -> Response:
     async with deployment.sessions() as db:
-        db.add(User(username="rei", password_hash=PASSWORD_HASH, email="rei@example.test"))
+        db.add(User(username="sam", password_hash=PASSWORD_HASH, email="sam@example.test"))
         await db.commit()
     async with _client(deployment) as tab:
         return await tab.patch(
-            "/api/auth/me", json={"email": "rei@example.test"}, headers=await _sign_in(tab)
+            "/api/auth/me", json={"email": "sam@example.test"}, headers=await _sign_in(tab)
         )
 
 

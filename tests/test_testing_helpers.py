@@ -58,7 +58,7 @@ async def test_the_async_engine_refuses_an_orphan(tmp_path: Path) -> None:
         await engine.dispose()
 
 
-# Movie #87 (Rei): file test databases synced every commit to disk; movie's
+# Movie #87: file test databases synced every commit to disk; movie's
 # backend suite took 30-45 s instead of 14 s. A test database is thrown away,
 # so a commit need not survive a power cut.
 def test_the_sync_engine_does_not_wait_for_the_disk(tmp_path: Path) -> None:
@@ -154,11 +154,11 @@ async def test_the_client_signs_in_through_the_browser_session_origin_check(
     try:
         await add_user(deployment)
         async with asgi_client(deployment.app, origin=ORIGIN) as client:
-            headers = await sign_in(client, "asuka", PASSWORD)
+            headers = await sign_in(client, "casey", PASSWORD)
             me = await client.get("/api/auth/me", headers=headers)
         async with asgi_client(deployment.app, origin="https://elsewhere.test") as foreign:
             with pytest.raises(AssertionError, match="sign-in failed: 403"):
-                await sign_in(foreign, "asuka", PASSWORD)
+                await sign_in(foreign, "casey", PASSWORD)
     finally:
         await deployment.engine.dispose()
 

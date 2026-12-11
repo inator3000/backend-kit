@@ -166,7 +166,7 @@ async def test_a_code_in_the_old_short_format_still_redeems(
     await add_invite(deployment, "WI-7HX9-AS")
 
     async with peer(deployment.app) as client:
-        response = await register(client, "WI-7HX9-AS", "asuka")
+        response = await register(client, "WI-7HX9-AS", "casey")
 
     assert response.status_code == 200, response.text
     assert await invite_used_by(deployment, "WI-7HX9-AS") is not None
@@ -178,7 +178,7 @@ async def test_a_new_code_carries_sixty_bits_and_redeems(
 ) -> None:
     await add_invite(deployment, "WI-7HX9-AS")
     async with peer(deployment.app, "203.0.113.1") as inviter:
-        signed_up = await register(inviter, "WI-7HX9-AS", "asuka")
+        signed_up = await register(inviter, "WI-7HX9-AS", "casey")
         token = signed_up.json()["access_token"]
         created = await inviter.post(
             "/invites",
@@ -193,7 +193,7 @@ async def test_a_new_code_carries_sixty_bits_and_redeems(
     assert re.fullmatch(rf"WI-{letter}{{4}}-{letter}{{4}}-{letter}{{4}}", code), code
 
     async with peer(deployment.app, "203.0.113.2") as invitee:
-        redeemed = await register(invitee, code, "misaka")
+        redeemed = await register(invitee, code, "jordan")
     assert redeemed.status_code == 200, redeemed.text
     assert await invite_used_by(deployment, code) is not None
 
@@ -218,7 +218,7 @@ async def test_a_kit_code_redeems_despite_case_and_surrounding_spaces(
     await add_invite(deployment, stored)
 
     async with peer(deployment.app) as client:
-        response = await register(client, typed, "asuka")
+        response = await register(client, typed, "casey")
 
     assert response.status_code == 200, response.text
     assert await invite_used_by(deployment, stored) is not None
@@ -232,9 +232,9 @@ async def test_a_code_the_kit_did_not_generate_still_matches_case_exactly(
     await add_invite(deployment, "Xq3-bootstrap_Code")
 
     async with peer(deployment.app, "203.0.113.1") as client:
-        wrong_case = await register(client, "xq3-bootstrap_code", "asuka")
+        wrong_case = await register(client, "xq3-bootstrap_code", "casey")
     async with peer(deployment.app, "203.0.113.2") as client:
-        exact = await register(client, " Xq3-bootstrap_Code ", "misaka")
+        exact = await register(client, " Xq3-bootstrap_Code ", "jordan")
 
     assert wrong_case.status_code == 400
     assert exact.status_code == 200, exact.text
@@ -282,13 +282,13 @@ async def test_wrong_codes_from_many_addresses_spend_a_shared_budget(
         # refused too and stays unused: a 429 for wrong codes next to a 200
         # for the right one would let guessing go on.
         async with peer(deployment.app, "192.0.2.50") as invitee:
-            held_off = await register(invitee, "WI-LIVE-CODE-AAAA", "misaka")
+            held_off = await register(invitee, "WI-LIVE-CODE-AAAA", "jordan")
         assert held_off.status_code == 429
         assert await invite_used_by(deployment, "WI-LIVE-CODE-AAAA") is None
 
         clock[0] += 500
         async with peer(deployment.app, "192.0.2.50") as invitee:
-            redeemed = await register(invitee, "WI-LIVE-CODE-AAAA", "misaka")
+            redeemed = await register(invitee, "WI-LIVE-CODE-AAAA", "jordan")
         assert redeemed.status_code == 200, redeemed.text
     finally:
         await deployment.engine.dispose()

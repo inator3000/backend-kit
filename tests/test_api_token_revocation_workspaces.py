@@ -140,7 +140,7 @@ async def test_tokens_in_every_workspace_are_revoked(
             await connection.run_sync(Base.metadata.create_all)
         seed = async_sessionmaker(engine, expire_on_commit=False)
         async with seed() as db:
-            user = User(username="asuka", password_hash=PASSWORD_HASH)
+            user = User(username="casey", password_hash=PASSWORD_HASH)
             db.add_all(
                 [
                     user,
@@ -198,7 +198,7 @@ async def test_tokens_in_every_workspace_are_revoked(
             headers={"Origin": ORIGIN},
         ) as tab:
             signed_in = await tab.post(
-                "/auth/login", json={"username": "asuka", "password": PASSWORD}
+                "/auth/login", json={"username": "casey", "password": PASSWORD}
             )
             assert signed_in.status_code == 200, signed_in.text
             bearer = {"Authorization": f"Bearer {signed_in.json()['access_token']}"}

@@ -84,7 +84,7 @@ REFUSED = [
         ["body", "name"],
         "text_not_single_line",
     ),
-    ("post", "/invites", {"note": "for\x00rei"}, ["body", "note"], "text_unstorable"),
+    ("post", "/invites", {"note": "for\x00sam"}, ["body", "note"], "text_unstorable"),
     (
         "post",
         "/invites",
@@ -148,7 +148,7 @@ async def deploy_text_routes(url: str, **engine_options: Any) -> TextDeployment:
     app.include_router(bundle.tokens_router)
     app.include_router(bundle.invites_router)
     async with sessions() as db:
-        db.add(User(username="asuka", password_hash=PASSWORD_HASH))
+        db.add(User(username="casey", password_hash=PASSWORD_HASH))
         await db.commit()
     return TextDeployment(app=app, engine=engine, sessions=sessions)
 
@@ -194,7 +194,7 @@ async def assert_single_line_text_is_stored(deployment: TextDeployment) -> None:
         headers = {"Authorization": f"Bearer {await sign_in(tab)}"}
         profile = await tab.patch(
             "/auth/me",
-            json={"locale": "uk", "email": "asuka@example.test"},
+            json={"locale": "uk", "email": "casey@example.test"},
             headers=headers,
         )
         token = await tab.post(
@@ -208,7 +208,7 @@ async def assert_single_line_text_is_stored(deployment: TextDeployment) -> None:
     assert invite.status_code in (200, 201), invite.text
     async with deployment.sessions() as db:
         user = (await db.execute(select(User))).scalar_one()
-        assert (user.email, user.locale) == ("asuka@example.test", "uk")
+        assert (user.email, user.locale) == ("casey@example.test", "uk")
         assert (await db.execute(select(ApiToken.name))).scalar_one() == "Ноутбук — CLI"
 
 

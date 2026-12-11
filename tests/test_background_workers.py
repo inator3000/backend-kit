@@ -508,7 +508,7 @@ async def test_stop_lets_a_draining_job_finish_its_run(drain: bool) -> None:
 
 @pytest.mark.asyncio
 async def test_stop_timeout_bounds_a_draining_job() -> None:
-    # Rei #68: the timeout stays the hard bound; past it stop() returns with
+    # backend-kit #68: the timeout stays the hard bound; past it stop() returns with
     # the run still going (the loop's teardown then cancels it).
     started = asyncio.Event()
     proceed = asyncio.Event()

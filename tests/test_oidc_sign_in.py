@@ -37,11 +37,11 @@ async def _ready(tmp_path, **options):
 async def test_a_linked_identity_signs_its_account_in(tmp_path):
     sso, admin = await _ready(tmp_path)
     async with sso.client() as http:
-        assert (await link(http, admin, sso.idp, subject="misaka-sub")).status_code == 303
+        assert (await link(http, admin, sso.idp, subject="jordan-sub")).status_code == 303
     async with sso.client() as browser:
-        done = await sso_round_trip(browser, sso.idp, subject="misaka-sub")
+        done = await sso_round_trip(browser, sso.idp, subject="jordan-sub")
         assert landing(done) == ("/", {})
-        assert (await refreshed_user(browser))["username"] == "misaka"
+        assert (await refreshed_user(browser))["username"] == "jordan"
 
 
 async def test_the_next_path_is_kept_only_when_it_is_same_origin(tmp_path):
@@ -66,19 +66,19 @@ async def test_an_unknown_identity_is_refused_while_auto_registration_is_off(tmp
 async def test_an_email_match_never_joins_an_existing_account(tmp_path):
     sso, admin = await _ready(tmp_path, registration=True)
     async with sso.client() as http:
-        await http.patch("/api/auth/me", json={"email": "misaka@example.org"}, headers=admin)
+        await http.patch("/api/auth/me", json={"email": "jordan@example.org"}, headers=admin)
     async with sso.client() as browser:
         done = await sso_round_trip(
-            browser, sso.idp, subject="other", email="misaka@example.org",
-            preferred_username="misaka",
+            browser, sso.idp, subject="other", email="jordan@example.org",
+            preferred_username="jordan",
         )
         assert landing(done)[0] == "/"
         me = await refreshed_user(browser)
-    # A new account: not misaka, no password, and without the taken address.
-    assert me["username"] == "misaka-2"
+    # A new account: not jordan, no password, and without the taken address.
+    assert me["username"] == "jordan-2"
     assert me["email"] is None
     async with sso.sessions() as db:
-        new = (await db.execute(select(User).where(User.username == "misaka-2"))).scalar_one()
+        new = (await db.execute(select(User).where(User.username == "jordan-2"))).scalar_one()
         assert new.password_hash == ""
 
 
@@ -86,9 +86,9 @@ async def test_auto_registration_makes_an_account_without_a_password(tmp_path):
     sso, admin = await _ready(tmp_path, registration=True)
     async with sso.client() as browser:
         await sso_round_trip(browser, sso.idp, subject="n", preferred_username="Rei Ayanami",
-                             email="rei@example.org")
+                             email="sam@example.org")
         me = await refreshed_user(browser)
-        assert (me["username"], me["email"]) == ("rei-ayanami", "rei@example.org")
+        assert (me["username"], me["email"]) == ("rei-ayanami", "sam@example.org")
         # No password signs it in, the empty one included.
         for password in ("", PASSWORD):
             refused = await browser.post("/api/auth/login", json={"username": "rei-ayanami", "password": password or "x"})
@@ -264,7 +264,7 @@ async def test_auto_registration_turns_a_cyrillic_name_into_a_latin_username(tmp
 async def test_the_first_account_is_never_made_by_sign_on(tmp_path):
     sso = await deploy(tmp_path, registration=True)
     async with sso.client() as browser:
-        done = await sso_round_trip(browser, sso.idp, subject="first", preferred_username="misaka")
+        done = await sso_round_trip(browser, sso.idp, subject="first", preferred_username="jordan")
         assert landing(done) == ("/login", {"sso_error": "registration_unavailable"})
         assert await refreshed_user(browser) is None
     async with sso.sessions() as db:

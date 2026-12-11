@@ -112,7 +112,7 @@ def test_an_unreadable_switch_refuses_to_start(monkeypatch: pytest.MonkeyPatch) 
     assert api_docs_enabled({"ENABLE_API_DOCS": " "}) is False
 
 
-# Health #111 (Rei): FastAPI's pages load swagger-ui-dist@5 and redoc@2, floating
+# Health #111: FastAPI's pages load swagger-ui-dist@5 and redoc@2, floating
 # majors without Subresource Integrity, under a policy that runs scripts from
 # the CDN on the application's origin. Docs are on by default fleet-wide.
 @pytest.mark.asyncio

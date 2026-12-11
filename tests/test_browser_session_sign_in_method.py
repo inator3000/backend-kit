@@ -90,10 +90,10 @@ async def test_registration_and_password_login_are_password_sessions(tmp_path):
 async def test_single_sign_on_names_the_provider(tmp_path):
     sso, admin = await _ready(tmp_path)
     async with sso.client() as http:
-        assert (await link(http, admin, sso.idp, subject="misaka-sub")).status_code == 303
+        assert (await link(http, admin, sso.idp, subject="jordan-sub")).status_code == 303
     async with sso.client("192.0.2.33") as browser:
         browser.headers["User-Agent"] = EDGE_MAC
-        await sso_round_trip(browser, sso.idp, subject="misaka-sub")
+        await sso_round_trip(browser, sso.idp, subject="jordan-sub")
         sessions = await _sessions(browser, await _refreshed(browser))
     this = next(one for one in sessions if one["current"])
     other = next(one for one in sessions if not one["current"])
@@ -104,10 +104,10 @@ async def test_single_sign_on_names_the_provider(tmp_path):
 async def test_an_sso_session_has_its_browser_before_any_refresh(tmp_path):
     sso, admin = await _ready(tmp_path)
     async with sso.client() as http:
-        await link(http, admin, sso.idp, subject="misaka-sub")
+        await link(http, admin, sso.idp, subject="jordan-sub")
     async with sso.client("192.0.2.34") as browser:
         browser.headers["User-Agent"] = EDGE_MAC
-        await sso_round_trip(browser, sso.idp, subject="misaka-sub")
+        await sso_round_trip(browser, sso.idp, subject="jordan-sub")
     async with sso.client() as http:
         sessions = await _sessions(http, admin)
     sso_session = next(one for one in sessions if one["auth_method"] == "sso")
@@ -117,7 +117,7 @@ async def test_an_sso_session_has_its_browser_before_any_refresh(tmp_path):
 async def test_an_auto_registered_account_signed_in_by_sso(tmp_path):
     sso, _admin = await _ready(tmp_path, registration=True)
     async with sso.client() as browser:
-        await sso_round_trip(browser, sso.idp, subject="n", preferred_username="rei")
+        await sso_round_trip(browser, sso.idp, subject="n", preferred_username="sam")
         (session,) = await _sessions(browser, await _refreshed(browser))
     assert _method(session) == ("sso", "Authentik")
 
@@ -125,9 +125,9 @@ async def test_an_auto_registered_account_signed_in_by_sso(tmp_path):
 async def test_a_refresh_keeps_how_the_session_signed_in(tmp_path):
     sso, admin = await _ready(tmp_path)
     async with sso.client() as http:
-        await link(http, admin, sso.idp, subject="misaka-sub")
+        await link(http, admin, sso.idp, subject="jordan-sub")
     async with sso.client() as browser:
-        await sso_round_trip(browser, sso.idp, subject="misaka-sub")
+        await sso_round_trip(browser, sso.idp, subject="jordan-sub")
         for _ in range(3):
             headers = await _refreshed(browser)
         sessions = await _sessions(browser, headers)
@@ -141,7 +141,7 @@ async def test_a_refresh_keeps_how_the_session_signed_in(tmp_path):
 async def test_an_older_session_or_an_unknown_method_lists_none(tmp_path):
     sso, admin = await _ready(tmp_path)
     async with sso.client("198.51.100.20") as phone:
-        login = await phone.post("/api/auth/login", json={"username": "misaka", "password": PASSWORD})
+        login = await phone.post("/api/auth/login", json={"username": "jordan", "password": PASSWORD})
         assert login.status_code == 200
     async with sso.sessions() as db:
         # One from before the columns existed, one written by a later kit.
@@ -200,8 +200,8 @@ async def test_a_provider_name_longer_than_the_column_is_cut_to_fit(tmp_path):
     assert len(label) > 64
     sso, admin = await _ready(tmp_path, label=label)
     async with sso.client() as http:
-        await link(http, admin, sso.idp, subject="misaka-sub")
+        await link(http, admin, sso.idp, subject="jordan-sub")
     async with sso.client() as browser:
-        await sso_round_trip(browser, sso.idp, subject="misaka-sub")
+        await sso_round_trip(browser, sso.idp, subject="jordan-sub")
         sessions = await _sessions(browser, await _refreshed(browser))
     assert _method(next(one for one in sessions if one["current"])) == ("sso", label[:64])

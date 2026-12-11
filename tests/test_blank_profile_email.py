@@ -24,7 +24,7 @@ async def test_accounts_that_send_a_blank_email_register_and_update(
     async with d.running(deployment), d.client(deployment.app) as http:
         admin = await d.first_admin(http)
         bob = await d.invited_user(deployment, admin, "bob")
-        for name, headers in (("misaka", admin), ("bob", bob)):
+        for name, headers in (("jordan", admin), ("bob", bob)):
             async with d.client(
                 deployment.app, f"203.0.113.{20 + len(answers)}"
             ) as own:

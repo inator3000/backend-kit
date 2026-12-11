@@ -64,17 +64,17 @@ async def rows(http: Any, admin: dict[str, str]) -> dict[str, dict[str, Any]]:
 @pytest.mark.asyncio
 async def test_an_admin_cannot_take_their_own_admin_role(deployment: Deployment) -> None:
     async with client(deployment.app) as http:
-        misaka = await first_admin(http)
-        await invited_user(deployment, misaka, "rei")
-        ids = {name: row["id"] for name, row in (await rows(http, misaka)).items()}
-        await http.patch(f"/api/admin/users/{ids['rei']}", json={"is_admin": True}, headers=misaka)
+        jordan = await first_admin(http)
+        await invited_user(deployment, jordan, "sam")
+        ids = {name: row["id"] for name, row in (await rows(http, jordan)).items()}
+        await http.patch(f"/api/admin/users/{ids['sam']}", json={"is_admin": True}, headers=jordan)
         own = await http.patch(
-            f"/api/admin/users/{ids['misaka']}", json={"is_admin": False}, headers=misaka
+            f"/api/admin/users/{ids['jordan']}", json={"is_admin": False}, headers=jordan
         )
-        async with client(deployment.app, "203.0.113.51") as rei_client:
-            rei = bearer(await login(rei_client, "rei"))
-            by_another = await rei_client.patch(
-                f"/api/admin/users/{ids['misaka']}", json={"is_admin": False}, headers=rei
+        async with client(deployment.app, "203.0.113.51") as sam_client:
+            sam = bearer(await login(sam_client, "sam"))
+            by_another = await sam_client.patch(
+                f"/api/admin/users/{ids['jordan']}", json={"is_admin": False}, headers=sam
             )
 
     # Another admin exists, so it is not the last-admin rule: it is one's own.
@@ -92,14 +92,14 @@ async def test_each_row_says_what_the_admin_may_do_to_it_and_why_not(
     deployment: Deployment,
 ) -> None:
     async with client(deployment.app) as http:
-        misaka = await first_admin(http)
-        await invited_user(deployment, misaka, "rei")
-        await invited_user(deployment, misaka, "shinji")
-        ids = {name: row["id"] for name, row in (await rows(http, misaka)).items()}
-        await http.post(f"/api/admin/users/{ids['shinji']}/disable", headers=misaka)
-        listed = await rows(http, misaka)
+        jordan = await first_admin(http)
+        await invited_user(deployment, jordan, "sam")
+        await invited_user(deployment, jordan, "shinji")
+        ids = {name: row["id"] for name, row in (await rows(http, jordan)).items()}
+        await http.post(f"/api/admin/users/{ids['shinji']}/disable", headers=jordan)
+        listed = await rows(http, jordan)
 
-    assert flags(listed["misaka"]) == {
+    assert flags(listed["jordan"]) == {
         "can_disable": False,
         "can_delete": False,
         "can_change_admin": False,
@@ -112,7 +112,7 @@ async def test_each_row_says_what_the_admin_may_do_to_it_and_why_not(
             "reset_password": OWN_PASSWORD_RESET_REASON,
         },
     }
-    assert flags(listed["rei"]) == {
+    assert flags(listed["sam"]) == {
         "can_disable": True,
         "can_delete": False,
         "can_change_admin": True,
@@ -140,17 +140,17 @@ async def test_with_a_deletion_policy_only_ones_own_account_cannot_be_deleted(
     deployed = await deploy(sqlite_url(tmp_path), delete_user_fn=delete)
     try:
         async with running(deployed), client(deployed.app) as http:
-            misaka = await first_admin(http)
-            await invited_user(deployed, misaka, "rei")
-            listed = await rows(http, misaka)
+            jordan = await first_admin(http)
+            await invited_user(deployed, jordan, "sam")
+            listed = await rows(http, jordan)
     finally:
         await deployed.engine.dispose()
 
-    assert (listed["misaka"]["can_delete"], listed["misaka"]["reasons"]["delete"]) == (
+    assert (listed["jordan"]["can_delete"], listed["jordan"]["reasons"]["delete"]) == (
         False,
         OWN_ACCOUNT_REASON,
     )
-    assert (listed["rei"]["can_delete"], listed["rei"]["reasons"]["delete"]) == (True, None)
+    assert (listed["sam"]["can_delete"], listed["sam"]["reasons"]["delete"]) == (True, None)
 
 
 @pytest.mark.asyncio
@@ -158,16 +158,16 @@ async def test_a_command_answers_the_changed_row_with_its_flags(
     deployment: Deployment,
 ) -> None:
     async with client(deployment.app) as http:
-        misaka = await first_admin(http)
-        await invited_user(deployment, misaka, "rei")
-        ids = {name: row["id"] for name, row in (await rows(http, misaka)).items()}
-        disabled = await http.post(f"/api/admin/users/{ids['rei']}/disable", headers=misaka)
-        enabled = await http.post(f"/api/admin/users/{ids['rei']}/enable", headers=misaka)
+        jordan = await first_admin(http)
+        await invited_user(deployment, jordan, "sam")
+        ids = {name: row["id"] for name, row in (await rows(http, jordan)).items()}
+        disabled = await http.post(f"/api/admin/users/{ids['sam']}/disable", headers=jordan)
+        enabled = await http.post(f"/api/admin/users/{ids['sam']}/enable", headers=jordan)
         promoted = await http.patch(
-            f"/api/admin/users/{ids['rei']}", json={"is_admin": True}, headers=misaka
+            f"/api/admin/users/{ids['sam']}", json={"is_admin": True}, headers=jordan
         )
         own = await http.patch(
-            f"/api/admin/users/{ids['misaka']}", json={"is_admin": True}, headers=misaka
+            f"/api/admin/users/{ids['jordan']}", json={"is_admin": True}, headers=jordan
         )
 
     assert disabled.json()["disabled"] is True
@@ -193,27 +193,27 @@ def test_the_last_enabled_admin_cannot_lose_the_role_be_disabled_or_deleted() ->
     listed = {
         row.username: row
         for row in admin_user_rows(
-            [_user("misaka", admin=True), _user("rei", admin=True, disabled=True), _user("shinji")],
+            [_user("jordan", admin=True), _user("sam", admin=True, disabled=True), _user("shinji")],
             actor_id="cli",
             deletes=True,
         )
     }
 
-    assert listed["misaka"].reasons == AdminUserReasonsOut(
+    assert listed["jordan"].reasons == AdminUserReasonsOut(
         disable=LAST_ADMIN_REASON, delete=LAST_ADMIN_REASON, change_admin=LAST_ADMIN_REASON
     )
-    assert (listed["misaka"].can_disable, listed["misaka"].can_delete, listed["misaka"].can_change_admin) == (
+    assert (listed["jordan"].can_disable, listed["jordan"].can_delete, listed["jordan"].can_change_admin) == (
         False,
         False,
         False,
     )
-    assert listed["rei"].can_change_admin is True
+    assert listed["sam"].can_change_admin is True
     assert listed["shinji"].can_change_admin is True
 
 
 def test_two_enabled_admins_are_not_the_last() -> None:
     listed = admin_user_rows(
-        [_user("misaka", admin=True), _user("rei", admin=True)], actor_id="cli", deletes=True
+        [_user("jordan", admin=True), _user("sam", admin=True)], actor_id="cli", deletes=True
     )
 
     assert [row.can_change_admin for row in listed] == [True, True]
@@ -236,11 +236,11 @@ async def test_the_applications_hook_words_each_row(tmp_path: Path) -> None:
     deployed = await deploy(sqlite_url(tmp_path), admin_user_row_fn=thing_rows)
     try:
         async with running(deployed), client(deployed.app) as http:
-            misaka = await first_admin(http)
-            await invited_user(deployed, misaka, "rei")
-            listed = await rows(http, misaka)
+            jordan = await first_admin(http)
+            await invited_user(deployed, jordan, "sam")
+            listed = await rows(http, jordan)
             disabled = await http.post(
-                f"/api/admin/users/{listed['rei']['id']}/disable", headers=misaka
+                f"/api/admin/users/{listed['sam']['id']}/disable", headers=jordan
             )
     finally:
         await deployed.engine.dispose()
@@ -252,8 +252,8 @@ async def test_the_applications_hook_words_each_row(tmp_path: Path) -> None:
         "Thinginator doesn’t delete accounts: disable it instead"
     )
     # The kit's own flags stay under the hook's word.
-    assert listed["misaka"]["reasons"]["disable"] == OWN_ACCOUNT_REASON
-    assert set(seen) == {listed["misaka"]["id"]}
+    assert listed["jordan"]["reasons"]["disable"] == OWN_ACCOUNT_REASON
+    assert set(seen) == {listed["jordan"]["id"]}
 
 
 @pytest.mark.asyncio
@@ -264,8 +264,8 @@ async def test_the_hook_cannot_offer_what_the_kit_refuses_and_flags_follow_reaso
         return None
 
     def everything_on(row: AdminUserRowOut, _admin_id: str) -> AdminUserRowOut:
-        # Clears every reason and sets every flag; refuses rei's deletion in words only.
-        reasons = AdminUserReasonsOut(delete="rei owns things" if row.username == "rei" else None)
+        # Clears every reason and sets every flag; refuses sam's deletion in words only.
+        reasons = AdminUserReasonsOut(delete="sam owns things" if row.username == "sam" else None)
         return row.model_copy(
             update={
                 "can_disable": True,
@@ -281,14 +281,14 @@ async def test_the_hook_cannot_offer_what_the_kit_refuses_and_flags_follow_reaso
     )
     try:
         async with running(deployed), client(deployed.app) as http:
-            misaka = await first_admin(http)
-            await invited_user(deployed, misaka, "rei")
-            listed = await rows(http, misaka)
+            jordan = await first_admin(http)
+            await invited_user(deployed, jordan, "sam")
+            listed = await rows(http, jordan)
     finally:
         await deployed.engine.dispose()
 
     # The kit's refusals of one's own account stay, with its reasons.
-    assert flags(listed["misaka"]) == {
+    assert flags(listed["jordan"]) == {
         "can_disable": False,
         "can_delete": False,
         "can_change_admin": False,
@@ -301,11 +301,11 @@ async def test_the_hook_cannot_offer_what_the_kit_refuses_and_flags_follow_reaso
         },
     }
     # A reason the hook gives is a refusal: the flag says so too.
-    assert (listed["rei"]["can_delete"], listed["rei"]["reasons"]["delete"]) == (
+    assert (listed["sam"]["can_delete"], listed["sam"]["reasons"]["delete"]) == (
         False,
-        "rei owns things",
+        "sam owns things",
     )
-    assert listed["rei"]["can_disable"] is True
+    assert listed["sam"]["can_disable"] is True
 
 
 @pytest.mark.asyncio
@@ -316,7 +316,7 @@ async def test_a_hook_that_fails_rolls_the_command_back(tmp_path: Path) -> None:
         return row
 
     def answers_no_row(row: AdminUserRowOut, _admin_id: str) -> Any:
-        return {"reasons": None} if row.is_admin and row.username == "rei" else row
+        return {"reasons": None} if row.is_admin and row.username == "sam" else row
 
     for hook, change in (
         (fails_on_disabled, ("POST", "disable", None)),
@@ -325,15 +325,15 @@ async def test_a_hook_that_fails_rolls_the_command_back(tmp_path: Path) -> None:
         deployed = await deploy(sqlite_url(tmp_path), admin_user_row_fn=hook)
         try:
             async with running(deployed), client(deployed.app) as http:
-                misaka = await first_admin(http)
-                rei = await invited_user(deployed, misaka, "rei")
-                rei_id = (await rows(http, misaka))["rei"]["id"]
+                jordan = await first_admin(http)
+                sam = await invited_user(deployed, jordan, "sam")
+                sam_id = (await rows(http, jordan))["sam"]["id"]
                 method, action, body = change
-                path = f"/api/admin/users/{rei_id}" + (f"/{action}" if action else "")
+                path = f"/api/admin/users/{sam_id}" + (f"/{action}" if action else "")
                 with pytest.raises((RuntimeError, TypeError)):
-                    await http.request(method, path, json=body, headers=misaka)
-                after = (await rows(http, misaka))["rei"]
-                still_signed_in = await http.get("/api/auth/me", headers=rei)
+                    await http.request(method, path, json=body, headers=jordan)
+                after = (await rows(http, jordan))["sam"]
+                still_signed_in = await http.get("/api/auth/me", headers=sam)
         finally:
             await deployed.engine.dispose()
 

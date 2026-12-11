@@ -143,7 +143,7 @@ async def test_a_legacy_install_with_users_restarts_unchanged(
             async with sessions() as db:
                 seeded = (await db.scalars(select(LegacyInvite.code))).one()
             async with client(app) as http:
-                assert (await register(http, "misaka", seeded)).status_code == 200
+                assert (await register(http, "jordan", seeded)).status_code == 200
 
         # The upgrade restarts it with no BOOTSTRAP_CODE in the environment.
         app, sessions = legacy_app(engine)
@@ -152,14 +152,14 @@ async def test_a_legacy_install_with_users_restarts_unchanged(
             async with lifespan(app):
                 assert await invite_count(sessions) == 1
                 async with client(app) as http:
-                    signed_in = await login(http, "misaka")
+                    signed_in = await login(http, "jordan")
                     assert signed_in.status_code == 200
                     created = await http.post(
                         "/api/invites", json={}, headers=bearer(signed_in)
                     )
                     listed = await http.get("/api/invites", headers=bearer(signed_in))
                 async with client(app, "203.0.113.40") as guest:
-                    joined = await register(guest, "rei", created.json()["code"])
+                    joined = await register(guest, "sam", created.json()["code"])
 
         assert created.status_code == 200, created.text
         code = created.json()["code"]
@@ -180,7 +180,7 @@ async def test_opting_in_with_users_and_no_code_still_starts(
     try:
         async with running(first), client(first.app) as http:
             admin = await first_admin(http)
-            await invited_user(first, admin, "rei")
+            await invited_user(first, admin, "sam")
     finally:
         await first.engine.dispose()
 
@@ -190,7 +190,7 @@ async def test_opting_in_with_users_and_no_code_still_starts(
     )
     try:
         async with running(restarted), client(restarted.app) as http:
-            signed_in = await login(http, "rei")
+            signed_in = await login(http, "sam")
             mode = (await http.get("/api/auth/registration")).json()
         async with restarted.sessions() as db:
             invites = await db.scalar(select(func.count()).select_from(Invite))

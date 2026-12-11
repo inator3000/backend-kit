@@ -212,13 +212,13 @@ async def works(client: AsyncClient, token: str) -> bool:
 async def test_the_list_says_each_device_its_address_and_which_one_is_this(
     deployment: Deployment,
 ) -> None:
-    await add_user(deployment, "asuka")
+    await add_user(deployment, "casey")
     async with (
         browser(deployment, ip="203.0.113.7", user_agent=FIREFOX_LINUX) as laptop,
         browser(deployment, ip="198.51.100.4", user_agent=SAFARI_IPHONE) as phone,
     ):
-        laptop_token = await sign_in(laptop, "asuka")
-        await sign_in(phone, "asuka")
+        laptop_token = await sign_in(laptop, "casey")
+        await sign_in(phone, "casey")
 
         sessions = await listed(laptop, laptop_token)
 
@@ -249,40 +249,40 @@ async def test_the_list_says_each_device_its_address_and_which_one_is_this(
 async def test_nobody_sees_or_signs_out_another_accounts_sessions(
     deployment: Deployment,
 ) -> None:
-    await add_user(deployment, "asuka")
-    await add_user(deployment, "misaka")
-    async with browser(deployment) as asuka, browser(deployment) as misaka:
-        asuka_token = await sign_in(asuka, "asuka")
-        misaka_token = await sign_in(misaka, "misaka")
-        (asuka_session,) = await listed(asuka, asuka_token)
+    await add_user(deployment, "casey")
+    await add_user(deployment, "jordan")
+    async with browser(deployment) as casey, browser(deployment) as jordan:
+        casey_token = await sign_in(casey, "casey")
+        jordan_token = await sign_in(jordan, "jordan")
+        (casey_session,) = await listed(casey, casey_token)
 
-        (misaka_session,) = await listed(misaka, misaka_token)
-        assert misaka_session["id"] != asuka_session["id"]
+        (jordan_session,) = await listed(jordan, jordan_token)
+        assert jordan_session["id"] != casey_session["id"]
 
-        refused = await misaka.delete(
-            f"/auth/sessions/{asuka_session['id']}", headers=bearer(misaka_token)
+        refused = await jordan.delete(
+            f"/auth/sessions/{casey_session['id']}", headers=bearer(jordan_token)
         )
         assert refused.status_code == 404
-        others = await misaka.post(
-            "/auth/sessions/revoke-others", headers=bearer(misaka_token)
+        others = await jordan.post(
+            "/auth/sessions/revoke-others", headers=bearer(jordan_token)
         )
         assert others.status_code == 200 and others.json()["revoked"] == 0
 
-        assert await works(asuka, asuka_token)
-        assert len(await listed(asuka, asuka_token)) == 1
+        assert await works(casey, casey_token)
+        assert len(await listed(casey, casey_token)) == 1
 
 
 @pytest.mark.asyncio
 async def test_signing_out_another_session_ends_it_at_once(
     deployment: Deployment,
 ) -> None:
-    await add_user(deployment, "asuka")
+    await add_user(deployment, "casey")
     async with (
         browser(deployment) as laptop,
         browser(deployment, user_agent=SAFARI_IPHONE) as phone,
     ):
-        laptop_token = await sign_in(laptop, "asuka")
-        phone_token = await sign_in(phone, "asuka")
+        laptop_token = await sign_in(laptop, "casey")
+        phone_token = await sign_in(phone, "casey")
         phone_session = next(
             one for one in await listed(laptop, laptop_token) if not one["current"]
         )
@@ -307,9 +307,9 @@ async def test_signing_out_another_session_ends_it_at_once(
 async def test_signing_out_this_session_signs_this_browser_out(
     deployment: Deployment,
 ) -> None:
-    await add_user(deployment, "asuka")
+    await add_user(deployment, "casey")
     async with browser(deployment) as laptop:
-        token = await sign_in(laptop, "asuka")
+        token = await sign_in(laptop, "casey")
         (this,) = await listed(laptop, token)
 
         response = await laptop.delete(
@@ -331,18 +331,18 @@ async def test_signing_out_this_session_signs_this_browser_out(
 async def test_signing_out_every_other_session_keeps_this_one_and_other_accounts(
     deployment: Deployment,
 ) -> None:
-    await add_user(deployment, "asuka")
-    await add_user(deployment, "misaka")
+    await add_user(deployment, "casey")
+    await add_user(deployment, "jordan")
     async with (
         browser(deployment) as laptop,
         browser(deployment) as phone,
         browser(deployment) as tablet,
         browser(deployment) as someone_else,
     ):
-        laptop_token = await sign_in(laptop, "asuka")
-        phone_token = await sign_in(phone, "asuka")
-        tablet_token = await sign_in(tablet, "asuka")
-        other_token = await sign_in(someone_else, "misaka")
+        laptop_token = await sign_in(laptop, "casey")
+        phone_token = await sign_in(phone, "casey")
+        tablet_token = await sign_in(tablet, "casey")
+        other_token = await sign_in(someone_else, "jordan")
 
         response = await laptop.post(
             "/auth/sessions/revoke-others", headers=bearer(laptop_token)
@@ -359,15 +359,15 @@ async def test_signing_out_every_other_session_keeps_this_one_and_other_accounts
 
 @pytest.mark.asyncio
 async def test_ended_sessions_are_not_listed(deployment: Deployment) -> None:
-    await add_user(deployment, "asuka")
+    await add_user(deployment, "casey")
     async with (
         browser(deployment) as laptop,
         browser(deployment) as signed_out,
         browser(deployment) as expired,
     ):
-        token = await sign_in(laptop, "asuka")
-        await sign_in(signed_out, "asuka")
-        await sign_in(expired, "asuka")
+        token = await sign_in(laptop, "casey")
+        await sign_in(signed_out, "casey")
+        await sign_in(expired, "casey")
         assert (await signed_out.post("/auth/logout")).status_code == 200
         expired_id = next(
             one["id"] for one in await listed(laptop, token) if not one["current"]
@@ -387,9 +387,9 @@ async def test_ended_sessions_are_not_listed(deployment: Deployment) -> None:
 async def test_a_refresh_moves_last_active_and_records_the_new_address(
     deployment: Deployment,
 ) -> None:
-    await add_user(deployment, "asuka")
+    await add_user(deployment, "casey")
     async with browser(deployment, ip="203.0.113.7") as laptop:
-        await sign_in(laptop, "asuka")
+        await sign_in(laptop, "casey")
         cookies = laptop.cookies
         long_ago = datetime.now(timezone.utc) - timedelta(days=3)
         async with deployment.sessions() as db:
@@ -416,10 +416,10 @@ async def test_a_refresh_moves_last_active_and_records_the_new_address(
 async def test_sign_out_needs_the_applications_own_origin(
     deployment: Deployment,
 ) -> None:
-    await add_user(deployment, "asuka")
+    await add_user(deployment, "casey")
     async with browser(deployment) as laptop, browser(deployment) as phone:
-        token = await sign_in(laptop, "asuka")
-        phone_token = await sign_in(phone, "asuka")
+        token = await sign_in(laptop, "casey")
+        phone_token = await sign_in(phone, "casey")
         other = next(one for one in await listed(laptop, token) if not one["current"])
         foreign = {**bearer(token), "Origin": "https://evil.test"}
 
@@ -441,7 +441,7 @@ async def test_an_api_token_cannot_list_or_end_browser_sessions(
     deployment: Deployment,
 ) -> None:
     """Even where the application gives the auth router its JWT-or-API-token dependency."""
-    user_id = await add_user(deployment, "asuka")
+    user_id = await add_user(deployment, "casey")
     async with deployment.sessions() as db:
         db.add(
             ApiToken(
@@ -481,7 +481,7 @@ async def test_an_api_token_cannot_list_or_end_browser_sessions(
             headers={"Origin": ORIGIN, "X-API-Token": "test_secret"},
         ) as script,
     ):
-        token = await sign_in(laptop, "asuka")
+        token = await sign_in(laptop, "casey")
         (session,) = await listed(laptop, token)
 
         for refused in (
@@ -500,10 +500,10 @@ async def test_an_api_token_cannot_list_or_end_browser_sessions(
 async def test_without_the_client_columns_the_list_has_times_and_no_device(
     plain_deployment: Deployment,
 ) -> None:
-    await add_user(plain_deployment, "asuka")
+    await add_user(plain_deployment, "casey")
     async with browser(plain_deployment) as laptop, browser(plain_deployment) as phone:
-        token = await sign_in(laptop, "asuka")
-        phone_token = await sign_in(phone, "asuka")
+        token = await sign_in(laptop, "casey")
+        phone_token = await sign_in(phone, "casey")
         assert (await laptop.post("/auth/refresh")).status_code == 200
 
         sessions = await listed(laptop, token)

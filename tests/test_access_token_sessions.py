@@ -199,9 +199,9 @@ async def session_of(deployment: Deployment, user_id: UUID) -> UUID:
 async def test_access_token_works_while_its_browser_session_is_live(
     deployment: Deployment,
 ) -> None:
-    await add_user(deployment, "asuka")
+    await add_user(deployment, "casey")
     async with browser(deployment) as tab, browser(deployment) as api:
-        token = await sign_in(tab, "asuka")
+        token = await sign_in(tab, "casey")
 
         assert await statuses(api, token) == (200, 200)
 
@@ -210,14 +210,14 @@ async def test_access_token_works_while_its_browser_session_is_live(
 async def test_logout_ends_the_access_tokens_of_that_session_only(
     deployment: Deployment,
 ) -> None:
-    await add_user(deployment, "asuka")
+    await add_user(deployment, "casey")
     async with (
         browser(deployment) as laptop,
         browser(deployment) as phone,
         browser(deployment) as api,
     ):
-        laptop_token = await sign_in(laptop, "asuka")
-        phone_token = await sign_in(phone, "asuka")
+        laptop_token = await sign_in(laptop, "casey")
+        phone_token = await sign_in(phone, "casey")
 
         assert (await laptop.post("/auth/logout")).status_code == 200
 
@@ -229,17 +229,17 @@ async def test_logout_ends_the_access_tokens_of_that_session_only(
 async def test_revoke_all_ends_every_access_token_of_that_user_only(
     deployment: Deployment,
 ) -> None:
-    await add_user(deployment, "asuka")
-    await add_user(deployment, "misaka")
+    await add_user(deployment, "casey")
+    await add_user(deployment, "jordan")
     async with (
         browser(deployment) as laptop,
         browser(deployment) as phone,
         browser(deployment) as someone_else,
         browser(deployment) as api,
     ):
-        laptop_token = await sign_in(laptop, "asuka")
-        phone_token = await sign_in(phone, "asuka")
-        other_token = await sign_in(someone_else, "misaka")
+        laptop_token = await sign_in(laptop, "casey")
+        phone_token = await sign_in(phone, "casey")
+        other_token = await sign_in(someone_else, "jordan")
 
         revoked = await laptop.post(
             "/auth/revoke-all",
@@ -256,14 +256,14 @@ async def test_revoke_all_ends_every_access_token_of_that_user_only(
 async def test_a_body_refresh_token_cannot_undo_a_sign_out_everywhere(
     deployment: Deployment,
 ) -> None:
-    user_id = await add_user(deployment, "asuka")
+    user_id = await add_user(deployment, "casey")
     async with (
         browser(deployment) as laptop,
         browser(deployment) as phone,
         browser(deployment) as thief,
     ):
-        laptop_token = await sign_in(laptop, "asuka")
-        await sign_in(phone, "asuka")
+        laptop_token = await sign_in(laptop, "casey")
+        await sign_in(phone, "casey")
         # Signed before the revoke and sent in the body, the way clients of
         # the token-pair contract refresh: no cookie, no session claims.
         pre_revoke = make_refresh_token(deployment.security, user_id)
@@ -328,9 +328,9 @@ async def test_a_refresh_cookie_without_a_token_id_is_refused(
     deployment: Deployment,
     names_a_live_session: bool,
 ) -> None:
-    user_id = await add_user(deployment, "asuka")
+    user_id = await add_user(deployment, "casey")
     async with browser(deployment) as laptop, browser(deployment) as thief:
-        await sign_in(laptop, "asuka")
+        await sign_in(laptop, "casey")
         live_session = await session_of(deployment, user_id)
         forged = refresh_token_without_a_token_id(
             deployment,
@@ -357,10 +357,10 @@ async def test_a_refresh_with_two_refresh_cookies_signs_in_as_neither(
 ) -> None:
     # A sibling host of the parent domain can add a second cookie with the
     # refresh cookie's name; the browser then sends both.
-    victim_id = await add_user(deployment, "asuka")
+    victim_id = await add_user(deployment, "casey")
     attacker_id = await add_user(deployment, "mallory")
     async with browser(deployment) as victim, browser(deployment) as attacker:
-        await sign_in(victim, "asuka")
+        await sign_in(victim, "casey")
         await sign_in(attacker, "mallory")
         victim_session = await session_of(deployment, victim_id)
         attacker_session = await session_of(deployment, attacker_id)
@@ -394,7 +394,7 @@ async def test_a_refresh_with_two_refresh_cookies_signs_in_as_neither(
             "/auth/me",
             headers={"Authorization": f"Bearer {alone.json()['access_token']}"},
         )
-        assert me.json()["username"] == "asuka"
+        assert me.json()["username"] == "casey"
 
 
 @pytest.mark.asyncio
@@ -408,10 +408,10 @@ async def test_a_logout_with_two_refresh_cookies_leaves_neither_alive(
     # Logout clears only this host's cookies. If it revoked only one of two
     # refresh cookies, the tossed one could survive alone in the jar and the
     # next refresh would sign the victim in to the attacker's account.
-    await add_user(deployment, "asuka")
+    await add_user(deployment, "casey")
     await add_user(deployment, "mallory")
     async with browser(deployment) as victim, browser(deployment) as attacker:
-        access = await sign_in(victim, "asuka")
+        access = await sign_in(victim, "casey")
         await sign_in(attacker, "mallory")
         own = f"{REFRESH_COOKIE}={victim.cookies.get(REFRESH_COOKIE)}"
         tossed = f"{REFRESH_COOKIE}={attacker.cookies.get(REFRESH_COOKIE)}"
@@ -446,11 +446,11 @@ async def test_a_logout_with_two_family_hints_leaves_neither_family_alive(
     # hints alone, and a sibling host can toss in a second one. The clear
     # reaches only this host's cookies: a family left live behind either
     # hint keeps its refresh cookie working.
-    await add_user(deployment, "asuka")
+    await add_user(deployment, "casey")
     await add_user(deployment, "mallory")
     family = f"{REFRESH_COOKIE}_family"
     async with browser(deployment) as victim, browser(deployment) as attacker:
-        access = await sign_in(victim, "asuka")
+        access = await sign_in(victim, "casey")
         await sign_in(attacker, "mallory")
         own_refresh = f"{REFRESH_COOKIE}={victim.cookies.get(REFRESH_COOKIE)}"
         tossed_refresh = f"{REFRESH_COOKIE}={attacker.cookies.get(REFRESH_COOKIE)}"
@@ -473,9 +473,9 @@ async def test_a_logout_with_two_family_hints_leaves_neither_family_alive(
 async def test_expired_browser_session_ends_its_access_token(
     deployment: Deployment,
 ) -> None:
-    user_id = await add_user(deployment, "asuka")
+    user_id = await add_user(deployment, "casey")
     async with browser(deployment) as tab, browser(deployment) as api:
-        token = await sign_in(tab, "asuka")
+        token = await sign_in(tab, "casey")
         async with deployment.sessions() as db:
             await db.execute(
                 update(BrowserSession)
@@ -492,22 +492,22 @@ async def test_expired_browser_session_ends_its_access_token(
 async def test_access_token_naming_another_users_session_is_rejected(
     deployment: Deployment,
 ) -> None:
-    asuka = await add_user(deployment, "asuka")
-    misaka = await add_user(deployment, "misaka")
+    casey = await add_user(deployment, "casey")
+    jordan = await add_user(deployment, "jordan")
     async with (
-        browser(deployment) as asuka_tab,
-        browser(deployment) as misaka_tab,
+        browser(deployment) as casey_tab,
+        browser(deployment) as jordan_tab,
         browser(deployment) as api,
     ):
-        await sign_in(asuka_tab, "asuka")
-        misaka_token = await sign_in(misaka_tab, "misaka")
+        await sign_in(casey_tab, "casey")
+        jordan_token = await sign_in(jordan_tab, "jordan")
         crossed = make_access_token(
             deployment.security,
-            misaka,
-            session_id=await session_of(deployment, asuka),
+            jordan,
+            session_id=await session_of(deployment, casey),
         )
 
-        assert await statuses(api, misaka_token) == (200, 200)
+        assert await statuses(api, jordan_token) == (200, 200)
         assert await statuses(api, crossed) == (401, 401)
 
 
@@ -521,10 +521,10 @@ async def test_access_token_naming_an_unknown_session_is_rejected(
     deployment: Deployment,
     session_id: UUID | str,
 ) -> None:
-    user_id = await add_user(deployment, "asuka")
+    user_id = await add_user(deployment, "casey")
     async with browser(deployment) as tab, browser(deployment) as api:
         # The user does have a live session, just not the one named.
-        await sign_in(tab, "asuka")
+        await sign_in(tab, "casey")
         forged = make_access_token(
             deployment.security,
             user_id,
@@ -538,9 +538,9 @@ async def test_access_token_naming_an_unknown_session_is_rejected(
 async def test_refresh_rotation_keeps_the_session_and_its_access_tokens(
     deployment: Deployment,
 ) -> None:
-    await add_user(deployment, "asuka")
+    await add_user(deployment, "casey")
     async with browser(deployment) as tab, browser(deployment) as api:
-        issued = await sign_in(tab, "asuka")
+        issued = await sign_in(tab, "casey")
         refreshed = await tab.post("/auth/refresh")
         assert refreshed.status_code == 200
         rotated = refreshed.json()["access_token"]
@@ -560,9 +560,9 @@ async def test_refresh_rotation_keeps_the_session_and_its_access_tokens(
 async def test_refresh_reuse_detection_ends_the_familys_access_tokens(
     deployment: Deployment,
 ) -> None:
-    await add_user(deployment, "asuka")
+    await add_user(deployment, "casey")
     async with browser(deployment) as tab, browser(deployment) as api:
-        first_access = await sign_in(tab, "asuka")
+        first_access = await sign_in(tab, "casey")
         first_refresh = tab.cookies.get(REFRESH_COOKIE)
         assert first_refresh
         rotated = await tab.post("/auth/refresh")
@@ -586,9 +586,9 @@ async def test_refresh_reuse_detection_ends_the_familys_access_tokens(
 async def test_session_less_access_token_is_refused_until_the_cookie_refresh(
     deployment: Deployment,
 ) -> None:
-    user_id = await add_user(deployment, "asuka")
+    user_id = await add_user(deployment, "casey")
     async with browser(deployment) as tab, browser(deployment) as api:
-        await sign_in(tab, "asuka")
+        await sign_in(tab, "casey")
         # What a tab still holds from before the upgrade: no session claim.
         pre_upgrade = make_access_token(deployment.security, user_id)
 
@@ -602,7 +602,7 @@ async def test_session_less_access_token_is_refused_until_the_cookie_refresh(
 
 @pytest.mark.asyncio
 async def test_api_tokens_need_no_browser_session(deployment: Deployment) -> None:
-    user_id = await add_user(deployment, "asuka")
+    user_id = await add_user(deployment, "casey")
     async with deployment.sessions() as db:
         db.add(
             ApiToken(
@@ -626,14 +626,14 @@ async def test_api_tokens_need_no_browser_session(deployment: Deployment) -> Non
 async def test_authenticated_request_reads_user_and_session_in_one_statement(
     deployment: Deployment,
 ) -> None:
-    await add_user(deployment, "asuka")
+    await add_user(deployment, "casey")
     statements: list[str] = []
 
     def record(_connection, _cursor, statement, *_args) -> None:
         statements.append(statement)
 
     async with browser(deployment) as tab, browser(deployment) as api:
-        token = await sign_in(tab, "asuka")
+        token = await sign_in(tab, "casey")
         event.listen(deployment.engine.sync_engine, "before_cursor_execute", record)
         try:
             response = await api.get(
@@ -657,11 +657,11 @@ async def test_stateless_token_pairs_keep_accepting_session_less_tokens(
 ) -> None:
     deployment = await deploy(tmp_path, browser_sessions=False)
     try:
-        user_id = await add_user(deployment, "asuka")
+        user_id = await add_user(deployment, "casey")
         async with browser(deployment) as api:
             login = await api.post(
                 "/auth/login",
-                json={"username": "asuka", "password": PASSWORD},
+                json={"username": "casey", "password": PASSWORD},
             )
             assert login.status_code == 200
             assert set(login.json()) == {"access_token", "refresh_token"}

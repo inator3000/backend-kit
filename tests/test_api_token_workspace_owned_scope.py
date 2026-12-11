@@ -109,7 +109,7 @@ async def _scenario(tmp_path: Path, *, require_workspace: bool, info: dict) -> d
             await connection.run_sync(Base.metadata.create_all)
         seed = async_sessionmaker(engine, expire_on_commit=False)
         async with seed() as db:
-            admin = User(username="misaka", password_hash=HASH, is_admin=True)
+            admin = User(username="jordan", password_hash=HASH, is_admin=True)
             victim = User(username="victim", password_hash=HASH)
             db.add_all(
                 [admin, victim, Workspace(id=A, name="a"), Workspace(id=B, name="b")]
@@ -184,7 +184,7 @@ async def _scenario(tmp_path: Path, *, require_workspace: bool, info: dict) -> d
                     )
                     seen[f"token {name}"] = answer.status_code
                 login = await http.post(
-                    "/api/auth/login", json={"username": "misaka", "password": PASSWORD}
+                    "/api/auth/login", json={"username": "jordan", "password": PASSWORD}
                 )
                 auth = {"Authorization": f"Bearer {login.json()['access_token']}"}
                 seen["admin list"] = (

@@ -34,7 +34,7 @@ pytestmark = pytest.mark.asyncio
 
 
 async def _ready(tmp_path, **options):
-    """The bootstrap admin ``misaka`` (password) and ``kuroko``, a member who
+    """The bootstrap admin ``jordan`` (password) and ``kuroko``, a member who
     linked ``kuroko-sub`` while in ``inator-users``."""
 
     sso = await deploy(tmp_path, **options)
@@ -133,16 +133,16 @@ async def test_an_outsider_gets_no_account_made(tmp_path):
     assert landed == ("/login", {"sso_error": "groups_missing"})
     async with sso.client() as http:
         users = (await http.get("/api/admin/users", headers=admin)).json()
-    assert sorted(u["username"] for u in users) == ["kuroko", "misaka"]
+    assert sorted(u["username"] for u in users) == ["jordan", "kuroko"]
 
 
 async def test_an_outsider_cannot_be_linked(tmp_path):
     sso, admin = await _ready(tmp_path, allowed_groups=frozenset({"inator-users"}))
     async with sso.client() as http:
-        done = await link(http, admin, sso.idp, subject="misaka-sub", groups=["family"])
+        done = await link(http, admin, sso.idp, subject="jordan-sub", groups=["family"])
     assert landing(done) == ("/settings/account", {"sso_link": "not_allowed"})
     async with sso.client() as http:
-        done = await link(http, admin, sso.idp, subject="misaka-sub")
+        done = await link(http, admin, sso.idp, subject="jordan-sub")
     assert landing(done) == ("/settings/account", {"sso_link": "groups_missing"})
 
 
@@ -170,30 +170,30 @@ async def test_an_admin_made_another_way_loses_the_role_at_a_sign_in_outside_the
 
 
 async def test_the_last_admin_loses_the_role_too(tmp_path):
-    sso, misaka = await _ready(tmp_path, admin_groups=frozenset({"inator-admins"}))
+    sso, jordan = await _ready(tmp_path, admin_groups=frozenset({"inator-admins"}))
     assert (await _sign_in(sso, groups=["inator-admins"]))[1]["is_admin"] is True
     kuroko = await _password_sign_in(sso, "kuroko")
-    # kuroko, an admin by the groups, takes misaka's role: kuroko is the last admin.
-    await _set_admin(sso, kuroko, "misaka", False)
+    # kuroko, an admin by the groups, takes jordan's role: kuroko is the last admin.
+    await _set_admin(sso, kuroko, "jordan", False)
     assert (await _sign_in(sso, groups=["family"]))[1]["is_admin"] is False
 
 
 async def test_a_password_sign_in_changes_no_role(tmp_path):
-    sso, misaka = await _ready(tmp_path, admin_groups=frozenset({"inator-admins"}))
+    sso, jordan = await _ready(tmp_path, admin_groups=frozenset({"inator-admins"}))
     # The bootstrap admin links an identity outside the groups but signs in
     # with the password: still an admin.
     async with sso.client() as http:
-        done = await link(http, misaka, sso.idp, subject="misaka-sub", groups=["family"])
+        done = await link(http, jordan, sso.idp, subject="jordan-sub", groups=["family"])
         assert landing(done) == ("/settings/account", {"sso_link": "linked"})
-    again = await _password_sign_in(sso, "misaka")
-    assert await _is_admin(sso, again, "misaka") is True
-    # Neither does kuroko's sign-in with single sign-on touch misaka.
+    again = await _password_sign_in(sso, "jordan")
+    assert await _is_admin(sso, again, "jordan") is True
+    # Neither does kuroko's sign-in with single sign-on touch jordan.
     await _sign_in(sso, groups=["inator-admins"])
-    assert await _is_admin(sso, again, "misaka") is True
+    assert await _is_admin(sso, again, "jordan") is True
 
 
 async def test_a_token_without_the_groups_claim_changes_no_role(tmp_path, caplog):
-    sso, misaka = await _ready(tmp_path, admin_groups=frozenset({"inator-admins"}))
+    sso, jordan = await _ready(tmp_path, admin_groups=frozenset({"inator-admins"}))
     assert (await _sign_in(sso, groups=["inator-admins"]))[1]["is_admin"] is True
     with caplog.at_level(logging.WARNING):
         (path, _), me = await _sign_in(sso, groups=None)
@@ -202,7 +202,7 @@ async def test_a_token_without_the_groups_claim_changes_no_role(tmp_path, caplog
         r.levelno == logging.WARNING and "groups" in r.getMessage() and "kuroko" in r.getMessage()
         for r in caplog.records
     )
-    await _set_admin(sso, misaka, "kuroko", False)
+    await _set_admin(sso, jordan, "kuroko", False)
     assert (await _sign_in(sso, groups=None))[1]["is_admin"] is False
 
 
@@ -246,9 +246,9 @@ async def test_an_account_made_by_single_sign_on_in_an_admin_group_is_an_admin(t
 
 
 async def test_without_admin_groups_the_groups_change_no_role(tmp_path):
-    sso, misaka = await _ready(tmp_path)
+    sso, jordan = await _ready(tmp_path)
     assert (await _sign_in(sso, groups=["inator-admins"]))[1]["is_admin"] is False
-    await _set_admin(sso, misaka, "kuroko", True)
+    await _set_admin(sso, jordan, "kuroko", True)
     assert (await _sign_in(sso, groups=[]))[1]["is_admin"] is True
 
 
@@ -287,14 +287,14 @@ async def test_an_admin_removed_from_every_group_is_refused_and_no_longer_an_adm
 
 
 async def test_a_refused_sign_in_never_makes_an_admin(tmp_path):
-    sso, misaka = await _ready(
+    sso, jordan = await _ready(
         tmp_path,
         allowed_groups=frozenset({"inator-users"}),
         admin_groups=frozenset({"inator-admins"}),
     )
     landed, _ = await _sign_in(sso, groups=["inator-admins"])
     assert landed == ("/login", {"sso_error": "not_allowed"})
-    assert await _is_admin(sso, misaka, "kuroko") is False
+    assert await _is_admin(sso, jordan, "kuroko") is False
 
 
 @pytest.mark.parametrize("groups", [[{"name": "inator-admins"}], [""]])
@@ -315,10 +315,10 @@ async def test_one_group_name_alone_counts_as_a_list_of_one(tmp_path):
 
 
 async def test_while_everyone_may_invite_a_demotion_keeps_the_invites(tmp_path):
-    sso, misaka = await _ready(tmp_path, admin_groups=frozenset({"inator-admins"}))
+    sso, jordan = await _ready(tmp_path, admin_groups=frozenset({"inator-admins"}))
     async with sso.client() as http:
         switched = await http.patch(
-            "/api/admin/settings", json={"invite_creators": "all"}, headers=misaka
+            "/api/admin/settings", json={"invite_creators": "all"}, headers=jordan
         )
         assert switched.status_code == 200, switched.text
     await _sign_in(sso, groups=["inator-admins"])

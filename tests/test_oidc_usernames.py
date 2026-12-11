@@ -54,12 +54,12 @@ def test_russian_letters_outside_ukrainian_are_written_sensibly(russian, latin):
 @pytest.mark.parametrize(
     ("preferred", "username"),
     [
-        ("Місака", "misaka"),
+        ("Оксана", "oksana"),
         ("Юлія Їжак", "yuliia-yizhak"),
         ("Misaka_Мікото.2", "misaka_mikoto.2"),
         ("Rei 🦀 Ayanami", "rei-ayanami"),
-        ("🦀asuka🦀", "asuka"),
-        ("-.Asuka.-", "asuka"),
+        ("🦀casey🦀", "casey"),
+        ("-.Casey.-", "casey"),
         ("José Ñúñez", "jose-nunez"),
         ("  Шинджі   Ікарі  ", "shyndzhi-ikari"),
     ],
@@ -90,8 +90,8 @@ def test_a_taken_name_gets_a_number_that_fits():
     candidates = username_candidates(long, None)
     assert candidates[1] == "x" * 62 + "-2"
     assert candidates[2] == "x" * 62 + "-3"
-    short = username_candidates("Місака", None)
-    assert short[:3] == ["misaka", "misaka-2", "misaka-3"]
+    short = username_candidates("Оксана", None)
+    assert short[:3] == ["oksana", "oksana-2", "oksana-3"]
 
 
 @pytest.mark.parametrize("preferred", ["🦀🦀🦀", "", "!!!", "я"[:0] + "ь", "x"])

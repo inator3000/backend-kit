@@ -731,7 +731,7 @@ async def test_validation_errors_never_echo_the_submitted_values() -> None:
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.post(
             "/api/sign-in",
-            json={"login": "misaka", "password": password},
+            json={"login": "jordan", "password": password},
         )
 
     assert response.status_code == 422

@@ -237,7 +237,7 @@ def bearer(response: Response) -> dict[str, str]:
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 
-async def first_admin(http: AsyncClient, username: str = "misaka") -> dict[str, str]:
+async def first_admin(http: AsyncClient, username: str = "jordan") -> dict[str, str]:
     response = await http.post(
         "/api/auth/register",
         json={"username": username, "password": PASSWORD, "invite_code": BOOTSTRAP_CODE},

@@ -31,18 +31,18 @@ async def token_status(deployment: Deployment, token: str) -> int:
 
 
 async def reset_with_tokens(deployment: Deployment) -> tuple[int, int, int]:
-    """rei and misaka each mint a token; the admin resets rei's password.
-    The reset's status, then what rei's and misaka's tokens answer."""
+    """sam and jordan each mint a token; the admin resets sam's password.
+    The reset's status, then what sam's and jordan's tokens answer."""
 
     async with client(deployment.app) as http:
         admin = await first_admin(http)
-        rei = await invited_user(deployment, admin, "rei")
+        sam = await invited_user(deployment, admin, "sam")
         mine = (await http.post("/api/tokens", json={"name": "cli"}, headers=admin)).json()
-        theirs = (await http.post("/api/tokens", json={"name": "cli"}, headers=rei)).json()
+        theirs = (await http.post("/api/tokens", json={"name": "cli"}, headers=sam)).json()
         users = (await http.get("/api/admin/users", headers=admin)).json()
-        rei_id = next(user["id"] for user in users if user["username"] == "rei")
+        sam_id = next(user["id"] for user in users if user["username"] == "sam")
         code = (
-            await http.post(f"/api/admin/users/{rei_id}/password-reset", headers=admin)
+            await http.post(f"/api/admin/users/{sam_id}/password-reset", headers=admin)
         ).json()["code"]
         reset = await http.post(
             "/api/auth/password-reset",

@@ -201,7 +201,7 @@ async def test_login_releases_read_transaction_before_password_verification(
     login = route_endpoint(create_auth_router(cfg), "/login", "POST")
 
     tokens = await login(
-        SimpleNamespace(username="asuka", password="correct horse"),
+        SimpleNamespace(username="casey", password="correct horse"),
         request=auth_request(),
         db=db,
     )
@@ -238,7 +238,7 @@ async def test_browser_session_cleanup_is_retained_and_batch_bounded(
     try:
         async with sessions() as db:
             user = User(
-                username="asuka",
+                username="casey",
                 password_hash="unused",
                 email=None,
             )
@@ -529,7 +529,7 @@ async def test_cleanup_query_never_exceeds_configured_batch(
 
     try:
         async with sessions() as db:
-            user = User(username="misaka", password_hash="unused", email=None)
+            user = User(username="jordan", password_hash="unused", email=None)
             db.add(user)
             await db.flush()
             expired = datetime.now(timezone.utc) - timedelta(days=30)

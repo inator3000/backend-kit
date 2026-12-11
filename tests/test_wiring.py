@@ -240,7 +240,7 @@ def test_profile_avatar_must_be_an_https_url(avatar_url: str) -> None:
     with pytest.raises(ValidationError):
         update(avatar_url=avatar_url)
     with pytest.raises(ValidationError):
-        register(username="misaka", password="secret-pw", avatar_url=avatar_url)
+        register(username="jordan", password="secret-pw", avatar_url=avatar_url)
 
 
 @pytest.mark.parametrize(
@@ -257,7 +257,7 @@ def test_profile_avatar_accepts_https_or_clearing(avatar_url: str | None) -> Non
     assert update(avatar_url=avatar_url).avatar_url == stored
     assert (
         register(
-            username="misaka", password="secret-pw", avatar_url=avatar_url
+            username="jordan", password="secret-pw", avatar_url=avatar_url
         ).avatar_url
         == stored
     )

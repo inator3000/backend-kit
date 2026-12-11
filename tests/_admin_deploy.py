@@ -195,7 +195,7 @@ def bearer(response: Response) -> dict[str, str]:
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 
-async def first_admin(http: AsyncClient, username: str = "misaka") -> dict[str, str]:
+async def first_admin(http: AsyncClient, username: str = "jordan") -> dict[str, str]:
     """Register the bootstrap account; its Authorization header."""
 
     response = await register(http, username, BOOTSTRAP_CODE)

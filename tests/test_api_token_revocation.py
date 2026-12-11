@@ -77,9 +77,9 @@ async def script_status(deployment: Deployment, plaintext: str) -> int:
 
 
 async def accounts_with_tokens(deployment: Deployment) -> tuple[UUID, UUID]:
-    """``asuka`` with two API tokens and ``misaka`` with one."""
+    """``casey`` with two API tokens and ``jordan`` with one."""
     user_id = await add_user(deployment)
-    other_id = await add_user(deployment, "misaka")
+    other_id = await add_user(deployment, "jordan")
     await add_token(deployment, user_id, "test_laptop_cli")
     await add_token(deployment, user_id, "test_backup_job")
     await add_token(deployment, other_id, OTHER_TOKEN)

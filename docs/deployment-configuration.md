@@ -12,7 +12,7 @@ in [application architecture](application-architecture.md).
 ## No deployment domain in code
 
 An application does not contain the public address of any installation. That
-includes its own production host (`https://<name>inator3000.misaka.ai` and
+includes its own production host (`https://<name>.example.org` and
 similar):
 
 - no hardcoded origin or base URL in `config.py`, settings defaults, FastAPI

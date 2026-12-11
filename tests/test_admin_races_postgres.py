@@ -131,28 +131,28 @@ async def test_two_admins_demoting_each_other_at_once_leave_one() -> None:
         deployment = await deploy(url)
         try:
             async with running(deployment), client(deployment.app) as http:
-                misaka = await first_admin(http)
-                await invited_user(deployment, misaka, "rei")
-                users = (await http.get("/api/admin/users", headers=misaka)).json()
+                jordan = await first_admin(http)
+                await invited_user(deployment, jordan, "sam")
+                users = (await http.get("/api/admin/users", headers=jordan)).json()
                 ids = {user["username"]: user["id"] for user in users}
                 await http.patch(
-                    f"/api/admin/users/{ids['rei']}",
+                    f"/api/admin/users/{ids['sam']}",
                     json={"is_admin": True},
-                    headers=misaka,
+                    headers=jordan,
                 )
-                async with client(deployment.app, "203.0.113.90") as rei_client:
-                    rei = bearer(await login(rei_client, "rei"))
+                async with client(deployment.app, "203.0.113.90") as sam_client:
+                    sam = bearer(await login(sam_client, "sam"))
                     await slow_user_writes(deployment)
                     responses = await asyncio.gather(
                         http.patch(
-                            f"/api/admin/users/{ids['rei']}",
+                            f"/api/admin/users/{ids['sam']}",
                             json={"is_admin": False},
-                            headers=misaka,
+                            headers=jordan,
                         ),
-                        rei_client.patch(
-                            f"/api/admin/users/{ids['misaka']}",
+                        sam_client.patch(
+                            f"/api/admin/users/{ids['jordan']}",
                             json={"is_admin": False},
-                            headers=rei,
+                            headers=sam,
                         ),
                     )
             async with deployment.sessions() as db:
@@ -179,33 +179,33 @@ async def test_a_promotion_or_an_enable_beside_a_disable_does_not_deadlock(chang
         deployment = await deploy(url)
         try:
             async with running(deployment), client(deployment.app) as http:
-                misaka = await first_admin(http)
-                await invited_user(deployment, misaka, "rei")
-                await invited_user(deployment, misaka, "asuka")
-                users = (await http.get("/api/admin/users", headers=misaka)).json()
+                jordan = await first_admin(http)
+                await invited_user(deployment, jordan, "sam")
+                await invited_user(deployment, jordan, "casey")
+                users = (await http.get("/api/admin/users", headers=jordan)).json()
                 ids = {user["username"]: user["id"] for user in users}
                 await http.patch(
-                    f"/api/admin/users/{ids['rei']}",
+                    f"/api/admin/users/{ids['sam']}",
                     json={"is_admin": True},
-                    headers=misaka,
+                    headers=jordan,
                 )
                 if change == "enable":
-                    await http.post(f"/api/admin/users/{ids['asuka']}/disable", headers=misaka)
-                async with client(deployment.app, "203.0.113.91") as rei_client:
-                    rei = bearer(await login(rei_client, "rei"))
+                    await http.post(f"/api/admin/users/{ids['casey']}/disable", headers=jordan)
+                async with client(deployment.app, "203.0.113.91") as sam_client:
+                    sam = bearer(await login(sam_client, "sam"))
                     await slow_user_writes(deployment)
                     responses = await asyncio.gather(
                         http.patch(
-                            f"/api/admin/users/{ids['asuka']}",
+                            f"/api/admin/users/{ids['casey']}",
                             json={"is_admin": True},
-                            headers=misaka,
+                            headers=jordan,
                         )
                         if change == "promote"
                         else http.post(
-                            f"/api/admin/users/{ids['asuka']}/enable", headers=misaka
+                            f"/api/admin/users/{ids['casey']}/enable", headers=jordan
                         ),
-                        rei_client.post(
-                            f"/api/admin/users/{ids['asuka']}/disable", headers=rei
+                        sam_client.post(
+                            f"/api/admin/users/{ids['casey']}/disable", headers=sam
                         ),
                     )
         finally:

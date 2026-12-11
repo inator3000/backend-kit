@@ -60,37 +60,37 @@ async def test_a_disabled_accounts_invites_register_nobody(deployment: Deploymen
             "/api/admin/settings", json={"invite_creators": "all"}, headers=admin
         )
         assert opened.status_code == 200, opened.text
-        rei = await invited_user(deployment, admin, "rei")
-        reis_code = await invite(http, rei)
+        sam = await invited_user(deployment, admin, "sam")
+        reis_code = await invite(http, sam)
         admins_code = await invite(http, admin)
-        rei_id = await account_id(http, admin, "rei")
+        sam_id = await account_id(http, admin, "sam")
 
-        disabled = await http.post(f"/api/admin/users/{rei_id}/disable", headers=admin)
+        disabled = await http.post(f"/api/admin/users/{sam_id}/disable", headers=admin)
 
     assert disabled.status_code == 200, disabled.text
-    assert await registers(deployment, "rei-again", reis_code) == 400
+    assert await registers(deployment, "sam-again", reis_code) == 400
     # Only the disabled account's invites: the admin's still let someone in.
-    assert await registers(deployment, "asuka", admins_code) == 200
+    assert await registers(deployment, "casey", admins_code) == 200
 
 
 @pytest.mark.asyncio
 async def test_an_invite_made_as_admin_ends_with_the_role(deployment: Deployment) -> None:
     async with client(deployment.app) as http:
         admin = await first_admin(http)
-        rei = await invited_user(deployment, admin, "rei")
-        rei_id = await account_id(http, admin, "rei")
+        sam = await invited_user(deployment, admin, "sam")
+        sam_id = await account_id(http, admin, "sam")
         promoted = await http.patch(
-            f"/api/admin/users/{rei_id}", json={"is_admin": True}, headers=admin
+            f"/api/admin/users/{sam_id}", json={"is_admin": True}, headers=admin
         )
         assert promoted.status_code == 200, promoted.text
-        code = await invite(http, rei)
+        code = await invite(http, sam)
 
         demoted = await http.patch(
-            f"/api/admin/users/{rei_id}", json={"is_admin": False}, headers=admin
+            f"/api/admin/users/{sam_id}", json={"is_admin": False}, headers=admin
         )
 
     assert demoted.status_code == 200, demoted.text
-    assert await registers(deployment, "friend-of-rei", code) == 400
+    assert await registers(deployment, "friend-of-sam", code) == 400
 
 
 @pytest.mark.asyncio
@@ -100,14 +100,14 @@ async def test_a_member_who_may_invite_keeps_the_invites_made_as_admin(
     async with client(deployment.app) as http:
         admin = await first_admin(http)
         await http.patch("/api/admin/settings", json={"invite_creators": "all"}, headers=admin)
-        rei = await invited_user(deployment, admin, "rei")
-        rei_id = await account_id(http, admin, "rei")
-        await http.patch(f"/api/admin/users/{rei_id}", json={"is_admin": True}, headers=admin)
-        code = await invite(http, rei)
+        sam = await invited_user(deployment, admin, "sam")
+        sam_id = await account_id(http, admin, "sam")
+        await http.patch(f"/api/admin/users/{sam_id}", json={"is_admin": True}, headers=admin)
+        code = await invite(http, sam)
 
         demoted = await http.patch(
-            f"/api/admin/users/{rei_id}", json={"is_admin": False}, headers=admin
+            f"/api/admin/users/{sam_id}", json={"is_admin": False}, headers=admin
         )
 
     assert demoted.status_code == 200, demoted.text
-    assert await registers(deployment, "friend-of-rei", code) == 200
+    assert await registers(deployment, "friend-of-sam", code) == 200

@@ -57,8 +57,8 @@ async def unused_db():
 async def current_user():
     return User(
         id=7,
-        username="misaka",
-        email="misaka@example.test",
+        username="jordan",
+        email="jordan@example.test",
         password_hash="unused",
         avatar_url=None,
         locale="uk-UA",
@@ -290,10 +290,10 @@ async def test_dynamic_me_response_preserves_untyped_project_extras() -> None:
     assert response.status_code == 200
     assert response.json() == {
         "id": 7,
-        "username": "misaka",
+        "username": "jordan",
         "is_admin": False,
         "locale": "uk-UA",
-        "email": "misaka@example.test",
+        "email": "jordan@example.test",
         "domain": {"enabled": True},
         "feature_flags": ["ratings"],
     }

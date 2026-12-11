@@ -82,12 +82,12 @@ async def _me(browser: AsyncClient) -> tuple[dict[str, Any], dict[str, str]]:
     return me.json(), headers
 
 
-async def _sign_in(sso, picture: str | None, *, subject: str = "rei-sub"):
+async def _sign_in(sso, picture: str | None, *, subject: str = "sam-sub"):
     """Sign in by SSO with ``picture`` in the ID token: (me, headers, browser)."""
 
     sso.idp.id_token_claims["picture"] = picture
     browser = sso.client()
-    done = await sso_round_trip(browser, sso.idp, subject=subject, preferred_username="rei")
+    done = await sso_round_trip(browser, sso.idp, subject=subject, preferred_username="sam")
     assert landing(done) == ("/", {}), done.headers.get("location")
     me, headers = await _me(browser)
     return me, headers, browser
@@ -121,33 +121,33 @@ async def _upload(browser: AsyncClient, headers: dict[str, str], colour) -> None
 
 async def test_a_sign_in_with_a_picture_sets_the_avatar(tmp_path, server):
     sso, _ = await _deploy(tmp_path)
-    url = server.image("/rei.png", RED)
+    url = server.image("/sam.png", RED)
     me, headers, browser = await _sign_in(sso, url)
     async with _closing(browser):
         assert await _colour(browser, headers, me) == "red"
     # Fetched like any stranger would: no cookie, no credentials of ours.
-    assert server.hits["/rei.png"] == 1
+    assert server.hits["/sam.png"] == 1
     sent = server.headers_seen[-1]
     assert "cookie" not in sent and "authorization" not in sent
 
 
 async def test_linking_an_identity_brings_its_picture(tmp_path, server):
     sso, admin = await _deploy(tmp_path)
-    sso.idp.id_token_claims["picture"] = server.image("/misaka.png", BLUE)
+    sso.idp.id_token_claims["picture"] = server.image("/jordan.png", BLUE)
     async with sso.client() as http:
-        assert (await link(http, admin, sso.idp, subject="misaka-sub")).status_code == 303
+        assert (await link(http, admin, sso.idp, subject="jordan-sub")).status_code == 303
         me = (await http.get("/api/auth/me", headers=admin)).json()
         assert await _colour(http, admin, me) == "blue"
 
 
 async def test_the_same_picture_url_is_not_fetched_again(tmp_path, server):
     sso, _ = await _deploy(tmp_path)
-    url = server.image("/rei.png", RED)
+    url = server.image("/sam.png", RED)
     for _ in range(3):
         me, headers, browser = await _sign_in(sso, url)
         async with _closing(browser):
             assert await _colour(browser, headers, me) == "red"
-    assert server.hits["/rei.png"] == 1
+    assert server.hits["/sam.png"] == 1
 
 
 async def test_a_new_picture_url_replaces_the_provider_picture(tmp_path, server):
@@ -200,17 +200,17 @@ async def test_an_upload_during_the_fetch_wins(tmp_path, server, monkeypatch):
 
 async def test_a_picture_uploaded_before_linking_is_kept(tmp_path, server):
     sso, admin = await _deploy(tmp_path)
-    sso.idp.id_token_claims["picture"] = server.image("/misaka.png", BLUE)
+    sso.idp.id_token_claims["picture"] = server.image("/jordan.png", BLUE)
     async with sso.client() as http:
         await _upload(http, admin, GREEN)
-        assert (await link(http, admin, sso.idp, subject="misaka-sub")).status_code == 303
+        assert (await link(http, admin, sso.idp, subject="jordan-sub")).status_code == 303
         me = (await http.get("/api/auth/me", headers=admin)).json()
         assert await _colour(http, admin, me) == "green"
 
 
 async def test_deleting_the_uploaded_picture_brings_the_provider_one_back(tmp_path, server):
     sso, _ = await _deploy(tmp_path)
-    url = server.image("/rei.png", RED)
+    url = server.image("/sam.png", RED)
     me, headers, browser = await _sign_in(sso, url)
     async with _closing(browser):
         await _upload(browser, headers, GREEN)
@@ -222,7 +222,7 @@ async def test_deleting_the_uploaded_picture_brings_the_provider_one_back(tmp_pa
 
 async def test_a_sign_in_without_a_picture_keeps_the_avatar(tmp_path, server):
     sso, _ = await _deploy(tmp_path)
-    await (await _sign_in(sso, server.image("/rei.png", RED)))[2].aclose()
+    await (await _sign_in(sso, server.image("/sam.png", RED)))[2].aclose()
     me, headers, browser = await _sign_in(sso, None)
     async with _closing(browser):
         assert await _colour(browser, headers, me) == "red"
@@ -230,10 +230,10 @@ async def test_a_sign_in_without_a_picture_keeps_the_avatar(tmp_path, server):
 
 async def test_switched_off_nothing_is_fetched(tmp_path, server):
     sso, _ = await _deploy(tmp_path, sync_picture=False)
-    me, _, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    me, _, browser = await _sign_in(sso, server.image("/sam.png", RED))
     await browser.aclose()
     assert me["avatar"] is None
-    assert server.hits["/rei.png"] == 0
+    assert server.hits["/sam.png"] == 0
 
 
 async def test_the_settings_are_read_at_each_sign_in(tmp_path, server):
@@ -241,19 +241,19 @@ async def test_the_settings_are_read_at_each_sign_in(tmp_path, server):
     # what it changes after start (a test, an admin reload) takes effect.
     sso, _ = await _deploy(tmp_path)
     sso.oidc.sync_picture = False
-    me, _, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    me, _, browser = await _sign_in(sso, server.image("/sam.png", RED))
     await browser.aclose()
     assert me["avatar"] is None
     sso.oidc.sync_picture = True
-    me, headers, browser = await _sign_in(sso, server.url("/rei.png"))
+    me, headers, browser = await _sign_in(sso, server.url("/sam.png"))
     async with _closing(browser):
         assert await _colour(browser, headers, me) == "red"
 
 
 async def test_up_to_three_redirects_are_followed(tmp_path, server):
     sso, _ = await _deploy(tmp_path)
-    server.image("/rei.png", RED)
-    server.redirect("/r3", "/rei.png")
+    server.image("/sam.png", RED)
+    server.redirect("/r3", "/sam.png")
     server.redirect("/r2", server.url("/r3"))
     first = server.redirect("/r1", "/r2")
     me, headers, browser = await _sign_in(sso, first)
@@ -269,12 +269,12 @@ def _refusals(server) -> dict[str, tuple[dict[str, Any], str, str]]:
     server.routes["/endless.png"] = (200, {"Content-Type": "image/png"}, stream(8 * 1024 * 1024))
     server.routes["/page"] = (200, {"Content-Type": "text/html"}, png(RED))
     server.routes["/junk.png"] = (200, {"Content-Type": "image/png"}, b"GIF89a not really" * 50)
-    server.image("/rei.png", RED)
+    server.image("/sam.png", RED)
     for hop in range(1, 5):
-        server.redirect(f"/hop{hop}", f"/hop{hop + 1}" if hop < 4 else "/rei.png")
+        server.redirect(f"/hop{hop}", f"/hop{hop + 1}" if hop < 4 else "/sam.png")
     return {
-        "loopback": ({"picture_policy": OutboundTargetPolicy()}, server.url("/rei.png"), "loopback"),
-        "plain http": ({"picture_allow_http": False}, server.url("/rei.png"), "https"),
+        "loopback": ({"picture_policy": OutboundTargetPolicy()}, server.url("/sam.png"), "loopback"),
+        "plain http": ({"picture_allow_http": False}, server.url("/sam.png"), "https"),
         "redirect to a private address": (
             {}, server.redirect("/to-lan", "http://10.20.30.40/x.png"), "private",
         ),
@@ -322,7 +322,7 @@ async def test_a_refused_picture_still_signs_in_without_it(tmp_path, server, cap
 
 async def test_a_failing_picture_keeps_the_previous_one(tmp_path, server, caplog):
     sso, _ = await _deploy(tmp_path)
-    await (await _sign_in(sso, server.image("/rei.png", RED)))[2].aclose()
+    await (await _sign_in(sso, server.image("/sam.png", RED)))[2].aclose()
     server.routes["/broken.png"] = (500, {}, b"")
     with caplog.at_level(logging.WARNING):
         me, headers, browser = await _sign_in(sso, server.url("/broken.png"))
@@ -347,10 +347,10 @@ async def test_a_slow_picture_host_gives_up_and_signs_in(tmp_path, server):
 async def test_without_the_picture_columns_sign_in_works_as_before(tmp_path, server):
     # An identity table without OidcIdentityPictureMixin: nothing is fetched.
     sso, _ = await _deploy(tmp_path, identity_model=PlainIdentity)
-    me, _, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    me, _, browser = await _sign_in(sso, server.image("/sam.png", RED))
     await browser.aclose()
     assert me["avatar"] is None
-    assert server.hits["/rei.png"] == 0
+    assert server.hits["/sam.png"] == 0
 
 
 async def test_the_environment_switches_it_off(monkeypatch):
@@ -380,7 +380,7 @@ def _source(me: dict[str, Any]) -> tuple[str | None, str | None]:
 
 async def test_a_synced_picture_says_it_comes_from_the_provider(tmp_path, server):
     sso, _ = await _deploy(tmp_path)
-    me, _, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    me, _, browser = await _sign_in(sso, server.image("/sam.png", RED))
     await browser.aclose()
     assert me["avatar"] is not None
     assert _source(me) == ("sso", "Authentik")
@@ -388,14 +388,14 @@ async def test_a_synced_picture_says_it_comes_from_the_provider(tmp_path, server
 
 async def test_the_provider_is_named_by_its_button_label(tmp_path, server):
     sso, _ = await _deploy(tmp_path, label="Company login")
-    me, _, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    me, _, browser = await _sign_in(sso, server.image("/sam.png", RED))
     await browser.aclose()
     assert _source(me) == ("sso", "Company login")
 
 
 async def test_an_uploaded_picture_says_it_was_uploaded(tmp_path, server):
     sso, _ = await _deploy(tmp_path)
-    url = server.image("/rei.png", RED)
+    url = server.image("/sam.png", RED)
     me, headers, browser = await _sign_in(sso, url)
     async with _closing(browser):
         await _upload(browser, headers, GREEN)
@@ -409,7 +409,7 @@ async def test_an_uploaded_picture_says_it_was_uploaded(tmp_path, server):
 
 async def test_removing_the_upload_says_nothing_until_the_provider_one_is_back(tmp_path, server):
     sso, _ = await _deploy(tmp_path)
-    url = server.image("/rei.png", RED)
+    url = server.image("/sam.png", RED)
     me, headers, browser = await _sign_in(sso, url)
     async with _closing(browser):
         await _upload(browser, headers, GREEN)
@@ -431,10 +431,10 @@ async def test_an_account_without_a_picture_has_no_source(tmp_path, server):
 
 async def test_a_picture_uploaded_before_linking_stays_an_upload(tmp_path, server):
     sso, admin = await _deploy(tmp_path)
-    sso.idp.id_token_claims["picture"] = server.image("/misaka.png", BLUE)
+    sso.idp.id_token_claims["picture"] = server.image("/jordan.png", BLUE)
     async with sso.client() as http:
         await _upload(http, admin, GREEN)
-        assert (await link(http, admin, sso.idp, subject="misaka-sub")).status_code == 303
+        assert (await link(http, admin, sso.idp, subject="jordan-sub")).status_code == 303
         me = (await http.get("/api/auth/me", headers=admin)).json()
     assert _source(me) == ("upload", None)
 
@@ -463,7 +463,7 @@ async def test_the_source_is_in_the_me_schema(tmp_path):
 async def test_with_the_sync_off_the_provider_picture_is_the_account_s_own(tmp_path, server):
     # Removing it would stick: nothing brings it back.
     sso, _ = await _deploy(tmp_path)
-    me, headers, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    me, headers, browser = await _sign_in(sso, server.image("/sam.png", RED))
     async with _closing(browser):
         assert _source(me) == ("sso", "Authentik")
         sso.oidc.sync_picture = False
@@ -473,7 +473,7 @@ async def test_with_the_sync_off_the_provider_picture_is_the_account_s_own(tmp_p
 
 async def test_with_the_provider_switched_off_the_provider_picture_is_the_account_s_own(tmp_path, server):
     sso, _ = await _deploy(tmp_path)
-    me, headers, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    me, headers, browser = await _sign_in(sso, server.image("/sam.png", RED))
     async with _closing(browser):
         sso.oidc.provider = replace(sso.oidc.provider, enabled=False)
         me = (await browser.get("/api/auth/me", headers=headers)).json()
@@ -483,7 +483,7 @@ async def test_with_the_provider_switched_off_the_provider_picture_is_the_accoun
 async def test_a_picture_from_another_issuer_is_the_account_s_own(tmp_path, server):
     # The configured provider would not bring back what another one sent.
     sso, _ = await _deploy(tmp_path)
-    me, headers, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    me, headers, browser = await _sign_in(sso, server.image("/sam.png", RED))
     async with _closing(browser):
         async with sso.sessions() as db:
             await db.execute(update(OidcIdentity).values(issuer="https://other.example.test"))
@@ -493,9 +493,9 @@ async def test_a_picture_from_another_issuer_is_the_account_s_own(tmp_path, serv
 
 
 async def test_another_account_s_provider_picture_does_not_make_an_upload_synced(tmp_path, server):
-    # rei's provider picture and misaka's upload are the same picture.
+    # sam's provider picture and jordan's upload are the same picture.
     sso, admin = await _deploy(tmp_path)
-    me, _, browser = await _sign_in(sso, server.image("/rei.png", RED))
+    me, _, browser = await _sign_in(sso, server.image("/sam.png", RED))
     await browser.aclose()
     assert _source(me) == ("sso", "Authentik")
     async with sso.client() as http:
