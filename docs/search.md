@@ -75,8 +75,10 @@ app.include_router(create_search_router(SearchConfig(registry, context=get_app_c
     SQLAlchemy discards a connection whose statement was cancelled mid-flight, so the pool
     opens a fresh one later. `run_search(stopped=...)` takes such a check for an app that calls
     it outside the router.
-- Bounds: `q` 1..200 characters (stripped), `limit` 1..10 hits per group (default 5), titles,
-  subtitles, notices and meta values cut at 200 characters, and
+- Bounds: `q` 1..200 characters (stripped; a NUL or a lone surrogate is the usual 422 naming
+  `q`, the kit's character policy `storable_text`, before any provider is asked), `limit`
+  1..10 hits per group (default 5), titles, subtitles, notices and meta values cut at 200
+  characters, and
   `providers=a,b` narrows the search (unknown keys are ignored). The limit is 120 requests a
   minute per actor, then 429 with `Retry-After`.
 - Nothing is stored: there's no table, no history and no migration.

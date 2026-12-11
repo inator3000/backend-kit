@@ -43,6 +43,7 @@ from .dependency_error_responses import (
 from .rate_limit import RATE_LIMITED, SlidingWindowRateLimiter
 from .request_auth import get_request_auth_context
 from .tokens import API_TOKEN_SCOPE_REFUSED, require_api_token_scope
+from .validation import storable_text
 
 logger = logging.getLogger(__name__)
 
@@ -434,6 +435,8 @@ def create_search_router(cfg: SearchConfig, *, prefix: str = "/search") -> APIRo
                 max_length=SEARCH_TEXT_MAX_LENGTH,
                 description="The text as typed; each provider reads it its own way",
             ),
+            # A NUL or a lone surrogate no database compares: 422 naming q.
+            storable_text(),
         ],
         limit: Annotated[
             int,
