@@ -5,6 +5,27 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.30.1 — 2026-12-11
+
+A patch release that prepares the kit for publishing its source. No API
+change.
+
+### Added
+
+- `LICENSE`: MIT. `pyproject.toml` says `license = "MIT"` (SPDX) with
+  `license-files = ["LICENSE"]`, so the wheel and the sdist carry it.
+
+### Changed
+
+- README: installing names the package index generically (`<INDEX_URL>`, to
+  be filled in once the public index is chosen) and has a Licence section.
+- docs/deployment-configuration.md's example production host is
+  `https://<name>.example.org`.
+- Tests use neutral account names (`jordan`, `casey`, `sam`; same length and
+  order as the old ones); comments keep their reasons without naming who asked
+  or which review round found them. One docstring example in `workspaces`
+  (`"casey's home"`).
+
 ## 2.30.0 — 2026-12-08
 
 ### Added

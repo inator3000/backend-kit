@@ -24,7 +24,9 @@ inator-backend-kit = { index = "inator" }
 
 [[tool.uv.index]]
 name = "inator"
-url = "https://gitea.misaka.ai/api/packages/inator3000/pypi/simple/"
+# TODO(kit-registry): the public package index is not decided yet; until then
+# the kit is on the maintainers' private index. Replace the placeholder.
+url = "<INDEX_URL>/simple/"
 explicit = true
 ```
 
@@ -4412,3 +4414,7 @@ To adopt it, an application:
   the unlisted operation until it does. It is a bearer-protected POST like
   `/auth/revoke-all`: not public, no `operation_security_schemes` override,
   and not a required operation, since smoke only calls GET routes.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
