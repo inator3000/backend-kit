@@ -390,6 +390,29 @@ def test_limit_caps_the_hits_per_group_and_the_text_is_bounded(tmp_path) -> None
     assert blank["groups"][0]["hits"] == []
 
 
+def test_a_nul_in_the_text_is_refused_by_name_before_any_provider(tmp_path) -> None:
+    # PostgreSQL refuses a NUL in a parameter, so every provider would fail on
+    # it and each group would answer "unavailable". The kit's character policy
+    # answers its usual 422 naming ``q`` instead, and no provider is asked.
+    asked: list[str] = []
+
+    class Counting(Fixed):
+        async def search(self, request, *, context, db) -> SearchResult:
+            asked.append(request.text)
+            return await super().search(request, context=context, db=db)
+
+    client = _client(tmp_path, [Counting(key="counting")])
+
+    response = client.get("/api/search", params={"q": "rack\u0000x"})
+
+    assert response.status_code == 422, response.text
+    [error] = response.json()["detail"]
+    assert error["loc"] == ["query", "q"]
+    assert asked == []
+    assert client.get("/api/search", params={"q": "rack"}).status_code == 200
+    assert asked == ["rack"]
+
+
 def test_title_score_ranks_whole_then_start_then_word_then_inside() -> None:
     assert title_score("ssd", "SSD") == 1.0
     assert title_score("Ssd", "ssd 1tb") == 0.8
