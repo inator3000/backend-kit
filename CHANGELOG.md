@@ -5,6 +5,18 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.30.2 — 2026-12-11
+
+A patch release: `GET /search` refuses a text no database compares. No
+migration.
+
+### Fixed
+
+- `GET /search?q=` with a NUL (or a lone surrogate) answers the usual 422
+  naming `q` (the kit's character policy, `storable_text`) before any
+  provider is asked. Before, the search ran: on PostgreSQL every provider
+  failed on the NUL in its parameter and its group answered `unavailable`.
+
 ## 2.30.1 — 2026-12-11
 
 A patch release that prepares the kit for publishing its source. No API
