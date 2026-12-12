@@ -30,8 +30,8 @@ storage), `photos` (photo processing and upload routes), `push` (Web Push),
 `uv add "inator-backend-kit[photos,push]"`.
 
 Releases up to 2.30.2 are on the maintainers' own index only; the first one
-on PyPI is the next after it (PyPI also holds an empty `0.0.0` placeholder that
-reserved the name). Pin the version you take, e.g.
+on PyPI is 2.30.3 (PyPI also holds an empty `0.0.0` placeholder that reserved
+the name). Pin the version you take, e.g.
 `uv add "inator-backend-kit==<version>"`, and commit `uv.lock`, so local, CI
 and production use the same reviewed release.
 

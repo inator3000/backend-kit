@@ -5,6 +5,13 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+## 2.30.3 — 2026-12-12
+
+The first release on PyPI, as `inator-backend-kit`, built and published from
+the GitHub mirror with PyPI trusted publishing and attestations. Releases up
+to 2.30.2 stay on the maintainers' index only. The code and the API are those
+of 2.30.2. No migration.
+
 ### Added
 
 - `.github/workflows/publish.yml`: on the GitHub mirror, a `v*` tag (or a run
