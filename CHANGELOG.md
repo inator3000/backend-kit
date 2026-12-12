@@ -16,10 +16,11 @@ Releases before this file existed are described in their
   `.gitea/workflows` only, and the job is limited to github.com). It runs no
   tests: pytest, the PostgreSQL suites, ruff and compileall run on Gitea, and
   a `v*` tag reaches GitHub only after its commit's `release-ready` is green
-  (the mirror below). The job installs only the `release` dependency group
-  (twine, from `uv.lock`). That status is usually already green from the main run,
+  (the mirror below). That status is usually already green from the main run,
   so the `pypi` environment's reviewer is the gate that waits for the tag's own
   Gitea run: approve only once that run, its `publish` job included, is green.
+  The job installs only the `release` dependency group (twine, from
+  `uv.lock`).
 - `.gitea/workflows/mirror-github.yml`: after each push to main and each tag,
   pushes main (plain) and the tags (forced; deletions followed) to
   github.com/inator3000/backend-kit, nothing else (no other branch, no
