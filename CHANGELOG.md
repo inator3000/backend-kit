@@ -5,6 +5,13 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Changed
+
+- `.github/workflows/publish.yml` comments: the `pypi` environment admits
+  only `v*` tags and has no required reviewer (2.30.3 published without an
+  approval); one can be added as a second check that waits for the tag's own
+  Gitea run.
+
 ## 2.30.3 — 2026-12-12
 
 The first release on PyPI, as `inator-backend-kit`, built and published from

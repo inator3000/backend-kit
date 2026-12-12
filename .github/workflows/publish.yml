@@ -23,10 +23,12 @@
 #
 # `release-ready` is usually already green from the main run on that commit,
 # so the mirror does not wait for the tag run, the only run that publishes on
-# Gitea. The `pypi` environment's required reviewer is the real gate: approve
-# only when the tag's own Gitea run (Actions, ref refs/tags/v<version>) has
-# finished green, its `publish` job included. A file on PyPI can never be
-# replaced, so a release whose Gitea run fails gets a new patch version.
+# Gitea. The `pypi` environment admits only v* tags and has no required
+# reviewer (2.30.3 published without an approval). One can be added under
+# Settings → Environments → pypi as a second check that waits for the tag's
+# own Gitea run (Actions, ref refs/tags/v<version>), its `publish` job
+# included. A file on PyPI can never be replaced, so a release whose Gitea
+# run fails gets a new patch version.
 #
 # A `v*` tag pushed by the mirror starts it. GitHub starts no run for a push
 # of more than three tags at once (a mirror's first sync), so a tag can also
@@ -165,9 +167,10 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # The `pypi` environment (Settings → Environments) has the second-check
-  # reviewer described at the top. PyPI's trusted publisher for the project names this
-  # workflow file and this environment.
+  # The `pypi` environment (Settings → Environments) admits only v* tags; it
+  # can also require the second-check reviewer described at the top. PyPI's
+  # trusted publisher for the project names this workflow file and this
+  # environment.
   publish:
     needs: package
     runs-on: ubuntu-latest
