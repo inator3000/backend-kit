@@ -8,10 +8,13 @@
 # The Gitea workflow (.gitea/workflows/publish.yml) runs the same tests plus
 # the PostgreSQL suites and publishes the same version to the maintainers'
 # registry. The mirror (.gitea/workflows/mirror-github.yml) holds a v* tag
-# until that run's `release-ready` is green on its commit; the `pypi`
-# environment's required reviewer is the second check: approve only when that
-# `release-ready` is green for the same commit. A file on PyPI can never be
-# replaced, so a release whose Gitea run fails gets a new patch version.
+# until the commit's `release-ready` status is green. The main run on that
+# commit has usually set it already, so the mirror does not wait for the tag
+# run, the only run that publishes on Gitea. The `pypi` environment's required
+# reviewer is the real gate: approve only when the tag's own Gitea run
+# (Actions, ref refs/tags/v<version>) has finished green, its `publish` job
+# included. A file on PyPI can never be replaced, so a release whose Gitea run
+# fails gets a new patch version.
 #
 # A `v*` tag pushed by the mirror starts it. GitHub starts no run for a push
 # of more than three tags at once (a mirror's first sync), so a tag can also
