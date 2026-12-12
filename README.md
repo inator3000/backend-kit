@@ -12,26 +12,27 @@ For application code, start with the normative
 
 ## Install
 
-```toml
-# pyproject.toml of a sister project
-[project]
-dependencies = [
-  "inator-backend-kit",
-]
+The kit is published on PyPI as
+[`inator-backend-kit`](https://pypi.org/project/inator-backend-kit/), from the
+source at [github.com/inator3000/backend-kit](https://github.com/inator3000/backend-kit).
+No index setting or token is needed:
 
-[tool.uv.sources]
-inator-backend-kit = { index = "inator" }
-
-[[tool.uv.index]]
-name = "inator"
-# TODO(kit-registry): the public package index is not decided yet; until then
-# the kit is on the maintainers' private index. Replace the placeholder.
-url = "<INDEX_URL>/simple/"
-explicit = true
+```bash
+uv add inator-backend-kit
+# or
+pip install inator-backend-kit
 ```
 
-Use the deploy environment's read-only registry credentials and commit
-`uv.lock`; the lockfile pins the exact immutable dev or release artifact.
+Optional parts come as extras: `secrets` (encrypted columns and secret
+storage), `photos` (photo processing and upload routes), `push` (Web Push),
+`ntfy` (the ntfy notification channel), `oidc` (OpenID Connect sign-in) and
+`testing` (the test engines and ASGI client for an application's tests), e.g.
+`uv add "inator-backend-kit[photos,push]"`.
+
+Commit `uv.lock`, so local, CI and production use the same reviewed release.
+Every release on PyPI is built and published by the repository's GitHub
+Actions workflow through PyPI trusted publishing, with the digital attestations
+PyPI shows on each file.
 
 ## Quick wiring
 
@@ -4418,3 +4419,8 @@ To adopt it, an application:
 ## Licence
 
 MIT, see [LICENSE](LICENSE).
+
+## Source
+
+[github.com/inator3000/backend-kit](https://github.com/inator3000/backend-kit).
+Releases and their notes: [CHANGELOG.md](CHANGELOG.md).

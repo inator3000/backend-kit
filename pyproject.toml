@@ -88,4 +88,5 @@ build-backend = "hatchling.build"
 packages = ["src/inator_backend_kit"]
 
 [project.urls]
-Repository = "https://gitea.misaka.ai/inator3000/backend-kit"
+Repository = "https://github.com/inator3000/backend-kit"
+Changelog = "https://github.com/inator3000/backend-kit/blob/main/CHANGELOG.md"

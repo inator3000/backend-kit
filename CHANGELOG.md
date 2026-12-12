@@ -5,6 +5,23 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Added
+
+- `.github/workflows/publish.yml`: on the GitHub mirror, a `v*` tag (or a run
+  by hand from a tag) is built, checked with `twine check --strict`, installed
+  into an empty environment (plain and with the `photos` extra) and imported,
+  then published to PyPI by `pypa/gh-action-pypi-publish` through PyPI trusted
+  publishing (OIDC, in the `pypi` environment; no PyPI token). It refuses a tag
+  that is not `v<version>` on main. Gitea does not run it (it reads
+  `.gitea/workflows` only, and the job is limited to github.com).
+
+### Changed
+
+- README "Install": `uv add inator-backend-kit` / `pip install
+  inator-backend-kit` from PyPI, no index setting or token; the extras; the
+  source link. `[project.urls]` names github.com/inator3000/backend-kit and its
+  changelog.
+
 ## 2.30.2 — 2026-12-11
 
 A patch release: `GET /search` refuses a text no database compares. No
