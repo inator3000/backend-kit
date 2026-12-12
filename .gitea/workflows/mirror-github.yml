@@ -1,0 +1,92 @@
+name: Mirror to GitHub
+
+# Publishes exactly two kinds of ref to the public GitHub repository of the same
+# name: refs/heads/main and refs/tags/*. Nothing else leaves Gitea: no other
+# branches and no refs/pull/*, which on Gitea still point at commits from before
+# the history rewrite. That is why this is not Gitea's built-in push mirror.
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-github-${{ gitea.repository }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # actions/checkout v4.4.0
+      - name: Check out full history with tags
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+
+      - name: Push main and tags to GitHub
+        shell: bash
+        env:
+          MIRROR_TOKEN: ${{ secrets.XGITHUB_MIRROR_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY##*/}"
+          MIRROR_URL="${MIRROR_URL:-https://github.com/inator3000/$repo.git}"
+          MIRROR_API="${MIRROR_API:-https://api.github.com/repos/inator3000/$repo}"
+
+          if [ -z "${MIRROR_TOKEN:-}" ]; then
+            echo "::notice::XGITHUB_MIRROR_TOKEN is not set; nothing mirrored"
+            exit 0
+          fi
+
+          # Never printed, not even as ::add-mask:: (that line itself would carry it).
+          auth="$(printf 'x-access-token:%s' "$MIRROR_TOKEN" | base64 -w0)"
+
+          status="$(curl -sS -o /dev/null -w '%{http_code}' \
+            --config - "$MIRROR_API" <<EOF || true
+          header = "Authorization: Bearer $MIRROR_TOKEN"
+          header = "Accept: application/vnd.github+json"
+          EOF
+          )"
+          case "$status" in
+            200) ;;
+            404)
+              echo "::notice::$MIRROR_API answers 404 (repository missing or not covered by the token); nothing mirrored"
+              exit 0
+              ;;
+            *)
+              echo "::error::$MIRROR_API answered HTTP $status; nothing mirrored"
+              exit 1
+              ;;
+          esac
+
+          # The header lives only in this process's environment: never in a URL,
+          # an argument list or .git/config.
+          origin="$(printf '%s' "$MIRROR_URL" | sed -E 's#^(https?://[^/]+/).*#\1#')"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.${origin}.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          export GIT_TERMINAL_PROMPT=0
+
+          # Exactly Gitea's main and tags, whatever the checkout left behind.
+          git fetch --no-tags --force --prune origin \
+            "+refs/heads/main:refs/remotes/origin/main" \
+            "+refs/tags/*:refs/tags/*"
+
+          main_sha="$(git rev-parse refs/remotes/origin/main)"
+          tag_count="$(git for-each-ref refs/tags --format=x | wc -l)"
+          echo "main $main_sha, $tag_count tags -> $MIRROR_URL"
+
+          # main: a plain push; a diverged GitHub main stops the run.
+          git push --no-verify "$MIRROR_URL" "refs/remotes/origin/main:refs/heads/main"
+          # tags: forced, because the kits' tags were rewritten once.
+          git push --no-verify --force "$MIRROR_URL" "refs/tags/*:refs/tags/*"
+
+          echo "mirrored main $main_sha and $tag_count tags"
