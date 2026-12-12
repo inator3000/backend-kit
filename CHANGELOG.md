@@ -14,13 +14,16 @@ Releases before this file existed are described in their
   publishing (OIDC, in the `pypi` environment; no PyPI token). It refuses a tag
   that is not `v<version>` on main. Gitea does not run it (it reads
   `.gitea/workflows` only, and the job is limited to github.com). The job
-  runs pytest, ruff and compileall too; the PostgreSQL suites stay on Gitea,
-  and the `pypi` environment's reviewer approves the publish once the Gitea
-  tag run is green.
+  runs pytest, ruff and compileall too; the PostgreSQL suites stay on Gitea.
+  A `v*` tag reaches GitHub only once its Gitea `release-ready` is green (the
+  mirror below), and the `pypi` environment's reviewer is a second check.
 - `.gitea/workflows/mirror-github.yml`: after each push to main and each tag,
-  pushes main (plain) and the tags (forced) to github.com/inator3000/backend-kit,
-  nothing else (no other branch, no `refs/pull/*`), with the organisation's
-  `MIRROR_GITHUB_TOKEN` secret; without it, a notice and no push.
+  pushes main (plain) and the tags (forced; deletions followed) to
+  github.com/inator3000/backend-kit, nothing else (no other branch, no
+  `refs/pull/*`), with the organisation's `XGITHUB_MIRROR_TOKEN` secret. A `v*`
+  tag whose commit has `.github/workflows` waits for its Gitea tag run's
+  `release-ready`. Without the secret, or without the GitHub repository, it
+  leaves a notice and pushes nothing.
 
 ### Changed
 

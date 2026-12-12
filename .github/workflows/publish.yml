@@ -7,8 +7,9 @@
 # 2026-12-12); the `if` on the first job keeps it so should that change.
 # The Gitea workflow (.gitea/workflows/publish.yml) runs the same tests plus
 # the PostgreSQL suites and publishes the same version to the maintainers'
-# registry. Nothing here waits for it: the `pypi` environment's required
-# reviewer approves the publish job only once the Gitea tag run's
+# registry. The mirror (.gitea/workflows/mirror-github.yml) holds a v* tag
+# until that run's `release-ready` is green on its commit; the `pypi`
+# environment's required reviewer is the second check: approve only when that
 # `release-ready` is green for the same commit. A file on PyPI can never be
 # replaced, so a release whose Gitea run fails gets a new patch version.
 #
@@ -156,8 +157,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # The `pypi` environment (Settings → Environments) has the required reviewer
-  # described at the top. PyPI's trusted publisher for the project names this
+  # The `pypi` environment (Settings → Environments) has the second-check
+  # reviewer described at the top. PyPI's trusted publisher for the project names this
   # workflow file and this environment.
   publish:
     needs: package
