@@ -5,16 +5,28 @@
 # GitHub only. Gitea Actions reads .gitea/workflows and ignores this
 # directory while that one exists (checked on Gitea 28.4 with a probe branch,
 # 2026-12-12); the `if` on the first job keeps it so should that change.
-# The Gitea workflow (.gitea/workflows/publish.yml) runs the same tests plus
-# the PostgreSQL suites and publishes the same version to the maintainers'
-# registry. The mirror (.gitea/workflows/mirror-github.yml) holds a v* tag
-# until the commit's `release-ready` status is green. The main run on that
-# commit has usually set it already, so the mirror does not wait for the tag
-# run, the only run that publishes on Gitea. The `pypi` environment's required
-# reviewer is the real gate: approve only when the tag's own Gitea run
-# (Actions, ref refs/tags/v<version>) has finished green, its `publish` job
-# included. A file on PyPI can never be replaced, so a release whose Gitea run
-# fails gets a new patch version.
+#
+# The release chain:
+# 1. Every check runs on Gitea (.gitea/workflows/publish.yml): pytest, the
+#    PostgreSQL suites, ruff and compileall. It sets the commit's
+#    `release-ready` status and publishes the same version to the
+#    maintainers' registry from the tag run.
+# 2. The mirror (.gitea/workflows/mirror-github.yml) pushes a v* tag whose
+#    commit carries .github/workflows to GitHub only after that commit's
+#    `release-ready` is green.
+# 3. This workflow builds the distributions from the tag, checks the files
+#    that will be published (`twine check --strict`, the wheel installed
+#    into an empty environment and imported, plain and with the photos extra)
+#    and publishes them. It runs no tests: they ran on Gitea against the same
+#    commit. The build stays here because the attestations state that this
+#    workflow built the files from this commit.
+#
+# `release-ready` is usually already green from the main run on that commit,
+# so the mirror does not wait for the tag run, the only run that publishes on
+# Gitea. The `pypi` environment's required reviewer is the real gate: approve
+# only when the tag's own Gitea run (Actions, ref refs/tags/v<version>) has
+# finished green, its `publish` job included. A file on PyPI can never be
+# replaced, so a release whose Gitea run fails gets a new patch version.
 #
 # A `v*` tag pushed by the mirror starts it. GitHub starts no run for a push
 # of more than three tags at once (a mirror's first sync), so a tag can also
@@ -85,17 +97,10 @@ jobs:
             exit 1
           fi
 
-      - name: Install the locked tools
-        run: uv sync --locked --extra test --no-cache
-
-      - name: Run tests
-        run: uv run --no-sync pytest
-
-      - name: Run static checks
-        run: |
-          set -euo pipefail
-          uv run --no-sync ruff check src tests
-          uv run --no-sync python -m compileall -q src tests
+      # The `release` dependency group: twine and what it needs, from
+      # uv.lock, without the project or its other dependencies.
+      - name: Install the locked twine
+        run: uv sync --locked --only-group release --no-cache
 
       - name: Build and check the distributions
         shell: bash

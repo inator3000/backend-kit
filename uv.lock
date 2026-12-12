@@ -668,6 +668,11 @@ testing = [
     { name = "pytest" },
 ]
 
+[package.dev-dependencies]
+release = [
+    { name = "twine" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite", marker = "extra == 'test'", specifier = ">=0.20" },
@@ -708,6 +713,9 @@ requires-dist = [
     { name = "uvicorn", marker = "extra == 'test'", specifier = ">=0.30" },
 ]
 provides-extras = ["secrets", "photos", "push", "ntfy", "oidc", "testing", "test"]
+
+[package.metadata.requires-dev]
+release = [{ name = "twine", specifier = ">=6.2,<7.0" }]
 
 [[package]]
 name = "iniconfig"

@@ -72,6 +72,13 @@ test = [
     "uvicorn>=0.30",
 ]
 
+# Only what the GitHub publish job needs beside `uv build`: `twine check
+# --strict` on the distributions (the `test` extra keeps it for Gitea).
+[dependency-groups]
+release = [
+    "twine>=6.2,<7.0",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"

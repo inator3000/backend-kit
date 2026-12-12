@@ -13,10 +13,11 @@ Releases before this file existed are described in their
   then published to PyPI by `pypa/gh-action-pypi-publish` through PyPI trusted
   publishing (OIDC, in the `pypi` environment; no PyPI token). It refuses a tag
   that is not `v<version>` on main. Gitea does not run it (it reads
-  `.gitea/workflows` only, and the job is limited to github.com). The job
-  runs pytest, ruff and compileall too; the PostgreSQL suites stay on Gitea.
-  A `v*` tag reaches GitHub only after its commit's `release-ready` is green
-  (the mirror below). That status is usually already green from the main run,
+  `.gitea/workflows` only, and the job is limited to github.com). It runs no
+  tests: pytest, the PostgreSQL suites, ruff and compileall run on Gitea, and
+  a `v*` tag reaches GitHub only after its commit's `release-ready` is green
+  (the mirror below). The job installs only the `release` dependency group
+  (twine, from `uv.lock`). That status is usually already green from the main run,
   so the `pypi` environment's reviewer is the gate that waits for the tag's own
   Gitea run: approve only once that run, its `publish` job included, is green.
 - `.gitea/workflows/mirror-github.yml`: after each push to main and each tag,
