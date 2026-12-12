@@ -13,14 +13,21 @@ Releases before this file existed are described in their
   then published to PyPI by `pypa/gh-action-pypi-publish` through PyPI trusted
   publishing (OIDC, in the `pypi` environment; no PyPI token). It refuses a tag
   that is not `v<version>` on main. Gitea does not run it (it reads
-  `.gitea/workflows` only, and the job is limited to github.com).
+  `.gitea/workflows` only, and the job is limited to github.com). The job
+  runs pytest, ruff and compileall too; the PostgreSQL suites stay on Gitea,
+  and the `pypi` environment's reviewer approves the publish once the Gitea
+  tag run is green.
+- `.gitea/workflows/mirror-github.yml`: after each push to main and each tag,
+  pushes main (plain) and the tags (forced) to github.com/inator3000/backend-kit,
+  nothing else (no other branch, no `refs/pull/*`), with the organisation's
+  `MIRROR_GITHUB_TOKEN` secret; without it, a notice and no push.
 
 ### Changed
 
 - README "Install": `uv add inator-backend-kit` / `pip install
-  inator-backend-kit` from PyPI, no index setting or token; the extras; the
-  source link. `[project.urls]` names github.com/inator3000/backend-kit and its
-  changelog.
+  inator-backend-kit` from PyPI, no index setting or token; the extras; which
+  release is the first on PyPI; the source link. `[project.urls]` names
+  github.com/inator3000/backend-kit and its changelog.
 
 ## 2.30.2 — 2026-12-11
 

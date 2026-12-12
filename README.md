@@ -29,7 +29,12 @@ storage), `photos` (photo processing and upload routes), `push` (Web Push),
 `testing` (the test engines and ASGI client for an application's tests), e.g.
 `uv add "inator-backend-kit[photos,push]"`.
 
-Commit `uv.lock`, so local, CI and production use the same reviewed release.
+Releases up to 2.30.2 are on the maintainers' own index only; the first one
+on PyPI is the next after it (PyPI also holds an empty `0.0.0` placeholder that
+reserved the name). Pin the version you take, e.g.
+`uv add "inator-backend-kit==<version>"`, and commit `uv.lock`, so local, CI
+and production use the same reviewed release.
+
 Every release on PyPI is built and published by the repository's GitHub
 Actions workflow through PyPI trusted publishing, with the digital attestations
 PyPI shows on each file.
