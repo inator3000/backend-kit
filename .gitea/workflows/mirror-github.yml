@@ -6,9 +6,10 @@ name: Mirror to GitHub
 # the history rewrite. That is why this is not Gitea's built-in push mirror.
 #
 # Tags follow Gitea exactly: new and moved tags are force-pushed, tags deleted on
-# Gitea are deleted on GitHub. One exception: a tag whose commit carries
+# Gitea are deleted on GitHub. One exception: a v* tag whose commit carries
 # .github/workflows/ can start a publish on GitHub, so it is pushed only once
-# this repository's Gitea release-ready gate is green on that commit. The tag's
+# this repository's Gitea release-ready gate (which runs for v* tags) is green
+# on that commit. The tag's
 # own run waits for the gate; any other run leaves such a tag for later.
 #
 # Secret: organisation Actions secret XGITHUB_MIRROR_TOKEN, a fine-grained
@@ -142,7 +143,11 @@ jobs:
             on_gitea["$tag"]=1
             [ "${on_github[$tag]:-}" = "$object" ] && continue
             commit="$(git rev-parse "refs/tags/$tag^{commit}")"
-            if git cat-file -e "$commit:.github/workflows" 2>/dev/null; then
+            needs_gate=0
+            case "$tag" in
+              v*) git cat-file -e "$commit:.github/workflows" 2>/dev/null && needs_gate=1 ;;
+            esac
+            if [ "$needs_gate" = 1 ]; then
               state="$(gate "$commit")"
               if [ "$tag" = "$own_tag" ]; then
                 waited=0
