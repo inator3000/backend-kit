@@ -479,3 +479,45 @@ async def test_two_links_started_together_leave_one_identity_per_issuer(tmp_path
         assert [
             i.subject for i in (await db.execute(select(OidcIdentity))).scalars()
         ] == ["a"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    (
+        f"/api/auth/oidc/{SLUG}/link",
+        "/api/auth/identities/00000000-0000-7000-8000-000000000000/unlink",
+        "/api/auth/password/remove",
+    ),
+)
+async def test_a_password_check_from_a_foreign_origin_is_the_published_refusal(
+    tmp_path, path
+):
+    # The three routes that check a password answer a foreign origin with
+    # the coded 403, and their OpenAPI operations say so.
+    sso, admin = await _ready(tmp_path)
+    async with sso.client() as http:
+        refused = await http.post(
+            path,
+            json={"current_password": PASSWORD},
+            headers={**admin, "Origin": "https://elsewhere.test"},
+        )
+
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["code"] == "origin_not_allowed"
+    assert refused.json()["detail"]["params"]["expected_origin"] == "https://spa.test"
+    template = path.replace(
+        "00000000-0000-7000-8000-000000000000", "{identity_id}"
+    ).replace(f"/oidc/{SLUG}/", "/oidc/{slug}/")
+    responses = sso.app.openapi()["paths"][template]["post"]["responses"]
+    detail = responses["403"]["content"]["application/json"]["schema"]["properties"][
+        "detail"
+    ]
+    shapes = detail.get("anyOf", [detail])
+    codes = {
+        code
+        for shape in shapes
+        for code in shape.get("properties", {}).get("code", {}).get("enum", [])
+    }
+    assert "origin_not_allowed" in codes
+    assert {"type": "string"} in shapes, "a missing Origin's plain refusal"
+    assert "429" in responses

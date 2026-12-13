@@ -289,3 +289,70 @@ async def test_a_flood_of_new_origins_does_not_flood_the_log(
 
     lines = [r for r in caplog.records if "refused browser origin" in r.getMessage()]
     assert 1 <= len(lines) <= 20
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _refused_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if "refused browser origin" in record.getMessage()
+    ]
+
+
+def test_a_refused_origin_is_logged_again_after_the_interval(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from inator_backend_kit._auth_session_runtime import _RefusedOriginLog
+
+    clock = _Clock()
+    log = _RefusedOriginLog(interval=3600.0, clock=clock)
+    with caplog.at_level(logging.WARNING, logger="inator_backend_kit"):
+        log.refused("https://127.0.0.1", "https://family.example", "configured")
+        clock.now = 3599.0
+        log.refused("https://127.0.0.1", "https://family.example", "configured")
+        clock.now = 3600.0
+        log.refused("https://127.0.0.1", "https://family.example", "configured")
+
+    assert len(_refused_lines(caplog)) == 2
+
+
+def test_the_refused_origin_log_remembers_a_bounded_number_of_origins() -> None:
+    from inator_backend_kit._auth_session_runtime import _RefusedOriginLog
+
+    clock = _Clock()
+    log = _RefusedOriginLog(interval=60.0, max_keys=8, burst=5, clock=clock)
+    for window in range(10):
+        clock.now = window * 60.0
+        for number in range(5):
+            log.refused(
+                f"https://host{window}-{number}.example",
+                "https://family.example",
+                "configured",
+            )
+
+    # Memory stays bounded however many origins come by.
+    assert len(log._seen) <= 8
+
+
+@pytest.mark.asyncio
+async def test_an_unparsable_origin_is_logged_cut_short(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    app = _app(public_origin="https://family.example")
+
+    with caplog.at_level(logging.WARNING, logger="inator_backend_kit"):
+        async with _client(app) as client:
+            refused = await client.post("/auth/logout", headers={"Origin": "x" * 5000})
+
+    assert refused.status_code == 403
+    (line,) = _refused_lines(caplog)
+    assert "x" * 200 in line
+    assert "x" * 201 not in line

@@ -43,7 +43,15 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .._auth_session_runtime import _BrowserAuthRuntime
-from ..auth import LOGIN_RATE_LIMITED, AuthConfig, _check_limit, cleanup_browser_sessions
+from ..auth import (
+    _LOGIN_RATE_LIMITED,
+    _ORIGIN_MISSING,
+    _ORIGIN_NOT_ALLOWED,
+    LOGIN_RATE_LIMITED,
+    AuthConfig,
+    _check_limit,
+    cleanup_browser_sessions,
+)
 from ..dependency_error_responses import (
     DependencyErrorResponse,
     declare_dependency_error_responses,
@@ -232,6 +240,13 @@ def create_oidc_routers(
     ) -> SignInMethodsOut:
         password_request(request)
         return await service.remove_password(user.id, payload.current_password)
+
+    # What password_request refuses before the handlers run: the browser's
+    # origin, then the sign-in budget.
+    for handler in (link, unlink, remove_password):
+        declare_dependency_error_responses(
+            handler, _ORIGIN_MISSING, _ORIGIN_NOT_ALLOWED, _LOGIN_RATE_LIMITED
+        )
 
     @auth_router.post(
         "/oidc/{slug}/backchannel-logout",
