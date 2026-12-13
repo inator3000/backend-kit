@@ -3,7 +3,14 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 2.31.0 — 2026-12-13
+
+A minor release: a browser-session request from an origin the app does not
+allow gets a coded 403 that names the app's address (the sign-in page of
+`@inator3000/ui-kit` 3.4.0 offers to open it), the server logs each refused
+origin once, and `BROWSER_SESSION_ALLOWED_ORIGINS` lists other addresses an
+install is reached at. The 403's `detail` changes from a string to an object;
+see Changed. No migration.
 
 ### Added
 
