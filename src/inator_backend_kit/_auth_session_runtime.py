@@ -8,18 +8,23 @@ be reviewed and tested as one bounded unit.
 
 from __future__ import annotations
 
+import logging
 import secrets
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
 from math import ceil
-from typing import Any
+from threading import Lock
+from time import monotonic
+from typing import Any, Literal
 
 from fastapi import HTTPException, Request, Response
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ._account_rules import _coded_http_error
 from ._account_state import delete_user_push_subscriptions, is_account_disabled
 from ._auth_browser import BrowserSessionConfig, _normalize_browser_origin
 from .audit import INCLUDE_ALL_WORKSPACES_OPTION
@@ -44,6 +49,87 @@ from .security import (
 
 # Longest client address kept: an IPv6 address with a zone fits.
 _IP_ADDRESS_MAX_LENGTH = 64
+
+LOGGER = logging.getLogger(__name__)
+
+# ``detail.code`` of the 403 a browser request from a foreign origin gets;
+# ``inator_backend_kit.auth`` re-exports it.
+ORIGIN_NOT_ALLOWED = "origin_not_allowed"
+ORIGIN_NOT_ALLOWED_MESSAGE = "Origin not allowed"
+# An Origin header that does not parse is logged cut to this many characters.
+_LOGGED_ORIGIN_MAX_LENGTH = 200
+
+
+class _RefusedOriginLog:
+    """One WARNING per distinct refused origin, so an admin sees the cause.
+
+    A refused origin is logged again after ``interval`` seconds at the
+    earliest, at most ``max_keys`` origins are remembered (the oldest is
+    forgotten first), and no more than ``burst`` lines are written per
+    ``interval`` in total, so a client sending a new Origin on every request
+    cannot flood the log.
+    """
+
+    def __init__(
+        self,
+        *,
+        interval: float = 3600.0,
+        max_keys: int = 256,
+        burst: int = 20,
+        clock: Callable[[], float] = monotonic,
+    ) -> None:
+        self._interval = interval
+        self._max_keys = max_keys
+        self._burst = burst
+        self._clock = clock
+        self._seen: OrderedDict[tuple[str, str], float] = OrderedDict()
+        self._window_start = float("-inf")
+        self._window_count = 0
+        self._lock = Lock()
+
+    def _admit(self, key: tuple[str, str]) -> bool:
+        now = self._clock()
+        with self._lock:
+            last = self._seen.get(key)
+            if last is not None and now - last < self._interval:
+                return False
+            if now - self._window_start >= self._interval:
+                self._window_start = now
+                self._window_count = 0
+            if self._window_count >= self._burst:
+                return False
+            self._window_count += 1
+            self._seen[key] = now
+            self._seen.move_to_end(key)
+            while len(self._seen) > self._max_keys:
+                self._seen.popitem(last=False)
+            return True
+
+    def refused(
+        self,
+        origin: str,
+        expected_origin: str,
+        source: Literal["configured", "request"],
+    ) -> None:
+        if not self._admit((origin, expected_origin)):
+            return
+        if source == "configured":
+            LOGGER.warning(
+                "refused browser origin %r; the app's address is %r "
+                "(BROWSER_SESSION_PUBLIC_ORIGIN; list other addresses in "
+                "BROWSER_SESSION_ALLOWED_ORIGINS)",
+                origin,
+                expected_origin,
+            )
+        else:
+            LOGGER.warning(
+                "refused browser origin %r; the app's address, as derived from "
+                "the request, is %r (set BROWSER_SESSION_PUBLIC_ORIGIN, or have "
+                "the reverse proxy pass the original host and scheme: "
+                "FORWARDED_ALLOW_IPS)",
+                origin,
+                expected_origin,
+            )
 
 
 def session_client(request: Request) -> SessionClient:
@@ -81,6 +167,9 @@ class _BrowserAuthRuntime:
     revoke_tokens_on_revoke_all: bool = False
     # Web Push subscriptions forgotten when every session ends.
     push_subscription_model: type | None = None
+    refused_origins: _RefusedOriginLog = field(
+        default_factory=_RefusedOriginLog, compare=False, repr=False
+    )
 
     @property
     def records_client(self) -> bool:
@@ -161,18 +250,40 @@ class _BrowserAuthRuntime:
         origin = request.headers.get("origin")
         if not origin:
             raise HTTPException(403, "Origin header required")
+        normalized: str | None
         try:
             normalized = _normalize_browser_origin(origin)
         except TypeError, ValueError:
-            raise HTTPException(403, "Origin not allowed")
-        allowed = set(self.config.allowed_origins)
+            normalized = None
+        source: Literal["configured", "request"]
         if self.config.public_origin is not None:
-            allowed.add(self.config.public_origin)
+            expected_origin = self.config.public_origin
+            source = "configured"
         else:
             request_origin = f"{request.url.scheme}://{request.url.netloc}"
-            allowed.add(_normalize_browser_origin(request_origin))
-        if normalized not in allowed:
-            raise HTTPException(403, "Origin not allowed")
+            expected_origin = _normalize_browser_origin(request_origin)
+            source = "request"
+        allowed = {expected_origin, *self.config.allowed_origins}
+        if normalized is not None and normalized in allowed:
+            return
+        # The two origins only: the browser's, which it sent, and the app's
+        # own address, which is public or is what the server sees itself as
+        # (the clue a self-hoster behind a reverse proxy needs).
+        # Logged with repr(): the Origin, and a derived address, are headers.
+        logged = (
+            normalized if normalized is not None else origin[:_LOGGED_ORIGIN_MAX_LENGTH]
+        )
+        self.refused_origins.refused(logged, expected_origin, source)
+        raise _coded_http_error(
+            403,
+            ORIGIN_NOT_ALLOWED,
+            ORIGIN_NOT_ALLOWED_MESSAGE,
+            params={
+                "origin": normalized,
+                "expected_origin": expected_origin,
+                "source": source,
+            },
+        )
 
     @staticmethod
     def _as_utc(value: datetime) -> datetime:

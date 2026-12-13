@@ -430,7 +430,11 @@ _REFUSALS = {
         code="invalid_credentials",
     ),
     "login: foreign origin": _Refusal(
-        "post", "/api/auth/login", 403, _login_from_another_origin
+        "post",
+        "/api/auth/login",
+        403,
+        _login_from_another_origin,
+        code="origin_not_allowed",
     ),
     "login: rate limit": _Refusal(
         "post",
@@ -509,10 +513,18 @@ _REFUSALS = {
         deployment={"browser_sessions": False, "refresh_rate_limit_per_minute": 1},
     ),
     "logout: foreign origin": _Refusal(
-        "post", "/api/auth/logout", 403, _log_out_from_another_origin
+        "post",
+        "/api/auth/logout",
+        403,
+        _log_out_from_another_origin,
+        code="origin_not_allowed",
     ),
     "revoke-all: foreign origin": _Refusal(
-        "post", "/api/auth/revoke-all", 403, _revoke_all_from_another_origin
+        "post",
+        "/api/auth/revoke-all",
+        403,
+        _revoke_all_from_another_origin,
+        code="origin_not_allowed",
     ),
     "password: wrong current password": _Refusal(
         "post",
@@ -580,15 +592,21 @@ _REFUSALS = {
         "/api/auth/sessions/{session_id}",
         403,
         _sign_out_a_session_from_another_origin,
+        code="origin_not_allowed",
     ),
     "sessions: sign out others from a foreign origin": _Refusal(
         "post",
         "/api/auth/sessions/revoke-others",
         403,
         _sign_out_others_from_another_origin,
+        code="origin_not_allowed",
     ),
     "password: foreign origin": _Refusal(
-        "post", "/api/auth/password", 403, _change_password_from_another_origin
+        "post",
+        "/api/auth/password",
+        403,
+        _change_password_from_another_origin,
+        code="origin_not_allowed",
     ),
     "password: token revocation the server cannot do": _Refusal(
         "post",

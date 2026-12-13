@@ -199,3 +199,127 @@ def test_a_bad_public_origin_names_the_variable_and_a_working_example(
         session_model=BrowserSession,
     )
     assert config.public_origin == example.group(1)
+
+
+def test_other_addresses_come_from_browser_session_allowed_origins() -> None:
+    config = browser_session_config_from_env(
+        environ={
+            "BROWSER_SESSION_PUBLIC_ORIGIN": "http://192.168.31.101:9100",
+            "BROWSER_SESSION_ALLOWED_ORIGINS": (
+                " http://10.12.255.5:9100 , http://localhost:9100,,"
+                "http://192.168.31.101:9100"
+            ),
+            "BROWSER_SESSION_ALLOW_INSECURE": "1",
+        },
+        session_model=BrowserSession,
+    )
+
+    # The public origin stays the one address for links; the others only
+    # pass the origin check.
+    assert config.public_origin == "http://192.168.31.101:9100"
+    assert set(config.allowed_origins) == {
+        "http://10.12.255.5:9100",
+        "http://localhost:9100",
+        "http://192.168.31.101:9100",
+    }
+
+
+@pytest.mark.parametrize("value", ("", "  ", ","))
+def test_empty_browser_session_allowed_origins_adds_none(value: str) -> None:
+    config = build({"BROWSER_SESSION_ALLOWED_ORIGINS": value})
+
+    assert config.allowed_origins == ()
+
+
+def test_https_other_address_is_accepted_and_normalised() -> None:
+    config = build(
+        {
+            "BROWSER_SESSION_PUBLIC_ORIGIN": "https://family.example",
+            "BROWSER_SESSION_ALLOWED_ORIGINS": "https://Family.Example.org:443",
+        }
+    )
+
+    assert config.allowed_origins == ("https://family.example.org",)
+
+
+def test_allowed_origins_from_code_and_environment_are_joined() -> None:
+    config = browser_session_config_from_env(
+        environ={
+            "BROWSER_SESSION_PUBLIC_ORIGIN": "https://family.example",
+            "BROWSER_SESSION_ALLOWED_ORIGINS": "https://second.example",
+        },
+        session_model=BrowserSession,
+        allowed_origins=("https://first.example",),
+    )
+
+    assert set(config.allowed_origins) == {
+        "https://first.example",
+        "https://second.example",
+    }
+
+
+@pytest.mark.parametrize(
+    "value",
+    ("family.example", "https://family.example/app", "ftp://family.example"),
+)
+def test_an_invalid_other_address_names_the_variable(value: str) -> None:
+    with pytest.raises(ValueError) as refused:
+        build(
+            {
+                "BROWSER_SESSION_PUBLIC_ORIGIN": "https://family.example",
+                "BROWSER_SESSION_ALLOWED_ORIGINS": f"https://ok.example,{value}",
+            }
+        )
+
+    assert str(refused.value).startswith("BROWSER_SESSION_ALLOWED_ORIGINS ")
+
+
+def test_an_http_other_address_needs_the_insecure_opt_in() -> None:
+    with pytest.raises(ValueError) as refused:
+        build(
+            {
+                "BROWSER_SESSION_PUBLIC_ORIGIN": "https://family.example",
+                "BROWSER_SESSION_ALLOWED_ORIGINS": "http://192.168.1.20:9100",
+            }
+        )
+
+    message = str(refused.value)
+    assert message.startswith("BROWSER_SESSION_ALLOWED_ORIGINS ")
+    assert "BROWSER_SESSION_ALLOW_INSECURE=1" in message
+
+
+def test_a_public_http_other_address_is_refused_even_when_insecure() -> None:
+    with pytest.raises(ValueError) as refused:
+        build(
+            {
+                "BROWSER_SESSION_PUBLIC_ORIGIN": "http://192.168.1.20:9100",
+                "BROWSER_SESSION_ALLOWED_ORIGINS": "http://family.example",
+                "BROWSER_SESSION_ALLOW_INSECURE": "1",
+            }
+        )
+
+    message = str(refused.value)
+    assert message.startswith("BROWSER_SESSION_ALLOWED_ORIGINS ")
+    assert "local/LAN host" in message
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        "http://192.168.31.101:9100,http://10.12.255.5:9100",
+        "https://a.example, https://b.example",
+    ),
+)
+def test_two_public_origins_point_at_the_other_variable(value: str) -> None:
+    with pytest.raises(ValueError) as refused:
+        build(
+            {
+                "BROWSER_SESSION_PUBLIC_ORIGIN": value,
+                "BROWSER_SESSION_ALLOW_INSECURE": "1",
+            }
+        )
+
+    assert str(refused.value) == (
+        "BROWSER_SESSION_PUBLIC_ORIGIN takes one address; put the others in "
+        "BROWSER_SESSION_ALLOWED_ORIGINS"
+    )

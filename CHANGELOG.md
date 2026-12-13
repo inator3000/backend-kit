@@ -5,8 +5,48 @@ Releases before this file existed are described in their
 
 ## Unreleased
 
+### Added
+
+- `BROWSER_SESSION_ALLOWED_ORIGINS`: other addresses an install is reached
+  at, comma-separated (spaces around the commas ignored, empty means none),
+  read by `browser_session_config_from_env`. Each is checked like
+  `BROWSER_SESSION_PUBLIC_ORIGIN` (HTTPS, or with
+  `BROWSER_SESSION_ALLOW_INSECURE=1` an exact local/LAN http origin), and a
+  bad one stops the process with a message that names the variable. They join
+  the `allowed_origins` passed in code and only pass the origin check: the
+  public origin stays the address for links, invites and single sign-on.
+  `BrowserSessionConfig.allowed_origins` had no variable, so an install with
+  two LAN addresses could not be configured without code.
+- `inator_backend_kit.auth.ORIGIN_NOT_ALLOWED` (`"origin_not_allowed"`), the
+  code of the origin refusal below; the OpenAPI document lists it next to the
+  plain «Origin header required» 403.
+- A refused origin is logged once as a warning (again after an hour at the
+  earliest, at most 20 lines an hour, 256 origins remembered), naming the
+  browser's origin and the app's address and what to set:
+  `refused browser origin 'http://127.0.0.1:9100'; the app's address is
+  'http://localhost:9100' (BROWSER_SESSION_PUBLIC_ORIGIN; list other
+  addresses in BROWSER_SESSION_ALLOWED_ORIGINS)`; for an address derived from
+  the request it points at the reverse proxy (FORWARDED_ALLOW_IPS). Nothing
+  else from the request is logged.
+
 ### Changed
 
+- The 403 for a browser-session request whose `Origin` is not allowed, or
+  does not parse, has a coded detail instead of the string
+  `"Origin not allowed"`: `{"code": "origin_not_allowed", "message": "Origin
+  not allowed", "params": {"origin", "expected_origin", "source"}}`. `origin`
+  is the browser's normalised origin (null when it does not parse),
+  `expected_origin` the public origin, or without one the origin derived from
+  the request, and `source` says which (`configured` or `request`). A client
+  that shows `detail.message`, as `@inator3000/ui-kit`'s `ApiError` does,
+  shows the same words; one that compared `detail` with the string must read
+  `detail.code`. No application, ui-kit or ci-kit compared it (checked on
+  every main branch). A missing `Origin` keeps `{"detail": "Origin header
+  required"}`.
+- `BROWSER_SESSION_PUBLIC_ORIGIN` with a comma stops the process with
+  «BROWSER_SESSION_PUBLIC_ORIGIN takes one address; put the others in
+  BROWSER_SESSION_ALLOWED_ORIGINS» instead of «Invalid browser session
+  origin».
 - `.github/workflows/publish.yml` comments: the `pypi` environment admits
   only `v*` tags and has no required reviewer (2.30.3 published without an
   approval); one can be added as a second check that waits for the tag's own

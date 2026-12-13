@@ -48,6 +48,33 @@ https://app.example.com`). An application-local
 passes it back as `default_public_origin` adds nothing: delete it and call the
 loader without the argument.
 
+`BROWSER_SESSION_PUBLIC_ORIGIN` takes one address. Since 2.31.0 an install
+reached at more than one (two LAN addresses, a LAN address and a tailnet name)
+lists the others, comma-separated, in `BROWSER_SESSION_ALLOWED_ORIGINS`:
+
+```dotenv
+BROWSER_SESSION_PUBLIC_ORIGIN=http://192.168.31.101:9100
+BROWSER_SESSION_ALLOWED_ORIGINS=http://10.12.255.5:9100,http://family.local:9100
+BROWSER_SESSION_ALLOW_INSECURE=1
+```
+
+Each is checked like the public origin (HTTPS, or with
+`BROWSER_SESSION_ALLOW_INSECURE=1` an exact local/LAN http origin), and they
+join any `allowed_origins` the application passes in code. They only pass the
+origin check: links, invites, single sign-on and notifications keep using the
+public origin, and each address keeps its own sign-in, since a browser keeps
+cookies per address. A comma in `BROWSER_SESSION_PUBLIC_ORIGIN` stops the
+process with a message that names `BROWSER_SESSION_ALLOWED_ORIGINS`.
+
+A request from any other origin gets a 403 whose detail is the code
+`origin_not_allowed` with the browser's origin, the app's address
+(`expected_origin`) and whether that address was configured or derived from
+the request (`source`), and the server logs one warning per refused origin:
+
+```text
+refused browser origin 'http://127.0.0.1:9100'; the app's address is 'http://localhost:9100' (BROWSER_SESSION_PUBLIC_ORIGIN; list other addresses in BROWSER_SESSION_ALLOWED_ORIGINS)
+```
+
 An application that needs its public URL for another reason, such as generated
 install metadata or signed links, reads a required variable (for example
 `PUBLIC_BASE_URL`). It fails at startup when the value is missing or has

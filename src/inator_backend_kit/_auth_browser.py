@@ -204,6 +204,11 @@ def browser_session_config_from_env(
     ``BROWSER_SESSION_PUBLIC_ORIGIN``. Cookie security fields are owned by this
     loader so callers cannot accidentally override the environment contract.
 
+    ``BROWSER_SESSION_ALLOWED_ORIGINS`` lists other addresses, comma-separated,
+    that pass the origin check too (a second LAN address, say), each checked
+    like the public origin; they join ``allowed_origins`` given in code. The
+    public origin stays the one address for links, invites and single sign-on.
+
     The origin belongs to the deployment, not the code: without
     ``default_public_origin`` the environment must name it, and a missing
     value fails at startup instead of silently serving someone else's host.
@@ -222,6 +227,11 @@ def browser_session_config_from_env(
     if public_origin is None or not public_origin.strip():
         raise ValueError(
             f"BROWSER_SESSION_PUBLIC_ORIGIN is required: {_PUBLIC_ORIGIN_HINT}"
+        )
+    if "," in public_origin:
+        raise ValueError(
+            "BROWSER_SESSION_PUBLIC_ORIGIN takes one address; put the others "
+            "in BROWSER_SESSION_ALLOWED_ORIGINS"
         )
     if public_origin != public_origin.strip():
         raise ValueError(
@@ -256,12 +266,59 @@ def browser_session_config_from_env(
             "HTTP browser sessions require BROWSER_SESSION_ALLOW_INSECURE=1"
         )
 
+    extra_origins = _browser_session_allowed_origins_env(
+        source,
+        allow_insecure=allow_insecure,
+    )
+    code_origins = tuple(config.pop("allowed_origins", ()))
     return BrowserSessionConfig(
         public_origin=normalized_origin,
         secure=not allow_insecure,
         allow_insecure_dev=allow_insecure,
+        allowed_origins=code_origins + extra_origins,
         **config,
     )
+
+
+def _browser_session_allowed_origins_env(
+    source: Mapping[str, str],
+    *,
+    allow_insecure: bool,
+) -> tuple[str, ...]:
+    """``BROWSER_SESSION_ALLOWED_ORIGINS``: other addresses that may sign in.
+
+    Comma-separated, spaces around the commas ignored, empty means none. Each
+    is checked like the public origin: HTTPS, or with
+    ``BROWSER_SESSION_ALLOW_INSECURE=1`` also exact local/LAN HTTP.
+    """
+
+    name = "BROWSER_SESSION_ALLOWED_ORIGINS"
+    raw = source.get(name, "")
+    origins: list[str] = []
+    for entry in (part.strip() for part in raw.split(",")):
+        if not entry:
+            continue
+        try:
+            origin = _normalize_browser_origin(entry)
+        except ValueError as exc:
+            raise ValueError(
+                f"{name} has an invalid origin ({exc}): list exact origins, "
+                "scheme and host without a path, separated by commas, e.g. "
+                "https://app.example.com,https://family.example.org"
+            ) from exc
+        if origin.startswith("http://"):
+            if not allow_insecure:
+                raise ValueError(
+                    f"{name} has an http origin ({origin!r}): HTTP browser "
+                    "sessions require BROWSER_SESSION_ALLOW_INSECURE=1 and an "
+                    "http BROWSER_SESSION_PUBLIC_ORIGIN"
+                )
+            try:
+                _require_local_http_origin(origin)
+            except ValueError as exc:
+                raise ValueError(f"{name} has {origin!r}: {exc}") from exc
+        origins.append(origin)
+    return tuple(origins)
 
 
 async def cleanup_browser_sessions(

@@ -113,7 +113,11 @@ from ._auth_browser import (
     browser_session_config_from_env as browser_session_config_from_env,
     cleanup_browser_sessions,
 )
-from ._auth_session_runtime import _BrowserAuthRuntime, session_client
+from ._auth_session_runtime import (
+    ORIGIN_NOT_ALLOWED as ORIGIN_NOT_ALLOWED,
+    _BrowserAuthRuntime,
+    session_client,
+)
 from ._auth_session_values import PASSWORD_SIGN_IN, SIGN_IN_SSO
 from ._auth_models import (
     AUTH_PROFILE_FIELD_MAX_LENGTHS as AUTH_PROFILE_FIELD_MAX_LENGTHS,
@@ -197,9 +201,14 @@ def _check_limit(
 # What the routes below answer when they refuse a request themselves;
 # create_auth_router declares, per route, the ones its configuration allows.
 _RETRY_AFTER = {"Retry-After": "Seconds until the next attempt can be accepted"}
-_ORIGIN_REFUSED = DependencyErrorResponse(
+_ORIGIN_MISSING = DependencyErrorResponse(403, "The Origin header is missing")
+_ORIGIN_NOT_ALLOWED = DependencyErrorResponse(
     403,
-    "The Origin header is missing or names an origin the server does not allow",
+    "The Origin header names an origin the server does not allow; params give "
+    "the browser's origin (null when it does not parse), the app's address "
+    "(expected_origin) and whether that address is configured or derived "
+    "from the request (source)",
+    codes=(ORIGIN_NOT_ALLOWED,),
 )
 _LOGIN_REFUSED = DependencyErrorResponse(
     401, "The username or password is wrong", codes=(INVALID_CREDENTIALS,)
@@ -1589,7 +1598,9 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
     # The refusals of the handlers above, for the OpenAPI document of the
     # application (see dependency_error_responses). A limit that is switched
     # off and a check that only browser sessions run are left out.
-    origin = (_ORIGIN_REFUSED,) if browser_runtime is not None else ()
+    origin = (
+        (_ORIGIN_MISSING, _ORIGIN_NOT_ALLOWED) if browser_runtime is not None else ()
+    )
     login_limited = (_LOGIN_RATE_LIMITED,) if login_limiter is not None else ()
     refresh_limited = (_REFRESH_RATE_LIMITED,) if refresh_limiter is not None else ()
     declare_dependency_error_responses(

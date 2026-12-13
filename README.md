@@ -4259,10 +4259,17 @@ In this mode:
 - every cookie-session auth POST requires an exact trusted `Origin`. The
   explicit `public_origin` is preferred in production so an internal HTTP ASGI
   scheme cannot weaken or break the check behind TLS termination. Additional
-  exact origins may be listed in `allowed_origins`; when `public_origin` is
-  omitted, the request's own origin is accepted for same-origin deployments.
-  Every trusted origin must use HTTPS with secure cookies; an HTTP origin
-  requires the explicit two-flag insecure development configuration below;
+  exact origins may be listed in `allowed_origins` (or, through the
+  environment loader, `BROWSER_SESSION_ALLOWED_ORIGINS`); when `public_origin`
+  is omitted, the request's own origin is accepted for same-origin
+  deployments. Every trusted origin must use HTTPS with secure cookies; an
+  HTTP origin requires the explicit two-flag insecure development
+  configuration below. A missing `Origin` gets `403 {"detail": "Origin header
+  required"}`; any other origin gets a coded 403 (`origin_not_allowed`, params
+  `origin`, `expected_origin`, `source`: `configured` or `request`) that
+  `@inator3000/ui-kit`'s sign-in page turns into "This page is open at …, but
+  the app's address is …" with a button to that address, and one server log
+  warning per refused origin names both addresses;
 - the cookie never uses `SameSite=None`; only `strict` and `lax` are accepted.
 
 Production cookies are secure by default. Applications can use the shared
@@ -4291,6 +4298,12 @@ from an insecure application default:
 BROWSER_SESSION_PUBLIC_ORIGIN=http://192.168.1.20:8000
 BROWSER_SESSION_ALLOW_INSECURE=1
 ```
+
+An install reached at more than one address lists the others, comma-separated,
+in `BROWSER_SESSION_ALLOWED_ORIGINS` (each checked like the public origin; they
+join `allowed_origins` passed in code). The public origin stays the address
+for links, invites and single sign-on; see
+[deployment configuration](docs/deployment-configuration.md).
 
 Accepted insecure hosts are loopback/private/link-local IP addresses,
 single-label local hostnames, and `.localhost`, `.local`, or `.home.arpa`
