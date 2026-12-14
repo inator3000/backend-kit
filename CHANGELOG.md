@@ -3,20 +3,27 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## 2.32.1 — 2026-12-14
+## 2.33.0 — 2026-12-14
 
-A patch release of the setup script: it named two of familyinator3000's own
-things for every app. No migration.
+A minor release of the setup script: it named two of familyinator3000's own
+things for every app. `install.toml` needs two new keys.
 
-### Fixed
+Migration: add `config_page` (the settings page below `docs`, such as
+`reference/configuration`) and `optional_features` (such as `single sign-on,
+ntfy, Web Push`) to `install.toml`, then render `install.sh` again. Without
+them `load_config` refuses the file and `check` exits 2.
+
+### Changed
 
 - The help's and the closing lines' settings link was
   `$APP_DOCS/reference/configuration`, familyinator3000's page; Thinginator's
   is `install/configuration`, so its script linked a page that does not
-  exist. The page is a value now, `config_page`, and so are the features the
-  help says can be set later (`optional_features`; it said "the map" for
-  every app). Both keys are required: add them to `install.toml` and render
-  again (familyinator3000's values give the same text as before).
+  exist. The page is the value `config_page` now. The features the help and
+  the closing line name are `optional_features` (the help said "the map" for
+  every app, the closing line "Single sign-on, notifications"). Both keys
+  are required. familyinator3000's values give its help the same text as
+  before; its closing line now reads "Optional features (…) and every other
+  setting: …".
 - `check` now fails when the repository has `docs/` and a page the script
   links (its header's quick start, the settings page, requirements, Docker
   Compose, reverse proxy, backup and restore, accounts) has no

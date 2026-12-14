@@ -172,6 +172,10 @@ def test_bundled_database_install(script: Path, tmp_path: Path) -> None:
     output = result.stdout + result.stderr
     # The backup advice names the volume the keys are in.
     assert "and the data-encryption-keys volume" in result.stdout
+    assert (
+        "Optional features (single sign-on, ntfy, Web Push) and every other setting:"
+        " https://example.inator3000.app/install/configuration" in result.stdout
+    )
     for key in SECRETS:
         assert env[key] not in output, key
 
