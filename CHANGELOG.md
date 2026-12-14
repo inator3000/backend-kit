@@ -3,6 +3,33 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 2.32.0 — 2026-12-14
+
+A minor release: the self-hoster's setup script, `install.sh`, moves into the
+kit, so every app with the kit's Compose layout ships the same script and
+none keeps its own copy. Nothing changes for an app that does not use it. No
+migration.
+
+### Added
+
+- `inator_backend_kit.installer`: the setup script as a template
+  (`installer/install.sh.in`, familyinator3000's 1.0.0 script with its app
+  block turned into values) and `python -m inator_backend_kit.installer
+  render|check install.toml`. `render` prints, or with `-o` writes (mode
+  755), the app's script; `check` exits 1 when the committed `install.sh` is
+  not the template with the app's values (it prints the difference), when
+  the values contradict `docker-compose.yml` or `docker-compose.postgres.yml`
+  (port, file directory, image, the bundled database's names), or when
+  `version_from` names a pyproject with another version. Values are checked
+  against narrow patterns, since each goes into the script as it is. See
+  `docs/installer.md` for the keys and the Compose layout the script
+  expects. The rendered script needs kit 2.31.0+ in the app for
+  `--other-urls` (`BROWSER_SESSION_ALLOWED_ORIGINS`).
+- The script's tests move with it: `tests/test_installer_script.py` runs the
+  script rendered for an example app (`tests/installer_app/`) without
+  questions, as familyinator3000's own tests did, and shellchecks it. The
+  test extra adds `shellcheck-py`.
+
 ## 2.31.0 — 2026-12-13
 
 A minor release: a browser-session request from an origin the app does not
