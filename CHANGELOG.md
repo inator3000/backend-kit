@@ -19,9 +19,11 @@ migration.
   755), the app's script; `check` exits 1 when the committed `install.sh` is
   not the template with the app's values (it prints the difference), when
   the values contradict `docker-compose.yml` or `docker-compose.postgres.yml`
-  (port, file directory, image, the bundled database's names), or when
-  `version_from` names a pyproject with another version. Values are checked
-  against narrow patterns, since each goes into the script as it is. See
+  (port, file directory, image, keys volume, the bundled database's names),
+  or when `version_from` names a pyproject with another version. Values are
+  checked against narrow patterns, since each goes into the script as it is.
+  The closing backup advice names the app's keys volume (`keys_volume`)
+  instead of familyinator's `data-secrets`. See
   `docs/installer.md` for the keys and the Compose layout the script
   expects. The rendered script needs kit 2.31.0+ in the app for
   `--other-urls` (`BROWSER_SESSION_ALLOWED_ORIGINS`).
