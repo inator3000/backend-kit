@@ -1,0 +1,89 @@
+# The setup script (`install.sh`)
+
+Every app with the kit's Compose layout offers self-hosters the same setup
+script. It is POSIX `sh` that needs only Docker with Compose v2: it asks a
+few questions (or takes options with `--yes`), writes `.env` (mode 600, with
+generated secrets) and the Compose files, starts the app, waits for
+`/api/ready` and creates the first account with the kit's
+[account command](../README.md#first-account-instance-settings-and-the-admin-api)
+(`inator_backend_kit.accounts`). Run again in the same directory, it shows
+the settings, keeps every secret and changes only what it is told.
+
+The script lives once, in the kit: `src/inator_backend_kit/installer/install.sh.in`.
+Only its first block names the app. Each app keeps that block's values in
+`install.toml` at its repository root and commits the rendered script as
+`install.sh` beside it, so a self-hoster downloads one readable file from the
+app's own tag, and nothing else is fetched to run it.
+
+```bash
+uv run --project backend python -m inator_backend_kit.installer render install.toml -o install.sh
+uv run --project backend python -m inator_backend_kit.installer check install.toml
+```
+
+`check` exits 1 when:
+
+- `install.sh` is not exactly the template with the app's values (it prints
+  the difference and the `render` command);
+- the values contradict the app's files: `docker-compose.yml` has no
+  `${APP_PORT:-<default_port>}`, `${<files_key>:-<files_default>}`,
+  `${APP_IMAGE:-<image_repo>:…}` or `${APP_BIND_ADDRESS:-…}`;
+  `docker-compose.postgres.yml` does not set `POSTGRES_USER` and
+  `POSTGRES_DB` to `db_name` or does not take `POSTGRES_PASSWORD` from
+  `.env`; one of the three files the script downloads is missing;
+- `version_from` is set and that pyproject's `[project] version` is not
+  `version` (a release would ship the previous release's script).
+
+It exits 2 when `install.toml` cannot be used. Run `check` in the app's CI
+(a backend test that calls `inator_backend_kit.installer.check` works too).
+A change to the script goes into the kit; the apps render it again when they
+move to the kit release that has it.
+
+## `install.toml`
+
+```toml
+title = "Familyinator 3000"
+version = "1.0.0"                          # the release; files come from tag v1.0.0
+version_from = "backend/pyproject.toml"    # optional: check that it says the same
+image_repo = "ghcr.io/inator3000/familyinator3000"
+raw_base = "https://raw.githubusercontent.com/inator3000/familyinator3000"
+docs = "https://family.inator3000.app"
+example_url = "https://family.example.com" # shown in the help
+default_port = 9100                        # docker-compose.yml's ${APP_PORT:-9100}
+db_name = "familyinator"                   # docker-compose.postgres.yml's role and database
+files_key = "FAMILY_FILES_HOST_DIR"        # the uploads' host directory...
+files_default = "./family-files"           # ...its default...
+files_what = "photos and scans"            # ...and what is kept there
+env_prefix = "FAMILY"                      # FAMILY_URL, FAMILY_ADMIN_PASSWORD...
+python = "/app/backend/.venv/bin/python"   # the app's interpreter in its image
+auth_bundle = "app.main:auth"              # its create_auth_bundle(...) result
+```
+
+Every key except `version_from` is required, and unknown keys are refused.
+Each value is written into the script as it is, so each is checked against
+a narrow pattern: no quotes, `$`, backquotes, backslashes or newlines.
+
+## The Compose layout the script expects
+
+- `docker-compose.yml` at the repository root with an `app` service that
+  reads `.env` (`env_file: .env`), runs `${APP_IMAGE:-<image_repo>:latest}`,
+  publishes `${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-<default_port>}:8000`,
+  bind-mounts `${<files_key>:-<files_default>}`, and has a health check on
+  `/api/ready` (the script waits for `healthy`).
+- `docker-compose.postgres.yml`: a `db` service with `POSTGRES_USER` and
+  `POSTGRES_DB` set to `db_name` and `POSTGRES_PASSWORD:
+  ${POSTGRES_PASSWORD:?…}`, which `app` (and any migration service) depends
+  on. The script sets `COMPOSE_FILE=docker-compose.yml:docker-compose.postgres.yml`
+  and `DATABASE_URL=postgresql+asyncpg://<db_name>:<password>@db:5432/<db_name>`.
+- `.env.example`: the script's starting `.env`. It fills `JWT_SECRET`,
+  `BOOTSTRAP_CODE`, `DATABASE_URL`, `BROWSER_SESSION_PUBLIC_ORIGIN`,
+  `BROWSER_SESSION_ALLOW_INSECURE` (for an `http://` address),
+  `BROWSER_SESSION_ALLOWED_ORIGINS` (`--other-urls`, kit 2.31.0+),
+  `APP_BIND_ADDRESS`, `APP_PORT`, `<files_key>`, `APP_IMAGE` and, with the
+  bundled database, `COMPOSE_FILE` and `POSTGRES_PASSWORD`. A commented-out
+  `# KEY=` line is replaced in place; a missing one is added at the end.
+- The image has the app's interpreter at `python`, and `auth_bundle` loads
+  there with the account command's operator (`AuthBundle.accounts`).
+
+The script downloads these three files from `<raw_base>/v<version>/` unless
+it runs from a checkout that has them, or `--source DIR|URL` says otherwise
+(a release candidate, or a test before the tag exists).

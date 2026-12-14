@@ -676,6 +676,7 @@ return stored_file_response(
 | `avatars.create_avatar_router` / `avatars.UUIDv7UserAvatarMixin` | Account avatars: upload with a square crop (re-encoded 256 px WebP, no metadata), remove, serve behind `can_view`; `avatar_me_extra` for `/auth/me`, `avatar_urls` for member lists (`photos` extra) |
 | `workspace_avatars.create_workspace_avatar_router` / `workspace_avatars.WorkspaceAvatarMixin` | Workspace avatars: the same upload, crop and serving; owners and editors change it, members see it; `workspace_avatar_model=` on the workspace bundle puts `avatar` on `/auth/me` and `GET /workspaces` rows (`photos` extra, `docs/avatars.md`) |
 | `workspace_management.create_workspace_management_router` / `workspace_management.UUIDv7UserWorkspaceInviteMixin` | Settings → Workspace's routes: make, rename and delete a workspace, members' roles, remove and leave (a workspace keeps an owner, a personal one stays its owner's), invite links good once; hooks for an application's own cleanup (provisional, `docs/workspace-management.md`) |
+| `installer.render` / `installer.check` | the self-hoster's `install.sh` from the kit's template and an app's `install.toml`; `check` fails CI on a stale copy or values the Compose files contradict (`docs/installer.md`) |
 | `push.PushSender` / `push.create_push_router` | Web Push: VAPID keys from the environment, subscribe/unsubscribe routes, send / replace / withdraw by tag, pruning of gone subscriptions (`push` extra) |
 | `AgentCredentialPolicy` / `AgentCredentials` | issue, authenticate, recheck and revoke machine-agent credentials over an app-owned repository |
 | `parse_entity_id` / `entity_id_parser_for_model` | integer-or-UUID boundary parsing |
@@ -1573,6 +1574,15 @@ app ... --password-stdin`). Nothing secret is printed. Exit statuses: 0 done,
 bundle), 2 usage (a password given as an argument too: argparse's echo of it
 is suppressed, and options are never abbreviated, so `--password=...` is no `--password-stdin`), 3 username taken, 4 unknown username, 5 username or password
 against the rules (or the two entries differ), 6 database unreachable.
+
+**The setup script.** `inator_backend_kit.installer` holds the self-hoster's
+`install.sh`, one POSIX `sh` script for every app with the kit's Compose
+layout: it writes `.env` with generated secrets and the Compose files
+(optionally with PostgreSQL beside the app), starts the app and makes the
+first account with the command above, the password on stdin. An app keeps
+its values (name, image, port, database name...) in `install.toml`, commits
+the rendered script, and runs `python -m inator_backend_kit.installer check
+install.toml` in CI so the copy cannot drift: [docs/installer.md](docs/installer.md).
 
 **Instance settings** live in the `kit_settings` table (`KitSettingMixin`:
 `key` `String(64)` primary key, `value` JSON, `updated_at`), not in the

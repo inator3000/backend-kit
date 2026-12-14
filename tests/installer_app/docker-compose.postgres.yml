@@ -1,0 +1,18 @@
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: exampleinator
+      POSTGRES_DB: exampleinator
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql
+  app:
+    depends_on: &db
+      db:
+        condition: service_healthy
+  migrate:
+    depends_on: *db
+
+volumes:
+  pgdata:

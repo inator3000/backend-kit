@@ -1,0 +1,22 @@
+# The layout install.sh expects (docs/installer.md), cut down to what it reads.
+services:
+  app:
+    image: ${APP_IMAGE:-ghcr.io/inator3000/exampleinator3000:latest}
+    env_file: .env
+    ports:
+      - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-9500}:8000"
+    volumes:
+      - ${EXAMPLE_FILES_HOST_DIR:-./example-files}:/app/example-files
+      - data-encryption-keys:/app/data-secrets
+    environment:
+      BROWSER_SESSION_PUBLIC_ORIGIN: ${BROWSER_SESSION_PUBLIC_ORIGIN:?set BROWSER_SESSION_PUBLIC_ORIGIN in .env}
+    healthcheck:
+      test: ["CMD", "/app/backend/.venv/bin/python", "-c", "print('ready')"]
+  migrate:
+    image: ${APP_IMAGE:-ghcr.io/inator3000/exampleinator3000:latest}
+    env_file: .env
+    profiles:
+      - migration
+
+volumes:
+  data-encryption-keys:
