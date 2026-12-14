@@ -26,7 +26,8 @@ uv run --project backend python -m inator_backend_kit.installer check install.to
   the difference and the `render` command);
 - the values contradict the app's files: `docker-compose.yml` has no
   `${APP_PORT:-<default_port>}`, `${<files_key>:-<files_default>}`,
-  `${APP_IMAGE:-<image_repo>:…}` or `${APP_BIND_ADDRESS:-…}`;
+  `${APP_IMAGE:-<image_repo>:…}` or `${APP_BIND_ADDRESS:-…}`, or mounts no
+  `keys_volume`;
   `docker-compose.postgres.yml` does not set `POSTGRES_USER` and
   `POSTGRES_DB` to `db_name` or does not take `POSTGRES_PASSWORD` from
   `.env`; one of the three files the script downloads is missing;
@@ -53,6 +54,7 @@ db_name = "familyinator"                   # docker-compose.postgres.yml's role 
 files_key = "FAMILY_FILES_HOST_DIR"        # the uploads' host directory...
 files_default = "./family-files"           # ...its default...
 files_what = "photos and scans"            # ...and what is kept there
+keys_volume = "data-secrets"               # the named volume of the app's keys
 env_prefix = "FAMILY"                      # FAMILY_URL, FAMILY_ADMIN_PASSWORD...
 python = "/app/backend/.venv/bin/python"   # the app's interpreter in its image
 auth_bundle = "app.main:auth"              # its create_auth_bundle(...) result
@@ -67,8 +69,9 @@ a narrow pattern: no quotes, `$`, backquotes, backslashes or newlines.
 - `docker-compose.yml` at the repository root with an `app` service that
   reads `.env` (`env_file: .env`), runs `${APP_IMAGE:-<image_repo>:latest}`,
   publishes `${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-<default_port>}:8000`,
-  bind-mounts `${<files_key>:-<files_default>}`, and has a health check on
-  `/api/ready` (the script waits for `healthy`).
+  bind-mounts `${<files_key>:-<files_default>}`, mounts the `keys_volume`
+  named volume (the script's last words name it for backups), and has a
+  health check on `/api/ready` (the script waits for `healthy`).
 - `docker-compose.postgres.yml`: a `db` service with `POSTGRES_USER` and
   `POSTGRES_DB` set to `db_name` and `POSTGRES_PASSWORD:
   ${POSTGRES_PASSWORD:?…}`, which `app` (and any migration service) depends
@@ -81,8 +84,10 @@ a narrow pattern: no quotes, `$`, backquotes, backslashes or newlines.
   `APP_BIND_ADDRESS`, `APP_PORT`, `<files_key>`, `APP_IMAGE` and, with the
   bundled database, `COMPOSE_FILE` and `POSTGRES_PASSWORD`. A commented-out
   `# KEY=` line is replaced in place; a missing one is added at the end.
-- The image has the app's interpreter at `python`, and `auth_bundle` loads
-  there with the account command's operator (`AuthBundle.accounts`).
+- The image runs the app as `10001:10001` (the account command runs as that
+  user: `docker compose exec -u 10001:10001 app`), has the app's interpreter
+  at `python`, and `auth_bundle` loads there with the account command's
+  operator (`AuthBundle.accounts`).
 
 The script downloads these three files from `<raw_base>/v<version>/` unless
 it runs from a checkout that has them, or `--source DIR|URL` says otherwise

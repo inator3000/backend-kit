@@ -170,6 +170,8 @@ def test_bundled_database_install(script: Path, tmp_path: Path) -> None:
     ).read_bytes()
 
     output = result.stdout + result.stderr
+    # The backup advice names the volume the keys are in.
+    assert "and the data-encryption-keys volume" in result.stdout
     for key in SECRETS:
         assert env[key] not in output, key
 

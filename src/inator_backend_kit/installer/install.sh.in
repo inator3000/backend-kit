@@ -38,6 +38,8 @@ APP_DB_NAME=@db_name@
 APP_FILES_KEY=@files_key@
 APP_FILES_DEFAULT=@files_default@
 APP_FILES_WHAT="@files_what@"
+# The named volume that holds the app's keys (back it up with the database).
+APP_KEYS_VOLUME=@keys_volume@
 # Settings this script takes from the environment start with this prefix:
 # @env_prefix@_URL, @env_prefix@_IMAGE, @env_prefix@_ADMIN_PASSWORD... (see --help).
 OPT_PREFIX=@env_prefix@
@@ -838,5 +840,5 @@ fi
 case $url in
 https://*) say "Configure your reverse proxy to forward to $bind:$port: $APP_DOCS/install/reverse-proxy" ;;
 esac
-say "Back up the database, $files and the data-secrets volume: $APP_DOCS/install/backup-and-restore"
+say "Back up the database, $files and the $APP_KEYS_VOLUME volume: $APP_DOCS/install/backup-and-restore"
 say "Single sign-on, notifications and other settings: $APP_DOCS/reference/configuration"

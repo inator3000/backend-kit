@@ -89,6 +89,10 @@ _KEYS: dict[str, _Key] = {
     "files_what": _Key(
         r"[a-z0-9][a-z0-9 ,-]*", "what is kept there, such as photos and scans"
     ),
+    "keys_volume": _Key(
+        r"[a-z0-9][a-z0-9_.-]*",
+        "the named volume of the app's keys, such as data-secrets",
+    ),
     "env_prefix": _Key(
         r"[A-Z][A-Z0-9]*", "the prefix of the script's own variables, such as FAMILY"
     ),
@@ -202,6 +206,11 @@ def _compose_problems(config: InstallerConfig) -> list[str]:
         for needle, what in expected.items():
             if needle not in text:
                 problems.append(f"docker-compose.yml has no {needle}...: {what}")
+        volume = values["keys_volume"]
+        if not re.search(rf"^\s*- {re.escape(volume)}:/", text, re.M):
+            problems.append(
+                f"docker-compose.yml mounts no volume {volume} (keys_volume)"
+            )
     if db.is_file():
         text = db.read_text(encoding="utf-8")
         for variable in ("POSTGRES_USER", "POSTGRES_DB"):

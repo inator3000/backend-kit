@@ -48,6 +48,7 @@ def test_the_script_carries_the_app_s_values_and_no_placeholder() -> None:
     assert "APP_VERSION=1.2.3\n" in script
     assert "APP_DEFAULT_PORT=9500\n" in script
     assert "OPT_PREFIX=EXAMPLE\n" in script
+    assert "APP_KEYS_VOLUME=data-encryption-keys\n" in script
     assert "# Docs: https://example.inator3000.app/install/quick-start\n" in script
     assert "@" + "title@" not in script
     for line in script.splitlines():
@@ -121,6 +122,7 @@ def test_values_the_compose_files_contradict_fail(app: Path) -> None:
         config.read_text()
         .replace("default_port = 9500", "default_port = 9100")
         .replace('db_name = "exampleinator"', 'db_name = "example"')
+        .replace('keys_volume = "data-encryption-keys"', 'keys_volume = "data-secrets"')
     )
     (app / "install.sh").write_text(render(load_config(config)))
 
@@ -128,6 +130,7 @@ def test_values_the_compose_files_contradict_fail(app: Path) -> None:
 
     assert "APP_PORT:-9100" in problems
     assert "POSTGRES_USER: example (db_name)" in problems
+    assert "mounts no volume data-secrets (keys_volume)" in problems
 
 
 def test_a_missing_app_file_fails(app: Path) -> None:
