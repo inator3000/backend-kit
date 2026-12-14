@@ -69,6 +69,14 @@ _KEYS: dict[str, _Key] = {
         "where the tags' files download from, without the tag or a trailing /",
     ),
     "docs": _Key(_URL, "the docs site, an https:// origin"),
+    "config_page": _Key(
+        r"[a-z0-9-]+(/[a-z0-9-]+)*",
+        "the docs page of every setting, below docs, such as reference/configuration",
+    ),
+    "optional_features": _Key(
+        r"[A-Za-z0-9][A-Za-z0-9 ,-]*",
+        "the features the help says can be set in .env later, such as single sign-on, ntfy",
+    ),
     "example_url": _Key(
         _URL, "an example address for the help, such as https://family.example.com"
     ),
@@ -179,8 +187,11 @@ def render(config: InstallerConfig | Mapping[str, Any]) -> str:
     return _PLACEHOLDER.sub(lambda match: config.values[match.group(1)], text)
 
 
-def _compose_problems(config: InstallerConfig) -> list[str]:
-    """What the app's Compose files would contradict in the script."""
+_DOCS_PAGE = re.compile(r"\$APP_DOCS/([a-z0-9/-]+)")
+
+
+def _compose_problems(config: InstallerConfig, render_text: str = "") -> list[str]:
+    """What the app's files (Compose, docs, pyproject) would contradict in the script."""
     root = config.root
     if root is None:
         return []
@@ -225,6 +236,17 @@ def _compose_problems(config: InstallerConfig) -> list[str]:
             problems.append(
                 "docker-compose.postgres.yml does not take POSTGRES_PASSWORD from .env"
             )
+    docs_source = root / "docs"
+    if docs_source.is_dir():
+        # Every docs link the script prints, and the one in its header.
+        text = render_text.replace("$APP_CONFIG_PAGE", values["config_page"]).replace(
+            values["docs"] + "/", "$APP_DOCS/"
+        )
+        for page in sorted(set(_DOCS_PAGE.findall(text))):
+            if not (docs_source / f"{page}.md").is_file():
+                problems.append(
+                    f"the script links $APP_DOCS/{page}, but docs/{page}.md does not exist"
+                )
     if config.version_from is not None:
         pyproject = root / config.version_from
         try:
@@ -252,8 +274,8 @@ def check(config_path: str | Path, script_path: str | Path | None = None) -> lis
         if script_path is not None
         else Path(config_path).parent / "install.sh"
     )
-    problems = _compose_problems(config)
     expected = render(config)
+    problems = _compose_problems(config, expected)
     try:
         actual = script.read_text(encoding="utf-8")
     except FileNotFoundError:

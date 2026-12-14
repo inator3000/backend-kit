@@ -145,6 +145,26 @@ def test_a_quoted_keys_volume_entry_is_accepted(app: Path) -> None:
     assert check(app / "install.toml") == []
 
 
+def test_a_docs_page_the_script_links_must_exist(app: Path) -> None:
+    (app / "docs" / "install" / "configuration.md").unlink()
+    (app / "docs" / "install" / "quick-start.md").unlink()
+
+    problems = "\n".join(check(app / "install.toml"))
+
+    assert (
+        "$APP_DOCS/install/configuration, but docs/install/configuration.md" in problems
+    )
+    assert "docs/install/quick-start.md does not exist" in problems
+
+
+def test_the_help_names_the_app_s_settings_page_and_features() -> None:
+    script = render(_values())
+
+    assert "Optional features (single sign-on, ntfy, Web Push) can be set in" in script
+    assert "APP_CONFIG_PAGE=install/configuration\n" in script
+    assert "reference/configuration" not in script
+
+
 def test_a_missing_app_file_fails(app: Path) -> None:
     (app / "docker-compose.postgres.yml").unlink()
 

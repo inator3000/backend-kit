@@ -33,7 +33,14 @@ uv run --project backend python -m inator_backend_kit.installer check install.to
   `POSTGRES_DB` to `db_name` or does not take `POSTGRES_PASSWORD` from
   `.env`; one of the three files the script downloads is missing;
 - `version_from` is set and that pyproject's `[project] version` is not
-  `version` (a release would ship the previous release's script).
+  `version` (a release would ship the previous release's script);
+- the repository has a `docs/` directory and a page the script links
+  (`<docs>/<page>`, `config_page` included) has no `docs/<page>.md`. The
+  pages it links: `install/quick-start`, `install/requirements`,
+  `install/docker-compose`, `install/reverse-proxy`,
+  `install/backup-and-restore`, `administration/accounts` (with a
+  `#from-the-command-line` heading, which the check does not read) and
+  `config_page`.
 
 It exits 2 when `install.toml` cannot be used. Run `check` in the app's CI
 (a backend test that calls `inator_backend_kit.installer.check` works too).
@@ -49,6 +56,7 @@ version_from = "backend/pyproject.toml"    # optional: check that it says the sa
 image_repo = "ghcr.io/inator3000/familyinator3000"
 raw_base = "https://raw.githubusercontent.com/inator3000/familyinator3000"
 docs = "https://family.inator3000.app"
+config_page = "reference/configuration"     # the docs page of every setting
 example_url = "https://family.example.com" # shown in the help
 default_port = 9100                        # docker-compose.yml's ${APP_PORT:-9100}
 db_name = "familyinator"                   # docker-compose.postgres.yml's role and database
@@ -56,6 +64,7 @@ files_key = "FAMILY_FILES_HOST_DIR"        # the uploads' host directory...
 files_default = "./family-files"           # ...its default...
 files_what = "photos and scans"            # ...and what is kept there
 keys_volume = "data-secrets"               # the named volume of the app's keys
+optional_features = "single sign-on, ntfy, Web Push, the map"  # named in --help
 env_prefix = "FAMILY"                      # FAMILY_URL, FAMILY_ADMIN_PASSWORD...
 python = "/app/backend/.venv/bin/python"   # the app's interpreter in its image
 auth_bundle = "app.main:auth"              # its create_auth_bundle(...) result

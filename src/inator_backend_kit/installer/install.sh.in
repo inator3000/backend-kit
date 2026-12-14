@@ -28,6 +28,8 @@ APP_VERSION=@version@
 APP_IMAGE_REPO=@image_repo@
 APP_RAW_BASE=@raw_base@
 APP_DOCS=@docs@
+# The docs page that lists every setting, below APP_DOCS.
+APP_CONFIG_PAGE=@config_page@
 # docker-compose.yml's host port when APP_PORT is unset.
 APP_DEFAULT_PORT=@default_port@
 # The bundled PostgreSQL's role and database, as docker-compose.postgres.yml
@@ -104,8 +106,8 @@ variable shown in brackets.
   --no-start           only write the files; do not start the app
   --help, -h           show this help
 
-Optional features (single sign-on, ntfy, Web Push, the map) can be set in
-.env later: $APP_DOCS/reference/configuration
+Optional features (@optional_features@) can be set in
+.env later: $APP_DOCS/$APP_CONFIG_PAGE
 EOF
 }
 
@@ -841,4 +843,4 @@ case $url in
 https://*) say "Configure your reverse proxy to forward to $bind:$port: $APP_DOCS/install/reverse-proxy" ;;
 esac
 say "Back up the database, $files and the $APP_KEYS_VOLUME volume: $APP_DOCS/install/backup-and-restore"
-say "Single sign-on, notifications and other settings: $APP_DOCS/reference/configuration"
+say "Single sign-on, notifications and other settings: $APP_DOCS/$APP_CONFIG_PAGE"
