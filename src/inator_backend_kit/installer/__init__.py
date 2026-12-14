@@ -207,7 +207,8 @@ def _compose_problems(config: InstallerConfig) -> list[str]:
             if needle not in text:
                 problems.append(f"docker-compose.yml has no {needle}...: {what}")
         volume = values["keys_volume"]
-        if not re.search(rf"^\s*- {re.escape(volume)}:/", text, re.M):
+        # The short syntax (quoted or not); see docs/installer.md.
+        if not re.search(rf"^\s*- [\"']?{re.escape(volume)}:/", text, re.M):
             problems.append(
                 f"docker-compose.yml mounts no volume {volume} (keys_volume)"
             )

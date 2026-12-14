@@ -26,8 +26,9 @@ uv run --project backend python -m inator_backend_kit.installer check install.to
   the difference and the `render` command);
 - the values contradict the app's files: `docker-compose.yml` has no
   `${APP_PORT:-<default_port>}`, `${<files_key>:-<files_default>}`,
-  `${APP_IMAGE:-<image_repo>:…}` or `${APP_BIND_ADDRESS:-…}`, or mounts no
-  `keys_volume`;
+  `${APP_IMAGE:-<image_repo>:…}` or `${APP_BIND_ADDRESS:-…}`, or has no
+  `- <keys_volume>:/…` volume entry (the short syntax, quoted or not; the
+  check reads text, not YAML, so it does not tell which service has it);
   `docker-compose.postgres.yml` does not set `POSTGRES_USER` and
   `POSTGRES_DB` to `db_name` or does not take `POSTGRES_PASSWORD` from
   `.env`; one of the three files the script downloads is missing;
@@ -70,7 +71,8 @@ a narrow pattern: no quotes, `$`, backquotes, backslashes or newlines.
   reads `.env` (`env_file: .env`), runs `${APP_IMAGE:-<image_repo>:latest}`,
   publishes `${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-<default_port>}:8000`,
   bind-mounts `${<files_key>:-<files_default>}`, mounts the `keys_volume`
-  named volume (the script's last words name it for backups), and has a
+  named volume as `- <keys_volume>:/…` (the script's last words name it for
+  backups), and has a
   health check on `/api/ready` (the script waits for `healthy`).
 - `docker-compose.postgres.yml`: a `db` service with `POSTGRES_USER` and
   `POSTGRES_DB` set to `db_name` and `POSTGRES_PASSWORD:

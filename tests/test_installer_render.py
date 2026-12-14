@@ -133,6 +133,18 @@ def test_values_the_compose_files_contradict_fail(app: Path) -> None:
     assert "mounts no volume data-secrets (keys_volume)" in problems
 
 
+def test_a_quoted_keys_volume_entry_is_accepted(app: Path) -> None:
+    compose = app / "docker-compose.yml"
+    compose.write_text(
+        compose.read_text().replace(
+            "- data-encryption-keys:/app/data-secrets",
+            '- "data-encryption-keys:/app/data-secrets"',
+        )
+    )
+
+    assert check(app / "install.toml") == []
+
+
 def test_a_missing_app_file_fails(app: Path) -> None:
     (app / "docker-compose.postgres.yml").unlink()
 
