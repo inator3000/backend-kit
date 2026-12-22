@@ -133,6 +133,13 @@ def test_values_the_compose_files_contradict_fail(app: Path) -> None:
     assert "mounts no volume data-secrets (keys_volume)" in problems
 
 
+def test_a_database_volume_the_script_would_not_find_fails(app: Path) -> None:
+    compose = app / "docker-compose.postgres.yml"
+    compose.write_text(compose.read_text().replace("pgdata", "database"))
+
+    assert any("volume named pgdata" in problem for problem in check(app / "install.toml"))
+
+
 def test_a_quoted_keys_volume_entry_is_accepted(app: Path) -> None:
     compose = app / "docker-compose.yml"
     compose.write_text(

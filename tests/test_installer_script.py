@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import json
 import os
+import pty
 import re
+import select
 import shutil
 import stat
 import subprocess
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -474,6 +477,10 @@ case "$*" in
 "compose version --short") echo 2.40.3 ;;
 "compose version" | info | "compose config --quiet" | "compose up -d") ;;
 "compose ps -q app") echo f00d ;;
+"version "*) echo "${DOCKER_ARCH:-amd64}" ;;
+"volume inspect "*)
+	[ "$3" = "${EXISTING_VOLUME:-}" ] || exit 1
+	;;
 inspect*) echo healthy ;;
 "compose exec"*" list")
 	[ -z "$ACCOUNTS" ] || printf '%s\n' "$ACCOUNTS"
@@ -581,3 +588,487 @@ def test_an_install_with_accounts_gets_no_new_admin_and_loses_the_setup_code(
     assert not (tmp_path / "account.stdin").exists()
     assert "already has accounts" in result.stdout
     assert "BOOTSTRAP_CODE" not in _env(target)
+
+
+def _run_with_docker(
+    script: Path, target: Path, *args: str, **environ: str
+) -> tuple[subprocess.CompletedProcess[str], str]:
+    """A run with the stand-in docker; also the command lines it was given."""
+    stubs = target.parent / "bin"
+    stubs.mkdir(exist_ok=True)
+    (stubs / "docker").write_text(FAKE_DOCKER)
+    (stubs / "docker").chmod(0o755)
+    log = target.parent / "docker.log"
+    log.touch()
+    path = environ.pop("PATH", os.environ["PATH"])
+    env = _clean_env(
+        PATH=f"{stubs}{os.pathsep}{path}",
+        DOCKER_LOG=str(log),
+        ACCOUNT_STDIN=str(target.parent / "account.stdin"),
+        ACCOUNT_REPLY="0:ok",
+        ACCOUNTS="",
+        **environ,
+    )
+    return _run(script, target, *args, env=env, check=False), log.read_text()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # The app refuses to start with these.
+        "http://example.example.org",
+        "http://203.0.113.5:9500",
+        "https://example.example.org:99999",
+        "https://example.example.org:0",
+        "https://example.example.org:port",
+        "https://user@example.example.org",
+        "http://192.168.1.20:70000",
+    ],
+)
+def test_an_address_the_app_refuses_is_refused_here(
+    script: Path, tmp_path: Path, url: str
+) -> None:
+    fresh = _run(script, tmp_path / "fresh", "--url", url, check=False)
+
+    assert fresh.returncode != 0
+    assert "address" in fresh.stderr
+    assert not (tmp_path / "fresh" / ".env").exists()
+
+    # A re-run too, and it changes nothing.
+    target = tmp_path / "app"
+    _run(script, target, "--url", "https://example.example.org")
+    before = (target / ".env").read_text()
+    again = _run(script, target, "--url", url, check=False)
+
+    assert again.returncode != 0
+    assert (target / ".env").read_text() == before
+
+
+def test_a_home_relative_directory_is_in_the_home_directory(
+    script: Path, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    for number, (typed, expected) in enumerate(
+        [("~/photos", f"{home}/photos"), ("~", str(home)), ("photos", "./photos")]
+    ):
+        target = tmp_path / f"app{number}"
+        _run(
+            script,
+            target,
+            "--url",
+            "https://example.example.org",
+            "--files",
+            typed,
+            env=_clean_env(HOME=str(home)),
+        )
+        assert _env(target)["EXAMPLE_FILES_HOST_DIR"] == expected
+
+    # Another account's home is not looked up; a directory called ~x is not made.
+    refused = _run(
+        script,
+        tmp_path / "other",
+        "--url",
+        "https://example.example.org",
+        "--files",
+        "~rei/photos",
+        check=False,
+    )
+    assert refused.returncode != 0
+    assert "directory" in refused.stderr
+
+
+# Prints what docker compose would read from the environment instead of .env.
+ENVIRONMENT_DOCKER = r"""#!/bin/sh
+case "$*" in
+"compose version --short") echo 2.40.3 ;;
+"compose config --quiet") env | sort > "$SEEN_ENVIRONMENT" ;;
+"volume inspect "*) exit 1 ;;
+esac
+"""
+
+
+def test_exported_variables_do_not_beat_what_is_written(
+    script: Path, tmp_path: Path
+) -> None:
+    stubs, seen = tmp_path / "bin", tmp_path / "seen"
+    stubs.mkdir()
+    (stubs / "docker").write_text(ENVIRONMENT_DOCKER)
+    (stubs / "docker").chmod(0o755)
+    exported = {
+        # The documented way to give the directory; Compose would read
+        # "photos" as a named volume.
+        "EXAMPLE_FILES_HOST_DIR": "photos",
+        "APP_PORT": "1234",
+        "POSTGRES_PASSWORD": "not-this-one",
+        "COMPOSE_FILE": "elsewhere.yml",
+        "COMPOSE_PROJECT_NAME": "elsewhere",
+    }
+    env = _clean_env(
+        PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}",
+        SEEN_ENVIRONMENT=str(seen),
+        UNRELATED="kept",
+        **exported,
+    )
+    target = tmp_path / "app"
+
+    result = _run(script, target, "--url", "https://example.example.org", env=env)
+
+    assert result.returncode == 0, result.stderr
+    names = {line.split("=", 1)[0] for line in seen.read_text().splitlines()}
+    assert not names & set(exported)
+    assert {"UNRELATED", "HOME", "PATH"} <= names
+    written = _env(target)
+    assert written["EXAMPLE_FILES_HOST_DIR"] == "./photos"
+    assert written["APP_PORT"] == DEFAULT_PORT
+    # A later plain `docker compose up -d` in the same shell would read them:
+    # the names are said, a value never.
+    for name in exported.keys() - {"COMPOSE_PROJECT_NAME"}:
+        assert name in result.stderr
+    # The project's name decides whose containers and volumes these are: .env
+    # keeps it, so later commands mean the same ones.
+    assert written["COMPOSE_PROJECT_NAME"] == "elsewhere"
+    assert "not-this-one" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("url", "hint"),
+    [
+        ("mysql://u:p@h/db", "postgresql://"),
+        ("postgresql://u:p w@h/db", "spaces"),
+        # A raw @ in the password: the host would be read as ss@h.
+        ("postgresql://u:p@ss@h/db", "%40"),
+        ("postgresql://u:p@s/s@h/db", "%40"),
+        ("postgresql://u:pss@h:port/db", "port"),
+    ],
+)
+def test_a_database_url_that_cannot_work_is_refused(
+    script: Path, tmp_path: Path, url: str, hint: str
+) -> None:
+    target = tmp_path / "app"
+    result = _run(
+        script,
+        target,
+        "--url",
+        "https://example.example.org",
+        "--database",
+        "external",
+        env=_clean_env(EXAMPLE_DATABASE_URL=url),
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert hint in result.stderr
+    assert "ss@h" not in result.stderr
+    assert not (target / ".env").exists()
+
+
+def test_a_database_url_alone_means_an_external_database(
+    script: Path, tmp_path: Path
+) -> None:
+    url = "postgresql://ex:pw@pg.lan:5432/ex?sslmode=verify-full&sslrootcert=/ca@home.crt"
+    env = _clean_env(EXAMPLE_DATABASE_URL=url)
+    target = tmp_path / "app"
+    _run(script, target, "--url", "https://example.example.org", env=env)
+
+    written = _env(target)
+    assert written["DATABASE_URL"] == url.replace("postgresql", "postgresql+asyncpg", 1)
+    assert "COMPOSE_FILE" not in written
+
+    # Both at once contradict each other: neither is dropped silently.
+    both = _run(
+        script,
+        tmp_path / "both",
+        "--url",
+        "https://example.example.org",
+        "--database",
+        "bundled",
+        env=env,
+        check=False,
+    )
+    assert both.returncode != 0
+    assert "EXAMPLE_DATABASE_URL" in both.stderr
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://u:p%40ss@h/db?password=hunter22",
+        "postgresql://u:hunter22@h/db?sslmode=require&sslpassword=hunter22",
+    ],
+)
+def test_no_part_of_the_database_password_is_shown(
+    script: Path, tmp_path: Path, url: str
+) -> None:
+    target = tmp_path / "app"
+    _run(
+        script,
+        target,
+        "--url",
+        "https://example.example.org",
+        env=_clean_env(EXAMPLE_DATABASE_URL=url),
+    )
+
+    # The settings are shown on a re-run.
+    shown = _run(script, target)
+
+    assert "@h/db" in shown.stdout
+    assert "hunter22" not in shown.stdout + shown.stderr
+    assert "p%40ss" not in shown.stdout + shown.stderr
+
+
+def test_a_machine_the_image_is_not_built_for_is_told_so(
+    script: Path, tmp_path: Path
+) -> None:
+    address = ("--url", "https://example.example.org")
+    target = tmp_path / "app"
+    refused, _commands = _run_with_docker(script, target, *address, DOCKER_ARCH="arm64")
+
+    # --no-start only writes the files, perhaps for another machine: a warning.
+    assert refused.returncode == 0
+    assert "arm64" in refused.stderr
+    assert "amd64" in refused.stderr
+
+    started = subprocess.run(
+        ["sh", str(script), "--yes", "--dir", str(tmp_path / "start"), *address],
+        env=_clean_env(
+            PATH=f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            DOCKER_LOG=str(tmp_path / "docker.log"),
+            DOCKER_ARCH="arm64",
+        ),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        start_new_session=True,
+        check=False,
+    )
+    assert started.returncode != 0
+    assert "arm64" in started.stderr
+    assert not (tmp_path / "start" / ".env").exists()
+    assert "compose up" not in (tmp_path / "docker.log").read_text()
+
+    # An image of one's own may be built for it.
+    own, _commands = _run_with_docker(
+        script, tmp_path / "own", *address, "--image", "example:local", DOCKER_ARCH="arm64"
+    )
+    assert own.returncode == 0
+    assert "arm64" not in own.stderr
+
+
+def test_the_database_of_an_earlier_install_stops_a_first_one(
+    script: Path, tmp_path: Path
+) -> None:
+    # Compose names the volume after the directory, in lower case and
+    # without the characters it does not take.
+    target = tmp_path / "My.App_1"
+    address = ("--url", "https://example.example.org")
+
+    result, commands = _run_with_docker(
+        script, target, *address, EXISTING_VOLUME="myapp_1_pgdata"
+    )
+
+    assert result.returncode != 0
+    assert "myapp_1_pgdata" in result.stderr
+    assert not (target / ".env").exists()
+    assert "volume rm" not in commands
+
+    # An external database leaves the volume out of it, and so does a re-run.
+    external, _commands = _run_with_docker(
+        script,
+        target,
+        *address,
+        EXISTING_VOLUME="myapp_1_pgdata",
+        EXAMPLE_DATABASE_URL="postgresql://ex:pw@pg.lan/ex",
+    )
+    assert external.returncode == 0, external.stderr
+    installed = tmp_path / "installed"
+    _run_with_docker(script, installed, *address)
+    again, _commands = _run_with_docker(
+        script, installed, EXISTING_VOLUME="installed_pgdata"
+    )
+    assert again.returncode == 0, again.stderr
+
+
+def test_a_rerun_to_a_lan_address_publishes_the_port_it_names(
+    script: Path, tmp_path: Path
+) -> None:
+    target = tmp_path / "app"
+    _run(script, target, "--url", "https://example.example.org")
+
+    _run(script, target, "--url", "http://192.168.1.5:9100")
+
+    env = _env(target)
+    assert env["APP_PORT"] == "9100"
+    assert env["APP_BIND_ADDRESS"] == "0.0.0.0"
+
+
+def test_a_rerun_keeps_a_port_and_an_address_it_is_given(
+    script: Path, tmp_path: Path
+) -> None:
+    target = tmp_path / "app"
+    _run(script, target, "--url", "https://example.example.org")
+
+    result = _run(
+        script,
+        target,
+        "--url",
+        "http://192.168.1.5:9100",
+        "--port",
+        "9300",
+        "--bind",
+        "127.0.0.1",
+    )
+
+    env = _env(target)
+    assert env["APP_PORT"] == "9300"
+    assert env["APP_BIND_ADDRESS"] == "127.0.0.1"
+    # Right behind a proxy only, so it is said.
+    assert "9100" in result.stderr
+
+
+def test_an_unedited_copy_of_the_example_is_a_first_install(
+    script: Path, tmp_path: Path
+) -> None:
+    target = tmp_path / "app"
+    target.mkdir()
+    example = (APP / ".env.example").read_text()
+    # Something set by hand before the script ran stays.
+    (target / ".env").write_text(example + "NTFY_ALLOWED_NETWORKS=192.168.1.0/24\n")
+
+    result = _run(script, target, "--url", "https://example.example.org")
+
+    assert "already set up" not in result.stdout
+    env = _env(target)
+    for key in (*REQUIRED, "POSTGRES_PASSWORD", "COMPOSE_FILE"):
+        assert env.get(key), key
+    assert "example.internal" not in env["DATABASE_URL"]
+    assert env["NTFY_ALLOWED_NETWORKS"] == "192.168.1.0/24"
+    assert stat.S_IMODE((target / ".env").stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize(
+    ("line", "named"),
+    [
+        ("BROWSER_SESSION_PUBLIC_ORIGIN=", "BROWSER_SESSION_PUBLIC_ORIGIN"),
+        (
+            "DATABASE_URL=postgresql+asyncpg://a:b@postgres.example.internal:5432/a",
+            "DATABASE_URL",
+        ),
+    ],
+)
+def test_a_half_filled_env_is_not_called_set_up(
+    script: Path, tmp_path: Path, line: str, named: str
+) -> None:
+    target = tmp_path / "app"
+    _run(
+        script,
+        target,
+        "--url",
+        "https://example.example.org",
+        env=_clean_env(EXAMPLE_DATABASE_URL="postgresql://ex:pw@pg.lan/ex"),
+    )
+    key = line.split("=", 1)[0]
+    text = re.sub(rf"(?m)^{key}=.*$", line, (target / ".env").read_text())
+    (target / ".env").write_text(text)
+
+    result = _run(script, target, check=False)
+
+    assert result.returncode != 0
+    assert named in result.stderr
+    assert "already set up" not in result.stdout
+    assert (target / ".env").read_text() == text
+
+
+@pytest.mark.parametrize("image", ["x'y z", "example:local latest", "$(id)", "-x"])
+def test_an_image_that_is_no_image_is_refused(
+    script: Path, tmp_path: Path, image: str
+) -> None:
+    target = tmp_path / "app"
+    result = _run(
+        script, target, "--url", "https://example.example.org", "--image", image, check=False
+    )
+
+    assert result.returncode != 0
+    assert "image" in result.stderr
+    assert not (target / ".env").exists()
+
+
+def _answer(script: Path, target: Path, answers: list[tuple[str, str]], env: dict[str, str]) -> str:
+    """Run it on a terminal, giving each answer when its question is asked."""
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.execvpe("sh", ["sh", str(script), "--no-start", "--dir", str(target)], env)
+    shown, asked = "", 0
+    waiting = list(answers)
+    deadline = time.monotonic() + 60
+    try:
+        while time.monotonic() < deadline:
+            if waiting and waiting[0][0] in shown[asked:]:
+                asked = len(shown)
+                os.write(terminal, f"{waiting.pop(0)[1]}\n".encode())
+            if select.select([terminal], [], [], 0.2)[0]:
+                try:
+                    block = os.read(terminal, 4096)
+                except OSError:
+                    break
+                if not block:
+                    break
+                shown += block.decode()
+    finally:
+        os.close(terminal)
+    _pid, status = os.waitpid(pid, 0)
+    assert not waiting, f"never asked: {waiting}\n{shown}"
+    assert os.waitstatus_to_exitcode(status) == 0, shown
+    return shown
+
+
+def test_on_a_terminal_a_wrong_answer_is_asked_again(script: Path, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    target = tmp_path / "app"
+
+    shown = _answer(
+        script,
+        target,
+        [
+            ("Address [", "http://example.example.org"),
+            ("Address [", "http://192.168.1.5:9100/"),
+            ("Other addresses (", ""),
+            ("Listen address [0.0.0.0]", ""),
+            ("Port [9100]", ""),
+            ("Directory [", "~/photos"),
+            ("Database (", "external"),
+            ("Database URL: ", "postgresql://u:p@ss@h/db"),
+            ("Database URL: ", "postgresql://u:p%40ss@h/db?sslmode=require"),
+        ],
+        env=_clean_env(HOME=str(home), EXAMPLE_URL="https://example.example.org"),
+    )
+
+    assert "%40" in shown
+    env = _env(target)
+    assert env["BROWSER_SESSION_PUBLIC_ORIGIN"] == "http://192.168.1.5:9100"
+    assert env["APP_BIND_ADDRESS"] == "0.0.0.0"
+    assert env["APP_PORT"] == "9100"
+    assert env["EXAMPLE_FILES_HOST_DIR"] == f"{home}/photos"
+    assert env["DATABASE_URL"] == "postgresql+asyncpg://u:p%40ss@h/db?sslmode=require"
+
+    # And a re-run changes the address, with the port and the interface.
+    _answer(
+        script,
+        target,
+        [
+            ("Change any of these?", "y"),
+            ("Address [", "http://127.0.0.1:9200"),
+            ("Other addresses (", ""),
+            ("Listen address [", "127.0.0.1"),
+            ("Port [9200]", ""),
+            ("Directory [", ""),
+            ("Database URL: ", ""),
+        ],
+        env=_clean_env(HOME=str(home)),
+    )
+    env = _env(target)
+    assert env["APP_PORT"] == "9200"
+    assert env["EXAMPLE_FILES_HOST_DIR"] == f"{home}/photos"
+    assert env["DATABASE_URL"] == "postgresql+asyncpg://u:p%40ss@h/db?sslmode=require"

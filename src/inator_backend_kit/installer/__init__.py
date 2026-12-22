@@ -236,6 +236,11 @@ def _compose_problems(config: InstallerConfig, render_text: str = "") -> list[st
             problems.append(
                 "docker-compose.postgres.yml does not take POSTGRES_PASSWORD from .env"
             )
+        # A first install looks for this volume of an earlier one.
+        if not re.search(r"^\s*- [\"']?pgdata:/", text, re.M):
+            problems.append(
+                "docker-compose.postgres.yml does not keep the database in a volume named pgdata"
+            )
     docs_source = root / "docs"
     if docs_source.is_dir():
         # Every docs link the script prints, and the one in its header.

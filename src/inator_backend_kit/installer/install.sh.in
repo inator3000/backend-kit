@@ -56,6 +56,8 @@ umask 077
 
 COMPOSE_MAIN=docker-compose.yml
 COMPOSE_DB=docker-compose.postgres.yml
+# The bundled database's volume there; Compose puts the project's name before it.
+DB_VOLUME=pgdata
 
 say() { printf '%s\n' "$*"; }
 # Explanations around a question: only when there is someone to read them.
@@ -88,11 +90,14 @@ variable shown in brackets.
                        interfaces   [${OPT_PREFIX}_BIND]
   --port PORT          the host port (default $APP_DEFAULT_PORT)   [${OPT_PREFIX}_PORT]
   --files DIR          where $APP_FILES_WHAT are kept
-                       (default $APP_FILES_DEFAULT)   [$APP_FILES_KEY]
+                       (default $APP_FILES_DEFAULT); ~/ is your home
+                       directory   [$APP_FILES_KEY]
   --database bundled   run PostgreSQL alongside the app (the default)
   --database external  use your own PostgreSQL server   [${OPT_PREFIX}_DATABASE]
                        its URL can only be set in the environment:
                        ${OPT_PREFIX}_DATABASE_URL=postgresql://user:password@host:5432/name
+                       (an @ in the password as %40; ?sslmode=require for
+                       TLS). Setting it implies external
   --image IMAGE        the image (default $APP_IMAGE_REPO:$APP_VERSION)
                        [${OPT_PREFIX}_IMAGE]
   --source DIR|URL     where to get $COMPOSE_MAIN, $COMPOSE_DB and .env.example
@@ -159,6 +164,9 @@ done
 case $opt_database in
 '' | bundled | external) ;;
 *) die "--database must be bundled or external, not '$opt_database'" ;;
+esac
+case $opt_image in
+[!A-Za-z0-9]* | *[!A-Za-z0-9._/:@-]*) die "not an image name: '$opt_image'" ;;
 esac
 
 # --- Questions --------------------------------------------------------------
@@ -297,9 +305,11 @@ random_hex() {
 	printf '%s' "$hex"
 }
 
-# DATABASE_URL with its password hidden.
+# DATABASE_URL with its passwords hidden: up to the last @, in case one has an
+# unencoded @, and those given as options.
 masked_url() {
-	printf '%s' "$1" | sed 's#^\([^:]*://[^:@/]*\):[^@]*@#\1:*****@#'
+	printf '%s' "$1" |
+		sed 's#^\([^:]*://[^:@/]*\):.*@#\1:*****@#; s#\([?&][a-z]*password=\)[^&]*#\1*****#g'
 }
 
 # --- Where the files come from ----------------------------------------------
@@ -336,8 +346,26 @@ fetch() {
 }
 
 # --- Settings ---------------------------------------------------------------
+# A .env copied from .env.example and not filled in is none yet: it becomes
+# the start of a new one. Whatever else was set in it stays.
+is_unedited_env() {
+	for key in JWT_SECRET BROWSER_SESSION_PUBLIC_ORIGIN COMPOSE_FILE POSTGRES_PASSWORD; do
+		[ -z "$(env_get "$key")" ] || return 1
+	done
+	unedited_url=$(env_get DATABASE_URL)
+	[ -z "$unedited_url" ] || is_example_url "$unedited_url"
+}
+# .env.example's database host, which no install has.
+is_example_url() {
+	case $1 in *@*.example.internal | *@*.example.internal[:/]*) return 0 ;; esac
+	return 1
+}
+
 first_install=1
-[ -f .env ] && first_install=0
+env_copied=0
+if [ -f .env ]; then
+	if is_unedited_env; then env_copied=1; else first_install=0; fi
+fi
 
 # This machine's address on a private network, if it reaches the world
 # through one. The app refuses a plain-HTTP origin on a public address, so a
@@ -356,15 +384,21 @@ lan_address() {
 	hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^(10|192\.168)\.' | head -n 1 | tr -d '\n' || true
 }
 
-# check_url URL: an origin (scheme, host, port), with no path.
+# check_url URL: an origin the app accepts: scheme, host and port, with no
+# path; http:// only for this machine or the local network.
 check_url() {
-	case $1 in
-	http://*/* | https://*/*) return 1 ;;
-	http://?* | https://?*) ;;
-	*) return 1 ;;
+	case $1 in http://?* | https://?*) ;; *) return 1 ;; esac
+	origin=${1#*://}
+	case $origin in *[/@\ \"\'\#\?\$\\\`,]* | *[[:cntrl:]]*) return 1 ;; esac
+	case $origin in
+	'['*']') ;;
+	'['*']:'*) check_port "${origin##*]:}" || return 1 ;;
+	*'['* | *']'* | :* | *:*:*) return 1 ;;
+	*:*) check_port "${origin##*:}" || return 1 ;;
 	esac
-	case $1 in *[\ \"\'\#\?\$\\]*) return 1 ;; esac
+	case $1 in http://*) is_local_host "$(url_host "$1")" ;; esac
 }
+URL_RULES="without a path, with a port from 1 to 65535 if any; http:// only for this machine or an address on the local network, since the app refuses a public one: that needs https://"
 # check_others LIST MAIN: LIST is comma-separated origins (spaces and a
 # trailing / dropped, - for none); sets $others_out to them, joined by
 # commas. An https:// MAIN address takes only https:// ones: its cookies are
@@ -383,7 +417,6 @@ check_others() {
 		[ -n "$item" ] || continue
 		check_url "$item" || return 1
 		case $2 in https://*) case $item in http://*) return 1 ;; esac ;; esac
-		case $item in http://*) is_local_host "$(url_host "$item")" || return 1 ;; esac
 		others_out=${others_out:+$others_out,}$item
 	done
 }
@@ -420,28 +453,63 @@ is_loopback() {
 	return 1
 }
 check_port() {
-	case $1 in '' | *[!0-9]*) return 1 ;; esac
+	case $1 in '' | *[!0-9]* | ??????*) return 1 ;; esac
 	[ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
 check_bind() {
 	case $1 in '' | *[!0-9a-fA-F.:]*) return 1 ;; esac
 }
-# A bind mount needs a path: "photos" alone would be a named volume.
+# A bind mount needs a path: "photos" alone would be a named volume. No shell
+# expands a ~ typed at the prompt, and Compose would make a directory called ~.
 normalize_files() {
 	case $1 in
+	\~ | \~/) printf '%s' "$HOME" ;;
+	\~/*) printf '%s/%s' "${HOME%/}" "${1#??}" ;;
 	/* | ./* | ../* | . | ..) printf '%s' "$1" ;;
 	*) printf './%s' "$1" ;;
 	esac
 }
 check_files() {
-	case $1 in '' | *[:\"\'\$\\\`]*) return 1 ;; esac
+	case $1 in
+	\~ | \~/*) case ${HOME:-} in /*) check_path "$1" && check_path "$HOME" ;; *) return 1 ;; esac ;;
+	# Another account's home: give its path.
+	\~*) return 1 ;;
+	*) check_path "$1" ;;
+	esac
 }
-check_database_url() {
+check_path() {
+	case $1 in '' | *[:\"\'\$\\\`]* | *[[:cntrl:]]*) return 1 ;; esac
+}
+# database_url_problem URL: what is wrong with it, or nothing.
+database_url_problem() {
 	case $1 in
 	postgresql+asyncpg://?*) ;;
-	*) return 1 ;;
+	*) say "it must be a postgresql:// URL"; return ;;
 	esac
-	case $1 in *[\ \']*) return 1 ;; esac
+	case $1 in *[[:space:]\']*) say "it must have no spaces or quotes"; return ;; esac
+	if is_example_url "$1"; then
+		say "it is still the one from .env.example"
+		return
+	fi
+	db_host=${1#*://}
+	case $db_host in *@*)
+		# The part before the first @ is the user and password, unless the @
+		# is only in the options.
+		db_user=${db_host%%@*}
+		case ${db_user%%:*} in */* | *\?*) ;; *) db_host=${db_host#*@} ;; esac
+		;;
+	esac
+	db_host=${db_host%%\?*}
+	case $db_host in *@*)
+		say "an @ in the user name or password must be written as %40"
+		return
+		;;
+	esac
+	db_host=${db_host%%/*}
+	case $db_host in
+	*,* | *']') ;;
+	*:*) check_port "${db_host##*:}" || say "its port must be a number from 1 to 65535" ;;
+	esac
 }
 # postgres:// and postgresql:// URLs get the driver the app uses.
 asyncpg_url() {
@@ -461,6 +529,11 @@ cur_files=$(env_get "$APP_FILES_KEY")
 cur_image=$(env_get APP_IMAGE)
 cur_database_url=$(env_get DATABASE_URL)
 cur_compose_file=$(env_get COMPOSE_FILE)
+if [ "$env_copied" = 1 ]; then
+	# The example's own values are no one's choice.
+	cur_database_url=
+	[ "$cur_bind" != 127.0.0.1 ] || cur_bind=
+fi
 cur_database=
 if [ "$first_install" = 0 ]; then
 	case :$cur_compose_file: in
@@ -479,7 +552,16 @@ image=${opt_image:-$cur_image}
 [ "$first_install" = 0 ] || image=${image:-$APP_IMAGE_REPO:$APP_VERSION}
 database=${cur_database:-${opt_database:-bundled}}
 database_url=$cur_database_url
-[ -z "$opt_database_url" ] || database_url=$(asyncpg_url "$opt_database_url")
+if [ -n "$opt_database_url" ]; then
+	database_url=$(asyncpg_url "$opt_database_url")
+	if [ "$first_install" = 1 ]; then
+		[ "$opt_database" != bundled ] ||
+			die "${OPT_PREFIX}_DATABASE_URL names an external database, but --database is bundled: leave one of them out"
+		database=external
+	fi
+	problem=$(database_url_problem "$database_url")
+	[ -z "$problem" ] || die "${OPT_PREFIX}_DATABASE_URL: $problem"
+fi
 
 if [ "$first_install" = 0 ]; then
 	if [ -n "$opt_database" ] && [ "$opt_database" != "$cur_database" ]; then
@@ -490,15 +572,26 @@ if [ "$first_install" = 0 ]; then
 	fi
 fi
 
-# follow_port NEW_URL: without a proxy the port in an http:// address is the
-# one to publish: a new install's, or a re-run's that published the old
-# address's port. --port wins.
-follow_port() {
-	[ -z "$opt_port" ] || return 0
+# follow_address NEW_URL: without a proxy the port in an http:// address is
+# the one to publish: a new install's, or a re-run's that published the old
+# address's port or was behind a proxy (https://). --port wins. A re-run then
+# also stops listening on 127.0.0.1 only, unless --bind says so: nothing
+# would reach the app at that address.
+follow_address() {
 	case $1 in http://*) ;; *) return 0 ;; esac
-	[ -n "$(url_port "$1")" ] || return 0
-	if [ "$first_install" = 1 ] || [ "$port" = "$(url_port "$url")" ]; then
-		port=$(url_port "$1")
+	new_port=$(url_port "$1")
+	[ -n "$new_port" ] || return 0
+	if [ -z "$opt_port" ]; then
+		case $cur_url in https://* | '') port=$new_port ;; esac
+		if [ "$first_install" = 1 ] || [ "$port" = "$(url_port "$cur_url")" ]; then
+			port=$new_port
+		fi
+	fi
+	if [ "$first_install" = 0 ] && [ -z "$opt_bind" ] && [ "$bind" = 127.0.0.1 ] &&
+		[ "$port" = "$new_port" ] && ! is_loopback "$1"; then
+		case $cur_url in http://*) is_loopback "$cur_url" || return 0 ;; esac
+		bind=0.0.0.0
+		say "The app will listen on all network interfaces (0.0.0.0:$port), so that $1 reaches it."
 	fi
 }
 
@@ -516,10 +609,10 @@ ask_settings() {
 		ask "Address" "$default_url"
 		candidate=${answer%/}
 		check_url "$candidate" && break
-		tell "  Enter an address such as @example_url@ or http://192.168.1.20:$APP_DEFAULT_PORT (without a path)."
-		[ "$interactive" = 1 ] || die "not an address: $answer"
+		tell "  Enter an address such as @example_url@ or http://192.168.1.20:$APP_DEFAULT_PORT, $URL_RULES."
+		[ "$interactive" = 1 ] || die "not an address the app accepts: $answer ($URL_RULES)"
 	done
-	follow_port "$candidate"
+	follow_address "$candidate"
 	url=$candidate
 	tell ""
 	tell "Other addresses people will open, if any, comma-separated: a second LAN"
@@ -562,7 +655,7 @@ ask_settings() {
 	while :; do
 		ask "Directory" "$files"
 		check_files "$answer" && break
-		tell "  Enter a path without colons, quotes or \$."
+		tell "  Enter a path without colons, quotes or \$; a leading ~/ is your home directory."
 		[ "$interactive" = 1 ] || die "invalid directory: $answer"
 	done
 	new_files=$(normalize_files "$answer")
@@ -581,23 +674,27 @@ ask_settings() {
 			case $answer in bundled | external) break ;; esac
 		done
 		database=$answer
+		if [ "$database" = bundled ] && [ -n "$opt_database_url" ]; then
+			warn "${OPT_PREFIX}_DATABASE_URL is not used with the bundled database"
+		fi
 	fi
 	if [ "$database" = external ] && { [ "$interactive" = 1 ] || [ -z "$database_url" ]; }; then
 		[ "$interactive" = 1 ] || die "an external database requires ${OPT_PREFIX}_DATABASE_URL in the environment"
 		tell ""
-		tell "The database URL, postgresql://user:password@host:5432/database"
+		tell "The database URL, postgresql://user:password@host:5432/database (an @ in the"
+		tell "password is written %40; add ?sslmode=require for an encrypted connection)"
 		if [ -n "$database_url" ]; then
 			tell "(currently $(masked_url "$database_url"); press Enter to keep it)"
 		fi
 		while :; do
 			ask "Database URL" ""
-			if [ -z "$answer" ] && [ -n "$database_url" ]; then break; fi
-			candidate=$(asyncpg_url "$answer")
-			if check_database_url "$candidate"; then
+			candidate=$(asyncpg_url "${answer:-$database_url}")
+			problem=$(database_url_problem "$candidate")
+			if [ -z "$problem" ]; then
 				database_url=$candidate
 				break
 			fi
-			tell "  Enter a postgresql:// URL without spaces or quotes."
+			tell "  Enter another one: $problem."
 		done
 	fi
 }
@@ -615,33 +712,63 @@ show_settings() {
 	say "  Image:         ${image:-(built from source)}"
 }
 
+# The published image is built for amd64 only: on another machine the pull
+# finds no image. Docker's own word first: it may be a remote one.
+check_architecture() {
+	case $image in "$APP_IMAGE_REPO":* | "$APP_IMAGE_REPO"@*) ;; *) return 0 ;; esac
+	# Someone who set up emulation says so to Docker this way.
+	[ "${DOCKER_DEFAULT_PLATFORM:-}" != linux/amd64 ] || return 0
+	arch=
+	[ "$have_docker" = 0 ] || arch=$(docker version --format '{{.Server.Arch}}' 2>/dev/null) || arch=
+	[ -n "$arch" ] || arch=$(uname -m)
+	case $arch in amd64 | x86_64) return 0 ;; esac
+	problem="$APP_TITLE's image is built for amd64 (x86_64) only, and this machine is $arch: see $APP_DOCS/install/requirements"
+	[ "$opt_start" = 0 ] || die "$problem"
+	warn "$problem"
+}
+check_architecture
+
 if [ "$first_install" = 1 ]; then
 	say "Setting up $APP_TITLE in $install_dir"
+	[ "$env_copied" = 0 ] || say "(.env is an unedited copy of .env.example: filling it in)"
 	ask_settings
 else
-	say "$APP_TITLE is already set up in $install_dir:"
+	unfinished=
+	[ -n "$url" ] || unfinished="BROWSER_SESSION_PUBLIC_ORIGIN is empty"
+	if [ "$database" = external ]; then
+		problem=$(database_url_problem "$database_url")
+		[ -z "$problem" ] || unfinished="${unfinished:+$unfinished; }DATABASE_URL: $problem"
+	fi
 	[ -n "$bind" ] || bind=127.0.0.1
-	show_settings
-	if confirm "Change any of these?" n; then
+	if [ -n "$unfinished" ]; then
+		say "$install_dir has a .env that is not filled in ($unfinished)."
+		[ "$interactive" = 1 ] ||
+			die ".env is not filled in: $unfinished. Set it there or as an option (see --help), or move .env away to start anew"
 		ask_settings
-	elif [ "$interactive" = 0 ]; then
-		# --yes: the options given replace what they name; the rest stays.
-		if [ -n "$opt_url" ]; then
-			check_url "${opt_url%/}" || die "not an address: $opt_url"
-			url=$cur_url
-			follow_port "${opt_url%/}"
+	else
+		say "$APP_TITLE is already set up in $install_dir:"
+		show_settings
+		if confirm "Change any of these?" n; then
+			ask_settings
+		elif [ "$interactive" = 0 ] && [ -n "$opt_url" ]; then
+			# --yes: the options given replace what they name; the rest stays.
+			check_url "${opt_url%/}" || die "not an address the app accepts: $opt_url ($URL_RULES)"
 			url=${opt_url%/}
-		fi
-		if [ -n "$opt_bind" ]; then check_bind "$bind" || die "not an address: $bind"; fi
-		check_port "$port" || die "not a port: $port"
-		check_files "$files" || die "invalid directory: $files"
-		files=$(normalize_files "$files")
-		if [ "$database" = external ]; then
-			check_database_url "$database_url" || die "DATABASE_URL in .env is not a postgresql+asyncpg:// URL"
+			follow_address "$url"
 		fi
 	fi
 fi
-# Whatever set them (an answer, --other-urls, .env), they must suit the address.
+# Whatever set them (an answer, an option, .env), the app must accept them.
+check_url "$url" || die "not an address the app accepts: $url ($URL_RULES)"
+check_bind "$bind" || die "not an address: $bind"
+check_port "$port" || die "not a port: $port"
+check_files "$files" || die "invalid directory: $files"
+files=$(normalize_files "$files")
+if [ "$database" = external ]; then
+	problem=$(database_url_problem "$database_url")
+	[ -z "$problem" ] || die "the database URL: $problem"
+fi
+# The other addresses must suit the address too.
 check_others "$others" "$url" ||
 	die "other addresses: '$others' must be comma-separated addresses without a path; http:// only for localhost or a local network address, and only https:// ones with an https:// address (--other-urls - for none)"
 others=$others_out
@@ -650,8 +777,28 @@ http://*)
 	if ! is_loopback "$url" && [ "$bind" = 127.0.0.1 ]; then
 		warn "$url is not a loopback address of this machine, but the app only listens on 127.0.0.1"
 	fi
+	named_port=$(url_port "$url")
+	if [ "${named_port:-80}" != "$port" ]; then
+		warn "$url means port ${named_port:-80}, but the app is published on port $port: right only if something forwards one to the other"
+	fi
 	;;
 esac
+
+# The project's name, as Compose makes it from the directory's.
+project_name() {
+	name=${COMPOSE_PROJECT_NAME:-$(env_get COMPOSE_PROJECT_NAME)}
+	[ -n "$name" ] || name=$(basename -- "$install_dir" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sed 's/[^a-z0-9_-]//g; s/^[_-]*//')
+	printf '%s' "$name"
+}
+# PostgreSQL takes its password from .env only when it creates the database:
+# one an earlier install left keeps the old password, and a new .env would not
+# open it. It is never deleted here: it may be someone's only copy.
+if [ "$first_install" = 1 ] && [ "$database" = bundled ] && [ "$have_docker" = 1 ]; then
+	volume=$(project_name)_$DB_VOLUME
+	if docker volume inspect "$volume" >/dev/null 2>&1; then
+		die "the Docker volume $volume already exists: it holds the database of an earlier installation in a directory of this name, whose password only that installation's .env has. To go on with it, put that .env into $install_dir and run this again. To keep both, install into a directory with another name. To start over WITHOUT its data, first delete the volume yourself: docker volume rm $volume. Nothing was changed"
+	fi
+fi
 
 # --- Write the files --------------------------------------------------------
 say ""
@@ -665,7 +812,7 @@ if [ "$database" = bundled ] && [ ! -f "$COMPOSE_DB" ]; then
 fi
 
 if [ "$first_install" = 1 ]; then
-	fetch .env.example .env
+	[ "$env_copied" = 1 ] || fetch .env.example .env
 	chmod 600 .env
 	env_set JWT_SECRET "$(random_hex 32)"
 	env_set BOOTSTRAP_CODE "$(random_hex 16)"
@@ -678,7 +825,11 @@ if [ "$first_install" = 1 ]; then
 fi
 chmod 600 .env
 # A re-run fills in a secret that is missing, and keeps every one there is.
-[ -n "$(env_get JWT_SECRET)" ] || env_set JWT_SECRET "$(random_hex 32)"
+if [ -z "$(env_get JWT_SECRET)" ]; then
+	# Without it the app never started, so there is no first account yet.
+	env_set JWT_SECRET "$(random_hex 32)"
+	[ -n "$(env_get BOOTSTRAP_CODE)" ] || env_set BOOTSTRAP_CODE "$(random_hex 16)"
+fi
 if [ "$database" = bundled ] && [ -z "$(env_get POSTGRES_PASSWORD)" ]; then
 	die "POSTGRES_PASSWORD is missing from .env: set it to the password the bundled database was created with"
 fi
@@ -703,6 +854,31 @@ if [ "$first_install" = 1 ]; then
 else
 	say "Updated .env; its secrets are unchanged"
 fi
+
+# Compose takes an exported variable over the same one in .env, so what was
+# just written would not count, or only until the next shell. From here on .env
+# decides. A project name is kept: it says which containers and volumes are
+# this installation's, so .env gets it too.
+if [ -n "${COMPOSE_PROJECT_NAME:-}" ] && [ -z "$(env_get COMPOSE_PROJECT_NAME)" ]; then
+	env_set COMPOSE_PROJECT_NAME "$COMPOSE_PROJECT_NAME"
+	chmod 600 .env
+fi
+ignored=
+for key in COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_PATH_SEPARATOR \
+	COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE \
+	$(sed -n 's/^#\{0,1\} \{0,1\}\([A-Z][A-Z0-9_]*\)=.*/\1/p' .env | sort -u); do
+	eval "exported=\${$key+x}"
+	[ -n "$exported" ] || continue
+	case $key in
+	COMPOSE_*) ;;
+	*) grep -q -s -E "[\$][{]?$key([^A-Z0-9_]|\$)" "$COMPOSE_MAIN" "$COMPOSE_DB" || continue ;;
+	esac
+	eval "exported=\$$key"
+	[ "$exported" = "$(env_get "$key")" ] || ignored="$ignored $key"
+	unset "$key"
+done
+[ -z "$ignored" ] ||
+	warn "set in your environment, where docker compose would take them over .env:$ignored. This script goes by .env; unset them before you run docker compose yourself"
 
 if [ "$have_docker" = 1 ]; then
 	compose config --quiet || die "docker compose rejected the configuration (see above)"
