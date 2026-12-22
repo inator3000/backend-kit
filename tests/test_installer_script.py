@@ -986,6 +986,24 @@ def test_a_switch_to_a_proxy_without_a_default_in_compose(
 
     assert "FORWARDED_ALLOW_IPS" not in _env(target)
     assert "FORWARDED_ALLOW_IPS" in result.stdout
+    # The port stays open to others, but the app believes no address.
+    assert _env(target)["APP_BIND_ADDRESS"] == "0.0.0.0"
+    assert "past the proxy" not in result.stderr
+
+
+def test_a_missing_listen_address_is_the_compose_files_loopback(
+    script: Path, tmp_path: Path
+) -> None:
+    """Never reached from the LAN, so its 127.0.0.1 was someone's choice."""
+    target = tmp_path / "app"
+    _run(script, target, *LAN)
+    env_file = target / ".env"
+    text = env_file.read_text()
+    env_file.write_text(text.replace("APP_BIND_ADDRESS=0.0.0.0\n", ""))
+
+    _run(script, target, *HTTPS)
+
+    assert _env(target)["FORWARDED_ALLOW_IPS"] == "127.0.0.1"
 
 
 def test_a_rerun_between_a_proxy_and_a_lan_changes_whom_the_app_trusts(
