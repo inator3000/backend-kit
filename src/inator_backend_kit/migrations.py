@@ -27,6 +27,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
+from .database import ssl_mode_option
 from .database_locale import (
     case_folding_refusal,
     unicode_case_folding_problem,
@@ -220,9 +221,6 @@ _ASYNCPG_ONLY_OPTIONS = frozenset(
         "command_timeout",
     }
 )
-_LIBPQ_SSL_MODES = frozenset(
-    {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
-)
 
 
 def _libpq_connect_timeout(timeout: object) -> str:
@@ -243,7 +241,8 @@ def _libpq_query(url: URL) -> URL:
     ``?ssl=require`` and ``?prepared_statement_cache_size=0`` (the PgBouncer
     setting) work for the app engine; psycopg2 refused both with ``invalid
     dsn`` and every migration failed. ``ssl`` is libpq's ``sslmode``,
-    ``timeout`` its ``connect_timeout`` (rounded up to whole seconds, which
+    refused when the URL has both and they differ, ``timeout`` its
+    ``connect_timeout`` (rounded up to whole seconds, which
     is all libpq takes), and the options only asyncpg knows are dropped.
     """
 
@@ -253,21 +252,13 @@ def _libpq_query(url: URL) -> URL:
     timeout = query.pop("timeout", None)
     if timeout is not None:
         query.setdefault("connect_timeout", _libpq_connect_timeout(timeout))
-    ssl = query.pop("ssl", None)
-    if ssl is not None:
-        mode = ssl.lower() if isinstance(ssl, str) else ssl
-        mode = {
-            "true": "require",
-            "1": "require",
-            "false": "disable",
-            "0": "disable",
-        }.get(mode, mode)
-        if mode not in _LIBPQ_SSL_MODES:
-            raise RuntimeError(
-                "DATABASE_URL option ssl must be one of "
-                f"{', '.join(sorted(_LIBPQ_SSL_MODES))}, true or false for migrations"
-            )
-        query.setdefault("sslmode", mode)
+    try:
+        mode = ssl_mode_option(query)
+    except ValueError as error:
+        raise RuntimeError(str(error)) from None
+    query.pop("ssl", None)
+    if mode is not None:
+        query["sslmode"] = mode
     return url.set(query=query)
 
 

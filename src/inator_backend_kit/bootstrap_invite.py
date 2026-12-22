@@ -31,6 +31,7 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+from .database import asyncpg_connect_options
 from .datetimes import as_utc, is_expired
 
 DEFAULT_INVITE_TABLE = "invite_codes"
@@ -65,7 +66,8 @@ async def read_bootstrap_invite(
     and not expired; ``revoked_at`` and ``expires_at`` count only where the
     table has them.
     """
-    engine = create_async_engine(make_url(database_url), poolclass=NullPool)
+    url, connect_args = asyncpg_connect_options(make_url(database_url))
+    engine = create_async_engine(url, connect_args=connect_args, poolclass=NullPool)
     try:
         async with engine.connect() as connection:
             invites = await connection.run_sync(

@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import math
+import ssl
 from typing import Any, Generic, TypeVar
+from urllib.parse import urlencode
 
 from sqlalchemy import event
 from sqlalchemy.engine import URL, make_url
@@ -374,6 +376,99 @@ def _session_settings_listener(
     return apply_session_settings
 
 
+LIBPQ_SSL_MODES = frozenset(
+    {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
+)
+# libpq's TLS options that asyncpg reads only from a connection string.
+_DSN_ONLY_TLS_OPTIONS = (
+    "sslrootcert",
+    "sslcert",
+    "sslkey",
+    "sslpassword",
+    "sslcrl",
+    "sslnegotiation",
+    "ssl_min_protocol_version",
+    "ssl_max_protocol_version",
+)
+
+
+def ssl_mode_option(query: Mapping[str, Any]) -> str | None:
+    """The libpq TLS mode a PostgreSQL URL's options ask for, or None.
+
+    ``sslmode`` is libpq's spelling and ``ssl`` asyncpg's. Two that differ
+    are refused: honouring either could drop a check the other asked for.
+    ValueError names the option and never repeats the URL, which holds the
+    password.
+    """
+
+    modes = set()
+    for name in ("sslmode", "ssl"):
+        value = query.get(name)
+        if value is None:
+            continue
+        mode = value
+        if name == "ssl" and isinstance(value, str):
+            mode = {
+                "true": "require",
+                "1": "require",
+                "false": "disable",
+                "0": "disable",
+            }.get(value.lower(), value.lower())
+        if not isinstance(mode, str) or mode not in LIBPQ_SSL_MODES:
+            raise ValueError(
+                f"DATABASE_URL option {name} must be one of "
+                f"{', '.join(sorted(LIBPQ_SSL_MODES))}"
+                + (", true or false" if name == "ssl" else "")
+                + ", and given once"
+            )
+        modes.add(mode)
+    if len(modes) > 1:
+        raise ValueError("DATABASE_URL options sslmode and ssl contradict each other")
+    return modes.pop() if modes else None
+
+
+def asyncpg_connect_options(url: URL) -> tuple[URL, dict[str, Any]]:
+    """``url`` and the ``connect_args`` its libpq TLS options need for asyncpg.
+
+    asyncpg takes ``sslmode`` and the certificate files only inside a
+    connection string, while SQLAlchemy hands it each option by name, which
+    it refuses (``unexpected keyword argument 'sslmode'``). The meaning stays
+    libpq's: ``verify-ca`` and ``verify-full`` need a root certificate
+    (``sslrootcert``, ``PGSSLROOTCERT`` or ``~/.postgresql/root.crt``) and do
+    not connect without one, and ``sslrootcert=system`` checks against the
+    system's authorities, always with the host name. What asyncpg cannot do
+    (``channel_binding=require``) is refused instead of left out.
+    """
+
+    if url.get_backend_name() != "postgresql" or url.get_driver_name() != "asyncpg":
+        return url, {}
+    query = dict(url.query)
+    mode = ssl_mode_option(query)
+    query.pop("sslmode", None)
+    if mode is not None:
+        query["ssl"] = mode
+    if query.pop("channel_binding", "prefer") not in ("prefer", "disable"):
+        raise ValueError(
+            "DATABASE_URL option channel_binding=require cannot be honoured: the "
+            "application's driver (asyncpg) has no channel binding. Leave it out; "
+            "sslmode=verify-full checks that the server is the right one"
+        )
+    connect_args: dict[str, Any] = {}
+    if query.get("sslrootcert") == "system":
+        if mode not in (None, "verify-full"):
+            raise ValueError(
+                "DATABASE_URL option sslrootcert=system needs sslmode=verify-full"
+            )
+        del query["sslrootcert"]
+        query.pop("ssl", None)
+        connect_args["ssl"] = ssl.create_default_context()
+    files = {name: query.pop(name) for name in _DSN_ONLY_TLS_OPTIONS if name in query}
+    if files:
+        # Host, user and the rest come by name and win over this string.
+        connect_args["dsn"] = "postgresql://?" + urlencode(files, doseq=True)
+    return url.set(query=query), connect_args
+
+
 def create_async_session_bundle(
     database_url: str | URL,
     *,
@@ -385,14 +480,15 @@ def create_async_session_bundle(
 
     PostgreSQL and other server databases receive a bounded, pre-pinged pool.
     PostgreSQL connections also get the configured session timeouts, set once
-    per new connection. SQLite keeps its dialect-selected pool and can enable
+    per new connection. A PostgreSQL URL may carry libpq's TLS options
+    (``?sslmode=require``), as the migrations' does. SQLite keeps its dialect-selected pool and can enable
     foreign-key enforcement on every connection. Applications own the bundle
     lifetime and should call :meth:`AsyncSessionBundle.dispose` during
     shutdown.
     """
 
     resolved = config or EngineConfig()
-    url = make_url(database_url)
+    url, connect_args = asyncpg_connect_options(make_url(database_url))
     is_sqlite = url.get_backend_name() == "sqlite"
 
     engine_options: dict[str, object] = {
@@ -400,6 +496,8 @@ def create_async_session_bundle(
         "hide_parameters": resolved.hide_parameters,
         "pool_pre_ping": resolved.pool_pre_ping,
     }
+    if connect_args:
+        engine_options["connect_args"] = connect_args
     if not is_sqlite:
         engine_options.update(
             pool_size=resolved.pool_size,

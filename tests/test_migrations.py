@@ -180,6 +180,7 @@ def _psycopg2_connection_options(url: sa.engine.URL) -> dict[str, str]:
     [
         ("ssl=require", {"sslmode": "require"}),
         ("ssl=true", {"sslmode": "require"}),
+        ("sslmode=verify-full&sslrootcert=/ca.crt", {"sslmode": "verify-full", "sslrootcert": "/ca.crt"}),
         ("ssl=disable&prepared_statement_cache_size=0", {"sslmode": "disable"}),
         ("prepared_statement_cache_size=0&command_timeout=30", {}),
         ("timeout=7&application_name=api", {"connect_timeout": "7", "application_name": "api"}),
@@ -226,6 +227,13 @@ def test_a_timeout_option_that_is_not_seconds_is_refused_by_name(timeout: str) -
 def test_an_ssl_option_libpq_has_no_mode_for_is_refused_by_name() -> None:
     with pytest.raises(RuntimeError, match="option ssl must be one of"):
         resolve_sync_database_url("postgresql+asyncpg://user:secret@database/app?ssl=maybe")
+
+
+def test_two_tls_modes_that_differ_are_refused_instead_of_one_dropped() -> None:
+    with pytest.raises(RuntimeError, match="contradict"):
+        resolve_sync_database_url(
+            "postgresql+asyncpg://user:secret@database/app?ssl=verify-full&sslmode=disable"
+        )
 
 
 def test_sqlite_runtime_enables_foreign_keys_on_every_connection(
