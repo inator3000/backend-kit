@@ -918,6 +918,7 @@ LAN = ("--url", "http://172.20.1.5:9500")
         (HTTPS, BEHIND_A_PROXY),
         ((*HTTPS, "--bind", "0.0.0.0"), BEHIND_A_PROXY),
         ((*LAN, "--bind", "127.0.0.1"), BEHIND_A_PROXY),
+        ((*LAN, "--bind", "::1"), BEHIND_A_PROXY),
         # Something forwards port 80 to the app's.
         (("--url", "http://172.20.1.5"), BEHIND_A_PROXY),
         ((*LAN, "--other-urls", "https://example.example.org"), BEHIND_A_PROXY),
@@ -934,6 +935,57 @@ def test_only_an_app_behind_a_proxy_trusts_dockers_networks(
     if config is not None:
         environment = config["services"]["app"]["environment"]
         assert environment["FORWARDED_ALLOW_IPS"] == trusted
+
+
+@pytest.mark.parametrize(
+    ("args", "warned"),
+    [
+        (HTTPS, False),
+        (LAN, False),
+        ((*HTTPS, "--bind", "::1"), False),
+        ((*HTTPS, "--bind", "0.0.0.0"), True),
+        (("--url", "http://172.20.1.5"), True),
+        ((*LAN, "--other-urls", "https://example.example.org"), True),
+    ],
+)
+def test_a_port_open_past_the_proxy_is_said(
+    script: Path, tmp_path: Path, args: tuple[str, ...], warned: bool
+) -> None:
+    target = tmp_path / "app"
+    first = _run(script, target, *args)
+    again = _run(script, target)
+    env_file = target / ".env"
+    text = env_file.read_text()
+    env_file.write_text(text.replace(f"FORWARDED_ALLOW_IPS={BEHIND_A_PROXY}\n", ""))
+    unset = _run(script, target)
+    env_file.write_text(text.replace(BEHIND_A_PROXY, "10.0.0.2"))
+    named = _run(script, target)
+
+    said = ["past the proxy" in run.stderr for run in (first, again, unset, named)]
+    assert said == [warned, warned, warned, False]
+
+
+def test_a_switch_to_a_proxy_without_a_default_in_compose(
+    script: Path, tmp_path: Path
+) -> None:
+    """An app whose Compose file leaves it to .env: the line goes."""
+    repo = tmp_path / "repo"
+    shutil.copytree(script.parent, repo)
+    compose = repo / "docker-compose.yml"
+    compose.write_text(
+        re.sub(r"(?m)^ *FORWARDED_ALLOW_IPS:.*\n", "", compose.read_text())
+    )
+    target = tmp_path / "app"
+    # On the app's default port, so .env need not name it.
+    _run(repo / "install.sh", target, *LAN)
+    env_file = target / ".env"
+    env_file.write_text(env_file.read_text().replace("APP_PORT=9500\n", ""))
+    assert _env(target)["FORWARDED_ALLOW_IPS"] == "127.0.0.1"
+
+    result = _run(repo / "install.sh", target, *HTTPS)
+
+    assert "FORWARDED_ALLOW_IPS" not in _env(target)
+    assert "FORWARDED_ALLOW_IPS" in result.stdout
 
 
 def test_a_rerun_between_a_proxy_and_a_lan_changes_whom_the_app_trusts(

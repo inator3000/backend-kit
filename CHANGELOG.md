@@ -17,6 +17,8 @@ again.
   device there could get round the limits per address. Behind a proxy nothing
   changes. A re-run corrects an existing LAN installation, follows a switch
   between the two, and keeps a value someone chose.
+- `install.sh` warns when the app is behind a proxy but its port is open to
+  other machines too, and says how to close that.
 
 ### Upgrading
 

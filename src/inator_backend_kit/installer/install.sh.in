@@ -456,12 +456,17 @@ check_port() {
 	case $1 in '' | *[!0-9]* | ??????*) return 1 ;; esac
 	[ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
+# Whether a listen address (none: the Compose file's default) is loopback.
+only_this_machine() {
+	case $1 in '' | 127.* | ::1) return 0 ;; esac
+	return 1
+}
 # reached_directly URL OTHERS BIND PORT: browsers connect to the port Docker
 # publishes, with no proxy between: plain http:// addresses only, the port they
 # name is the published one, and other machines can reach it.
 reached_directly() {
 	case $1,$2 in *https://*) return 1 ;; http://*) ;; *) return 1 ;; esac
-	case $3 in '' | 127.* | ::1) return 1 ;; esac
+	! only_this_machine "$3" || return 1
 	named_port=$(url_port "$1")
 	[ "${named_port:-80}" = "$4" ]
 }
@@ -876,6 +881,13 @@ elif [ "$cur_trusted" = 127.0.0.1 ] &&
 		env_unset FORWARDED_ALLOW_IPS
 	fi
 	say "The app takes a client's address from a proxy on this machine again (FORWARDED_ALLOW_IPS)."
+fi
+# A proxy, and a port others can reach past it: they too could name any address.
+# Which proxy it is, and where, only the person knows.
+trusted=$(env_get FORWARDED_ALLOW_IPS)
+if [ -n "$proxy_trusted" ] && ! only_this_machine "$bind" &&
+	[ "${trusted:-$proxy_trusted}" = "$proxy_trusted" ]; then
+	warn "the app listens on $bind:$port, so other machines can reach it past the proxy, and it believes the client address sent from any of these: $proxy_trusted. If the proxy runs on this machine, listen on 127.0.0.1 (--bind 127.0.0.1); if not, set FORWARDED_ALLOW_IPS in .env to the proxy's address"
 fi
 env_set "$APP_FILES_KEY" "$files"
 [ -z "$image" ] || env_set APP_IMAGE "$image"

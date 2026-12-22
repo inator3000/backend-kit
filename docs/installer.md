@@ -45,6 +45,12 @@ LAN install an earlier script left at the default. Any other value is kept, and
 so is `127.0.0.1` behind a proxy. The default written out by hand looks like no
 choice at all: on a LAN install the script replaces it.
 
+Behind a proxy with a listen address other machines can reach (`--bind
+0.0.0.0`), the default is still kept, and a machine in Docker's range that goes
+past the proxy is believed too. The script cannot know where the proxy is, so it
+warns: listen on `127.0.0.1` when the proxy is on this machine, else set
+`FORWARDED_ALLOW_IPS` to the proxy's address.
+
 The script lives once, in the kit: `src/inator_backend_kit/installer/install.sh.in`.
 Only its first block names the app. Each app keeps that block's values in
 `install.toml` at its repository root and commits the rendered script as
