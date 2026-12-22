@@ -425,6 +425,7 @@ if TYPE_CHECKING:
     from .rate_limit import (
         ClientKeyResolver,
         SlidingWindowRateLimiter,
+        ipv6_prefix_client_key,
         request_client_host,
     )
     from .request_auth import (
@@ -877,6 +878,7 @@ __all__ = [
     "release_gate_harness",
     "ClientKeyResolver",
     "SlidingWindowRateLimiter",
+    "ipv6_prefix_client_key",
     "request_client_host",
     "DEFAULT_HTTP_URL_MAX_LENGTH",
     "DEFAULT_JSON_MAX_BYTES",
@@ -1494,6 +1496,7 @@ _MODULE_EXPORTS = {
     "rate_limit": (
         "ClientKeyResolver",
         "SlidingWindowRateLimiter",
+        "ipv6_prefix_client_key",
         "request_client_host",
     ),
     "validation": (

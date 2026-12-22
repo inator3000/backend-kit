@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import OrderedDict, deque
 from collections.abc import Callable
+from ipaddress import IPv6Address, IPv6Network, ip_address
 from math import ceil
 from threading import Lock
 from time import monotonic
@@ -29,6 +30,48 @@ def request_client_host(request: Request) -> str:
 
     client = request.client
     return client.host if client is not None else "<unknown>"
+
+
+# NAT64 (RFC 6052): IPv4 clients of an IPv6-only server share this one /96.
+_NAT64 = IPv6Network("64:ff9b::/96")
+
+
+def ipv6_prefix_client_key(prefix_length: int = 64) -> ClientKeyResolver:
+    """A client key that counts an IPv6 network of ``prefix_length`` as one.
+
+    A subscriber gets at least a whole /64, so with full addresses as keys
+    (``request_client_host``, the default) one of them is unlimited clients.
+    The cost: everyone in one /64, such as a household, shares a budget, as
+    they do behind one IPv4 address. IPv4 clients stay apart, also when their
+    address is written as an IPv6 one (``::ffff:203.0.113.5``, NAT64); a host
+    that is no address is its own key.
+    """
+
+    if (
+        isinstance(prefix_length, bool)
+        or not isinstance(prefix_length, int)
+        or not 1 <= prefix_length <= 128
+    ):
+        raise ValueError("the IPv6 prefix length must be an integer from 1 to 128")
+
+    def client_key(request: Request) -> str:
+        host = request_client_host(request)
+        try:
+            address = ip_address(host)
+        except ValueError:
+            return host
+        if not isinstance(address, IPv6Address):
+            return str(address)
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        if address in _NAT64:
+            return str(address)
+        # The zone (fe80::1%eth0) stays: link-local networks differ by it.
+        network = IPv6Network((int(address), prefix_length), strict=False)
+        zone = f"%{address.scope_id}" if address.scope_id else ""
+        return f"{network}{zone}"
+
+    return client_key
 
 
 class SlidingWindowRateLimiter:

@@ -7,6 +7,7 @@ from fastapi import HTTPException, Request
 
 from inator_backend_kit.rate_limit import (
     SlidingWindowRateLimiter,
+    ipv6_prefix_client_key,
     request_client_host,
 )
 
@@ -163,3 +164,57 @@ def test_limiter_accepts_an_explicit_client_key_contract() -> None:
     limiter.check(_request("203.0.113.1"))
     with pytest.raises(HTTPException):
         limiter.check(_request("203.0.113.2"))
+
+
+def _accepted(limiter: SlidingWindowRateLimiter, *hosts: str) -> list[bool]:
+    answers = []
+    for host in hosts:
+        try:
+            limiter.check(_request(host))
+            answers.append(True)
+        except HTTPException:
+            answers.append(False)
+    return answers
+
+
+def test_one_ipv6_network_is_one_client_when_asked() -> None:
+    limiter = SlidingWindowRateLimiter(limit=1, key_resolver=ipv6_prefix_client_key())
+
+    assert _accepted(
+        limiter,
+        "2001:db8:1:2::1",
+        "2001:db8:1:2:ffff::9",  # the same /64
+        "2001:db8:1:3::1",  # the next one
+    ) == [True, False, True]
+
+
+def test_ipv4_clients_stay_apart_in_every_spelling() -> None:
+    limiter = SlidingWindowRateLimiter(limit=1, key_resolver=ipv6_prefix_client_key())
+
+    assert _accepted(
+        limiter,
+        "203.0.113.1",
+        "203.0.113.2",
+        # A dual-stack socket's spelling: 2 is known, 3 is new.
+        "::ffff:203.0.113.2",
+        "::ffff:203.0.113.3",
+        # Through NAT64.
+        "64:ff9b::cb00:7104",
+        "64:ff9b::cb00:7105",
+    ) == [True, True, False, True, True, True]
+
+
+def test_an_address_that_is_none_is_its_own_client() -> None:
+    limiter = SlidingWindowRateLimiter(limit=1, key_resolver=ipv6_prefix_client_key())
+
+    assert _accepted(limiter, "testclient", "fe80::1%eth0", "fe80::2%eth0") == [
+        True,
+        True,
+        False,
+    ]
+
+
+@pytest.mark.parametrize("length", [0, 129, True, "64"])
+def test_a_prefix_that_is_no_prefix_is_refused(length: object) -> None:
+    with pytest.raises(ValueError, match="prefix"):
+        ipv6_prefix_client_key(length)  # type: ignore[arg-type]
