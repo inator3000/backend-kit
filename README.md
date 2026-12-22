@@ -675,6 +675,8 @@ return stored_file_response(
 | `hash_token` / `generate_token` / `parse_expires_in` | token helpers                  |
 | `hash_secret` / `generate_secret` / `pepper_from_env` | peppered HMAC-SHA256 for stored bearer secrets |
 | `SecretStorageFormat` / `Keyring` / `KeyringFile` | AES-256-GCM envelopes for recoverable secrets, file-backed keyring with rotation and a lookup digest (`secrets` extra) |
+| `secrets_reset.SecretsReset` / `SecretWords` | the way back from a lost keyring: list, typed confirmation, erase, new keyring |
+| `edit_conflicts.refuse_if_changed` / `mark_changed` | two people edit one record: a coded 409 with who and when |
 | `EncryptedText` / `transform_secret_rows` / `ensure_database_keyring` | encrypted TEXT columns, legacy encryption and rotation, keyring-matches-database checks |
 | `avatars.create_avatar_router` / `avatars.UUIDv7UserAvatarMixin` | Account avatars: upload with a square crop (re-encoded 256 px WebP, no metadata), remove, serve behind `can_view`; `avatar_me_extra` for `/auth/me`, `avatar_urls` for member lists (`photos` extra) |
 | `workspace_avatars.create_workspace_avatar_router` / `workspace_avatars.WorkspaceAvatarMixin` | Workspace avatars: the same upload, crop and serving; owners and editors change it, members see it; `workspace_avatar_model=` on the workspace bundle puts `avatar` on `/auth/me` and `GET /workspaces` rows (`photos` extra, `docs/avatars.md`) |
@@ -1051,25 +1053,32 @@ the same policy. It must also forward `Accept-Encoding` and preserve upstream
 `Content-Encoding`, `Vary` and `Cache-Control`; production smoke tests should
 verify those headers through the public URL.
 
-### Access log without query strings (opt-in)
+### Access log without codes and query strings (opt-in)
 
-Search boxes send what a user typed as query parameters, and uvicorn's
-default access line writes them into the container log. One call at import
-time of the module uvicorn loads keeps the path, method and status and drops
-the query string:
+uvicorn's default access line writes the whole request target into the
+container log: what someone typed into a search box, the `code` of a single
+sign-on callback or a password-reset link, and the invite code in
+`/api/workspace-invites/<code>/accept`. One setting keeps the line per
+request, with method, path and status, and leaves those out:
 
 ```python
-from inator_backend_kit.access_log import install_query_string_free_access_log
+from inator_backend_kit.access_log import AccessLogPolicy
 
-install_query_string_free_access_log()
+setup_inator_app(app, ..., access_log=AccessLogPolicy())
+# with paths of the application's own that carry a code or token:
+setup_inator_app(app, ..., access_log=AccessLogPolicy(secret_paths=("/l/{token}",)))
 ```
 
-It puts a filter on the `uvicorn.access` logger, so it holds for whatever
-handlers and formatter uvicorn's log config attaches; calling it twice adds
-one filter. Without the call the line is uvicorn's default. It does not
-cover WebSocket handshakes: uvicorn logs those (`"WebSocket /path?query"
-[accepted]`) on `uvicorn.error`, query string included, so keep search terms
-out of WebSocket URLs.
+```text
+"POST /api/workspace-invites/{code}/accept HTTP/1.1" 200
+"GET /join/{code} HTTP/1.1" 200
+"GET /api/auth/oidc/sso/callback HTTP/1.1" 303
+```
+
+The kit's own routes and ui-kit's invite page are always covered, WebSocket
+lines too (uvicorn writes those on `uvicorn.error`). A reverse proxy in front
+keeps its own log. The older `install_query_string_free_access_log()` drops
+only the query string of HTTP requests and still works.
 
 ### Async database sessions
 
@@ -3819,6 +3828,98 @@ key (`id`, or `user_id` as in the kit's `notification_settings`):
   command (`--offline` required to write); a failure prints one fixed line,
   never a value, the URL or a driver error.
 
+### When the keyring is lost: `secrets-reset`
+
+Nobody can read an encrypted value without its keyring, and the application
+refuses to start on such a database. If no copy of the keyring is left, the
+way back is to erase the encrypted values, make a new keyring and enter them
+again. An application describes its columns once:
+
+```python
+SECRETS_RESET = SecretsReset(                 # inator_backend_kit.secrets_reset
+    app="Steaminator",
+    command="docker compose run --rm app python -m scripts.secret_storage secrets-reset",
+    words={
+        "steam_accounts.refresh_token": SecretWords(
+            what="Steam sessions", enter_again="sign each account in again"
+        ),
+        "proxies.url": SecretWords(
+            what="proxy addresses",
+            enter_again="an admin, under Proxies",
+            delete_row="the proxy; accounts that used it have none",
+        ),
+    },
+    untouched="accounts, farms and their history",
+    encryption_revision=ENCRYPTION_REVISION,
+    migration_config=lambda: create_migration_runtime().config,
+)
+```
+
+and passes it on: `run_secret_storage_command(..., secrets_reset=SECRETS_RESET)`
+adds the action, and `ensure_database_keyring(...,
+reset_command=SECRETS_RESET.command)` names the command in the refusal at
+start. A test asserts `SECRETS_RESET.problems(Base.metadata) == []`, so that a
+new encrypted column gets its words when it is added.
+
+The command
+
+- lists every encrypted column in the application's words with the number of
+  stored values, never a value; who enters them again; what stays;
+- stops when the keyring still opens everything, and when it opens a part:
+  `--erase-readable` is needed to erase a value that can still be read;
+- asks the person to type `erase <app> secrets`. There is no `--yes`; a script
+  gives `--confirm "erase <app> secrets"`. Without a terminal and without
+  `--confirm` it only prints the list and exits 1. With nothing stored there
+  is nothing to confirm;
+- erases in one transaction under the migration lock. A column becomes NULL;
+  one that cannot be empty needs `delete_row` (its row goes, and what the
+  database deletes with it) or `refuse` (stop while a value is stored), and
+  without a rule the command changes nothing;
+- keeps the old file as `keyring.json.replaced-<UTC time>` and writes the new
+  one before the database commits. A failure puts both back;
+- refuses a keyring file that is there but not private or not readable, a
+  directory that is not mounted, and a database of another version.
+
+It exits 0 only when it did the reset. Every process of the application must
+be stopped: one that still holds the old key would write with it. The command
+knows only encrypted columns. A lookup digest of an erased value goes with
+its row (`delete_row`), and a new keyring has a new lookup key; a status
+column that says "connected" is the application's to correct.
+
+## Two people edit one record
+
+`inator_backend_kit.edit_conflicts` refuses the second save instead of
+overwriting the first. The form keeps the `updated_at` it was opened with and
+sends it back; the command compares it under a lock:
+
+```python
+person = await workspace_owned_row_or_error(..., for_update=True)
+await refuse_if_changed(
+    db, person, payload.seen_updated_at, actor_id=actor.user_id, user_model=User
+)
+...
+mark_changed(person, actor.user_id)
+```
+
+`refuse_if_changed` raises `RecordChanged`, a `ConflictError` with the code
+`record_changed` (put `RECORD_CHANGED` into the application's error catalog).
+The page gets a 409 and can offer to reload without losing what was typed:
+
+```json
+{"detail": {"code": "record_changed", "message": "…", "params": {
+  "changed_at": "2026-12-22T14:05:01.000250Z", "changed_by": "petro", "changed_by_you": false}}}
+```
+
+- `changed_by` needs the row's `updated_by_id` (`UUIDv7ActorAuditMixin`) and is
+  null without it; `name_of=` picks another name than the username.
+- Without the lock two saves can both pass. A lock on the whole workspace does
+  as well as `for_update=True`.
+- Send `updated_at` back as it came: a JavaScript `Date` drops microseconds,
+  and then every save is a conflict.
+- Call `mark_changed` for every edit of what the form shows, also when only
+  rows of other tables change (a person's names, an event's participants).
+- `None` (a script with an API token that sends no time) is not checked.
+
 ## Equipment
 
 `inator_backend_kit.equipment` is the backend of an Equipment page: devices
@@ -4345,8 +4446,8 @@ for links, invites and single sign-on; see
 [deployment configuration](docs/deployment-configuration.md).
 
 Accepted insecure hosts are loopback/private/link-local IP addresses,
-single-label local hostnames, and `.localhost`, `.local`, or `.home.arpa`
-names. Public HTTP origins, ambiguous boolean values, and HTTP without the
+single-label local hostnames, and `.localhost`, `.local`, `.lan`, or
+`.home.arpa` names. Public HTTP origins, ambiguous boolean values, and HTTP without the
 opt-in stop application startup. `HttpOnly`, `SameSite`, rotation, reuse
 detection, and revocation remain enabled; only the cookie's `Secure` attribute
 is relaxed. Applications that construct `BrowserSessionConfig` directly can

@@ -3,6 +3,41 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 2.35.0 — 2026-12-22
+
+A minor release: a way back when the encryption keyring is lost, a coded 409
+for two people who edit one record, and an access log without codes. Nothing
+changes for an application that sets none of it, except that `.lan` names
+count as local. No migration. An app with `install.toml` renders `install.sh`
+again.
+
+### Added
+
+- `inator_backend_kit.secrets_reset`: `secrets-reset`, a fourth action of an
+  application's secret-storage command. When the keyring is gone for good it
+  lists the encrypted columns in the application's words with the number of
+  stored values, and after a typed confirmation erases them, keeps the old
+  keyring file aside and makes a new one, in one transaction under the
+  migration lock. It stops when the keyring still opens the values.
+  Applications opt in with a `SecretsReset`;
+  `ensure_database_keyring(reset_command=...)` names the command where a
+  start is refused. See the README, "When the keyring is lost".
+- `inator_backend_kit.edit_conflicts`: `refuse_if_changed` and `mark_changed`
+  answer the second of two saves with a 409 `record_changed` that says who
+  changed the record and when. See the README, "Two people edit one record".
+- `setup_inator_app(access_log=AccessLogPolicy())`: uvicorn's line per request
+  stays, without query strings and without invite codes in paths; `secret_paths`
+  adds the application's own. WebSocket lines too.
+- `acquire_migration_lock(connection, config)` in
+  `inator_backend_kit.migrations`, for a one-shot command that must not run
+  beside a migration.
+
+### Changed
+
+- `http://` addresses with a `.lan` name, which many home routers give out, are
+  local: the app starts with them (`BROWSER_SESSION_ALLOW_INSECURE=1`) and
+  `install.sh` accepts them.
+
 ## 2.34.1 — 2026-12-22
 
 A patch release for the setup script. No migration, and the Python package's
