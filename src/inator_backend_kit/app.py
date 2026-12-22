@@ -26,6 +26,7 @@ from starlette.routing import Match, Route
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .access_log import AccessLogPolicy, install_private_access_log
 from .admin import install_admin_error_handler
 from .api_models import StrictResponseModel
 from .delivery import DeliveryConfig, install_delivery_hardening
@@ -323,6 +324,7 @@ def setup_inator_app(
     api_docs: bool | None = None,
     bootstrap_invite_expires_in: str = DEFAULT_BOOTSTRAP_INVITE_EXPIRES_IN,
     database_busy_retry_after_seconds: int | None = DEFAULT_DATABASE_BUSY_RETRY_AFTER_SECONDS,
+    access_log: AccessLogPolicy | None = None,
 ) -> None:
     """Install shared middleware, system/auth routes, invite seed and SPA.
 
@@ -366,7 +368,13 @@ def setup_inator_app(
     serialization failure answer 503 ``database_busy`` with ``Retry-After:
     database_busy_retry_after_seconds`` instead of a bare 500; see
     ``make_database_busy_handler``. ``None`` installs no handler.
+
+    ``access_log=AccessLogPolicy()`` keeps uvicorn's line per request but
+    without query strings and without the codes some paths carry (invites);
+    see ``access_log``. ``None`` leaves uvicorn's lines as they are.
     """
+    if access_log is not None:
+        install_private_access_log(access_log, api_prefix=api_prefix)
     app.version = get_app_version(version_file)
     app.openapi_schema = None
     # The document also lists what the kit's dependencies and the body cap
