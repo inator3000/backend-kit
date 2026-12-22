@@ -44,7 +44,14 @@ application adds its own with ``AdminConfig.user_row_fn``
 A reset code is never logged or stored: the user row keeps its SHA-256 and
 the response carries the code once, for the admin to hand over. The user
 sets a new password with it at ``POST /auth/password-reset``; that ends
-their browser sessions.
+their browser sessions, and their API tokens when the admin asked for that
+with the code (``{"revoke_api_tokens": true}``) or the application always does
+(``token_revoked_on_password_change``).
+
+Disabling an account ends what the kit knows of it. What else speaks for it,
+such as the workspace invites it made, the application ends in the same
+transaction with ``AdminConfig.disable_user_fn``
+(``create_auth_bundle(disable_user_fn=...)``).
 
 Deleting an account is an application decision. Without ``delete_user_fn``
 the route answers 409 ``user_deletion_unavailable``. The hook receives the
@@ -65,12 +72,14 @@ from .config import (
     AdminUserPatch,
     AdminUserReasonsOut,
     AdminUserRowOut,
+    PasswordResetIn,
     PasswordResetOut,
     UserDeletionRefused,
 )
 from .errors import (
     ADMIN_ERROR_CATALOG,
     ADMIN_REQUIRED,
+    API_TOKEN_REVOCATION_UNAVAILABLE,
     LAST_ADMIN,
     OWN_ACCOUNT,
     OWN_PASSWORD_RESET,
@@ -107,6 +116,7 @@ __all__ = [
     "AdminUserPatch",
     "AdminUserReasonsOut",
     "AdminUserRowOut",
+    "API_TOKEN_REVOCATION_UNAVAILABLE",
     "DEFAULT_PASSWORD_RESET_TTL",
     "DISABLED_REASON",
     "LAST_ADMIN",
@@ -116,6 +126,7 @@ __all__ = [
     "OWN_ACCOUNT_REASON",
     "OWN_PASSWORD_RESET",
     "OWN_PASSWORD_RESET_REASON",
+    "PasswordResetIn",
     "PasswordResetOut",
     "SETTING_INVALID",
     "SQLAdminAccounts",

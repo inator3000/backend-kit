@@ -29,11 +29,13 @@ from .config import (
     AdminSettingsPatch,
     AdminUserPatch,
     AdminUserRowOut,
+    PasswordResetIn,
     PasswordResetOut,
 )
 from .errors import (
     ADMIN_ERROR_CATALOG,
     ADMIN_REQUIRED,
+    API_TOKEN_REVOCATION_UNAVAILABLE,
     LAST_ADMIN,
     OWN_ACCOUNT,
     OWN_PASSWORD_RESET,
@@ -106,14 +108,24 @@ def create_admin_router(cfg: AdminConfig, *, prefix: str = "/admin") -> APIRoute
     @router.post(
         "/users/{user_id}/password-reset",
         response_model=PasswordResetOut,
-        responses=_refusals(USER_NOT_FOUND, ACCOUNT_DISABLED, OWN_PASSWORD_RESET),
+        responses=_refusals(
+            USER_NOT_FOUND,
+            ACCOUNT_DISABLED,
+            OWN_PASSWORD_RESET,
+            *((API_TOKEN_REVOCATION_UNAVAILABLE,) if cfg.token_model is None else ()),
+        ),
     )
     async def issue_password_reset(
         user_id: str,
+        payload: PasswordResetIn | None = None,
         admin: Any = Depends(require_admin),
         service: AdminService = Depends(admin_service),
     ) -> PasswordResetOut:
-        return await service.issue_password_reset(user_id, actor_id=str(admin.id))
+        return await service.issue_password_reset(
+            user_id,
+            actor_id=str(admin.id),
+            revoke_api_tokens=payload is not None and payload.revoke_api_tokens,
+        )
 
     @router.patch(
         "/users/{user_id}",

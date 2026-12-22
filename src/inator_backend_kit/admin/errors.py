@@ -38,6 +38,7 @@ USER_NOT_FOUND = "user_not_found"
 USER_DELETION_UNAVAILABLE = "user_deletion_unavailable"
 USER_DELETION_REFUSED = "user_deletion_refused"
 SETTING_INVALID = "setting_invalid"
+API_TOKEN_REVOCATION_UNAVAILABLE = "api_token_revocation_unavailable"
 
 
 class AdminError(ApplicationError):
@@ -104,6 +105,16 @@ class UserDeletionRefusedError(AdminError, ConflictError):
         )
 
 
+class ApiTokenRevocationUnavailable(AdminError, InvalidInputError):
+    """``revoke_api_tokens`` where the router knows no API-token model."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            API_TOKEN_REVOCATION_UNAVAILABLE,
+            "This server cannot revoke API tokens with a password reset",
+        )
+
+
 class SettingInvalid(AdminError, InvalidInputError):
     def __init__(self, message: str) -> None:
         super().__init__(SETTING_INVALID, message)
@@ -118,6 +129,9 @@ ADMIN_ERROR_CATALOG: Mapping[str, ApplicationErrorHttpSpec] = MappingProxyType(
         ACCOUNT_DISABLED: application_error_http_spec(ErrorKind.CONFLICT),
         USER_DELETION_UNAVAILABLE: application_error_http_spec(ErrorKind.CONFLICT),
         USER_DELETION_REFUSED: application_error_http_spec(ErrorKind.CONFLICT),
+        API_TOKEN_REVOCATION_UNAVAILABLE: application_error_http_spec(
+            ErrorKind.INVALID_INPUT
+        ),
         SETTING_INVALID: application_error_http_spec(ErrorKind.INVALID_INPUT),
     }
 )

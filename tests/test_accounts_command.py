@@ -401,3 +401,36 @@ async def test_set_password_voids_a_reset_code_issued_before(
     assert reset.status_code == 400
     assert reset.json()["detail"]["code"] == "password_reset_invalid"
     assert signed_in.status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("flags", "answer"), [([], 200), (["--revoke-api-tokens"], 401)])
+async def test_set_password_ends_the_api_tokens_only_when_told(
+    tmp_path: Path, target: types.ModuleType, flags: list[str], answer: int
+) -> None:
+    deployment = await deploy(sqlite_url(tmp_path))
+    try:
+        async with client(deployment.app) as http:
+            admin = await first_admin(http)
+            token = (
+                await http.post("/api/tokens", json={"name": "cli"}, headers=admin)
+            ).json()
+            status, out, err = await accounts(
+                deployment,
+                target,
+                "set-password",
+                "--username",
+                "jordan",
+                "--password-stdin",
+                *flags,
+                stdin=f"{NEW_PASSWORD}\n",
+            )
+        token_answer = await token_status(deployment, token["plaintext"])
+    finally:
+        await deployment.engine.dispose()
+
+    assert status == 0, err
+    assert token_answer == answer
+    # The operator is told which of the two happened.
+    assert ("API tokens are revoked" in out) is (answer == 401)
+    assert ("API tokens keep working" in out) is (answer == 200)

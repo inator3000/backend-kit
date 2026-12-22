@@ -89,6 +89,7 @@ from ._account_state import (
     ACCOUNT_DISABLED,
     hash_reset_code,
     is_account_disabled,
+    reset_code_revokes_api_tokens,
 )
 from .bootstrap import Bootstrap, has_users
 from .invite_codes import (
@@ -368,6 +369,8 @@ class AuthConfig:
                        resolves the limiter key from a request. The default
                        uses ASGI `request.client`, which requires trusted proxy
                        handling to be configured at the server boundary.
+                       ``ipv6_prefix_client_key()`` counts an IPv6 /64, which
+                       one subscriber gets whole, as one client.
     browser_session:   opt-in stateful HttpOnly refresh-cookie mode. When
                        enabled, register/login/refresh return only an access
                        JWT, refresh atomically rotates the persisted session
@@ -399,10 +402,12 @@ class AuthConfig:
                        ``POST /auth/password`` and ``POST
                        /auth/password-reset`` also delete every API token
                        of the user, in the transaction that stores the new
-                       hash. Off by default: API tokens survive a password
-                       change unless the request sends
-                       ``"revoke_api_tokens": true`` (the user's choice; needs
-                       ``token_model``). Needs ``browser_session`` and
+                       hash. Off by default: API tokens survive a new
+                       password unless whoever sets it asks otherwise with
+                       ``"revoke_api_tokens": true``: the user in ``POST
+                       /auth/password`` (needs ``token_model``), an admin when
+                       issuing a reset code. On, it is no choice: the tokens
+                       always end. Needs ``browser_session`` and
                        ``token_model``.
     token_revoked_on_revoke_all:
                        ``POST /auth/revoke-all`` also deletes every API token
@@ -594,12 +599,11 @@ def account_rules_for(cfg: AuthConfig) -> AccountRules:
         session_model=(
             cfg.browser_session.session_model if cfg.browser_session is not None else None
         ),
+        token_model=cfg.token_model,
         # A reset ends the API tokens where a password change does; both
         # need browser sessions (create_auth_router checks it).
-        revoked_token_model=(
-            cfg.token_model
-            if cfg.browser_session is not None and cfg.token_revoked_on_password_change
-            else None
+        revoke_tokens=(
+            cfg.browser_session is not None and cfg.token_revoked_on_password_change
         ),
         push_subscription_model=cfg.push_subscription_model,
     )
@@ -1739,7 +1743,12 @@ def create_auth_router(cfg: AuthConfig, *, prefix: str = "/auth") -> APIRouter:
             if claimed.rowcount != 1:
                 await db.rollback()
                 raise refused
-            await account_rules.end_access_after_new_password(db, target)
+            await account_rules.end_access_after_new_password(
+                db,
+                target,
+                # The admin's choice when they issued the code.
+                revoke_api_tokens=reset_code_revokes_api_tokens(payload.code),
+            )
             await db.commit()
             return Response(status_code=204)
 

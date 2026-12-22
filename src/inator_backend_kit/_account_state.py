@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import secrets
 from datetime import datetime, timezone
 from typing import Any
 
@@ -11,6 +12,25 @@ from sqlalchemy import delete, func, update
 from .audit import INCLUDE_ALL_WORKSPACES_OPTION
 
 ACCOUNT_DISABLED = "account_disabled"
+
+
+# Starts a reset code whose use also ends the account's API tokens. It is part
+# of the code, and so of the stored hash: without it the code is another one.
+# ``token_urlsafe`` never writes a dot, so no other code can start like this.
+_REVOKES_API_TOKENS = "t."
+
+
+def new_reset_code(*, revoke_api_tokens: bool = False) -> str:
+    """A password-reset code; it carries whether its use ends the API tokens."""
+
+    code = secrets.token_urlsafe(24)
+    return _REVOKES_API_TOKENS + code if revoke_api_tokens else code
+
+
+def reset_code_revokes_api_tokens(code: str) -> bool:
+    """Whether the admin asked for that when issuing ``code``."""
+
+    return code.strip().startswith(_REVOKES_API_TOKENS)
 
 
 def hash_reset_code(code: str) -> str:

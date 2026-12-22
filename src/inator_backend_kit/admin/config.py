@@ -45,6 +45,16 @@ class AdminConfig:
                      ``user_id``): disabling forgets the account's
                      subscriptions, so its devices are sent nothing.
     delete_user_fn:  ``async (user, db) -> None``; see the package docs.
+    disable_user_fn: ``async (user, db) -> None``: the application's part of
+                     disabling an account, such as revoking the workspace
+                     invites it made. It runs in the disabling transaction,
+                     after the kit has set ``disabled_at`` and ended the
+                     sessions, tokens and invites; raising rolls all of it
+                     back. Disabling an account that is disabled already
+                     runs it again. The user may own rows in several
+                     workspaces: a statement on workspace-owned rows needs
+                     ``INCLUDE_ALL_WORKSPACES_OPTION`` where the statement
+                     scope is on.
     password_reset_ttl: how long a reset code lasts (24 hours).
     user_row_fn:     ``(row, admin_id) -> row``: the application's own word
                      on an account row before it is answered. ``row`` is an
@@ -70,6 +80,7 @@ class AdminConfig:
     invite_model: type | None = None
     push_subscription_model: type | None = None
     delete_user_fn: Optional[Callable[[Any, AsyncSession], Awaitable[None]]] = None
+    disable_user_fn: Optional[Callable[[Any, AsyncSession], Awaitable[None]]] = None
     password_reset_ttl: timedelta = DEFAULT_PASSWORD_RESET_TTL
     user_row_fn: Optional[Callable[["AdminUserRowOut", str], "AdminUserRowOut"]] = None
     # The application's avatars table (``inator_backend_kit.avatars``): each
@@ -111,6 +122,14 @@ class AdminUserRowOut(AdminUserOut):
     can_change_admin: bool
     can_reset_password: bool
     reasons: AdminUserReasonsOut
+
+
+class PasswordResetIn(StrictRequestModel):
+    """The admin's choice for one reset; the body may be left out."""
+
+    # As in ``POST /auth/password``: also end every API token of the account,
+    # when the code is used. Strict: only a JSON boolean decides a deletion.
+    revoke_api_tokens: StrictBool = False
 
 
 class PasswordResetOut(StrictResponseModel):

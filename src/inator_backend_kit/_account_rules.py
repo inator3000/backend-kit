@@ -93,8 +93,10 @@ def username_matches(user_model: type, username: str) -> Any:
 class AccountRules:
     """The parts of an application's auth wiring an account is made with.
 
-    ``revoked_token_model`` is the API-token model only where a new password
-    ends the account's API tokens (``token_revoked_on_password_change``).
+    ``token_model`` is the application's API-token model. A new password
+    deletes the account's tokens where the application says it always does
+    (``revoke_tokens``, from ``token_revoked_on_password_change``) or whoever
+    sets it asks for that.
     """
 
     user_model: type
@@ -104,7 +106,8 @@ class AccountRules:
     preferences_model: type | None = None
     password_login_policy: PasswordLoginPolicy | None = None
     session_model: type | None = None
-    revoked_token_model: type | None = None
+    token_model: type | None = None
+    revoke_tokens: bool = False
     push_subscription_model: type | None = None
 
     def username(self, value: str) -> str:
@@ -201,15 +204,17 @@ class AccountRules:
         return user
 
     async def end_access_after_new_password(
-        self, db: AsyncSession, user_id: Any
+        self, db: AsyncSession, user_id: Any, *, revoke_api_tokens: bool = False
     ) -> None:
         """What a password set without the old one ends (no commit).
 
-        Every browser session, the API tokens where the application says a
-        new password ends them, and the push subscriptions: a reset is how a
-        taken-over account is recovered.
+        Every browser session and the push subscriptions, since a reset is
+        how a taken-over account is recovered; and the API tokens, with
+        ``revoke_api_tokens`` or where the application says a new password
+        always ends them.
         """
 
         await revoke_user_sessions(db, self.session_model, user_id)
-        await delete_user_api_tokens(db, self.revoked_token_model, user_id)
+        if revoke_api_tokens or self.revoke_tokens:
+            await delete_user_api_tokens(db, self.token_model, user_id)
         await delete_user_push_subscriptions(db, self.push_subscription_model, user_id)

@@ -20,11 +20,12 @@ Commands:
     other account an admin too. Where password sign-in is switched off, it is
     refused, as registration is.
 
-``set-password --username NAME``
+``set-password --username NAME [--revoke-api-tokens]``
     Gives the account a new password the way ``POST /auth/password-reset``
-    does. That ends every browser session of the account, its push
-    subscriptions, and its API tokens where the application ends them on a
-    new password. Any reset code an admin issued is void.
+    does. That ends every browser session of the account and its push
+    subscriptions. Its API tokens keep working unless
+    ``--revoke-api-tokens`` says otherwise, or the application always ends
+    them with a new password. Any reset code an admin issued is void.
 
 ``list``
     One line per account, tab-separated: username, ``admin`` or ``-``, and
@@ -206,8 +207,14 @@ class AccountOperator:
             .execution_options(synchronize_session=False)
         )
 
-    async def set_password(self, username: str, password: str) -> str:
-        """Replace the password; returns the stored username."""
+    async def set_password(
+        self, username: str, password: str, *, revoke_api_tokens: bool = False
+    ) -> str:
+        """Replace the password; returns the stored username.
+
+        ``revoke_api_tokens`` also deletes the account's API tokens, as the
+        same field of a password change does.
+        """
 
         rules = self.rules
         users = rules.user_model
@@ -247,7 +254,9 @@ class AccountOperator:
                     .values(**values)
                     .execution_options(synchronize_session=False)
                 )
-                await rules.end_access_after_new_password(db, user_id)
+                await rules.end_access_after_new_password(
+                    db, user_id, revoke_api_tokens=revoke_api_tokens
+                )
                 await db.commit()
             except BaseException:
                 await db.rollback()
@@ -394,6 +403,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     set_password.add_argument("--username", required=True)
     set_password.add_argument("--password-stdin", action="store_true", help=stdin_help)
+    set_password.add_argument(
+        "--revoke-api-tokens",
+        action="store_true",
+        help="also revoke all API tokens of the account (they keep working otherwise)",
+    )
     commands.add_parser("list", help="list the accounts")
     return parser
 
@@ -445,9 +459,18 @@ async def run(
             role = ", an admin" if made.admin else ""
             print(f"Created the account '{made.username}'{role}.", file=stdout)
         else:
-            stored = await operator.set_password(arguments.username, password)
+            stored = await operator.set_password(
+                arguments.username,
+                password,
+                revoke_api_tokens=arguments.revoke_api_tokens,
+            )
+            tokens = (
+                "its API tokens are revoked"
+                if arguments.revoke_api_tokens or operator.rules.revoke_tokens
+                else "its API tokens keep working (--revoke-api-tokens ends them)"
+            )
             print(
-                f"Set a new password for '{stored}'; its sessions are signed out.",
+                f"Set a new password for '{stored}'; its sessions are signed out, {tokens}.",
                 file=stdout,
             )
         return EXIT_OK

@@ -320,6 +320,7 @@ def create_auth_bundle(
     setting_model: type | None = None,
     bootstrap: Bootstrap | None = None,
     delete_user_fn: Callable[[Any, Any], Awaitable[None]] | None = None,
+    disable_user_fn: Callable[[Any, Any], Awaitable[None]] | None = None,
     admin_user_row_fn: Callable[[Any, str], Any] | None = None,
     avatar_model: type | None = None,
     avatar_prefix: str = "/api",
@@ -356,8 +357,13 @@ def create_auth_bundle(
     =True`` does the same for ``POST /auth/revoke-all`` ("sign out
     everywhere"). Both are off by default, so tokens survive either, and both
     need ``browser_session``. Tell the user in the matching UI copy. With both
-    off, the user may still end the tokens on one password change by sending
-    ``"revoke_api_tokens": true`` (the UI kit's checkbox).
+    off, the tokens end with one new password when whoever sets it says so
+    with ``"revoke_api_tokens": true`` (the UI kit's checkbox): the user in
+    ``POST /auth/password``, an admin in ``POST
+    /admin/users/{id}/password-reset``, for when its code is used.
+
+    ``rate_limit_client_key=ipv6_prefix_client_key()`` makes the per-client
+    limits (sign-in, registration, refresh) count an IPv6 /64 as one client.
 
     ``push_subscription_model`` (the application's Web Push subscription
     model): disabling an account, ``POST /auth/revoke-all`` and ``POST
@@ -378,7 +384,9 @@ def create_auth_bundle(
     turns on the database settings — registration mode, who may create
     invites, their default lifetime — and builds ``admin_router`` (``/admin``,
     which needs ``AdminUserFieldsMixin`` on the user); ``delete_user_fn`` is
-    its deletion policy and ``admin_user_row_fn`` (``(row, admin_id) -> row``)
+    its deletion policy, ``disable_user_fn`` its part of disabling an account
+    (its own invites, say; same transaction) and ``admin_user_row_fn``
+    (``(row, admin_id) -> row``)
     the application's own word on each account row's ``can_*`` flags and
     reasons (see ``admin``); ``avatar_model`` (the application's
     ``inator_backend_kit.avatars`` table) gives each account row its
@@ -392,6 +400,8 @@ def create_auth_bundle(
     """
     if delete_user_fn is not None and setting_model is None:
         raise ValueError("delete_user_fn needs setting_model, which builds the admin router")
+    if disable_user_fn is not None and setting_model is None:
+        raise ValueError("disable_user_fn needs setting_model, which builds the admin router")
     if admin_user_row_fn is not None and setting_model is None:
         raise ValueError("admin_user_row_fn needs setting_model, which builds the admin router")
     if avatar_model is not None and setting_model is None:
@@ -567,6 +577,7 @@ def create_auth_bundle(
                     invite_model=invite_model,
                     push_subscription_model=push_subscription_model,
                     delete_user_fn=delete_user_fn,
+                    disable_user_fn=disable_user_fn,
                     user_row_fn=admin_user_row_fn,
                     avatar_model=avatar_model,
                     avatar_prefix=avatar_prefix,
