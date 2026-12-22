@@ -9,6 +9,31 @@ generated secrets) and the Compose files, starts the app, waits for
 (`inator_backend_kit.accounts`). Run again in the same directory, it shows
 the settings, keeps every secret and changes only what it is told.
 
+What it refuses or says before it changes anything:
+
+- an address the app would not start with: a public `http://` one, a port out
+  of range, a path; in a first install, in a re-run and in `--other-urls`;
+- an external database URL that cannot work (another scheme, spaces, an
+  unencoded `@` in the password, a bad port), with `--yes` too.
+  `<PREFIX>_DATABASE_URL` implies `--database external` and contradicts
+  `--database bundled`. `?sslmode=require` and stricter modes work;
+- a volume `<project>_pgdata` on a first install with the bundled database:
+  an earlier installation's, whose password a new `.env` would not have. The
+  script never deletes it;
+- a machine that is not amd64, when the image is the published one
+  (`DOCKER_DEFAULT_PLATFORM=linux/amd64` says that emulation is set up; with
+  `--no-start` it is a warning);
+- a `.env` that is there but not filled in. An unedited copy of
+  `.env.example` counts as a first install and is filled in.
+
+Docker Compose takes an exported variable over the same one in `.env`. The
+script ignores exported variables the Compose files read (and
+`COMPOSE_FILE`, `COMPOSE_PROFILES`…) once `.env` is written, and names those
+that differ. An exported `COMPOSE_PROJECT_NAME` is kept, in `.env`.
+
+A re-run from an `https://` address to `http://<LAN address>:<port>` publishes
+that port on all interfaces, unless `--port` or `--bind` say otherwise.
+
 The script lives once, in the kit: `src/inator_backend_kit/installer/install.sh.in`.
 Only its first block names the app. Each app keeps that block's values in
 `install.toml` at its repository root and commits the rendered script as
@@ -30,8 +55,8 @@ uv run --project backend python -m inator_backend_kit.installer check install.to
   `- <keys_volume>:/…` volume entry (the short syntax, quoted or not; the
   check reads text, not YAML, so it does not tell which service has it);
   `docker-compose.postgres.yml` does not set `POSTGRES_USER` and
-  `POSTGRES_DB` to `db_name` or does not take `POSTGRES_PASSWORD` from
-  `.env`; one of the three files the script downloads is missing;
+  `POSTGRES_DB` to `db_name`, does not take `POSTGRES_PASSWORD` from
+  `.env` or does not keep the database in a volume named `pgdata`; one of the three files the script downloads is missing;
 - `version_from` is set and that pyproject's `[project] version` is not
   `version` (a release would ship the previous release's script);
 - the repository has a `docs/` directory and a page the script links
@@ -85,10 +110,12 @@ a narrow pattern: no quotes, `$`, backquotes, backslashes or newlines.
   health check on `/api/ready` (the script waits for `healthy`).
 - `docker-compose.postgres.yml`: a `db` service with `POSTGRES_USER` and
   `POSTGRES_DB` set to `db_name` and `POSTGRES_PASSWORD:
-  ${POSTGRES_PASSWORD:?…}`, which `app` (and any migration service) depends
-  on. The script sets `COMPOSE_FILE=docker-compose.yml:docker-compose.postgres.yml`
+  ${POSTGRES_PASSWORD:?…}` and its data in the named volume `pgdata`, which
+  `app` (and any migration service) depends on. The script sets `COMPOSE_FILE=docker-compose.yml:docker-compose.postgres.yml`
   and `DATABASE_URL=postgresql+asyncpg://<db_name>:<password>@db:5432/<db_name>`.
-- `.env.example`: the script's starting `.env`. It fills `JWT_SECRET`,
+- `.env.example`: the script's starting `.env`. Its `DATABASE_URL` names a
+  host below `example.internal`, by which the script knows it was not filled
+  in, and `JWT_SECRET` and `BROWSER_SESSION_PUBLIC_ORIGIN` are empty. It fills `JWT_SECRET`,
   `BOOTSTRAP_CODE`, `DATABASE_URL`, `BROWSER_SESSION_PUBLIC_ORIGIN`,
   `BROWSER_SESSION_ALLOW_INSECURE` (for an `http://` address),
   `BROWSER_SESSION_ALLOWED_ORIGINS` (`--other-urls`, kit 2.31.0+),

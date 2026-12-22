@@ -3,6 +3,67 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 2.34.0 — 2026-12-22
+
+A minor release: an admin's password reset can end the API tokens, limits can
+count an IPv6 network as one client, and the setup script refuses what the
+app would not start with. New behaviour is opt-in except where a fix below
+says otherwise. No migration. An app with `install.toml` renders `install.sh`
+again.
+
+### Added
+
+- `POST /admin/users/{id}/password-reset` takes an optional body
+  `{"revoke_api_tokens": true}`: using the code then also deletes the
+  account's API tokens, as the same field of `POST /auth/password` does.
+  Without it nothing changes. `inator_backend_kit.accounts set-password` has
+  `--revoke-api-tokens` and says whether the tokens keep working.
+  `token_revoked_on_password_change=True` still ends them every time.
+- `create_auth_bundle(disable_user_fn=...)` (`AdminConfig.disable_user_fn`):
+  the application's part of disabling an account, such as revoking the
+  workspace invites it made, in the same transaction.
+- `ipv6_prefix_client_key(64)`, for `rate_limit_client_key` and any
+  `SlidingWindowRateLimiter`: an IPv6 /64 is one client. The default is still
+  the full address, with which one IPv6 line is never limited.
+- `ReconcileTarget(may_name_no_file=True)`: `--delete` cleans a store whose
+  rows normally name no file without `--database-names-no-file`, so that the
+  flag need not lift the protection of the other stores. When another store
+  of the run is refused, this one is too.
+- `inator_backend_kit.search.search_budget_seconds`: a dependency a test
+  overrides to lift the search's time budget in an application already built.
+
+### Fixed
+
+- A PostgreSQL URL with libpq's TLS options (`?sslmode=require`,
+  `sslrootcert`, `sslcert`, `sslkey`, `sslcrl`…), as hosted databases hand it
+  out, works for the API as for the migrations; it stopped the start with
+  `unexpected keyword argument 'sslmode'`. `verify-ca` and `verify-full`
+  check what they say and need a root certificate (`sslrootcert=system` for
+  the system's). `channel_binding=require`, which asyncpg cannot do, and
+  `ssl` and `sslmode` that differ are refused by name.
+- The setup script (`install.sh`), all of it for new installs and re-runs:
+  - refuses a public `http://` address and a port out of range, which the app
+    refused only after a five-minute wait;
+  - expands a leading `~/` in the files directory; it made a directory named
+    `~`;
+  - keeps exported variables from overriding `.env` while it runs Compose,
+    and names them; an exported `COMPOSE_PROJECT_NAME` is written to `.env`;
+  - checks the external database URL with `--yes` too, says that an `@` in
+    the password must be `%40`, and takes `<PREFIX>_DATABASE_URL` without
+    `--database` as an external database instead of dropping it;
+  - says that the image is for amd64 when the machine is not;
+  - stops a first install when the bundled database's volume of an earlier
+    one is there, instead of starting with a password it does not have;
+  - publishes the port and listens on the network when a re-run goes from
+    `https://` to `http://<LAN address>:<port>`, and says when the address
+    and the published port differ;
+  - fills in an unedited copy of `.env.example` instead of calling it set up,
+    and names what is missing in a half-filled `.env`;
+  - refuses an `--image` that is no image name;
+  - hides every part of the database password, options included.
+- `installer check` fails when `docker-compose.postgres.yml` does not keep the
+  database in a volume named `pgdata`, which the script looks for.
+
 ## 2.33.0 — 2026-12-14
 
 A minor release of the setup script: it named two of familyinator3000's own

@@ -609,7 +609,10 @@ return stored_file_response(
   their write and their commit; `--delete` against rows that name no file
   while the store holds some deletes nothing and exits 2, since that is
   usually a database not restored yet or the wrong `DATABASE_URL`, unless
-  `--database-names-no-file` says the empty database is right); an
+  `--database-names-no-file` says the empty database is right; a store whose
+  rows normally name no file, such as finished imports' archives, sets
+  `ReconcileTarget(may_name_no_file=True)` and is cleaned without the flag,
+  unless another store of the same run is refused); an
   application wraps it in a script that
   reads its rows, and documents it next to its backups. Run it by hand after a restore
   or when the disk fills, never on a schedule in production.
@@ -1305,7 +1308,8 @@ PostgreSQL consumers install `psycopg2`/`psycopg2-binary`, while SQLite uses
 Python's built-in `pysqlite`. `resolve_sync_database_url()` converts the
 standard async URLs without string replacement or credential re-rendering.
 An asyncpg URL's options are spelled for libpq: `ssl` becomes `sslmode`
-(`true`/`false` are `require`/`disable`), `timeout` becomes
+(`true`/`false` are `require`/`disable`; both at once are refused when they
+differ), `timeout` becomes
 `connect_timeout` rounded up to whole seconds (`7.5` waits 8 s; a value
 that is not a positive number of seconds is refused by name), and the statement-cache and `command_timeout` options only
 asyncpg knows (`prepared_statement_cache_size=0` for PgBouncer) are dropped,
@@ -1514,6 +1518,7 @@ auth = create_auth_bundle(
     setting_model=KitSetting,          # class KitSetting(KitSettingMixin, Base)
     bootstrap=bootstrap_from_env(),    # BOOTSTRAP_CODE
     delete_user_fn=delete_user_data,   # optional deletion policy
+    disable_user_fn=revoke_own_invites,  # optional part of disabling
 )
 ```
 
@@ -1544,7 +1549,7 @@ page, in the app container, naming the bundle as the release canary does:
 docker compose exec app /app/backend/.venv/bin/python -m inator_backend_kit.accounts \
     app.main:auth create --username anna [--admin]
 docker compose exec app /app/backend/.venv/bin/python -m inator_backend_kit.accounts \
-    app.main:auth set-password --username anna
+    app.main:auth set-password --username anna [--revoke-api-tokens]
 docker compose exec app /app/backend/.venv/bin/python -m inator_backend_kit.accounts \
     app.main:auth list
 ```
@@ -1561,8 +1566,9 @@ and `/auth/password-reset` use too).
   too). `--admin` makes a later account an admin. Where password sign-in is
   off it is refused, as registration is.
 - `set-password` ends what `/auth/password-reset` ends: the browser
-  sessions, the push subscriptions, and the API tokens with
-  `token_revoked_on_password_change`. A reset code issued before is void.
+  sessions and the push subscriptions. The API tokens keep working unless
+  `--revoke-api-tokens` is given (or `token_revoked_on_password_change` is
+  set); the line it prints says which. A reset code issued before is void.
 - `list` prints `username`, `admin` or `-`, and the creation time (UTC),
   tab-separated, oldest first.
 
@@ -1613,12 +1619,20 @@ needs `AdminUserFieldsMixin` on the user: `disabled_at`,
   made that registered nobody yet, forgets its push subscriptions (with
   `push_subscription_model`) and blocks sign-in (403 `account_disabled`,
   said only after the right password); `/enable` undoes the block, not the
-  rest.
+  rest. What else speaks for the account, such as the workspace invites it
+  made, the application ends with `disable_user_fn(user, db)`: it runs in the
+  same transaction, after the kit's part, and raising undoes all of it. A
+  statement on workspace-owned rows covers every workspace only with the
+  `INCLUDE_ALL_WORKSPACES_OPTION` execution option.
 - `POST /admin/users/{id}/password-reset` answers `{code, expires}` once
   (24 hours); the user row keeps only its SHA-256, nothing logs it. The user
   sets a password with `POST /auth/password-reset {code, new_password}`,
-  which spends the code and ends their browser sessions (and their API
-  tokens with `token_revoked_on_password_change=True`). Issuing a code
+  which spends the code and ends their browser sessions. Their API tokens
+  end with it only when the admin asked for that with the code, in an
+  optional body `{"revoke_api_tokens": true}` (a strict boolean, `false` by
+  default, as in `POST /auth/password`), or with
+  `token_revoked_on_password_change=True`. The choice is part of the code, so
+  nothing new is stored and the user cannot drop it. Issuing a code
   changes nothing else: the current password and sessions last until the
   code is used. An admin gets no code for their own account (409
   `own_password_reset`, "Change your own password under Account → Change
@@ -3213,6 +3227,14 @@ raises at import. Keyword arguments
 (`engine_config_from_env(pool_recycle_seconds=600)`) are passed to
 `EngineConfig` last and win over the environment.
 
+A PostgreSQL URL may carry libpq's TLS options, as hosted databases write
+them (`?sslmode=require`), and the migrations read the same URL the same way.
+`verify-ca` and `verify-full` need a root certificate the process can read:
+`sslrootcert=/path`, `PGSSLROOTCERT`, `~/.postgresql/root.crt`, or
+`sslmode=verify-full&sslrootcert=system` for the system's authorities.
+Without one they do not connect. `channel_binding=require` is refused:
+asyncpg has none.
+
 ### Settings from the environment
 
 `inator_backend_kit.env` is the kit's one spelling for application settings:
@@ -4021,6 +4043,13 @@ Multi-process or public deployments should keep an edge rate limit as the
 shared first line of defense. `create_auth_bundle()` forwards both rate-limit
 options to `AuthConfig`.
 
+A client is its full address by default, and an IPv6 subscriber has at least
+2^64 of them. `create_auth_bundle(rate_limit_client_key=ipv6_prefix_client_key())`
+counts an IPv6 /64 as one client for the sign-in, registration and refresh
+limits (another length: `ipv6_prefix_client_key(56)`); IPv4 clients stay
+apart. Everyone in one /64, such as a household, then shares one budget. An
+application's own `SlidingWindowRateLimiter` takes it as `key_resolver`.
+
 ### Invite codes and the failed-redemption budget
 
 Generated invite codes look like `THING-7HX9-AS3K-M2QD`: the application's
@@ -4386,9 +4415,16 @@ checkbox with `offer-token-revocation`. An older backend kit ignores the
 field and keeps the tokens, so turn that UI option on only together with a
 backend kit that has it (0.16.0 or newer).
 
+The rule for every way to set a new password is the same: the API tokens end
+when whoever sets it asks for that, or always with the option below, and
+otherwise keep working. The user asks in `POST /auth/password`, an admin with
+`revoke_api_tokens` when issuing a reset code, the operator with
+`set-password --revoke-api-tokens`.
+
 Two independent options of `create_auth_bundle()` (and `AuthConfig`, which
 also needs `token_model`) make a session-ending action always end the
-account's API tokens, whatever the request says:
+account's API tokens, whatever the request says (a checkbox beside
+`token_revoked_on_password_change=True` would offer a choice there is not):
 
 | Option | Effect |
 | --- | --- |

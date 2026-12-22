@@ -95,5 +95,15 @@ assert await search_isolation_problems(
 ) == []
 ```
 
-It reports a hit id that both workspaces see, totals that differ between the twins, a provider
+The time budget is wall clock, so on a busy machine a test that compares two answers of
+`GET /search` can see a `timeout` group in one of them. Lift it for the test, whatever budget
+the application configured:
+
+```python
+from inator_backend_kit.search import search_budget_seconds
+
+app.dependency_overrides[search_budget_seconds] = lambda: float("inf")
+```
+
+`search_isolation_problems` has no budget. It reports a hit id that both workspaces see, totals that differ between the twins, a provider
 that failed for either workspace, and a text that finds nothing (which would prove nothing).
