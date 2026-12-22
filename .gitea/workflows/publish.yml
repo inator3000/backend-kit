@@ -262,6 +262,8 @@ jobs:
         tests/test_datetimes_postgres.py
         tests/test_workspace_scope_postgres.py
         tests/test_secret_columns_postgres.py
+        tests/test_secrets_reset.py
+        tests/test_edit_conflicts.py
         tests/test_migration_lock_timeout_postgres.py
         tests/test_database_locale_postgres.py
         tests/test_testing_postgres.py

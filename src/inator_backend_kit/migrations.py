@@ -326,6 +326,29 @@ def _nonnegative_float_setting(
     return value
 
 
+def acquire_migration_lock(connection: Connection, config: MigrationRuntimeConfig) -> None:
+    """Take the application's migration lock until ``connection``'s transaction ends.
+
+    PostgreSQL only; elsewhere a no-op. For a one-shot command that must not
+    run beside a migration or a starting application.
+    """
+
+    if connection.dialect.name != "postgresql":
+        return
+    timeout = config.advisory_lock_timeout_seconds
+    connection.exec_driver_sql(f"SET LOCAL lock_timeout = '{timeout}s'")
+    connection.execute(
+        sa.text("SELECT pg_advisory_xact_lock(:lock_id)"),
+        {"lock_id": migration_advisory_lock_id(config.app_namespace)},
+    )
+    # A statement after the advisory lock gets its own, shorter timeout
+    # (inheriting the advisory one only when turned off): an ALTER TABLE
+    # that waits for a table lock queues every later query on that table.
+    statement_timeout = config.statement_lock_timeout_seconds
+    if statement_timeout is not None:
+        connection.exec_driver_sql(f"SET LOCAL lock_timeout = '{statement_timeout}s'")
+
+
 class AlembicMigrationRuntime:
     """Execute an application's Alembic lifecycle with shared safety rules."""
 
@@ -600,22 +623,7 @@ class AlembicMigrationRuntime:
             )
 
     def _acquire_migration_lock(self, connection: Connection) -> None:
-        if connection.dialect.name != "postgresql":
-            return
-        timeout = self.config.advisory_lock_timeout_seconds
-        connection.exec_driver_sql(f"SET LOCAL lock_timeout = '{timeout}s'")
-        connection.execute(
-            sa.text("SELECT pg_advisory_xact_lock(:lock_id)"),
-            {"lock_id": self.advisory_lock_id},
-        )
-        # A statement after the advisory lock gets its own, shorter timeout
-        # (inheriting the advisory one only when turned off): an ALTER TABLE
-        # that waits for a table lock queues every later query on that table.
-        statement_timeout = self.config.statement_lock_timeout_seconds
-        if statement_timeout is not None:
-            connection.exec_driver_sql(
-                f"SET LOCAL lock_timeout = '{statement_timeout}s'"
-            )
+        acquire_migration_lock(connection, self.config)
 
     @staticmethod
     def _make_transaction_read_only(connection: Connection) -> None:

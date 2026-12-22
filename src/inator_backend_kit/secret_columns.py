@@ -15,6 +15,7 @@ error.
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +35,8 @@ from .secret_storage import (
 
 if TYPE_CHECKING:
     from alembic.script import ScriptDirectory
+
+    from .secrets_reset import SecretsReset
 
 SecretColumns = Mapping[str, Mapping[str, str]]
 """``{table name: {column name: purpose}}`` of the encrypted columns."""
@@ -324,6 +327,15 @@ def encryption_revision_reached(
     return encryption_revision in _ancestors(scripts, revisions[0])
 
 
+def _with_way_back(problem: str, reset_command: str | None) -> str:
+    if reset_command is None:
+        return problem
+    return (
+        f"{problem}. If no copy of it is left, this command lists the encrypted values and, "
+        f"once you confirm, erases them and makes a new keyring: {reset_command}"
+    )
+
+
 def ensure_database_keyring(
     connection: sa.Connection,
     scripts: ScriptDirectory,
@@ -333,6 +345,7 @@ def ensure_database_keyring(
     encryption_revision: str,
     verify: Callable[[sa.Connection, Keyring], object],
     version_table: str = "alembic_version",
+    reset_command: str | None = None,
 ) -> bool:
     """Check an existing keyring against the database, or create a missing one.
 
@@ -348,17 +361,24 @@ def ensure_database_keyring(
     migration advisory lock on ``connection`` until its transaction ends and
     call this after taking it. Returns True when a keyring was created. The
     database is only read.
+
+    ``reset_command`` is the application's ``secrets-reset`` command as an
+    operator types it (`secrets_reset.SecretsReset.command`): a refusal over
+    a missing, unusable or foreign keyring then names it.
     """
 
     if path.exists() or path.is_symlink():
-        keyring = read_keyring(path, storage_format)
-        if encryption_revision_reached(
-            connection,
-            scripts,
-            encryption_revision=encryption_revision,
-            version_table=version_table,
-        ):
-            verify(connection, keyring)
+        try:
+            keyring = read_keyring(path, storage_format)
+            if encryption_revision_reached(
+                connection,
+                scripts,
+                encryption_revision=encryption_revision,
+                version_table=version_table,
+            ):
+                verify(connection, keyring)
+        except SecretStorageError as error:
+            raise SecretStorageError(_with_way_back(str(error), reset_command)) from None
         return False
 
     if len(scripts.get_heads()) != 1:
@@ -383,8 +403,11 @@ def ensure_database_keyring(
             )
         if encryption_revision in _ancestors(scripts, revisions[0]):
             raise SecretStorageError(
-                "Encryption keyring is missing for an encrypted database; "
-                "restore the original keyring instead of generating a replacement"
+                _with_way_back(
+                    "Encryption keyring is missing for an encrypted database; "
+                    "restore the original keyring instead of generating a replacement",
+                    reset_command,
+                )
             )
     return initialize_keyring_file(path, storage_format)
 
@@ -431,6 +454,7 @@ def run_secret_storage_command(
     columns: Callable[[], SecretColumns],
     check_cell: CellCheck | None = None,
     description: str | None = None,
+    secrets_reset: SecretsReset | None = None,
 ) -> int:
     """The ``add-key`` / ``reencrypt`` / ``verify`` command; returns the exit status.
 
@@ -440,16 +464,36 @@ def run_secret_storage_command(
     ``--offline``: every application writer must be stopped. Arguments are
     actions and flags only, never credentials, and no failure prints a
     value, the database URL or a driver error.
+
+    With ``secrets_reset`` there is a fourth action, ``secrets-reset``: it
+    erases every encrypted value and makes a new keyring when the old one is
+    lost, after a typed confirmation (`secrets_reset.run_secrets_reset`).
     """
 
+    argv = sys.argv[1:] if argv is None else argv
+    actions = ["add-key", "reencrypt", "verify"]
+    if secrets_reset is not None:
+        from .secrets_reset import SECRETS_RESET_ACTION, run_secrets_reset
+
+        if argv[:1] == [SECRETS_RESET_ACTION]:
+            return run_secrets_reset(
+                argv[1:],
+                reset=secrets_reset,
+                keyring_path=keyring_path,
+                storage_format=storage_format,
+                columns=columns,
+            )
+        actions.append(SECRETS_RESET_ACTION)
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("action", choices=("add-key", "reencrypt", "verify"))
+    parser.add_argument("action", choices=actions)
     parser.add_argument(
         "--offline",
         action="store_true",
         help="Acknowledge all application/background writers are stopped",
     )
     args = parser.parse_args(argv)
+    if args.action == "secrets-reset":
+        parser.error("secrets-reset comes first, then its options")
     if args.action in {"add-key", "reencrypt"} and not args.offline:
         parser.error("stop all application writers and supply --offline")
     try:
