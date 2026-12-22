@@ -500,6 +500,38 @@ def test_a_keyring_that_may_be_fine_or_a_missing_volume_is_not_a_lost_key(
     assert install.rows() == rows
 
 
+def test_a_keyring_of_another_user_is_not_a_lost_key(
+    install: Install, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows, files = install.rows(), install.files()
+    install.path.chmod(0o000)
+    if os.geteuid() == 0:  # root reads it all the same
+        access = os.access
+        monkeypatch.setattr(
+            os, "access", lambda path, mode: mode != os.R_OK and access(path, mode)
+        )
+
+    assert install.run("--confirm", PHRASE, "--erase-readable") == 1
+
+    assert "may be fine" in capsys.readouterr().err
+    install.path.chmod(0o600)
+    assert (install.rows(), install.files()) == (rows, files)
+
+
+def test_root_makes_no_keyring_the_app_could_not_read(
+    install: Install, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows, files = install.rows(), install.files()
+    if os.geteuid() == 0:
+        os.chown(install.path.parent, 10001, 10001)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+    assert install.run("--confirm", PHRASE, "--erase-readable") == 1
+
+    assert "as the app's user" in capsys.readouterr().err
+    assert (install.rows(), install.files()) == (rows, files)
+
+
 # SQLite has no migration lock.
 @pytest.mark.parametrize("install", [ON_POSTGRESQL], indirect=True)
 def test_it_waits_its_turn_behind_a_migration(install: Install) -> None:
