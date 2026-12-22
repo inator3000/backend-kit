@@ -383,6 +383,20 @@ class SearchConfig:
     clock: Callable[[], float] = monotonic
 
 
+def search_budget_seconds() -> float | None:
+    """The route's time budget in place of ``SearchConfig.budget_seconds``.
+
+    ``None``, the configured one. It is a dependency of the route so that a
+    test of an application already built can lift the budget, which is wall
+    clock: on a busy machine a search past it answers ``timeout`` for groups
+    that would have had hits::
+
+        app.dependency_overrides[search_budget_seconds] = lambda: float("inf")
+    """
+
+    return None
+
+
 _ACTOR_STATE = "inator_search_actor"
 
 
@@ -464,6 +478,7 @@ def create_search_router(cfg: SearchConfig, *, prefix: str = "/search") -> APIRo
         ] = None,
         context: OperationContext = Depends(cfg.context),
         db: Any = Depends(cfg.db),
+        budget_seconds: float | None = Depends(search_budget_seconds),
     ) -> SearchOut:
         # The context dependency authenticated the request: with the kit's
         # auth an API token's scopes are known by now. A narrow token
@@ -491,7 +506,9 @@ def create_search_router(cfg: SearchConfig, *, prefix: str = "/search") -> APIRo
                 context=context,
                 db=db,
                 keys=keys,
-                budget_seconds=cfg.budget_seconds,
+                budget_seconds=(
+                    cfg.budget_seconds if budget_seconds is None else budget_seconds
+                ),
                 clock=cfg.clock,
                 # Between providers, before the watcher has had its turn.
                 stopped=request.is_disconnected,
@@ -548,5 +565,6 @@ __all__ = [
     "app_path_problem",
     "create_search_router",
     "run_search",
+    "search_budget_seconds",
     "title_score",
 ]

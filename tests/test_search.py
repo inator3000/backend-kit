@@ -27,6 +27,7 @@ from inator_backend_kit.search import (
     SearchResult,
     app_path_problem,
     create_search_router,
+    search_budget_seconds,
     title_score,
 )
 from inator_backend_kit.search_testing import search_isolation_problems
@@ -374,6 +375,32 @@ def test_providers_past_the_time_budget_answer_timeout(tmp_path) -> None:
 
     assert slow["error"] is None
     assert notes["error"] == "timeout" and notes["hits"] == []
+
+
+def test_a_test_can_lift_the_budget_of_an_application_already_built(tmp_path) -> None:
+    now = [0.0]
+
+    @dataclass
+    class Slow:
+        key: str = "slow"
+        label: str = "Slow"
+        roles: frozenset[str] | None = None
+
+        async def search(self, request, *, context, db) -> SearchResult:
+            now[0] += 3600
+            return SearchResult()
+
+    app, _engine = _app(tmp_path, [Slow(), Notes()], clock=lambda: now[0])
+    client = TestClient(app)
+
+    def notes_error() -> str | None:
+        groups = client.get("/api/search", params={"q": "rack"}).json()["groups"]
+        return groups[1]["error"]
+
+    app.dependency_overrides[search_budget_seconds] = lambda: float("inf")
+    assert notes_error() is None
+    app.dependency_overrides.clear()
+    assert notes_error() == "timeout"
 
 
 def test_limit_caps_the_hits_per_group_and_the_text_is_bounded(tmp_path) -> None:
