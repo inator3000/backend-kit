@@ -306,3 +306,61 @@ async def test_delete_against_rows_that_name_no_file_deletes_nothing(tmp_path) -
     assert status == 0
     assert "deleted: 6" in out.getvalue()
     assert not any(store.path(workspace_id, photo, Variant.ORIGINAL).exists() for photo in photos)
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_is_normally_empty_is_cleaned_without_the_flag(tmp_path) -> None:
+    photos = _store(tmp_path / "photos")
+    archives = _store(tmp_path / "imports")
+    workspace_id = uuid4()
+    kept = _stored(photos, workspace_id)
+    leftover = _stored(archives, workspace_id, (Variant.ORIGINAL,))
+
+    async def photo_rows():
+        return [StoredFileRef.of(workspace_id, kept, [Variant.ORIGINAL, Variant.THUMBNAIL])]
+
+    async def no_rows():
+        return []
+
+    out = io.StringIO()
+    status = await reconcile_cli(
+        ["--delete"],
+        [
+            ReconcileTarget("photos", photos.root, Variant, photo_rows),
+            ReconcileTarget("imports", archives.root, Variant, no_rows, may_name_no_file=True),
+        ],
+        out=out,
+    )
+
+    assert status == 0, out.getvalue()
+    assert not archives.path(workspace_id, leftover, Variant.ORIGINAL).exists()
+    assert photos.path(workspace_id, kept, Variant.ORIGINAL).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archives_first", [True, False])
+async def test_an_unrestored_database_empties_no_store_at_all(tmp_path, archives_first) -> None:
+    # The photos show that this is not the store's database: an archive that
+    # no row names may be one the right database still needs.
+    photos = _store(tmp_path / "photos")
+    archives = _store(tmp_path / "imports")
+    workspace_id = uuid4()
+    photo = _stored(photos, workspace_id)
+    archive = _stored(archives, workspace_id, (Variant.ORIGINAL,))
+
+    async def no_rows():
+        return []
+
+    targets = [
+        ReconcileTarget("photos", photos.root, Variant, no_rows),
+        ReconcileTarget("imports", archives.root, Variant, no_rows, may_name_no_file=True),
+    ]
+    out = io.StringIO()
+    status = await reconcile_cli(
+        ["--delete"], targets[::-1] if archives_first else targets, out=out
+    )
+
+    assert status == 2
+    assert "deleted:" not in out.getvalue()
+    assert photos.path(workspace_id, photo, Variant.ORIGINAL).exists()
+    assert archives.path(workspace_id, archive, Variant.ORIGINAL).exists()

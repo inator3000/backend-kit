@@ -268,13 +268,20 @@ def delete_orphans(
 
 @dataclass(frozen=True)
 class ReconcileTarget:
-    """One store for ``reconcile_cli``: its root, its variants, its rows."""
+    """One store for ``reconcile_cli``: its root, its variants, its rows.
+
+    ``may_name_no_file``: a store whose rows normally name no file at all,
+    such as import archives that go once their import is done. ``--delete``
+    then empties it without ``--database-names-no-file``, unless another
+    store of the same run shows that the database is not theirs.
+    """
 
     name: str
     root: str | os.PathLike[str]
     variants: Iterable[StrEnum | str]
     references: Callable[[], Awaitable[References]]
     skip: Collection[str] = ()
+    may_name_no_file: bool = False
 
 
 def _print_paths(out: TextIO, title: str, paths: Sequence[object], limit: int) -> None:
@@ -301,7 +308,9 @@ async def reconcile_cli(
     deletes nothing and exits 2: that is a database not restored yet or the
     wrong ``DATABASE_URL`` far more often than a store to empty, and the
     originals have no other copy. ``--database-names-no-file`` says the
-    empty database is right."""
+    empty database is right. A target with ``may_name_no_file`` is not refused
+    for its own rows; it is when another target is, since what no row of the
+    wrong database names may be named by the right one."""
 
     parser = argparse.ArgumentParser(
         description="Compare stored files with the database rows that name them.",
@@ -347,16 +356,27 @@ async def reconcile_cli(
     out = out or sys.stdout
     grace = timedelta(hours=args.grace_hours)
     status = 0
-    for target in targets:
-        report = await reconcile_file_store(
+    # Every store is read before any is touched: one that looks like it is
+    # beside the wrong database keeps the others from being emptied too.
+    reports = [
+        await reconcile_file_store(
             target.root, target.variants, target.references, grace=grace, skip=target.skip
         )
-        refused = (
-            args.delete
-            and report.referenced_rows == 0
-            and bool(report.unreferenced)
-            and not args.database_names_no_file
-        )
+        for target in targets
+    ]
+    unnamed = [
+        args.delete
+        and report.referenced_rows == 0
+        and bool(report.unreferenced)
+        and not args.database_names_no_file
+        for report in reports
+    ]
+    wrong_database = any(
+        nothing_named and not target.may_name_no_file
+        for target, nothing_named in zip(targets, unnamed, strict=True)
+    )
+    for target, report, nothing_named in zip(targets, reports, unnamed, strict=True):
+        refused = nothing_named and wrong_database
         if args.delete and not refused:
             report = delete_orphans(report, grace=grace)
         print(
