@@ -513,7 +513,10 @@ def run_secrets_reset(
     print(f"\nErased {_count(stored, 'value')}. New encryption keyring: {path}")
     if aside is not None:
         print(f"The old keyring file was kept: {aside}")
-    print("Back the new one up apart from the database, then start the app.")
+    print(
+        "Back it up together with the database (the app does not start without it), then "
+        "start the app."
+    )
     return 0
 
 

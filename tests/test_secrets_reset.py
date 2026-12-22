@@ -265,6 +265,8 @@ def test_a_lost_keyring_is_replaced_once_the_person_types_the_phrase(
     assert "accounts and their history" in shown
     assert "FOR GOOD" in shown
     assert PHRASE in prompts[0]
+    # The app does not start without the keyring, so a backup holds both.
+    assert "Back it up together with the database" in shown
     # Never a value, readable or encrypted.
     assert "secret_" not in shown and "example:enc" not in shown
     assert install.rows() == ERASED

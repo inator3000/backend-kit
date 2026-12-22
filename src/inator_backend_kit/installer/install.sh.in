@@ -1061,5 +1061,5 @@ fi
 case $url in
 https://*) say "Configure your reverse proxy to forward to $bind:$port: $APP_DOCS/install/reverse-proxy" ;;
 esac
-say "Back up the database, $files and the $APP_KEYS_VOLUME volume: $APP_DOCS/install/backup-and-restore"
+say "Back up the database, $files, the $APP_KEYS_VOLUME volume and $install_dir/.env: $APP_DOCS/install/backup-and-restore"
 say "Optional features (@optional_features@) and every other setting: $APP_DOCS/$APP_CONFIG_PAGE"

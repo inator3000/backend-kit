@@ -3,6 +3,21 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 2.35.1 — 2026-12-22
+
+A patch release: two closing lines name everything a backup needs. No
+migration, and the Python package's own behaviour is unchanged. An app with
+`install.toml` renders `install.sh` again.
+
+### Fixed
+
+- `install.sh` ends with what to back up: `.env` too, which holds the database
+  password and `JWT_SECRET`.
+- `secrets-reset` says to back up the new keyring together with the database,
+  because the application does not start without it. It said to keep them
+  apart. Whoever gets such a backup can read the encrypted values: keep it
+  private.
+
 ## 2.35.0 — 2026-12-22
 
 A minor release: a way back when the encryption keyring is lost, a coded 409

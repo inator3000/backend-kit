@@ -174,8 +174,10 @@ def test_bundled_database_install(script: Path, tmp_path: Path) -> None:
     ).read_bytes()
 
     output = result.stdout + result.stderr
-    # The backup advice names the volume the keys are in.
-    assert "and the data-encryption-keys volume" in result.stdout
+    # The backup advice names every part a restore needs, the keys' volume and .env too.
+    advice = next(line for line in result.stdout.splitlines() if "Back up" in line)
+    for part in ("the database", env["EXAMPLE_FILES_HOST_DIR"], "data-encryption-keys volume", ".env"):
+        assert part in advice, part
     assert (
         "Optional features (single sign-on, ntfy, Web Push) and every other setting:"
         " https://example.inator3000.app/install/configuration" in result.stdout
