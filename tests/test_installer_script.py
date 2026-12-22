@@ -903,6 +903,111 @@ def test_a_rerun_to_a_lan_address_publishes_the_port_it_names(
     assert env["APP_BIND_ADDRESS"] == "0.0.0.0"
 
 
+BEHIND_A_PROXY = "127.0.0.1,172.16.0.0/12"
+HTTPS = ("--url", "https://example.example.org")
+LAN = ("--url", "http://172.20.1.5:9500")
+
+
+@pytest.mark.parametrize(
+    ("args", "trusted"),
+    [
+        (LAN, "127.0.0.1"),
+        ((*LAN, "--bind", "172.20.1.5"), "127.0.0.1"),
+        (("--url", "http://localhost:9500", "--bind", "0.0.0.0"), "127.0.0.1"),
+        # A proxy on this machine, seen from Docker's network.
+        (HTTPS, BEHIND_A_PROXY),
+        ((*HTTPS, "--bind", "0.0.0.0"), BEHIND_A_PROXY),
+        ((*LAN, "--bind", "127.0.0.1"), BEHIND_A_PROXY),
+        # Something forwards port 80 to the app's.
+        (("--url", "http://172.20.1.5"), BEHIND_A_PROXY),
+        ((*LAN, "--other-urls", "https://example.example.org"), BEHIND_A_PROXY),
+    ],
+)
+def test_only_an_app_behind_a_proxy_trusts_dockers_networks(
+    script: Path, tmp_path: Path, args: tuple[str, ...], trusted: str
+) -> None:
+    target = tmp_path / "app"
+    _run(script, target, *args)
+
+    assert _env(target)["FORWARDED_ALLOW_IPS"] == trusted
+    config = _compose_config(target)
+    if config is not None:
+        environment = config["services"]["app"]["environment"]
+        assert environment["FORWARDED_ALLOW_IPS"] == trusted
+
+
+def test_a_rerun_between_a_proxy_and_a_lan_changes_whom_the_app_trusts(
+    script: Path, tmp_path: Path
+) -> None:
+    target = tmp_path / "app"
+    seen = []
+    for args in (HTTPS, LAN, (), HTTPS, (), LAN):
+        # Where the app listens is the proxy's side of the switch.
+        bind = ("--bind", "127.0.0.1") if args == HTTPS else ()
+        _run(script, target, *args, *bind)
+        seen.append(_env(target)["FORWARDED_ALLOW_IPS"])
+
+    direct = "127.0.0.1"
+    assert seen == [
+        BEHIND_A_PROXY,
+        direct,
+        direct,
+        BEHIND_A_PROXY,
+        BEHIND_A_PROXY,
+        direct,
+    ]
+
+
+@pytest.mark.parametrize("left", [f"FORWARDED_ALLOW_IPS={BEHIND_A_PROXY}\n", ""])
+def test_a_rerun_corrects_a_lan_install_of_an_earlier_script(
+    script: Path, tmp_path: Path, left: str
+) -> None:
+    target = tmp_path / "app"
+    _run(script, target, *LAN)
+    env_file = target / ".env"
+    text = env_file.read_text()
+    env_file.write_text(text.replace("FORWARDED_ALLOW_IPS=127.0.0.1\n", left))
+    assert _env(target).get("FORWARDED_ALLOW_IPS", "") != "127.0.0.1"
+
+    result = _run(script, target)
+
+    assert _env(target)["FORWARDED_ALLOW_IPS"] == "127.0.0.1"
+    assert "FORWARDED_ALLOW_IPS=127.0.0.1" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("first", "chosen", "then"),
+    [
+        (LAN, "10.0.0.2", HTTPS),
+        (HTTPS, "10.0.0.2", LAN),
+        (HTTPS, "10.0.0.2", ()),
+        # Narrowed to a proxy that shares the app's network.
+        (HTTPS, "127.0.0.1", ()),
+    ],
+)
+def test_a_rerun_keeps_a_proxy_someone_named(
+    script: Path,
+    tmp_path: Path,
+    first: tuple[str, ...],
+    chosen: str,
+    then: tuple[str, ...],
+) -> None:
+    target = tmp_path / "app"
+    _run(script, target, *first)
+    env_file = target / ".env"
+    env_file.write_text(
+        re.sub(
+            r"(?m)^FORWARDED_ALLOW_IPS=.*$",
+            f"FORWARDED_ALLOW_IPS={chosen}",
+            env_file.read_text(),
+        )
+    )
+
+    _run(script, target, *then)
+
+    assert _env(target)["FORWARDED_ALLOW_IPS"] == chosen
+
+
 def test_a_rerun_keeps_a_port_and_an_address_it_is_given(
     script: Path, tmp_path: Path
 ) -> None:
