@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from inator_backend_kit import browser_session_config_from_env
 from inator_backend_kit.installer import load_config, render
 
 APP = Path(__file__).resolve().parent / "installer_app"
@@ -287,6 +288,21 @@ def test_a_lan_address_without_https(script: Path, tmp_path: Path) -> None:
     env = _env(target)
     assert "BROWSER_SESSION_ALLOW_INSECURE" not in env
     assert env["APP_PORT"] == "9400"
+
+
+def test_a_home_routers_lan_name_is_accepted_as_the_app_does(
+    script: Path, tmp_path: Path
+) -> None:
+    target = tmp_path / "app"
+    address = "http://example.lan:9300"
+    _run(script, target, "--url", address, "--other-urls", "http://nas.lan:9300")
+
+    env = _env(target)
+    assert env["BROWSER_SESSION_PUBLIC_ORIGIN"] == address
+    # The app's own check, with what the script wrote.
+    config = browser_session_config_from_env(environ=env, session_model=object)
+    assert config.public_origin == address
+    assert "http://nas.lan:9300" in config.allowed_origins
 
 
 def test_other_addresses_are_written_for_the_app_and_can_be_cleared(

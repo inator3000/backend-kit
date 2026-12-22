@@ -75,6 +75,7 @@ def _is_local_browser_host(host: str) -> bool:
         normalized == "localhost"
         or normalized.endswith(".localhost")
         or normalized.endswith(".local")
+        or normalized.endswith(".lan")
         or normalized == "home.arpa"
         or normalized.endswith(".home.arpa")
         or "." not in normalized

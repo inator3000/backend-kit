@@ -423,7 +423,7 @@ check_others() {
 url_host() { printf '%s' "$1" | sed 's#^[a-z]*://##; s#:[0-9]*$##'; }
 # is_local_host HOST: a host the app accepts over plain HTTP, as the kit's
 # check does: a loopback, private or link-local address, localhost, a
-# .localhost/.local/.home.arpa name, or a single-label name. It is stricter
+# .localhost/.local/.lan/.home.arpa name, or a single-label name. It is stricter
 # than the app on purpose for rarer forms (the documentation ranges, IPv6
 # addresses other than [::1]): a refusal here only asks for the address again.
 is_local_host() {
@@ -441,7 +441,7 @@ is_local_host() {
 	# and a refusal here only asks again.
 	'[::1]') return 0 ;;
 	'['*) return 1 ;;
-	localhost | *.localhost | *.local | home.arpa | *.home.arpa) return 0 ;;
+	localhost | *.localhost | *.local | *.lan | home.arpa | *.home.arpa) return 0 ;;
 	'' | *[!0-9a-z-]*) return 1 ;;
 	*[!0-9]*) case $h in 0x*) return 1 ;; esac; return 0 ;;
 	esac

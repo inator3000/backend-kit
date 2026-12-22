@@ -38,6 +38,7 @@ def test_browser_session_env_defaults_to_secure_https() -> None:
         "http://10.20.30.40",
         "http://healthinator:8000",
         "http://healthinator.local",
+        "http://healthinator.lan:9100",
         "http://healthinator.home.arpa",
     ),
 )

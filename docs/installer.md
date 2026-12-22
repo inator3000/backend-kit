@@ -11,8 +11,9 @@ the settings, keeps every secret and changes only what it is told.
 
 What it refuses or says before it changes anything:
 
-- an address the app would not start with: a public `http://` one, a port out
-  of range, a path; in a first install, in a re-run and in `--other-urls`;
+- an address the app would not start with: a public `http://` one (local names
+  are single-label ones, `.localhost`, `.local`, `.lan` and `.home.arpa`), a
+  port out of range, a path; in a first install, in a re-run and in `--other-urls`;
 - an external database URL that cannot work (another scheme, spaces, an
   unencoded `@` in the password, a bad port), with `--yes` too.
   `<PREFIX>_DATABASE_URL` implies `--database external` and contradicts
