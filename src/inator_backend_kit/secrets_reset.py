@@ -514,8 +514,8 @@ def run_secrets_reset(
     if aside is not None:
         print(f"The old keyring file was kept: {aside}")
     print(
-        "Back it up together with the database (the app does not start without it), then "
-        "start the app."
+        "Back the new keyring up together with the database (the app does not start "
+        "without it), then start the app."
     )
     return 0
 
