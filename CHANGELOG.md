@@ -3,6 +3,27 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 2.34.1 — 2026-12-22
+
+A patch release for the setup script. No migration, and the Python package's
+own behaviour is unchanged. An app with `install.toml` renders `install.sh`
+again.
+
+### Fixed
+
+- `install.sh` on an installation without a reverse proxy (`http://` on a LAN):
+  the app no longer trusts Docker's address range to name the client
+  (`FORWARDED_ALLOW_IPS=127.0.0.1`). A LAN can use the same range, and a
+  device there could get round the limits per address. Behind a proxy nothing
+  changes. A re-run corrects an existing LAN installation, follows a switch
+  between the two, and keeps a value someone chose.
+
+### Upgrading
+
+- An existing LAN installation gets it by running the app's new `install.sh`
+  again, or by setting `FORWARDED_ALLOW_IPS=127.0.0.1` in `.env` and
+  `docker compose up -d`.
+
 ## 2.34.0 — 2026-12-22
 
 A minor release: an admin's password reset can end the API tokens, limits can

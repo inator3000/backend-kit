@@ -34,6 +34,17 @@ that differ. An exported `COMPOSE_PROJECT_NAME` is kept, in `.env`.
 A re-run from an `https://` address to `http://<LAN address>:<port>` publishes
 that port on all interfaces, unless `--port` or `--bind` say otherwise.
 
+The script also sets whose `X-Forwarded-For` the app believes
+(`FORWARDED_ALLOW_IPS`, kit 2.34.1+). Browsers reach the app directly when its
+addresses are all `http://`, the main one names the published port and the app
+does not listen on loopback only: then it is `127.0.0.1`, because the Compose
+file's default has Docker's networks in it and a LAN can use the same range.
+Otherwise the default stays: a proxy on the machine is seen from Docker's
+network. A re-run that goes from one to the other changes it, and corrects a
+LAN install an earlier script left at the default. Any other value is kept, and
+so is `127.0.0.1` behind a proxy. The default written out by hand looks like no
+choice at all: on a LAN install the script replaces it.
+
 The script lives once, in the kit: `src/inator_backend_kit/installer/install.sh.in`.
 Only its first block names the app. Each app keeps that block's values in
 `install.toml` at its repository root and commits the rendered script as
@@ -119,7 +130,9 @@ a narrow pattern: no quotes, `$`, backquotes, backslashes or newlines.
   `BOOTSTRAP_CODE`, `DATABASE_URL`, `BROWSER_SESSION_PUBLIC_ORIGIN`,
   `BROWSER_SESSION_ALLOW_INSECURE` (for an `http://` address),
   `BROWSER_SESSION_ALLOWED_ORIGINS` (`--other-urls`, kit 2.31.0+),
-  `APP_BIND_ADDRESS`, `APP_PORT`, `<files_key>`, `APP_IMAGE` and, with the
+  `APP_BIND_ADDRESS`, `APP_PORT`, `FORWARDED_ALLOW_IPS` (kit 2.34.1+; the
+  default it goes back to is read from `docker-compose.yml`'s
+  `${FORWARDED_ALLOW_IPS:-…}`), `<files_key>`, `APP_IMAGE` and, with the
   bundled database, `COMPOSE_FILE` and `POSTGRES_PASSWORD`. A commented-out
   `# KEY=` line is replaced in place; a missing one is added at the end.
 - The image runs the app as `10001:10001` (the account command runs as that
