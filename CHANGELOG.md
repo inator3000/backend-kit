@@ -3,6 +3,18 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 2.37.0 — 2026-12-26
+
+A minor release with one addition. No migration; nothing changes for an
+application that does not use it.
+
+### Added
+
+- `AccessLogPolicy(secret_paths=("/by-login/{login:path}",))`: a placeholder
+  that ends with `:path`, as in a route, hides the rest of the path. `{login}`
+  hides one segment only, so of a value with a `/` in it, sent as `%2F`, the
+  part after the slash was in uvicorn's request line. It has to come last.
+
 ## 2.36.0 — 2026-12-26
 
 A minor release: invite links stop with their maker, and three additions. No
