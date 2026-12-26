@@ -3,6 +3,15 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+### Fixed
+
+- A request with two `Content-Type` headers, the second one `multipart/…`, was
+  parsed as JSON by FastAPI and took no share of `max_parsed_bytes`, so a
+  stranger could still fill the memory 2.38.0 bounds. The first header decides
+  now, as it does for FastAPI.
+
 ## 2.38.0 — 2026-12-26
 
 A minor release: request bodies can no longer fill the memory of the process.

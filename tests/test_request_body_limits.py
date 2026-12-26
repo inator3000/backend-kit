@@ -1201,6 +1201,20 @@ async def test_an_uploaded_file_takes_no_share_of_the_parsed_budget() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_second_content_type_does_not_get_json_past_the_parsed_budget() -> None:
+    held = Held(max_parsed_bytes=DENSE_COST)
+    # FastAPI reads the first of two: this is parsed as JSON.
+    headers = [("Content-Type", "application/json"), ("Content-Type", "multipart/x")]
+    for _ in range(3):
+        request = held.client.post("/json", content=DENSE, headers=headers)
+        held.tasks.append(asyncio.create_task(request))
+
+    await held.settle(1)
+
+    assert await held.finish() == [200] * 3
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("drip", [False, True])
 async def test_bodies_that_stopped_arriving_do_not_keep_a_complete_one_out(
     monkeypatch: pytest.MonkeyPatch, drip: bool

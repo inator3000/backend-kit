@@ -263,13 +263,15 @@ class _BodyMemory:
 
 
 def _is_multipart(scope: Scope) -> bool:
-    """A form with files is read piece by piece, never parsed into values."""
+    """A form with files is read piece by piece, never parsed into values.
 
-    return any(
-        name.lower() == b"content-type"
-        and value.strip().lower().startswith(b"multipart/")
-        for name, value in scope.get("headers", ())
-    )
+    Judged by the first Content-Type, the one FastAPI reads.
+    """
+
+    for name, value in scope.get("headers", ()):
+        if name.lower() == b"content-type":
+            return value.strip().lower().startswith(b"multipart/")
+    return False
 
 
 def _too_slow() -> RequestBodyRejected:
