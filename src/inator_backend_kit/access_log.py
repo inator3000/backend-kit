@@ -71,7 +71,7 @@ def install_query_string_free_access_log(
         logger.addFilter(QueryStringFreeAccessLog())
 
 
-_PLACEHOLDER = re.compile(r"\{[a-z_][a-z0-9_]*\}")
+_PLACEHOLDER = re.compile(r"\{[a-z_][a-z0-9_]*(?::path)?\}")
 # The page of @inator3000/ui-kit that a workspace invite's link opens.
 _UI_KIT_SECRET_PATHS = ("/join/{code}",)
 
@@ -82,8 +82,10 @@ class AccessLogPolicy:
 
     ``secret_paths`` are the application's own paths with a code or token in
     them, the secret segment as a placeholder: ``"/l/{token}"``. What follows
-    is kept, so one entry covers the paths below it. The kit's own routes and
-    ui-kit's invite page are always covered.
+    is kept, so one entry covers the paths below it. A value that may hold a
+    ``/`` ends its path as in a route, ``"/by-login/{login:path}"``: all of the
+    rest is cut, because uvicorn writes an encoded slash as a plain one. The
+    kit's own routes and ui-kit's invite page are always covered.
     """
 
     secret_paths: tuple[str, ...] = ()
@@ -96,13 +98,18 @@ class AccessLogPolicy:
                 raise ValueError(
                     "A secret path starts with / and names its secret segment: /l/{token}"
                 )
+            if ":path}" in path[:-1]:
+                raise ValueError("{name:path} takes the rest of the path, so it comes last")
 
 
 def _secret_path_pattern(template: str) -> re.Pattern[str]:
     """``/l/{token}`` as a pattern whose groups are the text around the secrets."""
 
-    pieces = _PLACEHOLDER.split(template)
-    return re.compile("[^/]+".join(f"({re.escape(piece)})" for piece in pieces))
+    pieces = [f"({re.escape(piece)})" for piece in _PLACEHOLDER.split(template)]
+    if template.endswith(":path}"):
+        # Nothing follows the last placeholder; it runs to the end of the path.
+        return re.compile("[^/]+".join(pieces[:-1]) + ".+()", re.DOTALL)
+    return re.compile("[^/]+".join(pieces))
 
 
 class PrivateAccessLog(logging.Filter):
@@ -127,7 +134,7 @@ class PrivateAccessLog(logging.Filter):
     @staticmethod
     def _replacement(template: str) -> str:
         numbers = iter(range(1, len(template)))
-        names = _PLACEHOLDER.findall(template)
+        names = [name.replace(":path", "") for name in _PLACEHOLDER.findall(template)]
         return "".join(f"\\g<{next(numbers)}>{name}" for name in names) + f"\\g<{next(numbers)}>"
 
     def path(self, path: str) -> str:

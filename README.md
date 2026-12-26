@@ -1067,6 +1067,8 @@ from inator_backend_kit.access_log import AccessLogPolicy
 setup_inator_app(app, ..., access_log=AccessLogPolicy())
 # with paths of the application's own that carry a code or token:
 setup_inator_app(app, ..., access_log=AccessLogPolicy(secret_paths=("/l/{token}",)))
+# a value that may hold a "/" comes last and takes the rest of the path:
+setup_inator_app(app, ..., access_log=AccessLogPolicy(secret_paths=("/by-login/{login:path}",)))
 ```
 
 ```text

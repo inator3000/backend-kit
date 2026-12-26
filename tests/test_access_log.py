@@ -218,3 +218,38 @@ def test_a_websocket_line_is_treated_alike_and_other_lines_are_left(
 def test_a_secret_path_names_its_secret(path: str) -> None:
     with pytest.raises(ValueError):
         AccessLogPolicy(secret_paths=(path,))
+
+
+@pytest.mark.parametrize(
+    ("requested", "logged"),
+    [
+        ("/by-login/a%40example.test", "/by-login/{login}"),
+        # uvicorn decodes the path and quotes it again: %2F arrives as "/".
+        ("/by-login/team/a%40example.test", "/by-login/{login}"),
+        ("/by-login//team//a/?page=2", "/by-login/{login}"),
+        ("/w/7/files/reports/2026.pdf", "/w/{space}/files/{name}"),
+        ("/by-login", "/by-login"),
+        ("/by-loginx/a", "/by-loginx/a"),
+    ],
+)
+def test_a_secret_that_may_hold_a_slash_is_cut_to_the_end_of_the_path(
+    caplog: pytest.LogCaptureFixture, requested: str, logged: str
+) -> None:
+    logger = logging.getLogger("uvicorn.access")
+    before = list(logger.filters)
+    try:
+        install_private_access_log(
+            AccessLogPolicy(secret_paths=("/by-login/{login:path}", "/w/{space}/files/{name:path}"))
+        )
+        line = _logged(
+            caplog, "uvicorn.access", '%s - "%s %s HTTP/%s" %d', "::1", "GET", requested, "1.1", 200
+        )
+    finally:
+        logger.filters[:] = before
+    assert line == f'::1 - "GET {logged} HTTP/1.1" 200'
+
+
+@pytest.mark.parametrize("path", ["/files/{name:path}/raw", "/{a:path}/{b:path}"])
+def test_a_secret_that_takes_the_rest_of_the_path_comes_last(path: str) -> None:
+    with pytest.raises(ValueError, match="comes last"):
+        AccessLogPolicy(secret_paths=(path,))
