@@ -1237,6 +1237,34 @@ async def test_bodies_that_stopped_arriving_do_not_keep_a_complete_one_out(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stops", [False, True])
+async def test_only_a_body_that_keeps_arriving_keeps_its_room(
+    monkeypatch: pytest.MonkeyPatch, stops: bool
+) -> None:
+    monkeypatch.setattr(limits_module, "_CONTESTED_PAUSE_SECONDS", 0.2)
+    monkeypatch.setattr(limits_module, "_CONTESTED_CHECK_SECONDS", 0.05)
+    monkeypatch.setattr(limits_module, "_CONTESTED_BYTES_PER_SECOND", 100_000)
+    held = Held(max_held_bytes=LARGE, wait_seconds=10)
+    held.release.set()
+
+    async def upload() -> AsyncIterator[bytes]:
+        for _ in range(9):
+            yield b"x" * (LARGE // 10)
+            # At some 300 KB/s this takes three pauses' time.
+            await asyncio.sleep(0 if stops else 0.07)
+        # What was sent quickly earns no longer pause than the usual one.
+        await asyncio.sleep(0.8 if stops else 0)
+        yield b"x" * (LARGE - 9 * (LARGE // 10))
+
+    first = held.post("/raw", upload(), "text/plain", declared=LARGE)
+    await asyncio.sleep(0.03 if stops else 0.3)
+    second = held.post("/raw", b"x" * LARGE, "text/plain")
+
+    assert (await first).status_code == (408 if stops else 200)
+    assert (await second).status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_a_body_of_unknown_length_counts_for_what_arrived() -> None:
     # Until its end it may become as long as the route allows, 16 MiB here.
     held = Held(max_held_bytes=16 * MiB + 3 * LARGE)
