@@ -90,6 +90,9 @@ def _require_local_http_origin(origin: str) -> None:
         )
 
 
+_REFRESH_REUSE_GRACE_MAX = timedelta(seconds=60)
+
+
 @dataclass(frozen=True)
 class BrowserSessionConfig:
     """Opt-in HttpOnly refresh-cookie contract for browser applications.
@@ -113,6 +116,10 @@ class BrowserSessionConfig:
     session_model: type | None = None
     family_cookie_name: str | None = None
     family_cookie_grace: timedelta = timedelta(minutes=5)
+    # How long after a refresh the token it replaced still gets the same
+    # successor, instead of ending the session as a replay: the answer with
+    # the new cookie is lost when the page reloads before it arrives.
+    refresh_reuse_grace: timedelta = timedelta(0)
     cleanup_interval: timedelta | None = timedelta(minutes=15)
     cleanup_retention: timedelta = timedelta(days=7)
     cleanup_batch_size: int = 500
@@ -128,6 +135,8 @@ class BrowserSessionConfig:
         object.__setattr__(self, "family_cookie_name", family_cookie_name)
         if self.family_cookie_grace <= timedelta(0):
             raise ValueError("family_cookie_grace must be positive")
+        if not timedelta(0) <= self.refresh_reuse_grace <= _REFRESH_REUSE_GRACE_MAX:
+            raise ValueError("refresh_reuse_grace must be between 0 and 60 seconds")
         if self.cleanup_interval is not None and self.cleanup_interval <= timedelta(0):
             raise ValueError("cleanup_interval must be positive or None")
         if self.cleanup_retention <= timedelta(0):

@@ -4305,6 +4305,12 @@ The database stores only the SHA-256 digest of the current JWT ID. Refresh uses
 one atomic compare-and-swap `UPDATE`, so a refresh generation can be consumed
 only once. A validly signed replay of an already consumed generation revokes
 the complete family, so a stolen stale token cannot race forward indefinitely.
+`BrowserSessionConfig(refresh_reuse_grace=timedelta(seconds=10))` (off by
+default, a minute at most) makes one exception: for that long after a refresh,
+the token it replaced gets the same successor again. A page that reloads before
+the new cookie arrives, or two tabs refreshing at once, then stays signed in.
+Whoever holds the replaced token has the same few seconds; a later replay, or
+one of any older token, still ends the family. It needs no migration.
 The family has one absolute, non-sliding expiry: rotation never extends the
 database row, JWT, or cookie beyond the expiry chosen at login/registration.
 The auth-router lifespan also removes one bounded batch of old expired or

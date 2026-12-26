@@ -8,12 +8,13 @@ be reviewed and tested as one bounded unit.
 
 from __future__ import annotations
 
+import hmac
 import logging
 import secrets
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from math import ceil
 from threading import Lock
@@ -425,6 +426,55 @@ class _BrowserAuthRuntime:
     def _jti_hash(token_id: str) -> str:
         return sha256(token_id.encode("utf-8")).hexdigest()
 
+    def _next_token_id(self, token_id: str, session_id: EntityId) -> str:
+        """The ID of the refresh token that replaces ``token_id``.
+
+        With a grace period it follows from the old one (keyed by the JWT
+        secret, so only the server can tell it). That makes the session row's
+        current ID enough to recognise the token it has just replaced, and
+        every request racing with that token gets the same successor.
+        """
+
+        if self.config.refresh_reuse_grace <= timedelta(0):
+            return secrets.token_urlsafe(32)
+        return hmac.new(
+            self.security.secret.encode("utf-8"),
+            f"refresh-successor\0{session_id}\0{token_id}".encode("utf-8"),
+            sha256,
+        ).hexdigest()
+
+    async def _just_replaced(
+        self,
+        session_id: EntityId,
+        user_id: EntityId,
+        next_token_id: str,
+        now: datetime,
+        db: AsyncSession,
+    ) -> Any:
+        """The live session whose current token replaced the presented one
+        within the grace period, or None.
+
+        Reads only: ``updated_at`` stays the refresh's own time, so replays
+        cannot stretch the period.
+        """
+
+        grace = self.config.refresh_reuse_grace
+        if grace <= timedelta(0):
+            return None
+        S = self.session_model
+        return (
+            await db.execute(
+                select(S.user_id, S.expires_at).where(
+                    S.id == session_id,
+                    S.user_id == user_id,
+                    S.current_jti_hash == self._jti_hash(next_token_id),
+                    S.revoked_at.is_(None),
+                    S.expires_at > now,
+                    S.updated_at >= now - grace,
+                )
+            )
+        ).one_or_none()
+
     async def new_session(
         self,
         user_id: EntityId,
@@ -495,7 +545,7 @@ class _BrowserAuthRuntime:
         except KeyError, InvalidEntityId, ValueError, TypeError:
             raise HTTPException(401, "Invalid refresh token")
 
-        next_token_id = secrets.token_urlsafe(32)
+        next_token_id = self._next_token_id(token_id, session_id)
         now = datetime.now(timezone.utc)
         rotation_row = (
             await db.execute(
@@ -522,6 +572,10 @@ class _BrowserAuthRuntime:
             # End the failed CAS transaction before the family kill-switch so
             # rollback cannot discard revocation of a reused token family.
             await db.rollback()
+            rotation_row = await self._just_replaced(
+                session_id, user_id, next_token_id, now, db
+            )
+        if rotation_row is None:
             await db.execute(
                 update(self.session_model)
                 .where(
