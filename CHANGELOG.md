@@ -5,8 +5,9 @@ Releases before this file existed are described in their
 
 ## 2.38.2 — 2026-12-26
 
-A patch release with two fixes. No migration. An application with single
-sign-on routes exports its OpenAPI document again.
+A patch release with two fixes. No migration. The document of the single
+sign-on routes changes: an application that tracks its OpenAPI document
+exports it again.
 
 ### Fixed
 
