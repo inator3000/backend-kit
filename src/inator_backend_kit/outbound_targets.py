@@ -85,6 +85,7 @@ METADATA_ADDRESSES: frozenset[IPAddress] = frozenset(
     )
 )
 _PROC_NET_ROUTE = "/proc/net/route"
+_PROC_NET_IPV6_ROUTE = "/proc/net/ipv6_route"
 # RFC 6052's well-known prefix and RFC 8215's local-use block. Python counts
 # both reserved (they sit in ::/8), which hides the IPv4 address they carry.
 DEFAULT_NAT64_NETWORKS: tuple[ipaddress.IPv6Network, ...] = (
@@ -176,6 +177,46 @@ def connected_ipv4_networks(route_table: str | None = None) -> tuple[IPNetwork, 
             continue
         networks.append(network)
     return tuple(networks)
+
+
+def connected_ipv6_networks(route_table: str | None = None) -> tuple[IPNetwork, ...]:
+    """The IPv6 networks this host is directly attached to (Linux).
+
+    The IPv6 side of :func:`connected_ipv4_networks`: a Docker network with
+    IPv6 enabled gives its containers addresses of their own there. Read from
+    ``/proc/net/ipv6_route``; an unreadable table gives no networks.
+    """
+    if route_table is None:
+        try:
+            with open(_PROC_NET_IPV6_ROUTE, encoding="ascii") as handle:
+                route_table = handle.read()
+        except OSError:
+            return ()
+    networks: list[IPNetwork] = []
+    for line in route_table.splitlines():
+        fields = line.split()
+        if len(fields) != 10 or fields[9] == "lo":
+            continue
+        try:
+            length = int(fields[1], 16)
+            if int(fields[4], 16) != 0 or length == 0:
+                continue  # reached through a gateway, or the default route
+            address = ipaddress.IPv6Address(bytes.fromhex(fields[0]))
+            network = ipaddress.IPv6Network((address, length), strict=False)
+        except ValueError:
+            continue
+        if not network.is_multicast and network not in networks:
+            networks.append(network)
+    return tuple(networks)
+
+
+def connected_networks() -> tuple[IPNetwork, ...]:
+    """Every network this host is directly attached to, IPv4 and IPv6 (Linux).
+
+    What an application that allows private targets passes in
+    ``denied_networks``, so that no address family reaches its siblings.
+    """
+    return (*connected_ipv4_networks(), *connected_ipv6_networks())
 
 
 def _nat64_embedded(
@@ -286,7 +327,7 @@ class OutboundTargetPolicy:
       operator who names the LAN a service lives in. Metadata addresses stay
       refused even inside them.
     - ``denied_networks``: networks refused whatever else says, for example
-      ``connected_ipv4_networks()`` when private targets are allowed.
+      ``connected_networks()`` when private targets are allowed.
     - ``nat64_networks``: IPv6 prefixes (/32, /40, /48, /56, /64 or /96,
       RFC 6052) whose addresses are judged by the IPv4 address they embed,
       never as IPv6 addresses of their own. Defaults to the well-known
@@ -648,6 +689,8 @@ __all__ = [
     "METADATA_ADDRESSES",
     "OutboundTargetPolicy",
     "connected_ipv4_networks",
+    "connected_ipv6_networks",
+    "connected_networks",
     "outbound_policy_from_env",
     "parse_ip_literal",
     "parse_networks",

@@ -12,6 +12,8 @@ from inator_backend_kit import InvalidInputError, OutboundTargetPolicy
 from inator_backend_kit.outbound_targets import (
     DEFAULT_NAT64_NETWORKS,
     connected_ipv4_networks,
+    connected_ipv6_networks,
+    connected_networks,
     parse_networks,
 )
 
@@ -300,6 +302,45 @@ def test_connected_networks_are_the_directly_attached_routes() -> None:
         ipaddress.ip_network("172.17.0.0/16"),
         ipaddress.ip_network("192.168.0.0/24"),
     )
+
+
+def test_connected_ipv6_networks_are_the_directly_attached_routes() -> None:
+    none = "0" * 32
+    route_table = "".join(
+        f"{destination} {length} {none} 00 {gateway} 00000100 00000001 00000000 {flags} {device}\n"
+        for destination, length, gateway, flags, device in (
+            # A Docker network with IPv6, its route to elsewhere and the default route.
+            ("fd00000000170000" + "0" * 16, "40", none, "00000001", "    eth0"),
+            ("fd00000000990000" + "0" * 16, "40", "fd000000001700000000000000000001", "00000003", "eth0"),
+            (none, "00", "fd000000001700000000000000000001", "00000003", "    eth0"),
+            ("fe80" + "0" * 28, "40", none, "00000001", "    eth0"),
+            # Loopback, the host's own address, multicast and the reject route.
+            ("0" * 31 + "1", "80", none, "80200001", "      lo"),
+            ("fd000000001700000000000000000002", "80", none, "80200001", "    eth0"),
+            ("ff" + "0" * 30, "08", none, "00000001", "    eth0"),
+            (none, "00", none, "00200200", "      lo"),
+        )
+    )
+
+    assert connected_ipv6_networks(route_table) == (
+        ipaddress.ip_network("fd00:0:17::/64"),
+        ipaddress.ip_network("fe80::/64"),
+        ipaddress.ip_network("fd00:0:17::2/128"),
+    )
+    assert connected_ipv6_networks("not a route table\n") == ()
+
+
+def test_a_neighbour_on_the_containers_ipv6_network_is_refused(tmp_path, monkeypatch) -> None:
+    none = "0" * 32
+    routes = tmp_path / "ipv6_route"
+    routes.write_text(
+        f"fd00000000170000{'0' * 16} 40 {none} 00 {none} 00000100 00000001 00000000 00000001 eth0\n"
+    )
+    monkeypatch.setattr("inator_backend_kit.outbound_targets._PROC_NET_IPV6_ROUTE", str(routes))
+    policy = OutboundTargetPolicy(allow_private=True, denied_networks=connected_networks())
+
+    assert policy.address_problem(ipaddress.ip_address("fd00:0:17::5")) is not None
+    assert policy.address_problem(ipaddress.ip_address("fd00:0:18::5")) is None
 
 
 def test_a_policy_needs_a_scheme_and_a_positive_timeout() -> None:
