@@ -11,7 +11,10 @@ wraps ``receive``:
 * otherwise streamed bytes are counted, so a chunked body is stopped as soon
   as it passes the cap;
 * a body that stops arriving, or arrives slower than a minimum average
-  rate, is refused with 408.
+  rate, is refused with 408;
+* the bodies in flight share a budget, one for the bytes held and one for the
+  JSON parsed out of them: a large body waits for its turn and is refused with
+  503 when none comes. Small bodies never wait.
 
 A route that parses a multipart form itself reads it with
 :func:`read_multipart_form`, which keeps those refusals instead of taking
@@ -28,7 +31,7 @@ including one read by middleware before routing, gets
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -40,6 +43,8 @@ from starlette.formparsers import MultiPartException
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from ._body_memory import SharePool, json_value_bound, parsed_json_bytes
+
 
 MiB = 1024 * 1024
 DEFAULT_REQUEST_BODY_MAX_BYTES = MiB
@@ -47,14 +52,27 @@ DEFAULT_REQUEST_BODY_IDLE_TIMEOUT_SECONDS = 30.0
 # 32 kbit/s: slower than a poor mobile uplink, so a real upload finishes, and
 # a body dripped just inside the idle timeout still ends.
 DEFAULT_REQUEST_BODY_MIN_BYTES_PER_SECOND = 4096.0
+# Together they leave an application of 250 MiB room in a 1 GiB container.
+DEFAULT_REQUEST_BODY_MAX_HELD_BYTES = 128 * MiB
+DEFAULT_REQUEST_BODY_MAX_PARSED_BYTES = 128 * MiB
+DEFAULT_REQUEST_BODY_WAIT_SECONDS = 30.0
+
+# A body takes a share of the budgets only past these, so a sign-in or a saved
+# form never waits for an upload or an import. The first is what the server
+# buffers for a connection anyway; the second is some 60 KB of text, or 2,000
+# short values.
+_UNSHARED_BODY_BYTES = 64 * 1024
+_UNSHARED_PARSED_BYTES = 256 * 1024
 
 REQUEST_BODY_TOO_LARGE = "request_body_too_large"
 REQUEST_BODY_TIMEOUT = "request_body_timeout"
 INVALID_CONTENT_LENGTH = "invalid_content_length"
+REQUEST_CAPACITY_BUSY = "request_capacity_busy"
 
 # The body is left unread, so the connection cannot be reused for the next
 # request on HTTP/1.1.
 _CLOSE_HEADERS = {"Connection": "close"}
+_BUSY_HEADERS = {**_CLOSE_HEADERS, "Retry-After": "5"}
 
 
 def _validate_max_bytes(value: object, *, name: str) -> int:
@@ -97,18 +115,38 @@ class RequestBodyLimits:
     route's cap.  Each bound can be ``None`` to disable it.  None applies
     once the body is complete, so slow handlers and streaming responses are
     unaffected.
+
+    ``max_held_bytes`` bounds the body bytes all requests hold together, from
+    their arrival until the request ends; ``max_parsed_bytes`` bounds the
+    memory the JSON bodies being handled are parsed into, estimated from the
+    bytes that really arrived.  A body that finds no room waits, in order of
+    arrival, up to ``wait_seconds``, and is then refused with 503
+    ``request_capacity_busy``.  The first 64 KiB of a body, and JSON that
+    parses into less than 256 KiB, are not counted and never wait.  A body
+    larger than a whole budget still gets through, alone.  Each budget can be
+    ``None`` to disable it.
     """
 
     default_max_bytes: int = DEFAULT_REQUEST_BODY_MAX_BYTES
     idle_timeout_seconds: float | None = DEFAULT_REQUEST_BODY_IDLE_TIMEOUT_SECONDS
     total_timeout_seconds: float | None = None
     min_bytes_per_second: float | None = DEFAULT_REQUEST_BODY_MIN_BYTES_PER_SECOND
+    max_held_bytes: int | None = DEFAULT_REQUEST_BODY_MAX_HELD_BYTES
+    max_parsed_bytes: int | None = DEFAULT_REQUEST_BODY_MAX_PARSED_BYTES
+    wait_seconds: float = DEFAULT_REQUEST_BODY_WAIT_SECONDS
 
     def __post_init__(self) -> None:
         _validate_max_bytes(self.default_max_bytes, name="default_max_bytes")
         _validate_seconds(self.idle_timeout_seconds, name="idle_timeout_seconds")
         _validate_seconds(self.total_timeout_seconds, name="total_timeout_seconds")
         _validate_seconds(self.min_bytes_per_second, name="min_bytes_per_second")
+        if self.max_held_bytes is not None:
+            _validate_max_bytes(self.max_held_bytes, name="max_held_bytes")
+        if self.max_parsed_bytes is not None:
+            _validate_max_bytes(self.max_parsed_bytes, name="max_parsed_bytes")
+        if self.wait_seconds is None:
+            raise TypeError("wait_seconds must be a number of seconds")
+        _validate_seconds(self.wait_seconds, name="wait_seconds")
 
     def body_read_seconds(self, body_bytes: int) -> float | None:
         """How long reading a body of up to ``body_bytes`` may take, from
@@ -197,8 +235,43 @@ class RequestBodyRejected(HTTPException):
         super().__init__(
             status_code=status_code,
             detail=detail,
-            headers=dict(_CLOSE_HEADERS),
+            headers=dict(_BUSY_HEADERS if status_code == 503 else _CLOSE_HEADERS),
         )
+
+
+class _BodyMemory:
+    """The two budgets of one application (see :class:`RequestBodyLimits`)."""
+
+    def __init__(self, limits: RequestBodyLimits) -> None:
+        self.wait_seconds = limits.wait_seconds
+        self.held = (
+            None if limits.max_held_bytes is None else SharePool(limits.max_held_bytes)
+        )
+        self.parsed = (
+            None
+            if limits.max_parsed_bytes is None
+            else SharePool(limits.max_parsed_bytes)
+        )
+
+
+def _is_multipart(scope: Scope) -> bool:
+    """A form with files is read piece by piece, never parsed into values."""
+
+    return any(
+        name.lower() == b"content-type"
+        and value.strip().lower().startswith(b"multipart/")
+        for name, value in scope.get("headers", ())
+    )
+
+
+def _busy() -> RequestBodyRejected:
+    return RequestBodyRejected(
+        503,
+        _detail(
+            REQUEST_CAPACITY_BUSY,
+            "The server is busy with other large requests. Try again shortly.",
+        ),
+    )
 
 
 class _LimitedReceive:
@@ -211,7 +284,11 @@ class _LimitedReceive:
         declared_length: int | None,
         limits: RequestBodyLimits,
         deadline: float | None,
+        memory: _BodyMemory,
     ) -> None:
+        self._memory = memory
+        self._parsed_pool = None if _is_multipart(scope) else memory.parsed
+        self._values = 0
         self._receive = receive
         self._scope = scope
         self._default_max_bytes = default_max_bytes
@@ -225,6 +302,7 @@ class _LimitedReceive:
         self._max_bytes: int | None = None
         self._received = 0
         self._body_complete = False
+        self._holds_parsed = False
 
     async def __call__(self) -> Message:
         if self._body_complete:
@@ -257,9 +335,80 @@ class _LimitedReceive:
         if self._received > max_bytes:
             self._body_complete = True
             raise RequestBodyRejected(413, _too_large_detail(max_bytes))
+        await self._hold(len(message.get("body", b"")))
+        if self._parsed_pool is not None:
+            self._values += json_value_bound(message.get("body", b""))
         if not message.get("more_body", False):
             self._body_complete = True
+            if self._parsed_pool is not None:
+                return await self._admit_parsing(self._parsed_pool, message)
         return message
+
+    @property
+    def holds_parsed(self) -> bool:
+        """Whether this request's body took a share of the parsed budget."""
+
+        return self._holds_parsed
+
+    def release_parsed(self) -> None:
+        if self._memory.parsed is not None:
+            self._memory.parsed.release(self)
+        self._holds_parsed = False
+
+    def release(self) -> None:
+        self.release_parsed()
+        if self._memory.held is not None:
+            self._memory.held.release(self)
+
+    async def _hold(self, size: int) -> None:
+        """Count the bytes just received; the client is not read further until
+        there is room for them."""
+
+        pool = self._memory.held
+        counted = min(size, self._received - _UNSHARED_BODY_BYTES)
+        if pool is None or counted <= 0:
+            return
+        started = anyio.current_time()
+        if not await pool.acquire(self, counted, timeout=self._memory.wait_seconds):
+            self._body_complete = True
+            raise _busy()
+        if self._read_deadline is not None:
+            # The client was made to wait; that is not its slowness.
+            self._read_deadline += anyio.current_time() - started
+
+    async def _admit_parsing(self, pool: SharePool, last: Message) -> Message:
+        """Hand over the end of the body, after which it is parsed, once there
+        is room for what it is parsed into."""
+
+        cost = parsed_json_bytes(self._received, self._values)
+        if cost <= _UNSHARED_PARSED_BYTES:
+            return last
+        admitted = False
+        gone: Message | None = None
+
+        async def wait_for_share() -> None:
+            nonlocal admitted
+            admitted = await pool.acquire(self, cost, timeout=self._memory.wait_seconds)
+            group.cancel_scope.cancel()
+
+        async def watch_client() -> None:
+            nonlocal gone
+            # The body is complete, so all that can still come is the end of
+            # the connection.
+            message = await self._receive()
+            if message["type"] == "http.disconnect":
+                gone = message
+                group.cancel_scope.cancel()
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(wait_for_share)
+            group.start_soon(watch_client)
+        if admitted:
+            self._holds_parsed = True
+            return last
+        if gone is not None:
+            return gone
+        raise _busy()
 
     async def _receive_within_timeout(self) -> Message:
         now = anyio.current_time()
@@ -312,6 +461,7 @@ class RequestBodyLimitMiddleware:
     def __init__(self, app: ASGIApp, *, limits: RequestBodyLimits) -> None:
         self.app = app
         self.limits = limits
+        self._memory = _BodyMemory(limits)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -338,13 +488,24 @@ class RequestBodyLimitMiddleware:
             declared_length=declared_length,
             limits=self.limits,
             deadline=None if total is None else anyio.current_time() + total,
+            memory=self._memory,
         )
         response_started = False
+        # A refusal of a body that holds a share is sent only after the
+        # application let go of the body: until then the exception being
+        # answered keeps all of it, and a client that does not read its answer
+        # would keep the share for as long as it likes.
+        deferred: list[Message] | None = None
 
         async def tracking_send(message: Message) -> None:
-            nonlocal response_started
+            nonlocal response_started, deferred
             if message["type"] == "http.response.start":
                 response_started = True
+                if limited_receive.holds_parsed and message["status"] >= 400:
+                    deferred = []
+            if deferred is not None:
+                deferred.append(message)
+                return
             await send(message)
 
         try:
@@ -356,8 +517,20 @@ class RequestBodyLimitMiddleware:
             if response_started:
                 raise
             await self._reject(
-                scope, receive, send, rejection.status_code, rejection.detail
+                scope,
+                receive,
+                send,
+                rejection.status_code,
+                rejection.detail,
+                headers=rejection.headers,
             )
+        finally:
+            limited_receive.release_parsed()
+            try:
+                for message in deferred or ():
+                    await send(message)
+            finally:
+                limited_receive.release()
 
     @staticmethod
     async def _reject(
@@ -366,11 +539,12 @@ class RequestBodyLimitMiddleware:
         send: Send,
         status_code: int,
         detail: Any,
+        headers: Mapping[str, str] | None = None,
     ) -> None:
         response = JSONResponse(
             {"detail": detail},
             status_code=status_code,
-            headers=_CLOSE_HEADERS,
+            headers=_CLOSE_HEADERS if headers is None else headers,
         )
         await response(scope, receive, send)
 

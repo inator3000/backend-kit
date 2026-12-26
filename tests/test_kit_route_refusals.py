@@ -732,6 +732,7 @@ async def test_a_route_lists_no_refusal_its_configuration_rules_out(
         "408",
         "413",
         "422",
+        "503",
     }
     assert "429" not in paths["/api/auth/register"]["post"]["responses"]
     assert "429" not in paths["/api/auth/refresh"]["post"]["responses"]

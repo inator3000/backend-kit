@@ -547,7 +547,7 @@ async def test_statuses_stay_off_operations_that_cannot_answer_them() -> None:
         assert set(jwt) == {"200", "401"}
         # A body, but no credentials and no workspace.
         echo = await _documented(client, "post", "/api/echo")
-        assert set(echo) == {"200", "408", "413", "422"}
+        assert set(echo) == {"200", "408", "413", "422", "503"}
         limited = await _documented(client, "get", "/api/limited")
         assert set(limited) == {"200", "429"}
 
@@ -560,7 +560,9 @@ async def test_body_statuses_follow_the_installed_policy() -> None:
         assert set(await _documented(client, "post", "/api/echo")) == {"200", "422"}
 
     app, _memberships = _application(
-        request_body_limits=RequestBodyLimits(idle_timeout_seconds=None)
+        request_body_limits=RequestBodyLimits(
+            idle_timeout_seconds=None, max_held_bytes=None, max_parsed_bytes=None
+        )
     )
     async with _client(app) as client:
         assert set(await _documented(client, "post", "/api/echo")) == {

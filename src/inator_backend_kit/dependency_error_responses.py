@@ -45,6 +45,7 @@ from .pagination import CURSOR_ERROR_CODES, CURSOR_ERROR_MESSAGE
 from .request_body_limits import (
     REQUEST_BODY_TIMEOUT,
     REQUEST_BODY_TOO_LARGE,
+    REQUEST_CAPACITY_BUSY,
     RequestBodyLimits,
     _ENDPOINT_LIMIT_ATTRIBUTE,
 )
@@ -166,12 +167,24 @@ def _body_limit_responses(
             codes=(REQUEST_BODY_TOO_LARGE,),
         )
     ]
-    if limits.idle_timeout_seconds is not None or limits.total_timeout_seconds is not None:
+    if (
+        limits.idle_timeout_seconds is not None
+        or limits.total_timeout_seconds is not None
+    ):
         responses.append(
             DependencyErrorResponse(
                 408,
                 "The request body was not received in time",
                 codes=(REQUEST_BODY_TIMEOUT,),
+            )
+        )
+    if limits.max_held_bytes is not None or limits.max_parsed_bytes is not None:
+        responses.append(
+            DependencyErrorResponse(
+                503,
+                "The server is busy with other large requests",
+                codes=(REQUEST_CAPACITY_BUSY,),
+                headers={"Retry-After": "Seconds to wait before trying again"},
             )
         )
     return tuple(responses)
@@ -193,7 +206,9 @@ def _openapi_response(responses: list[DependencyErrorResponse]) -> dict[str, Any
                     "type": "object",
                     "required": ["detail"],
                     "properties": {
-                        "detail": details[0] if len(details) == 1 else {"anyOf": details}
+                        "detail": details[0]
+                        if len(details) == 1
+                        else {"anyOf": details}
                     },
                 }
             }
@@ -219,7 +234,11 @@ def _detail_envelope(schema: Any) -> list[dict[str, Any]] | None:
     body with more properties): that one is kept whole.
     """
 
-    if not isinstance(schema, dict) or set(schema) != {"type", "required", "properties"}:
+    if not isinstance(schema, dict) or set(schema) != {
+        "type",
+        "required",
+        "properties",
+    }:
         return None
     properties = schema["properties"]
     if schema["type"] != "object" or schema["required"] != ["detail"]:
@@ -238,7 +257,7 @@ def _canonical_codes(detail: dict[str, Any]) -> list[str] | None:
 
     try:
         codes = detail["properties"]["code"]["enum"]
-    except (KeyError, TypeError):
+    except KeyError, TypeError:
         return None
     if not isinstance(codes, list) or detail != _canonical_detail_schema(codes):
         return None
@@ -298,7 +317,9 @@ def _add_to_documented_response(
     if own_details is not None:
         details = _merged_details(own_details + (_detail_envelope(refusal) or []))
         merged = dict(refusal)
-        merged["properties"] = {"detail": details[0] if len(details) == 1 else {"anyOf": details}}
+        merged["properties"] = {
+            "detail": details[0] if len(details) == 1 else {"anyOf": details}
+        }
         media["schema"] = merged
     elif set(schema) == {"anyOf"} and isinstance(schema["anyOf"], list):
         media["schema"] = {"anyOf": [*schema["anyOf"], refusal]}

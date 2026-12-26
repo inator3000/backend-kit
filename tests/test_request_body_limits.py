@@ -2,17 +2,33 @@ from __future__ import annotations
 
 import asyncio
 import json
+import tracemalloc
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
 import anyio
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, UploadFile
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    FastAPI,
+    HTTPException,
+    Request,
+    UploadFile,
+)
 from fastapi.responses import StreamingResponse
 import httpx
 import pytest
 
+from inator_backend_kit._body_memory import (
+    SharePool,
+    json_value_bound,
+    parsed_json_bytes,
+)
 from inator_backend_kit.request_body_limits import (
+    MiB,
+    RequestBodyLimitMiddleware,
     RequestBodyLimits,
     install_request_body_limits,
     read_multipart_form,
@@ -850,3 +866,424 @@ async def test_form_reader_answers_a_broken_form_with_the_routes_own_error() -> 
         assert malformed.json() == {"detail": {"code": "file.missing"}}
     assert json_body.status_code == 415
     assert json_body.json() == {"detail": {"code": "file.not_multipart"}}
+
+
+# --- the budgets shared by all bodies in flight -------------------------------
+
+LARGE = 200 * 1024
+# 1.5 bytes a value: the densest JSON, some 14 MB by the kit's estimate.
+DENSE = b"[" + b"{}," * (LARGE // 3) + b"{}]"
+DENSE_COST = parsed_json_bytes(len(DENSE), json_value_bound(DENSE))
+
+
+class Held:
+    """An application whose handlers stay until told to go."""
+
+    def __init__(self, **limits: Any) -> None:
+        self.release = asyncio.Event()
+        self.inside = 0
+        self.most_inside = 0
+        app = FastAPI()
+
+        async def stay() -> dict[str, bool]:
+            self.inside += 1
+            self.most_inside = max(self.most_inside, self.inside)
+            try:
+                await self.release.wait()
+            finally:
+                self.inside -= 1
+            return {"ok": True}
+
+        @app.post("/json")
+        @request_body_limit(16 * MiB)
+        async def take_json(payload: Any = Body()) -> dict[str, bool]:
+            return await stay()
+
+        @app.post("/raw")
+        @request_body_limit(16 * MiB)
+        async def take_raw(request: Request) -> dict[str, bool]:
+            await request.body()
+            return await stay()
+
+        @app.post("/form")
+        @request_body_limit(16 * MiB)
+        async def take_form(upload: UploadFile) -> dict[str, bool]:
+            return await stay()
+
+        @app.post("/typed")
+        async def take_typed(payload: list[str]) -> dict[str, bool]:
+            return await stay()
+
+        install_request_body_limits(app, RequestBodyLimits(**limits))
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        )
+        self.tasks: list[asyncio.Task[httpx.Response]] = []
+
+    def post(
+        self, path: str, content: Any, content_type: str = "application/json"
+    ) -> asyncio.Task[httpx.Response]:
+        task = asyncio.create_task(
+            self.client.post(
+                path, content=content, headers={"Content-Type": content_type}
+            )
+        )
+        self.tasks.append(task)
+        return task
+
+    async def settle(self, inside: int) -> None:
+        """Until ``inside`` handlers run and no other one can join them."""
+
+        with anyio.fail_after(10):
+            while self.inside < inside:
+                await asyncio.sleep(0.005)
+        await asyncio.sleep(0.05)
+        assert self.inside == inside
+
+    async def finish(self) -> list[int]:
+        self.release.set()
+        with anyio.fail_after(20):
+            return [
+                response.status_code for response in await asyncio.gather(*self.tasks)
+            ]
+
+
+async def _chunked(body: bytes, size: int = 50_000) -> AsyncIterator[bytes]:
+    for start in range(0, len(body), size):
+        yield body[start : start + size]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True])
+async def test_large_json_bodies_are_parsed_a_few_at_a_time(chunked: bool) -> None:
+    held = Held(max_parsed_bytes=2 * DENSE_COST)
+    for _ in range(6):
+        held.post("/json", _chunked(DENSE) if chunked else DENSE)
+
+    await held.settle(2)
+
+    assert await held.finish() == [200] * 6
+
+
+@pytest.mark.asyncio
+async def test_a_small_body_does_not_wait_for_large_ones() -> None:
+    held = Held(max_parsed_bytes=DENSE_COST, max_held_bytes=LARGE)
+    for _ in range(4):
+        held.post("/json", DENSE)
+    await held.settle(1)
+
+    # What a sign-in sends, and a long text saved in a form.
+    small = [b'{"username":"a","password":"b"}', b'["' + b"n" * 60_000 + b'"]']
+    for body in small:
+        held.post("/json", body)
+    await held.settle(3)
+
+    assert await held.finish() == [200] * 6
+
+
+@pytest.mark.asyncio
+async def test_a_large_body_that_finds_no_room_in_time_gets_a_503() -> None:
+    held = Held(max_parsed_bytes=DENSE_COST, wait_seconds=0.1)
+    held.post("/json", DENSE)
+    await held.settle(1)
+
+    refused = await held.post("/json", DENSE)
+
+    assert refused.status_code == 503
+    assert refused.json()["detail"]["code"] == "request_capacity_busy"
+    assert refused.headers["retry-after"] == "5"
+    assert (await held.finish())[0] == 200
+    # The refused one left nothing behind.
+    assert (await held.post("/json", DENSE)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_body_larger_than_the_whole_budget_gets_through_alone() -> None:
+    held = Held(max_parsed_bytes=1, max_held_bytes=1)
+    for _ in range(3):
+        held.post("/json", DENSE)
+
+    await held.settle(1)
+
+    assert await held.finish() == [200] * 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/raw", "/form"])
+async def test_the_bytes_of_all_bodies_in_flight_are_bounded(path: str) -> None:
+    # Bodies that arrive in pieces and each hold a part: they must not block
+    # one another, and no more than the budget may be inside at once.
+    held = Held(max_held_bytes=2 * LARGE)
+    content_type = "application/octet-stream"
+    body = b"x" * LARGE
+    if path == "/form":
+        content_type = "multipart/form-data; boundary=b"
+        body = (
+            b'--b\r\nContent-Disposition: form-data; name="upload"; filename="f"\r\n\r\n'
+            + body
+            + b"\r\n--b--\r\n"
+        )
+    for _ in range(6):
+        held.post(path, _chunked(body, 20_000), content_type)
+
+    with anyio.fail_after(10):
+        while held.inside < 2:
+            await asyncio.sleep(0.005)
+    await asyncio.sleep(0.1)
+    # 64 KiB of each are free, so three complete bodies fit, never six.
+    assert held.inside <= 3
+
+    assert await held.finish() == [200] * 6
+
+
+@pytest.mark.asyncio
+async def test_the_bytes_that_arrived_count_not_the_declared_length() -> None:
+    sent = [
+        {"type": "http.request", "body": DENSE[:100_000], "more_body": True},
+        {"type": "http.request", "body": DENSE[100_000:], "more_body": False},
+    ]
+    admitted = asyncio.Event()
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        while (await receive()).get("more_body"):
+            pass
+        admitted.set()
+        await asyncio.sleep(60)
+
+    middleware = RequestBodyLimitMiddleware(
+        app, limits=RequestBodyLimits(max_parsed_bytes=DENSE_COST)
+    )
+
+    async def request() -> None:
+        messages = list(sent)
+
+        async def receive() -> Message:
+            if messages:
+                return messages.pop(0)
+            await asyncio.sleep(60)
+            raise AssertionError
+
+        async def send(message: Message) -> None:
+            raise AssertionError(message)
+
+        scope = {
+            "type": "http",
+            "headers": [
+                (b"content-length", b"10"),
+                (b"content-type", b"application/json"),
+            ],
+        }
+        await middleware(scope, receive, send)
+
+    first = asyncio.create_task(request())
+    await asyncio.wait_for(admitted.wait(), 5)
+    admitted.clear()
+    second = asyncio.create_task(request())
+    await asyncio.sleep(0.05)
+    assert not admitted.is_set()
+
+    # A request that is cancelled gives its share back.
+    first.cancel()
+    await asyncio.wait_for(admitted.wait(), 5)
+    second.cancel()
+    await asyncio.gather(first, second, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_leaves_while_waiting_leaves_the_queue() -> None:
+    reached: list[str] = []
+    let_go = asyncio.Event()
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        message = await receive()
+        reached.append(message["type"])
+        if message["type"] == "http.request":
+            await let_go.wait()
+
+    middleware = RequestBodyLimitMiddleware(
+        app, limits=RequestBodyLimits(max_parsed_bytes=DENSE_COST)
+    )
+
+    def request(leaves: asyncio.Event) -> asyncio.Task[None]:
+        messages: list[Message] = [{"type": "http.request", "body": DENSE}]
+
+        async def receive() -> Message:
+            if messages:
+                return messages.pop(0)
+            await leaves.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: Message) -> None:
+            raise AssertionError(message)
+
+        scope = {"type": "http", "headers": [(b"content-type", b"application/json")]}
+        return asyncio.create_task(middleware(scope, receive, send))
+
+    stays, leaves = asyncio.Event(), asyncio.Event()
+    first = request(stays)
+    await asyncio.sleep(0.02)
+    second = request(leaves)
+    third = request(stays)
+    await asyncio.sleep(0.02)
+    assert reached == ["http.request"]
+
+    leaves.set()
+    await asyncio.wait_for(second, 5)
+    assert reached == ["http.request", "http.disconnect"]
+
+    let_go.set()
+    await asyncio.wait_for(asyncio.gather(first, third), 5)
+    assert reached == ["http.request", "http.disconnect", "http.request"]
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_nobody_reads_does_not_keep_its_share() -> None:
+    unread = asyncio.Event()
+    starts: list[int] = []
+    app = FastAPI()
+
+    @app.post("/typed")
+    async def typed(payload: list[str]) -> None: ...
+
+    middleware = RequestBodyLimitMiddleware(
+        app, limits=RequestBodyLimits(max_parsed_bytes=DENSE_COST)
+    )
+
+    def request() -> asyncio.Task[None]:
+        messages: list[Message] = [{"type": "http.request", "body": DENSE}]
+
+        async def receive() -> Message:
+            if messages:
+                return messages.pop(0)
+            await asyncio.sleep(60)
+            raise AssertionError
+
+        async def send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                starts.append(message["status"])
+            await unread.wait()
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/typed",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+        }
+        return asyncio.create_task(middleware(scope, receive, send))
+
+    tasks = [request() for _ in range(3)]
+    with anyio.fail_after(20):
+        while len(starts) < 3:
+            await asyncio.sleep(0.01)
+    assert starts == [422] * 3
+
+    unread.set()
+    await asyncio.wait_for(asyncio.gather(*tasks), 5)
+
+
+@pytest.mark.asyncio
+async def test_an_uploaded_file_takes_no_share_of_the_parsed_budget() -> None:
+    held = Held(max_parsed_bytes=1)
+    body = (
+        b'--b\r\nContent-Disposition: form-data; name="upload"; filename="f"\r\n\r\n'
+        + DENSE
+        + b"\r\n--b--\r\n"
+    )
+    for _ in range(3):
+        held.post("/form", body, "multipart/form-data; boundary=b")
+
+    await held.settle(3)
+
+    assert await held.finish() == [200] * 3
+
+
+@pytest.mark.asyncio
+async def test_holders_that_all_need_more_do_not_block_one_another() -> None:
+    pool = SharePool(2)
+    first, second = object(), object()
+    assert await pool.acquire(first, 1, timeout=1)
+    assert await pool.acquire(second, 1, timeout=1)
+
+    # The younger one waits, the older one goes on over the limit.
+    waiting = asyncio.create_task(pool.acquire(second, 1, timeout=5))
+    await asyncio.sleep(0.02)
+    assert not waiting.done()
+    assert await pool.acquire(first, 5, timeout=0.1)
+
+    pool.release(first)
+    assert await asyncio.wait_for(waiting, 1)
+    pool.release(second)
+    assert pool.used == 0
+
+
+@pytest.mark.asyncio
+async def test_a_holder_that_becomes_the_oldest_is_served_past_the_queue() -> None:
+    pool = SharePool(4)
+    first, second, third = object(), object(), object()
+    assert await pool.acquire(first, 1, timeout=1)
+    assert await pool.acquire(second, 3, timeout=1)
+    newcomer = asyncio.create_task(pool.acquire(third, 2, timeout=5))
+    await asyncio.sleep(0.02)
+    more = asyncio.create_task(pool.acquire(second, 4, timeout=5))
+    await asyncio.sleep(0.02)
+
+    pool.release(first)
+
+    assert await asyncio.wait_for(more, 1)
+    assert not newcomer.done()
+    pool.release(second)
+    assert await asyncio.wait_for(newcomer, 1)
+
+
+@pytest.mark.asyncio
+async def test_the_budgets_can_be_switched_off() -> None:
+    held = Held(max_parsed_bytes=None, max_held_bytes=None)
+    for _ in range(4):
+        held.post("/json", DENSE)
+
+    await held.settle(4)
+
+    assert await held.finish() == [200] * 4
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"{},",
+        b"[],",
+        b"[1],",
+        b'{"a":1},',
+        b"1.5,",
+        b'"ab",',
+        '"жж",'.encode(),
+        b"[{}],",
+    ],
+)
+def test_the_estimate_is_never_below_what_parsing_costs(body: bytes) -> None:
+    document = b"[" + body * (LARGE // len(body)) + b"0]"
+    tracemalloc.start()
+    try:
+        parsed = json.loads(document)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert parsed
+    assert parsed_json_bytes(len(document), json_value_bound(document)) >= peak
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "error"),
+    [
+        ("max_held_bytes", 0, ValueError),
+        ("max_parsed_bytes", True, TypeError),
+        ("wait_seconds", None, TypeError),
+        ("wait_seconds", 0, ValueError),
+    ],
+)
+def test_the_budgets_are_validated(
+    option: str, value: Any, error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        RequestBodyLimits(**{option: value})

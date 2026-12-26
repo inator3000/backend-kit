@@ -3,6 +3,31 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 2.38.0 — 2026-12-26
+
+A minor release: request bodies can no longer fill the memory of the process.
+No migration. **It changes every application that uses
+`request_body_limits`** (the default) as soon as it takes this release;
+nothing has to be set. An application exports its OpenAPI document again.
+
+### Fixed
+
+- Anyone could stop an application without signing in: some ninety requests of
+  1 MiB to any JSON route, the sign-in included, filled a 2 GiB container,
+  because each body is parsed, into up to 25 times its size, before a
+  dependency asks who is sending it. All bodies in flight now share two
+  budgets, one for their bytes and one for what their JSON is parsed into. A
+  large body waits for its turn, up to 30 s, and is then refused with 503
+  `request_capacity_busy` and `Retry-After`. Small bodies never wait.
+  See the README, "Request-body limits", "All bodies together".
+
+### Added
+
+- `RequestBodyLimits.max_held_bytes` and `RequestBodyLimits.max_parsed_bytes`
+  (both 128 MiB by default, `None` switches one off) and
+  `RequestBodyLimits.wait_seconds` (30).
+- The OpenAPI document lists the 503 on every operation with a body.
+
 ## 2.37.0 — 2026-12-26
 
 A minor release with one addition. No migration; nothing changes for an

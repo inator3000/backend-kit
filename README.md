@@ -214,6 +214,30 @@ No Starlette or multipart internals are patched.
   A stalled or too slow body is refused with 408. None applies once the body
   is complete, so slow handlers and streaming responses are unaffected. Pass
   `None` to disable one.
+- **All bodies together.** A cap per body does not bound the process: a
+  hundred bodies at the cap arrive as easily as one, and 1 MiB of `{},{},{}`
+  parses into some 25 MB before any dependency has asked who is sending it.
+  Two budgets cover that. `max_held_bytes` (default 128 MiB) bounds the bytes
+  all requests hold, from their arrival to the end of the request.
+  `max_parsed_bytes` (default 128 MiB) bounds what the JSON bodies being
+  handled are parsed into, estimated from the bytes that really arrived (their
+  size and their number of values), not from `Content-Length`. A body that
+  finds no room waits, first come first served, up to `wait_seconds` (default
+  30), and is then refused with 503 `request_capacity_busy` and `Retry-After`.
+  A client that leaves, or a request that is cancelled, gives its share back.
+  - The first 64 KiB of a body and JSON that parses into less than 256 KiB
+    (some 60 KB of text, or 2,000 short values) are not counted: a sign-in
+    never waits for an import.
+  - A body larger than a whole budget is let through alone. That one body is
+    then the only bound, so keep a route's own cap near what it needs.
+  - `multipart/form-data` counts toward the bytes only; Starlette reads it
+    piece by piece. A route that calls `request.json()` itself should refuse
+    other content types first.
+  - The budgets count the body, not the errors a validator makes of it. An
+    unbounded `list[...]` in a request model still turns 1 MiB of `1,1,1` into
+    half a million errors, several hundred MB: bound every list
+    (`bounded_collection`).
+  Pass `None` to disable one.
 - **Unread bodies.** Endpoints that never read the body are not affected.
 
 Refusals use the kit's error shape and close the connection
@@ -225,8 +249,8 @@ Refusals use the kit's error shape and close the connection
             "params": {"max_bytes": 1048576}}}
 ```
 
-The 408 code is `request_body_timeout` and the 400 code is
-`invalid_content_length`. A refusal raised during a read is a
+The 408 code is `request_body_timeout`, the 503 code `request_capacity_busy`
+and the 400 code `invalid_content_length`. A refusal raised during a read is a
 `RequestBodyRejected` (`HTTPException`) and goes through the application's
 `HTTPException` handler; a malformed `Content-Length` is answered by the
 middleware itself.
@@ -294,7 +318,7 @@ Only what a route can really answer is listed:
 | `make_require_workspace_roles` | 403 `workspace_read_only` / `workspace_role_invalid` |
 | `make_workspace_operation_dependency` | 403 `workspace_role_invalid`, and 403 `workspace_read_only` on every method except its `read_methods` |
 | a `SlidingWindowRateLimiter` as a dependency (`Depends(limiter)`) | 429 with `Retry-After` |
-| a request body, while `request_body_limits` is installed | 413 `request_body_too_large` with the route's limit in the text; 408 `request_body_timeout` when a body timeout is set |
+| a request body, while `request_body_limits` is installed | 413 `request_body_too_large` with the route's limit in the text; 408 `request_body_timeout` when a body timeout is set; 503 `request_capacity_busy` with `Retry-After` when a shared budget is set |
 
 A dependency counts wherever it is declared: on the route, on its router, in
 `include_router(dependencies=...)`, or inside another dependency.
@@ -639,7 +663,7 @@ return stored_file_response(
 | `setup_inator_app`      | shared middleware, auth/system routes, DB readiness and SPA   |
 | `DeliveryConfig` / `production_spa_delivery` | opt-in gzip, cache and browser headers |
 | `inator_spa_delivery` | canonical Inator CSP, Permissions-Policy, HSTS and delivery |
-| `RequestBodyLimits` / `request_body_limit` | default-on 413/408 request-body caps enforced before parsing and auth |
+| `RequestBodyLimits` / `request_body_limit` | default-on 413/408/503 request-body caps and shared memory budgets, enforced before parsing and auth |
 | `read_multipart_form` | parses a route's own multipart form, keeping the 413/408 instead of calling it a malformed form |
 | `OutboundTargetPolicy` | refuses loopback, private, link-local, metadata and other internal targets for user-supplied URLs and hosts (SSRF) |
 | `outbound_policy_from_env` / `ntfy_policy_from_env` | an `OutboundTargetPolicy` an operator widens with `<PREFIX>_ALLOWED_NETWORKS`, narrows with `<PREFIX>_BLOCKED_NETWORKS` (NTFY for ntfy topic URLs) |
