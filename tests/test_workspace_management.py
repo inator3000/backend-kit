@@ -16,7 +16,7 @@ from uuid import UUID
 import pytest
 import pytest_asyncio
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from sqlalchemy import ForeignKey, String, Uuid, select, update
+from sqlalchemy import DateTime, ForeignKey, String, Uuid, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -53,6 +53,7 @@ class Base(DeclarativeBase):
 class User(UUIDv7PrimaryKeyMixin, Base):
     __tablename__ = "users"
     username: Mapped[str] = mapped_column(String(64))
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     default_workspace_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("workspaces.id", ondelete="SET NULL", use_alter=True), nullable=True
     )
@@ -481,6 +482,115 @@ async def test_a_revoked_expired_or_unknown_link_answers_the_same(app):
         already = await http.post(f"/api/workspace-invites/{member['code']}/accept")
     assert (already.status_code, code_of(already)) == (409, "workspace_already_member")
     assert await role_of(app, STRANGER) is None
+
+
+async def _second_owner_with_an_invite(app) -> str:
+    """EDITOR, made an owner, hands out a link; OWNER stays the other owner."""
+
+    async with client(app, OWNER) as http:
+        promoted = await http.patch(f"/api/workspaces/{SHARED}/members/{EDITOR}", json={"role": "owner"})
+        assert promoted.status_code == 200
+    async with client(app, EDITOR) as http:
+        return (await http.post(f"/api/workspaces/{SHARED}/invites", json={"role": "editor"})).json()["code"]
+
+
+async def _set_disabled(app, user: UUID, at: datetime | None) -> None:
+    async with app.state.sessions() as db:
+        await db.execute(update(User).where(User.id == user).values(disabled_at=at))
+        await db.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("caller", "change"),
+    [(OWNER, None), (EDITOR, None), (OWNER, "editor"), (OWNER, "viewer")],
+    ids=["removed", "left", "now-editor", "now-viewer"],
+)
+async def test_a_former_owners_links_let_nobody_in(app, caller, change):
+    code = await _second_owner_with_an_invite(app)
+    async with client(app, OWNER) as http:
+        kept = (await http.post(f"/api/workspaces/{SHARED}/invites", json={"role": "viewer"})).json()["code"]
+    async with client(app, caller) as http:
+        member = f"/api/workspaces/{SHARED}/members/{EDITOR}"
+        ended = await (http.delete(member) if change is None else http.patch(member, json={"role": change}))
+        assert ended.status_code == 200
+
+    async with client(app, STRANGER) as http:
+        preview = await http.get(f"/api/workspace-invites/{code}")
+        joined = await http.post(f"/api/workspace-invites/{code}/accept")
+    assert [(r.status_code, code_of(r)) for r in (preview, joined)] == [(404, "workspace_invite_not_found")] * 2
+    assert await role_of(app, STRANGER) is None
+
+    # Being an owner again does not bring the old link back.
+    if change is not None:
+        async with client(app, OWNER) as http:
+            again = await http.patch(f"/api/workspaces/{SHARED}/members/{EDITOR}", json={"role": "owner"})
+            assert again.status_code == 200
+        async with client(app, STRANGER) as http:
+            assert (await http.post(f"/api/workspace-invites/{code}/accept")).status_code == 404
+
+    # The other owner's link is untouched.
+    async with client(app, STRANGER) as http:
+        assert (await http.post(f"/api/workspace-invites/{kept}/accept")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_former_owners_link_in_another_workspace_still_works(app):
+    async with client(app, EDITOR) as http:
+        other = (await http.post("/api/workspaces", json={"name": "Garage"})).json()["id"]
+        code = (await http.post(f"/api/workspaces/{other}/invites", json={"role": "viewer"})).json()["code"]
+    await _second_owner_with_an_invite(app)
+    async with client(app, OWNER) as http:
+        assert (await http.delete(f"/api/workspaces/{SHARED}/members/{EDITOR}")).status_code == 200
+    async with client(app, STRANGER) as http:
+        joined = await http.post(f"/api/workspace-invites/{code}/accept")
+    assert (joined.status_code, joined.json()["name"]) == (200, "Garage")
+
+
+@pytest.mark.asyncio
+async def test_a_disabled_owners_link_waits_until_the_account_is_enabled_again(app):
+    code = await _second_owner_with_an_invite(app)
+    await _set_disabled(app, EDITOR, datetime.now(UTC))
+    async with client(app, STRANGER) as http:
+        preview = await http.get(f"/api/workspace-invites/{code}")
+        refused = await http.post(f"/api/workspace-invites/{code}/accept")
+    assert [(r.status_code, code_of(r)) for r in (preview, refused)] == [(404, "workspace_invite_not_found")] * 2
+    assert await role_of(app, STRANGER) is None
+    async with client(app, OWNER) as http:
+        assert (await http.get(f"/api/workspaces/{SHARED}")).json()["invites"] == []
+
+    await _set_disabled(app, EDITOR, None)
+    async with client(app, OWNER) as http:
+        assert len((await http.get(f"/api/workspaces/{SHARED}")).json()["invites"]) == 1
+    async with client(app, STRANGER) as http:
+        assert (await http.post(f"/api/workspace-invites/{code}/accept")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_link_from_before_its_maker_lost_the_role_is_refused_and_not_listed(app):
+    """A row an earlier release left behind: its maker is no owner now, or is gone."""
+
+    code = await _second_owner_with_an_invite(app)
+    async with client(app, OWNER) as http:
+        gone = (await http.post(f"/api/workspaces/{SHARED}/invites", json={})).json()
+    async with app.state.sessions() as db:
+        await db.execute(
+            update(Membership)
+            .where(Membership.workspace_id == SHARED, Membership.user_id == EDITOR)
+            .values(role="editor")
+        )
+        await db.execute(
+            update(WorkspaceInvite)
+            .where(WorkspaceInvite.id == UUID(gone["id"]))
+            .values(created_by_user_id=None)
+        )
+        await db.commit()
+    async with client(app, STRANGER) as http:
+        for old in (code, gone["code"]):
+            refused = await http.post(f"/api/workspace-invites/{old}/accept")
+            assert (refused.status_code, code_of(refused)) == (404, "workspace_invite_not_found")
+    async with client(app, OWNER) as http:
+        assert (await http.get(f"/api/workspaces/{SHARED}")).json()["invites"] == []
 
 
 @pytest.mark.asyncio

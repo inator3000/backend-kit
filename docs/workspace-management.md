@@ -106,6 +106,10 @@ for a delete.
   once; a used, revoked, expired or unknown code is the same `404
   workspace_invite_not_found`; a member accepting is `409
   workspace_already_member` and leaves it unused.
+- A link is as good as its maker: removing a member, a member leaving and a
+  change of role revoke the unused links that person made in the workspace, and
+  a link whose maker is not an enabled owner there now (`users.disabled_at`,
+  or the account is gone) is the same `404` and not listed.
 - To a non-member the workspace does not exist (`404 workspace_not_found`).
 - An API token manages no workspace (`403 workspace_management_browser_only`).
 - Every change locks the workspace row first (PostgreSQL), so two owners

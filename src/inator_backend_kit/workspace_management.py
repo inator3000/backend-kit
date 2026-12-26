@@ -46,7 +46,10 @@ demoted or removed and cannot leave: ``409 workspace_last_owner``); only an
 owner changes the workspace, roles, members and invites
 (``403 workspace_owner_required``); to a non-member the workspace does not
 exist (``404 workspace_not_found``). A used, revoked, expired or unknown code
-answers the same ``404 workspace_invite_not_found``.
+answers the same ``404 workspace_invite_not_found``, and so does a link whose
+maker is no longer an enabled owner of the workspace: removing a member, a
+member leaving and a change of role revoke the unused links that person made
+there, and a disabled account's links wait until it is enabled again.
 
 Hooks for what the application keeps beside the kit's tables: ``on_create``
 seeds a new workspace; ``before_delete`` refuses a delete (raise) or returns
@@ -564,19 +567,57 @@ class WorkspaceManagement:
             return out
 
     async def _pending_invites(self, workspace_id: Any) -> list[WorkspaceInviteOut]:
+        # Only links that work: a former or disabled owner's lets nobody in.
         N, U = self.Invite, self.U
         rows = (
             await self.db.execute(
                 select(N, U.username)
                 .outerjoin(U, U.id == N.created_by_user_id)
-                .where(N.workspace_id == workspace_id, N.used_at.is_(None), N.revoked_at.is_(None))
+                .where(
+                    N.workspace_id == workspace_id,
+                    N.used_at.is_(None),
+                    N.revoked_at.is_(None),
+                    self._maker_may_invite(),
+                )
                 .order_by(N.created_at.asc())
             )
         ).all()
         now = _now()
         return [self._invite_out(invite, creator) for invite, creator in rows if _aware(invite.expires_at) > now]
 
+    def _maker_may_invite(self) -> Any:
+        """The invite's maker is an owner of its workspace now, and enabled."""
+
+        N, M, U = self.Invite, self.M, self.U
+        maker = (
+            select(M.user_id)
+            .join(U, U.id == M.user_id)
+            .where(M.workspace_id == N.workspace_id, M.user_id == N.created_by_user_id, M.role == OWNER)
+            .correlate(N)
+        )
+        if hasattr(U, "disabled_at"):
+            maker = maker.where(U.disabled_at.is_(None))
+        return maker.exists()
+
     # ── commands ──
+
+    async def _revoke_invites_of(self, workspace_id: Any, member_id: Any) -> None:
+        """End the unused links this person made here, for good: being an owner
+        again later brings none of them back."""
+
+        N = self.Invite
+        if N is None:
+            return
+        await self.db.execute(
+            update(N)
+            .where(
+                N.workspace_id == workspace_id,
+                N.created_by_user_id == member_id,
+                N.used_at.is_(None),
+                N.revoked_at.is_(None),
+            )
+            .values(revoked_at=_now())
+        )
 
     async def create(self, user_id: Any, name: str) -> WorkspaceSummaryOut:
         async with SQLAlchemyUnitOfWork(self.db) as uow:
@@ -648,6 +689,7 @@ class WorkspaceManagement:
                     raise _last_owner()
                 target.role = role
                 await self.db.flush()
+                await self._revoke_invites_of(workspace_id, member_id)
             names = await self._usernames([member_id])
             result = self._member_out(
                 target,
@@ -676,6 +718,7 @@ class WorkspaceManagement:
                 await self.cfg.before_member_removed(self.db, workspace_id, member_id, user_id)
             M = self.M
             await self.db.execute(delete(M).where(M.workspace_id == workspace_id, M.user_id == member_id))
+            await self._revoke_invites_of(workspace_id, member_id)
             # The workspace was their default: they get their own back.
             if hasattr(self.U, "default_workspace_id"):
                 await self.db.execute(
@@ -740,7 +783,10 @@ class WorkspaceManagement:
     async def _pending_invite(self, code: str, *, lock: bool) -> Any:
         N = self.Invite
         statement = select(N).where(
-            N.code_hash == hash_invite_code(code), N.used_at.is_(None), N.revoked_at.is_(None)
+            N.code_hash == hash_invite_code(code),
+            N.used_at.is_(None),
+            N.revoked_at.is_(None),
+            self._maker_may_invite(),
         )
         if lock:
             statement = statement.with_for_update().execution_options(populate_existing=True)
