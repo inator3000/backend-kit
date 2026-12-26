@@ -1215,6 +1215,27 @@ async def test_a_second_content_type_does_not_get_json_past_the_parsed_budget() 
 
 
 @pytest.mark.asyncio
+async def test_a_second_content_type_does_not_charge_an_upload_as_json() -> None:
+    held = Held(max_parsed_bytes=1)
+    body = (
+        b'--b\r\nContent-Disposition: form-data; name="upload"; filename="f"\r\n\r\n'
+        + DENSE
+        + b"\r\n--b--\r\n"
+    )
+    headers = [
+        ("Content-Type", "multipart/form-data; boundary=b"),
+        ("Content-Type", "application/json"),
+    ]
+    for _ in range(3):
+        request = held.client.post("/form", content=body, headers=headers)
+        held.tasks.append(asyncio.create_task(request))
+
+    await held.settle(3)
+
+    assert await held.finish() == [200] * 3
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("drip", [False, True])
 async def test_bodies_that_stopped_arriving_do_not_keep_a_complete_one_out(
     monkeypatch: pytest.MonkeyPatch, drip: bool
