@@ -521,15 +521,16 @@ async def test_a_former_owners_links_let_nobody_in(app, caller, change):
     assert [(r.status_code, code_of(r)) for r in (preview, joined)] == [(404, "workspace_invite_not_found")] * 2
     assert await role_of(app, STRANGER) is None
 
-    # Being an owner again, or joining again and becoming one, does not bring the
-    # old link back.
-    async with client(app, OWNER) as http:
-        if change is None:
-            back = (await http.post(f"/api/workspaces/{SHARED}/invites", json={"role": "editor"})).json()["code"]
-            async with client(app, EDITOR) as returning:
-                assert (await returning.post(f"/api/workspace-invites/{back}/accept")).status_code == 200
-        again = await http.patch(f"/api/workspaces/{SHARED}/members/{EDITOR}", json={"role": "owner"})
-        assert again.status_code == 200
+    # Being an owner again does not bring the old link back, whether through the
+    # route or because the application itself added them as one.
+    if change is None:
+        async with app.state.sessions() as db:
+            db.add(Membership(workspace_id=SHARED, user_id=EDITOR, role="owner"))
+            await db.commit()
+    else:
+        async with client(app, OWNER) as http:
+            again = await http.patch(f"/api/workspaces/{SHARED}/members/{EDITOR}", json={"role": "owner"})
+            assert again.status_code == 200
     async with client(app, STRANGER) as http:
         assert (await http.post(f"/api/workspace-invites/{code}/accept")).status_code == 404
 
