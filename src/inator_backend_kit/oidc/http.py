@@ -64,6 +64,7 @@ from .contracts import (
     AdminSsoOut,
     AdminSsoTestOut,
     AuthorizeUrlOut,
+    BackchannelLogoutRefusedOut,
     PasswordConfirmIn,
     SignInMethodsOut,
     SignInOptionsOut,
@@ -254,8 +255,14 @@ def create_oidc_routers(
         response_class=Response,
         responses={
             200: {"description": "The sessions the logout token names are ended"},
-            400: {"description": "The logout token is refused (OAuth 2.0 error JSON)"},
-            503: {"description": "The provider's keys could not be had; the provider may retry"},
+            400: {
+                "model": BackchannelLogoutRefusedOut,
+                "description": "The logout token is refused (OAuth 2.0 error JSON)",
+            },
+            503: {
+                "model": BackchannelLogoutRefusedOut,
+                "description": "The provider's keys could not be had; the provider may retry",
+            },
         },
     )
     async def backchannel_logout(

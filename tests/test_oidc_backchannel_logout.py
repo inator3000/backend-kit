@@ -12,8 +12,14 @@ from __future__ import annotations
 import time
 
 import pytest
+from fastapi import Depends, FastAPI
 from sqlalchemy.exc import OperationalError
 
+from inator_backend_kit.dependency_error_responses import (
+    DATABASE_BUSY_RESPONSE,
+    declare_dependency_error_responses,
+    install_dependency_error_responses,
+)
 from inator_backend_kit.oidc.sql import SQLOidcAccounts
 from inator_backend_kit.oidc.testing import FakeOidcProvider, other_rsa_key
 
@@ -234,3 +240,31 @@ async def test_a_token_whose_sessions_could_not_be_ended_is_acted_on_when_sent_a
         # The provider retries the same token.
         assert (await _post(sso, token)).status_code == 200
         assert await refreshed_user(laptop) is None
+
+
+async def test_the_refusals_are_documented_with_their_body_beside_a_busy_database(tmp_path):
+    """An application lists the coded 503 ``database_busy`` on every route that
+    uses its session; the provider's own 503 body must not hide it."""
+
+    async def get_db():
+        yield None
+
+    declare_dependency_error_responses(get_db, DATABASE_BUSY_RESPONSE)
+    sso, _admin = await _ready(tmp_path)
+    try:
+        application = FastAPI()
+        install_dependency_error_responses(application)
+        application.include_router(sso.app.router, dependencies=[Depends(get_db)])
+        document = application.openapi()
+        answers = document["paths"][ENDPOINT.replace("/sso/", "/{slug}/")]["post"]["responses"]
+        refused = await _post(sso, "not-a-token")
+    finally:
+        await sso.engine.dispose()
+
+    assert "content" not in answers["200"]
+    schema = answers["400"]["content"]["application/json"]["schema"]
+    fields = document["components"]["schemas"][schema["$ref"].rsplit("/", 1)[1]]["properties"]
+    assert refused.status_code == 400 and set(refused.json()) == set(fields)
+    busy = answers["503"]["content"]["application/json"]["schema"]["anyOf"]
+    assert schema in busy
+    assert "database_busy" in str(busy)

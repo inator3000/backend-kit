@@ -51,6 +51,14 @@ class AuthorizeUrlOut(StrictResponseModel):
     authorize_url: str
 
 
+class BackchannelLogoutRefusedOut(StrictResponseModel):
+    """What the provider is told when its logout token is refused (the error
+    JSON of OAuth 2.0, not the application's ``detail``)."""
+
+    error: str
+    error_description: str
+
+
 class AdminSsoOut(StrictResponseModel):
     """What the environment configured; nothing here is editable."""
 
