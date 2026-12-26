@@ -3453,7 +3453,7 @@ What it refuses, unless the policy says otherwise:
 - cloud metadata addresses (`METADATA_ADDRESSES`), even inside
   `allowed_networks`;
 - anything inside `denied_networks`, which wins over everything else. An app
-  that allows private targets passes `connected_ipv4_networks()` here, so the
+  that allows private targets passes `connected_networks()` here, so the
   containers next to it stay unreachable;
 - schemes outside `schemes`, and ports outside `ports` when it is set. A URL
   without a port is judged by its scheme's default port.

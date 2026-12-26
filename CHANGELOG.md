@@ -3,6 +3,44 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 2.36.0 — 2026-12-26
+
+A minor release: invite links stop with their maker, and three additions. No
+migration. **The first fix changes every application with workspace invite
+links** (`WorkspaceManagementConfig(invite_model=...)`) as soon as it takes
+this release; nothing has to be set.
+
+### Fixed
+
+- A workspace invite link let people in after the owner who made it was
+  removed, left, got another role or had the account disabled: that person, or
+  anyone with the link, joined as an editor or a viewer. Now
+  - removing a member, a member leaving and a change of role revoke the unused
+    links that person made in that workspace (becoming an owner again brings
+    none back);
+  - opening or accepting a link needs its maker to be an owner of the workspace
+    with an enabled account at that moment. Otherwise it is the same `404
+    workspace_invite_not_found` as a revoked one. Links an earlier release left
+    behind, and links whose maker's account is gone, are covered by this;
+  - the owners' list of pending links shows only links that work. A disabled
+    account's links come back with the account.
+- `POST /auth/oidc/{slug}/backchannel-logout` documents the body of its 400 and
+  503, so an application that lists `database_busy` on its routes sees the code
+  there too. An application with single sign-on routes exports its OpenAPI
+  document again.
+
+### Added
+
+- `connected_networks()`: the networks the host is directly attached to, IPv4
+  and IPv6, for `OutboundTargetPolicy(denied_networks=...)`; and
+  `connected_ipv6_networks()`. `connected_ipv4_networks()` alone leaves the
+  neighbours on an IPv6-enabled Docker network reachable where private targets
+  are allowed.
+- `BrowserSessionConfig(refresh_reuse_grace=timedelta(seconds=10))`: for that
+  long after a refresh, the token it replaced gets the same successor instead
+  of ending the session. A page reloaded before the new cookie arrived stays
+  signed in. Off by default. See the README, "Secure browser sessions".
+
 ## 2.35.1 — 2026-12-22
 
 A patch release: two closing lines name everything a backup needs. No
