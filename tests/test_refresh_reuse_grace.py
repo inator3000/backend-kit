@@ -164,6 +164,18 @@ async def test_a_signed_out_session_has_no_grace(tmp_path):
         assert (await refresh(first))[0] == 401
 
 
+async def test_the_grace_does_not_outlive_the_session(tmp_path):
+    async with signed_in(tmp_path) as (refresh, sessions, first):
+        await refresh(first)
+        now = datetime.now(timezone.utc)
+        async with sessions() as db:
+            await db.execute(
+                update(BrowserSession).values(expires_at=now - timedelta(seconds=1), updated_at=now)
+            )
+            await db.commit()
+        assert (await refresh(first))[0] == 401
+
+
 async def test_without_the_setting_a_replay_ends_the_session_at_once(tmp_path):
     async with signed_in(tmp_path, grace=timedelta(0)) as (refresh, sessions, first):
         assert (await refresh(first))[0] == 200

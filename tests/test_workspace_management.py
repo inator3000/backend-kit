@@ -576,6 +576,9 @@ async def test_a_link_from_before_its_maker_lost_the_role_is_refused_and_not_lis
     """A row an earlier release left behind: its maker is no owner now, or is gone."""
 
     code = await _second_owner_with_an_invite(app)
+    # Owning another workspace, as everyone owns their personal one, counts for nothing here.
+    async with client(app, EDITOR) as http:
+        assert (await http.post("/api/workspaces", json={"name": "Garage"})).status_code == 201
     async with client(app, OWNER) as http:
         gone = (await http.post(f"/api/workspaces/{SHARED}/invites", json={})).json()
     async with app.state.sessions() as db:
