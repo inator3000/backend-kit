@@ -43,6 +43,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .._auth_session_runtime import _BrowserAuthRuntime
+from ..api_models import OperationOkOut
 from ..auth import (
     _LOGIN_RATE_LIMITED,
     _ORIGIN_MISSING,
@@ -251,8 +252,7 @@ def create_oidc_routers(
 
     @auth_router.post(
         "/oidc/{slug}/backchannel-logout",
-        status_code=200,
-        response_class=Response,
+        response_model=OperationOkOut,
         responses={
             200: {"description": "The sessions the logout token names are ended"},
             400: {
@@ -303,7 +303,8 @@ def create_oidc_routers(
             if exc.code == "provider_error":
                 return refused(503, "temporarily_unavailable", exc.reason)
             return refused(400, "invalid_request", exc.reason)
-        return Response(status_code=200, headers=headers)
+        # OpenID Connect asks for a 200 and says nothing about its body.
+        return JSONResponse({"ok": True}, headers=headers)
 
     async def require_admin(user: Any = Depends(auth.get_current_user)) -> Any:
         if not getattr(user, "is_admin", False):

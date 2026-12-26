@@ -3,6 +3,23 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 2.38.2 — 2026-12-26
+
+A patch release with two fixes. No migration. An application with single
+sign-on routes exports its OpenAPI document again.
+
+### Fixed
+
+- `POST /auth/oidc/{slug}/backchannel-logout` answers its 200 with
+  `{"ok": true}` and documents it, as the kit's other routes do. The 200 had
+  no body and no schema, so an application whose smoke check requires a typed
+  success answer on every route (`require_response_schemas`) could not take
+  the route.
+- `POST /tokens` of an application without `token_scopes` refuses `scopes`
+  with 422. The field was ignored, so a request for a read-only token was
+  answered with one that writes. `null` and other unknown fields are still
+  ignored.
+
 ## 2.38.1 — 2026-12-26
 
 ### Fixed

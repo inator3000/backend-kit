@@ -41,7 +41,7 @@ from typing import Annotated, Any, Callable, Iterable, Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request
-from pydantic import BaseModel, Field, create_model, field_validator
+from pydantic import BaseModel, Field, create_model, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -297,6 +297,22 @@ class _CreateTokenIn(BaseModel):
     @classmethod
     def _empty_lifetime_is_the_default(cls, value: Any) -> Any:
         return _DEFAULT_TOKEN_EXPIRES_IN if value in (None, "") else value
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_scopes_where_there_are_none(cls, value: Any) -> Any:
+        # Ignored, a request for a read-only token was answered with one that
+        # writes. Other unknown fields stay ignored: older pages send some.
+        if (
+            "scopes" not in cls.model_fields
+            and isinstance(value, dict)
+            and value.get("scopes") is not None
+        ):
+            raise ValueError(
+                "This application's tokens have no scopes: leave scopes out, "
+                "the token can do what its owner can"
+            )
+        return value
 
 
 @dataclass(frozen=True)

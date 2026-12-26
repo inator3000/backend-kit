@@ -71,6 +71,7 @@ async def test_a_logout_naming_the_providers_session_ends_the_sessions_it_starte
         answer = await _post(sso, sso.idp.logout_token(subject="jordan-sub", sid="authentik-session-1"))
         assert answer.status_code == 200, answer.text
         assert answer.headers["cache-control"] == "no-store"
+        assert answer.json() == {"ok": True}
         assert await refreshed_user(laptop) is None
         # The access token the ended session handed out is refused at once.
         assert (await laptop.get("/api/auth/me", headers=access)).status_code == 401
@@ -242,7 +243,7 @@ async def test_a_token_whose_sessions_could_not_be_ended_is_acted_on_when_sent_a
         assert await refreshed_user(laptop) is None
 
 
-async def test_the_refusals_are_documented_with_their_body_beside_a_busy_database(tmp_path):
+async def test_the_answers_are_documented_with_their_body_beside_a_busy_database(tmp_path):
     """An application lists the coded 503 ``database_busy`` on every route that
     uses its session; the provider's own 503 body must not hide it."""
 
@@ -261,7 +262,9 @@ async def test_the_refusals_are_documented_with_their_body_beside_a_busy_databas
     finally:
         await sso.engine.dispose()
 
-    assert "content" not in answers["200"]
+    # Typed like every other success: an application's smoke check can require it.
+    success = answers["200"]["content"]["application/json"]["schema"]
+    assert success["$ref"].rsplit("/", 1)[1] == "OperationOkOut"
     schema = answers["400"]["content"]["application/json"]["schema"]
     fields = document["components"]["schemas"][schema["$ref"].rsplit("/", 1)[1]]["properties"]
     assert refused.status_code == 400 and set(refused.json()) == set(fields)
