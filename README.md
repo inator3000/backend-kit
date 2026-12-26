@@ -228,6 +228,12 @@ No Starlette or multipart internals are patched.
   - The first 64 KiB of a body and JSON that parses into less than 256 KiB
     (some 60 KB of text, or 2,000 short values) are not counted: a sign-in
     never waits for an import.
+  - While a body waits for room, one that holds some has to keep arriving at
+    64 KiB/s, with pauses of up to 5 s; otherwise it is refused with 408. So
+    clients that send half a body and stop cannot keep the others out.
+  - A body reserves room for its declared length at once when it passes 64 KiB,
+    and one without a declared length for its route's cap; the reservation
+    follows what really arrives.
   - A body larger than a whole budget is let through alone. That one body is
     then the only bound, so keep a route's own cap near what it needs.
   - `multipart/form-data` counts toward the bytes only; Starlette reads it

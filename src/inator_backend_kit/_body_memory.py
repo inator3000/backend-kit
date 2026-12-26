@@ -49,36 +49,30 @@ class _Waiter:
 class SharePool:
     """Shares of one budget, handed out in the order they were asked for.
 
-    A holder may ask again while it holds a share (a body arrives in pieces).
-    Holders that each wait for more would block one another for ever, so the
-    one that has held a share longest is always served, over the limit if need
-    be: somebody can always finish. That is also how a single share larger than
-    the whole limit gets through, once nobody else holds one.
+    A holder takes its whole share at once, so holders never wait for one
+    another. A share larger than the budget is given to a holder that is alone.
     """
 
     def __init__(self, limit: int) -> None:
         self.limit = limit
         self.used = 0
-        # Insertion order is age: the first key has held a share longest.
         self._held: dict[object, int] = {}
         self._waiting: deque[_Waiter] = deque()
 
-    def _is_oldest(self, holder: object) -> bool:
-        return next(iter(self._held), holder) is holder
+    @property
+    def contested(self) -> bool:
+        """Whether somebody waits for a share."""
 
-    def _fits(self, holder: object, amount: int) -> bool:
-        return self.used + amount <= self.limit or self._is_oldest(holder)
+        return bool(self._waiting)
 
-    def _take(self, holder: object, amount: int) -> None:
-        self.used += amount
-        self._held[holder] = self._held.get(holder, 0) + amount
+    def _fits(self, amount: int) -> bool:
+        return not self._held or self.used + amount <= self.limit
 
     async def acquire(self, holder: object, amount: int, *, timeout: float) -> bool:
         """Take a share, waiting up to ``timeout`` seconds; False when none
         came free. A cancelled wait takes nothing."""
 
-        served_first = holder in self._held and self._is_oldest(holder)
-        if served_first or (not self._waiting and self._fits(holder, amount)):
+        if not self._waiting and self._fits(amount):
             self._take(holder, amount)
             return True
         waiter = _Waiter(holder, amount)
@@ -87,9 +81,8 @@ class SharePool:
             with anyio.move_on_after(timeout):
                 await waiter.granted.wait()
         except BaseException:
-            if waiter.granted.is_set():
-                # Granted and cancelled in the same turn of the loop.
-                self._give_back(holder, amount)
+            # It may have been granted and cancelled in the same turn.
+            self.release(holder)
             raise
         finally:
             if not waiter.granted.is_set():
@@ -98,32 +91,27 @@ class SharePool:
                 self._serve()
         return waiter.granted.is_set()
 
-    def _give_back(self, holder: object, amount: int) -> None:
-        self.used -= amount
-        self._held[holder] -= amount
-        if not self._held[holder]:
-            del self._held[holder]
+    def resize(self, holder: object, amount: int) -> None:
+        """Set the share of ``holder`` to what it turned out to need."""
+
+        self.used += amount - self._held[holder]
+        self._held[holder] = amount
         self._serve()
 
     def release(self, holder: object) -> None:
-        """Give back everything ``holder`` has; harmless when it has nothing."""
+        """Give back what ``holder`` has; harmless when it has nothing."""
 
         amount = self._held.pop(holder, None)
         if amount is not None:
             self.used -= amount
             self._serve()
 
-    def _serve(self) -> None:
-        # The oldest holder first, wherever it stands in the queue.
-        oldest = next(iter(self._held), None)
-        for waiter in [w for w in self._waiting if w.holder is oldest]:
-            self._grant(waiter)
-        while self._waiting and self._fits(
-            self._waiting[0].holder, self._waiting[0].amount
-        ):
-            self._grant(self._waiting[0])
+    def _take(self, holder: object, amount: int) -> None:
+        self.used += amount
+        self._held[holder] = amount
 
-    def _grant(self, waiter: _Waiter) -> None:
-        self._waiting.remove(waiter)
-        self._take(waiter.holder, waiter.amount)
-        waiter.granted.set()
+    def _serve(self) -> None:
+        while self._waiting and self._fits(self._waiting[0].amount):
+            waiter = self._waiting.popleft()
+            self._take(waiter.holder, waiter.amount)
+            waiter.granted.set()

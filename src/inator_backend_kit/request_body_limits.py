@@ -63,6 +63,12 @@ DEFAULT_REQUEST_BODY_WAIT_SECONDS = 30.0
 # short values.
 _UNSHARED_BODY_BYTES = 64 * 1024
 _UNSHARED_PARSED_BYTES = 256 * 1024
+# While another body waits for room, one that holds some has to keep arriving
+# at this rate (0.5 Mbit/s), give or take a pause. Otherwise a client could
+# fill the budget with bodies it never finishes, at no cost to itself.
+_CONTESTED_BYTES_PER_SECOND = 64 * 1024
+_CONTESTED_PAUSE_SECONDS = 5.0
+_CONTESTED_CHECK_SECONDS = 1.0
 
 REQUEST_BODY_TOO_LARGE = "request_body_too_large"
 REQUEST_BODY_TIMEOUT = "request_body_timeout"
@@ -123,7 +129,9 @@ class RequestBodyLimits:
     arrival, up to ``wait_seconds``, and is then refused with 503
     ``request_capacity_busy``.  The first 64 KiB of a body, and JSON that
     parses into less than 256 KiB, are not counted and never wait.  A body
-    larger than a whole budget still gets through, alone.  Each budget can be
+    larger than a whole budget still gets through, alone.  A body that holds
+    room while others wait for it and has stopped arriving, or arrives slower
+    than 64 KiB/s, is refused with 408.  Each budget can be
     ``None`` to disable it.
     """
 
@@ -264,6 +272,13 @@ def _is_multipart(scope: Scope) -> bool:
     )
 
 
+def _too_slow() -> RequestBodyRejected:
+    return RequestBodyRejected(
+        408,
+        _detail(REQUEST_BODY_TIMEOUT, "Request body was not received in time"),
+    )
+
+
 def _busy() -> RequestBodyRejected:
     return RequestBodyRejected(
         503,
@@ -301,6 +316,11 @@ class _LimitedReceive:
         self._spent_receive_tried = False
         self._max_bytes: int | None = None
         self._received = 0
+        self._reserved = False
+        self._share = 0
+        # Seconds this client may still pause while others wait for the room
+        # it holds: spent by waiting for it, earned by what it sends.
+        self._pause_left = _CONTESTED_PAUSE_SECONDS
         self._body_complete = False
         self._holds_parsed = False
 
@@ -335,7 +355,12 @@ class _LimitedReceive:
         if self._received > max_bytes:
             self._body_complete = True
             raise RequestBodyRejected(413, _too_large_detail(max_bytes))
-        await self._hold(len(message.get("body", b"")))
+        await self._hold(max_bytes)
+        if self._reserved and self._memory.held is not None:
+            arrived = self._received - _UNSHARED_BODY_BYTES
+            if arrived > self._share or not message.get("more_body", False):
+                self._share = arrived
+                self._memory.held.resize(self, arrived)
         if self._parsed_pool is not None:
             self._values += json_value_bound(message.get("body", b""))
         if not message.get("more_body", False):
@@ -360,16 +385,21 @@ class _LimitedReceive:
         if self._memory.held is not None:
             self._memory.held.release(self)
 
-    async def _hold(self, size: int) -> None:
-        """Count the bytes just received; the client is not read further until
-        there is room for them."""
+    async def _hold(self, max_bytes: int) -> None:
+        """Reserve room for the whole body once it passes what is free; the
+        client is not read further until there is some. All at once, so bodies
+        that each arrived in part never wait for one another."""
 
         pool = self._memory.held
-        counted = min(size, self._received - _UNSHARED_BODY_BYTES)
-        if pool is None or counted <= 0:
+        if pool is None or self._reserved or self._received <= _UNSHARED_BODY_BYTES:
             return
+        self._reserved = True
+        # What a client declares is only the first guess; `__call__` corrects
+        # the share to the bytes that arrive.
+        expected = max_bytes if self._declared_length is None else self._declared_length
+        self._share = max(expected, self._received) - _UNSHARED_BODY_BYTES
         started = anyio.current_time()
-        if not await pool.acquire(self, counted, timeout=self._memory.wait_seconds):
+        if not await pool.acquire(self, self._share, timeout=self._memory.wait_seconds):
             self._body_complete = True
             raise _busy()
         if self._read_deadline is not None:
@@ -410,6 +440,46 @@ class _LimitedReceive:
             return gone
         raise _busy()
 
+    async def _receive_unless_in_the_way(self) -> Message:
+        """Receive, but give up on a client that keeps room others wait for
+        without using it."""
+
+        pool = self._memory.held
+        if pool is None or not self._reserved:
+            return await self._receive()
+        started = anyio.current_time()
+        message: Message | None = None
+        failure: Exception | None = None
+
+        async def watch() -> None:
+            # The receive is cancelled only to refuse the body: one cancelled
+            # and tried again could lose a piece of it.
+            while True:
+                await anyio.sleep(_CONTESTED_CHECK_SECONDS)
+                if pool.contested and self._pause_left < anyio.current_time() - started:
+                    group.cancel_scope.cancel()
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(watch)
+            try:
+                message = await self._receive()
+            except Exception as error:
+                # Raised outside the group, which would wrap it.
+                failure = error
+            group.cancel_scope.cancel()
+        if failure is not None:
+            raise failure
+        self._pause_left -= anyio.current_time() - started
+        if message is None or (self._pause_left < 0 and pool.contested):
+            self._body_complete = True
+            raise _too_slow()
+        self._pause_left = min(
+            self._pause_left
+            + len(message.get("body", b"")) / _CONTESTED_BYTES_PER_SECOND,
+            _CONTESTED_PAUSE_SECONDS,
+        )
+        return message
+
     async def _receive_within_timeout(self) -> Message:
         now = anyio.current_time()
         bounds = [
@@ -422,7 +492,7 @@ class _LimitedReceive:
             if bound is not None
         ]
         if not bounds:
-            return await self._receive()
+            return await self._receive_unless_in_the_way()
         # A spent bound still gets one receive that does not wait: what the
         # server already buffered while the handler was busy is read.  Only
         # one, or a client dripping at the handler's pace would always have
@@ -432,7 +502,7 @@ class _LimitedReceive:
         if timeout > 0 or not self._spent_receive_tried:
             self._spent_receive_tried = timeout <= 0
             with anyio.move_on_after(max(timeout, 0)):
-                message = await self._receive()
+                message = await self._receive_unless_in_the_way()
         else:
             # The end of a buffered body can follow its bytes as a message
             # of its own (httpx's in-process transport sends one).  It
@@ -448,10 +518,7 @@ class _LimitedReceive:
                 message = None
         if message is None:
             self._body_complete = True
-            raise RequestBodyRejected(
-                408,
-                _detail(REQUEST_BODY_TIMEOUT, "Request body was not received in time"),
-            )
+            raise _too_slow()
         return message
 
 

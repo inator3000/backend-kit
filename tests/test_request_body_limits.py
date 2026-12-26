@@ -21,6 +21,7 @@ from fastapi.responses import StreamingResponse
 import httpx
 import pytest
 
+from inator_backend_kit import request_body_limits as limits_module
 from inator_backend_kit._body_memory import (
     SharePool,
     json_value_bound,
@@ -921,12 +922,18 @@ class Held:
         self.tasks: list[asyncio.Task[httpx.Response]] = []
 
     def post(
-        self, path: str, content: Any, content_type: str = "application/json"
+        self,
+        path: str,
+        content: Any,
+        content_type: str = "application/json",
+        *,
+        declared: int | None = None,
     ) -> asyncio.Task[httpx.Response]:
+        headers = {"Content-Type": content_type}
+        if declared is not None:
+            headers["Content-Length"] = str(declared)
         task = asyncio.create_task(
-            self.client.post(
-                path, content=content, headers={"Content-Type": content_type}
-            )
+            self.client.post(path, content=content, headers=headers)
         )
         self.tasks.append(task)
         return task
@@ -1011,8 +1018,7 @@ async def test_a_body_larger_than_the_whole_budget_gets_through_alone() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["/raw", "/form"])
 async def test_the_bytes_of_all_bodies_in_flight_are_bounded(path: str) -> None:
-    # Bodies that arrive in pieces and each hold a part: they must not block
-    # one another, and no more than the budget may be inside at once.
+    # All six arrive in pieces at the same time.
     held = Held(max_held_bytes=2 * LARGE)
     content_type = "application/octet-stream"
     body = b"x" * LARGE
@@ -1024,14 +1030,10 @@ async def test_the_bytes_of_all_bodies_in_flight_are_bounded(path: str) -> None:
             + b"\r\n--b--\r\n"
         )
     for _ in range(6):
-        held.post(path, _chunked(body, 20_000), content_type)
+        held.post(path, _chunked(body, 20_000), content_type, declared=len(body))
 
-    with anyio.fail_after(10):
-        while held.inside < 2:
-            await asyncio.sleep(0.005)
-    await asyncio.sleep(0.1)
-    # 64 KiB of each are free, so three complete bodies fit, never six.
-    assert held.inside <= 3
+    # 64 KiB of each are free, so three would be just over the budget.
+    await held.settle(2)
 
     assert await held.finish() == [200] * 6
 
@@ -1199,41 +1201,133 @@ async def test_an_uploaded_file_takes_no_share_of_the_parsed_budget() -> None:
 
 
 @pytest.mark.asyncio
-async def test_holders_that_all_need_more_do_not_block_one_another() -> None:
-    pool = SharePool(2)
-    first, second = object(), object()
-    assert await pool.acquire(first, 1, timeout=1)
-    assert await pool.acquire(second, 1, timeout=1)
+@pytest.mark.parametrize("drip", [False, True])
+async def test_bodies_that_stopped_arriving_do_not_keep_a_complete_one_out(
+    monkeypatch: pytest.MonkeyPatch, drip: bool
+) -> None:
+    monkeypatch.setattr(limits_module, "_CONTESTED_PAUSE_SECONDS", 0.2)
+    monkeypatch.setattr(limits_module, "_CONTESTED_CHECK_SECONDS", 0.05)
+    held = Held(max_held_bytes=LARGE + LARGE // 2, wait_seconds=5)
+    stopped = asyncio.Event()
 
-    # The younger one waits, the older one goes on over the limit.
-    waiting = asyncio.create_task(pool.acquire(second, 1, timeout=5))
-    await asyncio.sleep(0.02)
-    assert not waiting.done()
-    assert await pool.acquire(first, 5, timeout=0.1)
+    async def half() -> AsyncIterator[bytes]:
+        for _ in range(10):
+            yield b"x" * 20_000
+        # Then nothing, or a byte now and again: neither is an upload.
+        while not stopped.is_set():
+            await asyncio.sleep(0.02)
+            if drip:
+                yield b"x"
 
-    pool.release(first)
-    assert await asyncio.wait_for(waiting, 1)
-    pool.release(second)
-    assert pool.used == 0
+    idle = [held.post("/raw", half(), "text/plain", declared=LARGE) for _ in range(2)]
+    await asyncio.sleep(0.4)
+    # Nobody else needs the room yet, so a slow client may take its time.
+    assert not any(task.done() for task in idle)
+
+    held.release.set()
+    whole = await asyncio.wait_for(held.post("/raw", b"x" * LARGE, "text/plain"), 5)
+
+    assert whole.status_code == 200
+    refused = [await task for task in idle if task.done()]
+    assert refused
+    assert {r.status_code for r in refused} == {408}
+    assert refused[0].json()["detail"]["code"] == "request_body_timeout"
+    stopped.set()
+    await held.finish()
 
 
 @pytest.mark.asyncio
-async def test_a_holder_that_becomes_the_oldest_is_served_past_the_queue() -> None:
+async def test_a_body_of_unknown_length_counts_for_what_arrived() -> None:
+    # Until its end it may become as long as the route allows, 16 MiB here.
+    held = Held(max_held_bytes=16 * MiB + 3 * LARGE)
+    for _ in range(3):
+        held.post("/raw", _chunked(b"x" * LARGE), "text/plain")
+
+    await held.settle(3)
+
+    assert await held.finish() == [200] * 3
+
+
+@pytest.mark.asyncio
+async def test_bytes_past_the_declared_length_are_counted_too() -> None:
+    held = Held(max_held_bytes=LARGE)
+    rest = asyncio.Event()
+
+    async def more_than_declared() -> AsyncIterator[bytes]:
+        async for chunk in _chunked(b"x" * LARGE):
+            yield chunk
+        await rest.wait()
+
+    held.post("/raw", more_than_declared(), "text/plain", declared=70_000)
+    await asyncio.sleep(0.05)
+    held.post("/raw", b"x" * LARGE, "text/plain")
+    await held.settle(0)
+
+    rest.set()
+    assert await held.finish() == [200] * 2
+
+
+@pytest.mark.asyncio
+async def test_the_wait_for_room_is_not_the_clients_slowness() -> None:
+    # 0.1 s and the time the bytes take at this rate: far less than the wait.
+    held = Held(
+        max_held_bytes=1,
+        idle_timeout_seconds=0.1,
+        min_bytes_per_second=10_000_000.0,
+    )
+    held.post("/raw", b"x" * LARGE, "text/plain")
+    await held.settle(1)
+    second = held.post("/raw", _chunked(b"x" * LARGE), "text/plain", declared=LARGE)
+    await asyncio.sleep(0.4)
+    assert not second.done()
+
+    assert await held.finish() == [200, 200]
+
+
+@pytest.mark.asyncio
+async def test_shares_are_given_in_the_order_they_were_asked_for() -> None:
     pool = SharePool(4)
-    first, second, third = object(), object(), object()
-    assert await pool.acquire(first, 1, timeout=1)
-    assert await pool.acquire(second, 3, timeout=1)
-    newcomer = asyncio.create_task(pool.acquire(third, 2, timeout=5))
-    await asyncio.sleep(0.02)
-    more = asyncio.create_task(pool.acquire(second, 4, timeout=5))
-    await asyncio.sleep(0.02)
+    first = object()
+    assert await pool.acquire(first, 3, timeout=1)
+    large = asyncio.create_task(pool.acquire(object(), 4, timeout=5))
+    await asyncio.sleep(0.01)
+
+    # There is room for one, but a stream of small ones would keep the large
+    # one waiting for ever.
+    assert not await pool.acquire(object(), 1, timeout=0.05)
 
     pool.release(first)
+    assert await asyncio.wait_for(large, 1)
 
-    assert await asyncio.wait_for(more, 1)
-    assert not newcomer.done()
-    pool.release(second)
-    assert await asyncio.wait_for(newcomer, 1)
+
+@pytest.mark.asyncio
+async def test_those_behind_a_waiter_that_gives_up_are_served_at_once() -> None:
+    pool = SharePool(4)
+    assert await pool.acquire(object(), 3, timeout=1)
+    large = asyncio.create_task(pool.acquire(object(), 3, timeout=0.05))
+    await asyncio.sleep(0.01)
+    small = asyncio.create_task(pool.acquire(object(), 1, timeout=5))
+
+    assert not await large
+    assert await asyncio.wait_for(small, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_share_granted_to_a_request_cancelled_in_the_same_turn_comes_back() -> (
+    None
+):
+    pool = SharePool(1)
+    first = object()
+    assert await pool.acquire(first, 1, timeout=1)
+    waiting = asyncio.create_task(pool.acquire(object(), 1, timeout=5))
+    await asyncio.sleep(0.01)
+
+    pool.release(first)
+    waiting.cancel()
+    await asyncio.gather(waiting, return_exceptions=True)
+
+    assert waiting.cancelled()
+    assert pool.used == 0
 
 
 @pytest.mark.asyncio

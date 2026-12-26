@@ -18,7 +18,9 @@ nothing has to be set. An application exports its OpenAPI document again.
   dependency asks who is sending it. All bodies in flight now share two
   budgets, one for their bytes and one for what their JSON is parsed into. A
   large body waits for its turn, up to 30 s, and is then refused with 503
-  `request_capacity_busy` and `Retry-After`. Small bodies never wait.
+  `request_capacity_busy` and `Retry-After`. Small bodies never wait. While
+  one waits, a body that holds room and has all but stopped arriving is refused
+  with 408.
   See the README, "Request-body limits", "All bodies together".
 
 ### Added
