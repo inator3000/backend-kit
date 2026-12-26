@@ -1,6 +1,6 @@
 [project]
 name = "inator-backend-kit"
-version = "2.37.0"
+version = "2.38.0"
 description = "Shared FastAPI building blocks for the Inator3000 family"
 readme = "README.md"
 license = "MIT"
