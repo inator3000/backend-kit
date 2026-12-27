@@ -159,7 +159,7 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_renew_decode_thread)
 
 
-def _on_the_decode_thread(work: Callable[P, R]) -> Callable[P, R]:
+def on_decode_thread(work: Callable[P, R]) -> Callable[P, R]:
     """Run ``work`` on the process's one decode thread, in the caller's
     context, and wait for it. What it raises goes to the caller. ``work``
     must not decode again from inside (a ``read_exif`` or ``fit`` that does
@@ -400,7 +400,7 @@ class PhotoDecoder:
         if whole and image.width * image.height > self.max_decoded_pixels[image_format]:
             raise self.refuse()
 
-    @_on_the_decode_thread
+    @on_decode_thread
     def decode(
         self, data: bytes, *, read_exif: Callable[[Image.Exif], T] | None = None
     ) -> DecodedPhoto[T]:
@@ -462,7 +462,7 @@ class PhotoDecoder:
             quality *= 2
         return max(budget, quality)
 
-    @_on_the_decode_thread
+    @on_decode_thread
     def portrait(
         self,
         data: bytes,

@@ -471,12 +471,22 @@ def test_one_decode_runs_at_a_time_across_decoders() -> None:
 
 _PEAK_MEMORY_OF_MANY_CALLERS = _PEAK_MEMORY_TOOLS + textwrap.dedent(
     """
-    data = png(5000, 5000)  # 25 MP, 95 MiB as RGBA
     decoder = PhotoDecoder(refuse=Refused)
-    work = {
-        "decode": lambda: decoder.decode(data),
-        "portrait": lambda: decoder.portrait(data, Crop(0, 0, 1, 1)),
-    }[sys.argv[1]]
+    if sys.argv[1] == "provider_gif":  # a single sign-on provider's picture
+        from io import BytesIO
+        from PIL import Image
+        from inator_backend_kit.oidc import pictures
+
+        out = BytesIO()
+        Image.new("P", (4000, 4000)).save(out, "GIF")
+        data = out.getvalue()
+        work = lambda: pictures._avatar(data)
+    else:
+        data = png(5000, 5000)  # 25 MP, 95 MiB as RGBA
+        work = {
+            "decode": lambda: decoder.decode(data),
+            "portrait": lambda: decoder.portrait(data, Crop(0, 0, 1, 1)),
+        }[sys.argv[1]]
 
     def grown_by(callers):
         before = reset_peak()
@@ -502,7 +512,7 @@ _PEAK_MEMORY_OF_MANY_CALLERS = _PEAK_MEMORY_TOOLS + textwrap.dedent(
 )
 
 
-@pytest.mark.parametrize("call", ["decode", "portrait"])
+@pytest.mark.parametrize("call", ["decode", "portrait", "provider_gif"])
 def test_photos_from_many_threads_take_the_memory_of_one(call: str) -> None:
     # An upload decodes on whichever worker thread serves it. Five small files
     # sent at once held five pictures' memory and stopped a 1 GiB container,

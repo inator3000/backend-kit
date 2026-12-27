@@ -13,9 +13,9 @@ Releases before this file existed are described in their
   request, and the allocator keeps freed memory per thread, so the memory of
   every picture stayed. `PhotoDecoder.decode` and `PhotoDecoder.portrait`
   now run on one thread kept for them, whichever thread calls; the caller
-  waits as before. This covers account and workspace pictures and every
-  application that decodes with `PhotoDecoder`. Nothing has to be changed or
-  set.
+  waits as before. This covers account and workspace pictures, a single
+  sign-on provider's picture (a GIF included) and every application that
+  decodes with `PhotoDecoder`. Nothing has to be changed or set.
 
 ## 2.38.2 — 2026-12-26
 
