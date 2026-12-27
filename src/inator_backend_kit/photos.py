@@ -10,9 +10,12 @@ run in a browser.
 
 Decoding is held to a memory budget for a 1 GiB container:
 
-- one decode at a time in the whole process (``_DECODE_SLOT``, shared by
-  every :class:`PhotoDecoder`); bodies queued behind it still count toward
-  memory;
+- one decode at a time in the whole process, on one thread kept for it and
+  shared by every :class:`PhotoDecoder`. The caller's thread waits. The
+  thread matters as much as the turn: glibc gives each thread its own heap
+  and keeps what was freed there, so decodes that took turns on the callers'
+  threads still left one picture's memory behind per thread. Bodies queued
+  for their turn still count toward memory;
 - a per-format pixel budget (:data:`MAX_DECODED_PIXELS`): a 40 MP RGBA PNG
   peaks at ~400 MiB; Pillow's WebP and AVIF decoders hold several RGBA
   copies, so they get 16 MP (~330 MiB);
@@ -39,20 +42,25 @@ portrait) and thinginator3000 / cookinator3000's ``media.py``.
 
 from __future__ import annotations
 
+import contextvars
+import functools
 import hashlib
 import logging
 import math
+import os
 import struct
-import threading
 import unicodedata
 import warnings
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from io import BytesIO
-from typing import Generic, TypeVar
+from typing import Generic, ParamSpec, TypeVar
 
 from PIL import ExifTags, Image, UnidentifiedImageError
 
+P = ParamSpec("P")
+R = TypeVar("R")
 T = TypeVar("T")
 
 LOGGER = logging.getLogger("inator_backend_kit.photos")
@@ -87,7 +95,6 @@ EXTENSIONS: Mapping[str, str] = {
     TEXT_TYPE: ".txt",
 }
 
-_DECODE_SLOT = threading.BoundedSemaphore(1)
 # What Pillow raises for bytes it cannot read: a damaged EXIF block raises
 # TypeError or struct.error, a damaged AVIF RuntimeError, a cut file EOFError.
 # Those are also what a bug raises (an application's ``read_exif`` included),
@@ -132,6 +139,38 @@ _TRANSPOSE = {
     7: Image.Transpose.TRANSVERSE,
     8: Image.Transpose.ROTATE_90,
 }
+
+
+def _new_decode_thread() -> ThreadPoolExecutor:
+    return ThreadPoolExecutor(max_workers=1, thread_name_prefix="photo-decode")
+
+
+_decode_thread = _new_decode_thread()
+
+
+def _renew_decode_thread() -> None:
+    global _decode_thread
+    _decode_thread = _new_decode_thread()
+
+
+if hasattr(os, "register_at_fork"):
+    # A forked child has the executor but not its thread, and would wait for
+    # it forever.
+    os.register_at_fork(after_in_child=_renew_decode_thread)
+
+
+def _on_the_decode_thread(work: Callable[P, R]) -> Callable[P, R]:
+    """Run ``work`` on the process's one decode thread, in the caller's
+    context, and wait for it. What it raises goes to the caller. ``work``
+    must not decode again from inside (a ``read_exif`` or ``fit`` that does
+    waits for itself)."""
+
+    @functools.wraps(work)
+    def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        context = contextvars.copy_context()
+        return _decode_thread.submit(context.run, work, *args, **kwargs).result()
+
+    return run
 
 
 @dataclass(frozen=True)
@@ -361,6 +400,7 @@ class PhotoDecoder:
         if whole and image.width * image.height > self.max_decoded_pixels[image_format]:
             raise self.refuse()
 
+    @_on_the_decode_thread
     def decode(
         self, data: bytes, *, read_exif: Callable[[Image.Exif], T] | None = None
     ) -> DecodedPhoto[T]:
@@ -373,37 +413,36 @@ class PhotoDecoder:
 
         edge = self.preview_edge or self.thumbnail_edge
         draft_edge = max(self.preview_edge or 0, self.thumbnail_edge * 2)
-        with _DECODE_SLOT:
-            image, image_format = self.open(data)
-            try:
-                limit = self.max_decoded_pixels[image_format]
-                width, height = image.size
-                self._check_budget(image, image_format, data)
-                image.draft("RGB", (draft_edge, draft_edge))
-                if image.width * image.height > limit:
-                    raise self.refuse()
-                orientation = _orientation(image)
-                if orientation in {5, 6, 7, 8}:
-                    width, height = height, width
-                exif = read_exif(image.getexif()) if read_exif is not None else None
-                image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
-                # Turned by the orientation alone, as ``portrait`` does:
-                # ``ImageOps.exif_transpose`` writes the whole EXIF block
-                # back and fails on a damaged one the photo itself survives.
-                method = _TRANSPOSE.get(orientation)
-                upright = image.transpose(method) if method is not None else image
-                preview = None
-                if self.preview_edge is not None:
-                    preview = _webp(upright, self.preview_quality)
-                    upright.thumbnail(
-                        (self.thumbnail_edge, self.thumbnail_edge),
-                        Image.Resampling.LANCZOS,
-                    )
-                thumbnail = _webp(upright, self.thumbnail_quality)
-            except _DECODE_ERRORS as error:
-                raise self._refusal(error) from error
-            finally:
-                image.close()
+        image, image_format = self.open(data)
+        try:
+            limit = self.max_decoded_pixels[image_format]
+            width, height = image.size
+            self._check_budget(image, image_format, data)
+            image.draft("RGB", (draft_edge, draft_edge))
+            if image.width * image.height > limit:
+                raise self.refuse()
+            orientation = _orientation(image)
+            if orientation in {5, 6, 7, 8}:
+                width, height = height, width
+            exif = read_exif(image.getexif()) if read_exif is not None else None
+            image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+            # Turned by the orientation alone, as ``portrait`` does:
+            # ``ImageOps.exif_transpose`` writes the whole EXIF block
+            # back and fails on a damaged one the photo itself survives.
+            method = _TRANSPOSE.get(orientation)
+            upright = image.transpose(method) if method is not None else image
+            preview = None
+            if self.preview_edge is not None:
+                preview = _webp(upright, self.preview_quality)
+                upright.thumbnail(
+                    (self.thumbnail_edge, self.thumbnail_edge),
+                    Image.Resampling.LANCZOS,
+                )
+            thumbnail = _webp(upright, self.thumbnail_quality)
+        except _DECODE_ERRORS as error:
+            raise self._refusal(error) from error
+        finally:
+            image.close()
         return DecodedPhoto(
             PHOTO_FORMATS[image_format], width, height, thumbnail, preview, exif
         )
@@ -423,6 +462,7 @@ class PhotoDecoder:
             quality *= 2
         return max(budget, quality)
 
+    @_on_the_decode_thread
     def portrait(
         self,
         data: bytes,
@@ -441,63 +481,62 @@ class PhotoDecoder:
         # OverflowError out of the call instead of the refusal.
         if not all(math.isfinite(side) for side in (crop.x, crop.y, crop.w, crop.h)):
             raise self.refuse()
-        with _DECODE_SLOT:
-            image, image_format = self.open(data)
-            try:
-                limit = self.max_decoded_pixels[image_format]
-                self._check_budget(image, image_format, data)
-                # Only a JPEG decodes at a reduced scale; any other format is
-                # held to the budget on its declared size before the EXIF is
-                # read, since a PNG's getexif() decodes every pixel.
-                if image_format != "JPEG" and image.width * image.height > limit:
-                    raise self.refuse()
-                orientation = _orientation(image)
-                stored_w, stored_h = image.size
-                turned = orientation in {5, 6, 7, 8}
-                upright_w = stored_h if turned else stored_w
-                if fit is not None:
-                    crop = fit(crop, upright_w, stored_w if turned else stored_h)
-                side = max(1.0, crop.w * upright_w)
-                reduction = self._portrait_reduction(stored_w * stored_h, side, image_format)
-                if reduction > 1:
-                    image.draft(
-                        "RGB",
-                        (math.ceil(stored_w / reduction), math.ceil(stored_h / reduction)),
-                    )
-                if image.width * image.height > limit:
-                    raise self.refuse()
-                w, h = image.size
-                uw, uh = (h, w) if turned else (w, h)
-                box = (
-                    crop.x * uw,
-                    crop.y * uh,
-                    (crop.x + crop.w) * uw,
-                    (crop.y + crop.h) * uh,
+        image, image_format = self.open(data)
+        try:
+            limit = self.max_decoded_pixels[image_format]
+            self._check_budget(image, image_format, data)
+            # Only a JPEG decodes at a reduced scale; any other format is
+            # held to the budget on its declared size before the EXIF is
+            # read, since a PNG's getexif() decodes every pixel.
+            if image_format != "JPEG" and image.width * image.height > limit:
+                raise self.refuse()
+            orientation = _orientation(image)
+            stored_w, stored_h = image.size
+            turned = orientation in {5, 6, 7, 8}
+            upright_w = stored_h if turned else stored_w
+            if fit is not None:
+                crop = fit(crop, upright_w, stored_w if turned else stored_h)
+            side = max(1.0, crop.w * upright_w)
+            reduction = self._portrait_reduction(stored_w * stored_h, side, image_format)
+            if reduction > 1:
+                image.draft(
+                    "RGB",
+                    (math.ceil(stored_w / reduction), math.ceil(stored_h / reduction)),
                 )
-                mapping = _UPRIGHT_TO_STORED.get(orientation, _UPRIGHT_TO_STORED[1])
-                corners = [
-                    mapping(u, v, w, h) for u in (box[0], box[2]) for v in (box[1], box[3])
-                ]
-                stored_box = (
-                    max(0, round(min(x for x, _ in corners))),
-                    max(0, round(min(y for _, y in corners))),
-                    min(w, round(max(x for x, _ in corners))),
-                    min(h, round(max(y for _, y in corners))),
-                )
-                if stored_box[2] <= stored_box[0] or stored_box[3] <= stored_box[1]:
-                    raise self.refuse()
-                piece = image.crop(stored_box)
-                method = _TRANSPOSE.get(orientation)
-                if method is not None:
-                    piece = piece.transpose(method)
-                square = piece.resize(
-                    (self.portrait_edge, self.portrait_edge), Image.Resampling.LANCZOS
-                )
-                return _webp(square, self.portrait_quality)
-            except _DECODE_ERRORS as error:
-                raise self._refusal(error) from error
-            finally:
-                image.close()
+            if image.width * image.height > limit:
+                raise self.refuse()
+            w, h = image.size
+            uw, uh = (h, w) if turned else (w, h)
+            box = (
+                crop.x * uw,
+                crop.y * uh,
+                (crop.x + crop.w) * uw,
+                (crop.y + crop.h) * uh,
+            )
+            mapping = _UPRIGHT_TO_STORED.get(orientation, _UPRIGHT_TO_STORED[1])
+            corners = [
+                mapping(u, v, w, h) for u in (box[0], box[2]) for v in (box[1], box[3])
+            ]
+            stored_box = (
+                max(0, round(min(x for x, _ in corners))),
+                max(0, round(min(y for _, y in corners))),
+                min(w, round(max(x for x, _ in corners))),
+                min(h, round(max(y for _, y in corners))),
+            )
+            if stored_box[2] <= stored_box[0] or stored_box[3] <= stored_box[1]:
+                raise self.refuse()
+            piece = image.crop(stored_box)
+            method = _TRANSPOSE.get(orientation)
+            if method is not None:
+                piece = piece.transpose(method)
+            square = piece.resize(
+                (self.portrait_edge, self.portrait_edge), Image.Resampling.LANCZOS
+            )
+            return _webp(square, self.portrait_quality)
+        except _DECODE_ERRORS as error:
+            raise self._refusal(error) from error
+        finally:
+            image.close()
 
 
 __all__ = [

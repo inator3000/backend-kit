@@ -509,7 +509,8 @@ square = decoder.portrait(upload, Crop(x=0.1, y=0.1, w=0.2, h=0.25))
   `DiskSpaceGuard` on the root with `DISK_RESERVE_BYTES`.
 - **`PhotoDecoder`** judges a file by its bytes (JPEG, PNG, WebP, AVIF; a JPEG
   with an MP index is a JPEG) and decodes it within a budget for a 1 GiB
-  container: one decode at a time per process, a per-format pixel budget
+  container: one decode at a time per process, on a thread of its own (the
+  caller waits), a per-format pixel budget
   (`MAX_DECODED_PIXELS`: 40 MP JPEG/PNG, 16 MP WebP/AVIF), JPEG `draft`
   decoding at a reduced scale with the budget on the declared size for a
   JPEG whose first scan carries fewer components than the frame

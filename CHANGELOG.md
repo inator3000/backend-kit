@@ -3,6 +3,20 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+### Fixed
+
+- Any signed-in account could stop an application in a 1 GiB container with
+  five small pictures sent at once (a 165 KB PNG of 6300 x 6300, one colour).
+  They were decoded one after the other, but each on the thread of its own
+  request, and the allocator keeps freed memory per thread, so the memory of
+  every picture stayed. `PhotoDecoder.decode` and `PhotoDecoder.portrait`
+  now run on one thread kept for them, whichever thread calls; the caller
+  waits as before. This covers account and workspace pictures and every
+  application that decodes with `PhotoDecoder`. Nothing has to be changed or
+  set.
+
 ## 2.38.2 — 2026-12-26
 
 A patch release with two fixes. No migration. The document of the single

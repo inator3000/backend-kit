@@ -8,6 +8,8 @@ this decoder the kit replaces.
 
 from __future__ import annotations
 
+import contextvars
+import os
 import subprocess
 import sys
 import textwrap
@@ -363,9 +365,9 @@ def test_a_portrait_is_held_to_the_budget_of_formats_that_cannot_scale() -> None
     _decoder().portrait(data, Crop(0, 0, 0.25, 1 / 3))
 
 
-_PEAK_MEMORY_OF_A_REFUSED_PORTRAIT = textwrap.dedent(
+_PEAK_MEMORY_TOOLS = textwrap.dedent(
     """
-    import struct, sys, zlib
+    import struct, sys, threading, zlib
     from inator_backend_kit import photos
     from inator_backend_kit.photos import Crop, PhotoDecoder
 
@@ -384,25 +386,30 @@ _PEAK_MEMORY_OF_A_REFUSED_PORTRAIT = textwrap.dedent(
     class Refused(Exception):
         pass
 
-    data = png(6000, 4000)  # 24 MP, 96 MiB as RGBA
-    budget = dict(photos.MAX_DECODED_PIXELS, PNG=1_000_000)
-    decoder = PhotoDecoder(refuse=Refused, max_decoded_pixels=budget)
-
     def peak_kib():
         with open("/proc/self/status") as status:
             for line in status:
                 if line.startswith("VmHWM:"):
                     return int(line.split()[1])
 
-    # This process's own peak, reset here: ru_maxrss would also count the
-    # peak of the pytest process it was forked from.
-    try:
-        with open("/proc/self/clear_refs", "w") as refs:
-            refs.write("5")
-    except OSError:
-        print("unsupported")
-        raise SystemExit(0)
-    before = peak_kib()
+    def reset_peak():
+        # This process's own peak, reset here: ru_maxrss would also count
+        # the peak of the pytest process it was forked from.
+        try:
+            with open("/proc/self/clear_refs", "w") as refs:
+                refs.write("5")
+        except OSError:
+            print("unsupported")
+            raise SystemExit(0)
+        return peak_kib()
+    """
+)
+_PEAK_MEMORY_OF_A_REFUSED_PORTRAIT = _PEAK_MEMORY_TOOLS + textwrap.dedent(
+    """
+    data = png(6000, 4000)  # 24 MP, 96 MiB as RGBA
+    budget = dict(photos.MAX_DECODED_PIXELS, PNG=1_000_000)
+    decoder = PhotoDecoder(refuse=Refused, max_decoded_pixels=budget)
+    before = reset_peak()
     try:
         getattr(decoder, sys.argv[1])(data, *([Crop(0.4, 0.4, 0.2, 0.2)] if sys.argv[1] == "portrait" else []))
     except Refused:
@@ -460,6 +467,108 @@ def test_one_decode_runs_at_a_time_across_decoders() -> None:
     first.join(5)
     second.join(5)
     assert order == ["first in", "first out", "second in"]
+
+
+_PEAK_MEMORY_OF_MANY_CALLERS = _PEAK_MEMORY_TOOLS + textwrap.dedent(
+    """
+    data = png(5000, 5000)  # 25 MP, 95 MiB as RGBA
+    decoder = PhotoDecoder(refuse=Refused)
+    work = {
+        "decode": lambda: decoder.decode(data),
+        "portrait": lambda: decoder.portrait(data, Crop(0, 0, 1, 1)),
+    }[sys.argv[1]]
+
+    def grown_by(callers):
+        before = reset_peak()
+        done = []
+        together = threading.Barrier(callers)
+
+        def call():
+            together.wait()
+            work()
+            done.append(1)
+            # A server's worker threads live on after a request, and with
+            # them what the allocator keeps for each.
+            together.wait()
+
+        threads = [threading.Thread(target=call) for _ in range(callers)]
+        [thread.start() for thread in threads]
+        [thread.join() for thread in threads]
+        assert len(done) == callers
+        return (peak_kib() - before) // 1024
+
+    print(grown_by(int(sys.argv[2])))
+    """
+)
+
+
+@pytest.mark.parametrize("call", ["decode", "portrait"])
+def test_photos_from_many_threads_take_the_memory_of_one(call: str) -> None:
+    # An upload decodes on whichever worker thread serves it. Five small files
+    # sent at once held five pictures' memory and stopped a 1 GiB container,
+    # although they were decoded one after the other.
+    def peak(callers: int) -> int:
+        measured = subprocess.run(
+            [sys.executable, "-c", _PEAK_MEMORY_OF_MANY_CALLERS, call, str(callers)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert measured.returncode == 0, measured.stderr[-2000:]
+        if measured.stdout.strip() == "unsupported":
+            pytest.skip("needs Linux /proc/self/clear_refs to measure the peak")
+        return int(measured.stdout.strip())
+
+    one, eight = peak(1), peak(8)
+    assert eight < one * 1.5, f"one caller took {one} MiB, eight took {eight} MiB"
+
+
+def test_photos_decode_in_a_forked_child() -> None:
+    # A server that loads the application and then forks its workers.
+    script = textwrap.dedent(
+        """
+        import os, signal, sys
+        from io import BytesIO
+        from PIL import Image
+        from inator_backend_kit.photos import PhotoDecoder
+
+        out = BytesIO()
+        Image.new("RGB", (64, 48), "red").save(out, "PNG")
+        decoder = PhotoDecoder(refuse=ValueError)
+        decoder.decode(out.getvalue())
+        child = os.fork()
+        if child == 0:
+            signal.alarm(20)
+            os._exit(0 if decoder.decode(out.getvalue()).width == 64 else 1)
+        sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
+        """
+    )
+    if not hasattr(os, "fork"):
+        pytest.skip("needs fork")
+
+    ran = subprocess.run(
+        [sys.executable, "-W", "ignore::DeprecationWarning", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert ran.returncode == 0, ran.stderr[-2000:]
+
+
+def test_the_callbacks_see_the_callers_context() -> None:
+    request = contextvars.ContextVar("request", default="none")
+    request.set("upload-7")
+    seen: list[str] = []
+
+    def fit(crop: Crop, _width: int, _height: int) -> Crop:
+        seen.append(request.get())
+        return crop
+
+    _decoder().decode(image_bytes(), read_exif=lambda _exif: seen.append(request.get()))
+    _decoder().portrait(image_bytes(), Crop(0, 0, 0.5, 0.5), fit=fit)
+
+    assert seen == ["upload-7", "upload-7"]
 
 
 def test_a_small_face_in_a_big_camera_jpeg_still_makes_a_portrait() -> None:
