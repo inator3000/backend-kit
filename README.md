@@ -967,7 +967,9 @@ and ends the stream. A quiet stream gets a `: keep-alive` comment every
 `keepalive_seconds` (15); `max_age_seconds` ends a stream so `EventSource`
 reconnects through the dependencies. A client that takes nothing of what is
 being sent for `send_timeout_seconds` (60) loses its stream, since no recheck
-runs while the server waits for it; a slow client that keeps reading stays. The
+runs while the server waits for it; a slow client that keeps reading stays. For
+each stream dropped this way uvicorn logs one line at ERROR, "ASGI callable
+returned without completing response.", which needs nobody's attention. The
 response carries
 `Cache-Control: no-cache` and `X-Accel-Buffering: no`.
 
@@ -1144,7 +1146,8 @@ settings. SQLite keeps its dialect-selected pool and enables foreign keys on
 every connection. What people wrote stays out of the logs by default: neither a
 failed statement's parameters nor the row PostgreSQL repeats in an error's
 `DETAIL` is in the error's text (`EngineConfig(hide_parameters=False)` shows
-both). The constraint, the column and the SQLSTATE stay readable.
+both). The constraint, the column and the SQLSTATE stay readable. A failed
+migration's error, and the secret commands', are the same.
 Pass `session_class=...` when an application needs an `AsyncSession` subclass,
 and call `await database.dispose()` during application shutdown.
 

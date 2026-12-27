@@ -16,12 +16,15 @@ gets both with the version.
   `event_stream` now drops a stream whose client takes nothing for
   `send_timeout_seconds` (new, 60; `None` waits as before) and closes its
   frames. A long event goes out in pieces of 16 KiB, each with that limit, so a
-  slow client that keeps reading stays.
+  slow client that keeps reading stays. uvicorn logs "ASGI callable returned
+  without completing response." at ERROR for each stream dropped this way.
 - A row PostgreSQL refused was written to the server log with its values.
   `hide_parameters` hid the statement's, but the error's `DETAIL` repeats the row
   ("Failing row contains (...)", "Key (email)=(...) already exists"). An engine
   made by `create_async_session_bundle` now leaves that part out of the error,
-  unless it was made with `EngineConfig(hide_parameters=False)`. The message,
+  unless it was made with `EngineConfig(hide_parameters=False)`; so do the
+  migrations (which now hide the parameters as well) and the commands on stored
+  secrets. The message,
   the constraint, the column and the SQLSTATE stay. An application that reads
   the driver's `detail` itself no longer finds it.
 

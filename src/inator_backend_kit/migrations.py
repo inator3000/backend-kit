@@ -27,6 +27,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
+from ._refused_rows import hide_refused_rows
 from .database import ssl_mode_option
 from .database_locale import (
     case_folding_refusal,
@@ -454,9 +455,14 @@ class AlembicMigrationRuntime:
         return schema_at_head
 
     def _create_engine(self) -> sa.Engine:
-        engine = sa.create_engine(self.sync_database_url, poolclass=sa.pool.NullPool)
-        if getattr(getattr(engine, "dialect", None), "name", None) == "sqlite":
+        engine = sa.create_engine(
+            self.sync_database_url, poolclass=sa.pool.NullPool, hide_parameters=True
+        )
+        dialect = getattr(getattr(engine, "dialect", None), "name", None)
+        if dialect == "sqlite":
             _sqlite_migration_engine(engine, foreign_keys=self.sqlite_foreign_keys)
+        elif dialect == "postgresql":
+            hide_refused_rows(engine)
         return engine
 
     def wait_for_database(
