@@ -279,11 +279,11 @@ def _first_gif_frame(data: bytes) -> bytes:
 def _avatar(data: bytes) -> bytes:
     # Imported here: the photos extra (Pillow) is needed only when a picture comes.
     from ..avatars import make_avatar
-    from ..photos import Crop, on_decode_thread
+    from ..photos import Crop, _on_decode_thread
 
-    # A GIF is decoded here, before the avatar decoder: in the same turn and
-    # on the same thread as every other picture.
-    frame = on_decode_thread(_first_gif_frame)(data)
+    # A GIF is decoded here, before the avatar decoder, but on the same thread
+    # as every other picture.
+    frame = _on_decode_thread(_first_gif_frame)(data)
     return make_avatar(frame, Crop(0.0, 0.0, 1.0, 1.0))
 
 
