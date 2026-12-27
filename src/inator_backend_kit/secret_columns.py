@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING, Any
 import sqlalchemy as sa
 from sqlalchemy.types import Text, TypeDecorator
 
-from ._refused_rows import hide_refused_rows
 from .secret_storage import (
     Keyring,
     SecretStorageError,
@@ -426,7 +425,6 @@ def _process_database(
     engine = sa.create_engine(
         resolve_sync_database_url(database_url), hide_parameters=True, echo=False
     )
-    hide_refused_rows(engine)
     try:
         with engine.begin() as connection:
             secret_columns = columns()

@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import URL, make_url, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -29,6 +31,7 @@ from inator_backend_kit import (
     create_async_session_bundle,
     is_unique_violation,
 )
+from inator_backend_kit.migrations import resolve_sync_database_url
 
 POSTGRES_URL = os.environ.get("INATOR_BACKEND_KIT_TEST_POSTGRES_URL", "")
 
@@ -98,11 +101,9 @@ async def test_an_application_that_shows_parameters_sees_the_row() -> None:
 
 
 ENV = """
-from alembic import context
+from inator_backend_kit.migrations import run_alembic_env
 
-context.configure(connection=context.config.attributes["connection"])
-with context.begin_transaction():
-    context.run_migrations()
+run_alembic_env(target_metadata=None)
 """
 MIGRATION = """
 from alembic import op
@@ -116,11 +117,18 @@ depends_on = None
 
 def upgrade():
     op.execute("CREATE TABLE notes (title text)")
-    op.get_bind().execute(
-        sa.text("INSERT INTO notes VALUES (:title), (:title)"), {"title": "Biopsy result"}
-    )
-    op.create_unique_constraint("one_title", "notes", ["title"])
+    insert = sa.text("INSERT INTO notes VALUES (:title)")
+    row = {"title": " ".join(["Biopsy", "result"])}
+    op.get_bind().execute(insert, row)
+    STEPS
 """
+# Refused by the rows there are, and by the row it writes (a bound parameter).
+STEPS = {
+    "constraint": """op.get_bind().execute(insert, row)
+    op.create_unique_constraint("one_title", "notes", ["title"])""",
+    "insert": """op.create_unique_constraint("one_title", "notes", ["title"])
+    op.get_bind().execute(insert, row)""",
+}
 
 
 @pytest_asyncio.fixture
@@ -141,13 +149,17 @@ async def empty_database() -> AsyncIterator[URL]:
         await server.dispose()
 
 
+@pytest.mark.parametrize("start", ["entrypoint", "alembic"])
+@pytest.mark.parametrize("step", list(STEPS))
 async def test_a_migration_refused_by_a_row_does_not_log_the_row(
-    empty_database: URL, tmp_path: Path
+    empty_database: URL, tmp_path: Path, step: str, start: str
 ) -> None:
     versions = tmp_path / "migrations" / "versions"
     versions.mkdir(parents=True)
     (tmp_path / "migrations" / "env.py").write_text(ENV)
-    (versions / "0001_one_title.py").write_text(MIGRATION)
+    (versions / "0001_one_title.py").write_text(
+        MIGRATION.replace("STEPS", STEPS[step])
+    )
     (tmp_path / "alembic.ini").write_text(
         "[alembic]\nscript_location = %(here)s/migrations\n"
     )
@@ -158,8 +170,18 @@ async def test_a_migration_refused_by_a_row_does_not_log_the_row(
             alembic_ini_path=tmp_path / "alembic.ini",
         )
     )
+
+    def by_hand() -> None:
+        config = Config(str(tmp_path / "alembic.ini"))
+        url = resolve_sync_database_url(empty_database)
+        config.set_main_option(
+            "sqlalchemy.url", url.render_as_string(hide_password=False)
+        )
+        command.upgrade(config, "head")
+
+    upgrade = runtime.upgrade if start == "entrypoint" else by_hand
     with pytest.raises(IntegrityError) as failure:
-        await asyncio.to_thread(runtime.upgrade)
+        await asyncio.to_thread(upgrade)
     logged = _logged(failure.value)
     assert "Biopsy" not in logged
     assert "one_title" in logged

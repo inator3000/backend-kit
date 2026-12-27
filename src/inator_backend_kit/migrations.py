@@ -884,7 +884,10 @@ def run_alembic_env(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=sa.pool.NullPool,
+        hide_parameters=True,
     )
+    if engine.dialect.name == "postgresql":
+        hide_refused_rows(engine)
     if engine.dialect.name == "sqlite":
         _sqlite_migration_engine(engine, foreign_keys=sqlite_foreign_keys)
         # Alembic treats SQLite DDL as non-transactional and commits after

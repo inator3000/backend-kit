@@ -23,8 +23,7 @@ gets both with the version.
   ("Failing row contains (...)", "Key (email)=(...) already exists"). An engine
   made by `create_async_session_bundle` now leaves that part out of the error,
   unless it was made with `EngineConfig(hide_parameters=False)`; so do the
-  migrations (which now hide the parameters as well) and the commands on stored
-  secrets. The message,
+  migrations, which now hide the parameters as well. The message,
   the constraint, the column and the SQLSTATE stay. An application that reads
   the driver's `detail` itself no longer finds it.
 

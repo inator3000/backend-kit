@@ -28,7 +28,6 @@ import sqlalchemy as sa
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
-from ._refused_rows import hide_refused_rows
 from .migrations import (
     MigrationRuntimeConfig,
     _sqlite_migration_engine,
@@ -459,7 +458,6 @@ def run_secrets_reset(
             poolclass=sa.pool.NullPool,
             hide_parameters=True,
         )
-        hide_refused_rows(engine)
         if engine.dialect.name == "sqlite":
             _sqlite_migration_engine(engine, foreign_keys=True)
         keyring, reason = _keyring_or_reason(path, storage_format)

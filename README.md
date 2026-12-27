@@ -1147,7 +1147,7 @@ every connection. What people wrote stays out of the logs by default: neither a
 failed statement's parameters nor the row PostgreSQL repeats in an error's
 `DETAIL` is in the error's text (`EngineConfig(hide_parameters=False)` shows
 both). The constraint, the column and the SQLSTATE stay readable. A failed
-migration's error, and the secret commands', are the same.
+migration's error is the same.
 Pass `session_class=...` when an application needs an `AsyncSession` subclass,
 and call `await database.dispose()` during application shutdown.
 
