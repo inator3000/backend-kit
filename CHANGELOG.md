@@ -3,7 +3,7 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 2.38.3 — 2026-12-27
 
 ### Fixed
 
