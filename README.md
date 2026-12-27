@@ -965,7 +965,10 @@ A route's dependencies authorize an event stream once, when it opens.
 one `revoked` event (`{"reason": "access_revoked"}` unless `revoked_data=`)
 and ends the stream. A quiet stream gets a `: keep-alive` comment every
 `keepalive_seconds` (15); `max_age_seconds` ends a stream so `EventSource`
-reconnects through the dependencies. The response carries
+reconnects through the dependencies. A client that takes nothing of what is
+being sent for `send_timeout_seconds` (60) loses its stream, since no recheck
+runs while the server waits for it; a slow client that keeps reading stays. The
+response carries
 `Cache-Control: no-cache` and `X-Accel-Buffering: no`.
 
 ```python

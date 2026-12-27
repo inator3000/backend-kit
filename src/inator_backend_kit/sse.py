@@ -9,6 +9,10 @@ ends. In between, a comment line every ``keepalive_seconds`` keeps proxies
 from closing a quiet stream, and ``max_age_seconds`` can end a stream so the
 browser's ``EventSource`` reconnects through the route's dependencies again.
 
+A client that stops reading stops the stream too: the server waits for it with
+an event half sent, and no recheck runs meanwhile. ``send_timeout_seconds``
+bounds that wait, after which the stream is dropped and ``frames`` is closed.
+
 The stream ends when ``frames`` ends; a disconnected client or a server
 shutdown cancels it (run the server with :func:`serve_app` so shutdown does
 not wait for it).
@@ -25,6 +29,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from starlette.responses import StreamingResponse
+from starlette.types import Message, Send
 
 _logger = logging.getLogger(__name__)
 
@@ -35,6 +40,10 @@ REVOKED_EVENT = "revoked"
 """The event an ended authorization sends before the stream closes."""
 
 KEEPALIVE_FRAME = ": keep-alive\n\n"
+
+# The time limit is for one piece, not for a whole event: a slow client that
+# keeps reading gets a long event through, however long that takes in all.
+_SEND_PIECE_BYTES = 16 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +83,50 @@ def _positive(name: str, value: float | None) -> None:
         raise ValueError(f"{name} must be a positive number of seconds or None")
 
 
+class _ClientStoppedReading(Exception):
+    pass
+
+
+class _EventStreamResponse(StreamingResponse):
+    """A streaming response that gives up on a client that takes nothing."""
+
+    send_timeout_seconds: float | None = None
+
+    async def stream_response(self, send: Send) -> None:
+        async def deliver(message: Message) -> None:
+            limit = asyncio.timeout(self.send_timeout_seconds)
+            try:
+                async with limit:
+                    await send(message)
+            except TimeoutError:
+                # The server's own TimeoutError is a lost connection, not ours.
+                if limit.expired():
+                    raise _ClientStoppedReading from None
+                raise
+
+        async def send_in_pieces(message: Message) -> None:
+            body = message.get("body", b"")
+            while len(body) > _SEND_PIECE_BYTES:
+                await deliver(
+                    {**message, "body": body[:_SEND_PIECE_BYTES], "more_body": True}
+                )
+                body = body[_SEND_PIECE_BYTES:]
+            await deliver({**message, "body": body} if "body" in message else message)
+
+        try:
+            await super().stream_response(send_in_pieces)
+        except _ClientStoppedReading:
+            # Returning with the body unfinished makes the server close the
+            # connection; another message would wait behind the same client.
+            _logger.info(
+                "An event stream's client took nothing for %g seconds; closing it",
+                self.send_timeout_seconds,
+            )
+            close = getattr(self.body_iterator, "aclose", None)
+            if close is not None:
+                await close()
+
+
 def event_stream(
     frames: AsyncIterable[ServerSentEvent | str],
     *,
@@ -81,6 +134,7 @@ def event_stream(
     recheck_seconds: float = 60.0,
     keepalive_seconds: float | None = 15.0,
     max_age_seconds: float | None = None,
+    send_timeout_seconds: float | None = 60.0,
     revoked_data: Any = None,
     headers: dict[str, str] | None = None,
 ) -> StreamingResponse:
@@ -91,18 +145,21 @@ def event_stream(
     open across a ``yield``. ``recheck`` is required
     on purpose: pass ``None`` only for a stream with nothing to protect. It
     runs outside the request's dependencies, so it opens its own database
-    session. ``revoked_data`` is the ``revoked`` event's data (default
+    session. ``send_timeout_seconds`` is how long the client may take nothing
+    of what is being sent before the stream is dropped (``None``: forever); a
+    slow client that keeps reading stays. ``revoked_data`` is the ``revoked`` event's data (default
     ``{"reason": "access_revoked"}``).
     """
 
     _positive("recheck_seconds", recheck_seconds)
     _positive("keepalive_seconds", keepalive_seconds)
     _positive("max_age_seconds", max_age_seconds)
+    _positive("send_timeout_seconds", send_timeout_seconds)
     revoked = ServerSentEvent(
         {"reason": "access_revoked"} if revoked_data is None else revoked_data,
         event=REVOKED_EVENT,
     ).encode()
-    return StreamingResponse(
+    response = _EventStreamResponse(
         _stream(
             frames,
             recheck=recheck,
@@ -114,6 +171,8 @@ def event_stream(
         media_type="text/event-stream",
         headers={**SSE_HEADERS, **(headers or {})},
     )
+    response.send_timeout_seconds = send_timeout_seconds
+    return response
 
 
 async def _still_allowed(recheck: AccessRecheck) -> bool:

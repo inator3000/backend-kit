@@ -125,5 +125,79 @@ async def test_the_stream_ends_with_its_frames() -> None:
 def test_timings_must_be_positive() -> None:
     with pytest.raises(ValueError, match="recheck_seconds"):
         event_stream(_forever(), recheck=None, recheck_seconds=0)
+    with pytest.raises(ValueError, match="send_timeout_seconds"):
+        event_stream(_forever(), recheck=None, send_timeout_seconds=0)
     with pytest.raises(ValueError, match="event must be one line"):
         ServerSentEvent("x", event="a\nb").encode()
+
+
+class _Client:
+    """The ASGI side of a client: ``take`` returns once it has read one message."""
+
+    def __init__(self, take) -> None:
+        self.take = take
+        self.body: list[bytes] = []
+        self.finished = False
+
+    async def send(self, message) -> None:
+        if message["type"] != "http.response.body":
+            return
+        await self.take(message)
+        self.body.append(message["body"])
+        self.finished = not message.get("more_body", False)
+
+    async def receive(self):
+        await asyncio.Event().wait()
+
+    async def open(self, response) -> None:
+        scope = {"type": "http", "asgi": {"spec_version": "2.3"}}
+        await response(scope, self.receive, self.send)
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_stops_reading_gives_its_stream_back() -> None:
+    closed: list[str] = []
+    checks = 0
+
+    async def frames():
+        try:
+            while True:
+                yield "x"
+        finally:
+            closed.append("frames closed")
+
+    async def signed_out() -> bool:
+        nonlocal checks
+        checks += 1
+        return False
+
+    async def never(_message) -> None:
+        await asyncio.Event().wait()
+
+    client = _Client(never)
+    response = event_stream(
+        frames(), recheck=signed_out, recheck_seconds=0.01, send_timeout_seconds=0.05
+    )
+    await asyncio.wait_for(client.open(response), timeout=5)
+    # What the frames held (a stream slot) is free once the response returns.
+    assert closed == ["frames closed"]
+    assert not client.finished
+    assert checks == 0
+
+
+@pytest.mark.asyncio
+async def test_a_slow_client_that_reads_gets_the_whole_of_a_long_event() -> None:
+    long = "x" * 200_000
+
+    async def frames():
+        yield long
+
+    async def slowly(message) -> None:
+        # So slow that the event takes several times the limit.
+        await asyncio.sleep(len(message["body"]) / 1_000_000)
+
+    client = _Client(slowly)
+    response = event_stream(frames(), recheck=None, send_timeout_seconds=0.08)
+    await asyncio.wait_for(client.open(response), timeout=10)
+    assert client.finished
+    assert b"".join(client.body).decode() == f"data: {long}\n\n"
