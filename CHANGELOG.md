@@ -3,6 +3,28 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 2.39.0 — 2026-12-27
+
+A minor release with two fixes. No migration, no new setting; an application
+gets both with the version.
+
+### Fixed
+
+- An event stream whose client stopped reading was never checked again: the
+  server waited for that client for as long as its connection stood, so after a
+  sign-out everywhere the stream still held its slot, and a new one was refused.
+  `event_stream` now drops a stream whose client takes nothing for
+  `send_timeout_seconds` (new, 60; `None` waits as before) and closes its
+  frames. A long event goes out in pieces of 16 KiB, each with that limit, so a
+  slow client that keeps reading stays.
+- A row PostgreSQL refused was written to the server log with its values.
+  `hide_parameters` hid the statement's, but the error's `DETAIL` repeats the row
+  ("Failing row contains (...)", "Key (email)=(...) already exists"). An engine
+  made by `create_async_session_bundle` now leaves that part out of the error,
+  unless it was made with `EngineConfig(hide_parameters=False)`. The message,
+  the constraint, the column and the SQLSTATE stay. An application that reads
+  the driver's `detail` itself no longer finds it.
+
 ## 2.38.3 — 2026-12-27
 
 ### Fixed
