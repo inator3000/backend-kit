@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from ._refused_rows import hide_refused_rows
 from .env import env_int, env_seconds
 from .database_observability import (
     PoolPressureConfig,
@@ -41,6 +42,10 @@ class EngineConfig:
     long one pooled connection may run a query or sit idle inside an open
     transaction. ``None`` (the default) leaves the server's own setting; other
     databases ignore both.
+
+    ``hide_parameters`` keeps the values of a failed statement out of the log:
+    its parameters, and the row PostgreSQL repeats in the ``DETAIL`` of an
+    error. The constraint, the column and the SQLSTATE stay readable.
     """
 
     pool_size: int = 20
@@ -508,6 +513,8 @@ def create_async_session_bundle(
             engine_options["pool_recycle"] = resolved.pool_recycle_seconds
 
     engine = create_async_engine(url, **engine_options)
+    if resolved.hide_parameters:
+        hide_refused_rows(engine.sync_engine)
     session_settings = _postgresql_session_settings(resolved)
     if url.get_backend_name() == "postgresql" and session_settings:
         event.listen(

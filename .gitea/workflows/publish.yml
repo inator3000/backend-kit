@@ -257,6 +257,7 @@ jobs:
         tests/test_oidc_picture_postgres.py
         tests/test_engine_session_timeouts_postgres.py
         tests/test_database_busy_postgres.py
+        tests/test_refused_rows_postgres.py
         tests/test_schema_validation_postgres.py
         tests/test_schema_drift_postgres.py
         tests/test_datetimes_postgres.py

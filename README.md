@@ -1141,7 +1141,10 @@ async def get_db():
 
 Server databases receive bounded pool sizing, timeout, recycle and pre-ping
 settings. SQLite keeps its dialect-selected pool and enables foreign keys on
-every connection. SQL parameter values are hidden from engine logs by default.
+every connection. What people wrote stays out of the logs by default: neither a
+failed statement's parameters nor the row PostgreSQL repeats in an error's
+`DETAIL` is in the error's text (`EngineConfig(hide_parameters=False)` shows
+both). The constraint, the column and the SQLSTATE stay readable.
 Pass `session_class=...` when an application needs an `AsyncSession` subclass,
 and call `await database.dispose()` during application shutdown.
 
