@@ -3,7 +3,9 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
-## Unreleased
+## 2.40.0 — 2026-12-28
+
+A minor release with one optional setting. No migration, nothing to change.
 
 ### Added
 
