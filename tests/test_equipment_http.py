@@ -489,9 +489,15 @@ async def test_a_limit_for_connection_tests_leaves_the_other_writes_alone(path: 
         assert refused.status_code == 429
         assert checked == ["writer", "limit"]
 
+        checked.clear()
         assert (await client.get("/api/equipment")).status_code == 200
+        assert checked == []
+        renamed = {"name": "Kitchen", "config": {"host": "coffee.local"}}
+        updated = await client.put(f"/api/equipment/{equipment_id}", json=renamed)
+        assert updated.status_code == 200
+        assert checked == ["writer"]
         assert (await client.delete(f"/api/equipment/{equipment_id}")).status_code == 204
-    assert checked == ["writer", "limit", "writer"]
+        assert checked == ["writer", "writer"]
 
 
 @pytest.mark.asyncio
