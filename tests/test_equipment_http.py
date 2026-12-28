@@ -19,7 +19,7 @@ from uuid import UUID
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 from inator_backend_kit.equipment import (
     EQUIPMENT_ERROR_CATALOG,
@@ -195,7 +195,7 @@ class MemoryUnitOfWork:
 
 
 class Harness:
-    def __init__(self, *, may_change_secrets: bool = True) -> None:
+    def __init__(self, *, may_change_secrets: bool = True, **settings: Any) -> None:
         self.provider = CoffeeProvider()
         self.registry = ProviderRegistry([self.provider, ManualProvider()])
         self.store = MemoryStore()
@@ -223,6 +223,7 @@ class Harness:
                     on_change=on_change,
                     test_timeout_seconds=0.5,
                     stream_refresh_seconds=0.05,
+                    **settings,
                 ),
                 prefix="/api/equipment",
             )
@@ -462,6 +463,35 @@ async def test_an_unknown_provider_and_missing_equipment_are_refused(harness: Ha
     for answer in (got, put, deleted, tested, diagnostics, stream):
         assert answer.status_code == 404
         assert answer.json()["detail"]["code"] == "equipment.not_found"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/api/equipment/test", "/api/equipment/{id}/test"])
+async def test_a_limit_for_connection_tests_leaves_the_other_writes_alone(path: str) -> None:
+    checked: list[str] = []
+
+    def writer() -> None:
+        checked.append("writer")
+
+    def limit() -> None:
+        checked.append("limit")
+        raise HTTPException(status_code=429, detail="Too many connection tests")
+
+    harness = Harness(write_dependencies=[writer], test_dependencies=[limit])
+    async with harness.client() as client:
+        created = await client.post("/api/equipment", json=coffee())
+        assert created.status_code == 201
+        assert checked == ["writer"]
+        equipment_id = created.json()["id"]
+        checked.clear()
+
+        refused = await client.post(path.format(id=equipment_id), json=coffee())
+        assert refused.status_code == 429
+        assert checked == ["writer", "limit"]
+
+        assert (await client.get("/api/equipment")).status_code == 200
+        assert (await client.delete(f"/api/equipment/{equipment_id}")).status_code == 204
+    assert checked == ["writer", "limit", "writer"]
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,15 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## Unreleased
+
+### Added
+
+- `EquipmentRouterConfig(test_dependencies=...)`: dependencies of the two
+  connection tests alone, after `read_dependencies` and `write_dependencies`.
+  A test connects to a device on the network, so an application may allow fewer
+  of them, such as a few a minute. Empty by default.
+
 ## 2.39.0 — 2026-12-27
 
 A minor release with two fixes. No migration, no new setting; an application

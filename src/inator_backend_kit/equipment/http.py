@@ -209,6 +209,9 @@ class EquipmentRouterConfig:
     read_dependencies: dependencies of every route (authentication, workspace).
     write_dependencies:
                        dependencies of create, update, delete and both tests.
+    test_dependencies: dependencies of both tests alone, after the others: a test
+                       connects to a device on the network, so an application may
+                       allow fewer of them (a rate limit).
     may_change_secrets:
                        FastAPI dependency answering whether the caller may set,
                        remove or re-point stored secrets; everyone may by default.
@@ -230,6 +233,7 @@ class EquipmentRouterConfig:
     stream_refresh_seconds: float = 10.0
     stream_recheck_seconds: float = 60.0
     stream_max_age_seconds: float | None = None
+    test_dependencies: Sequence[Callable[..., Any]] = ()
 
 
 def _responses(*codes: str) -> dict[int | str, dict[str, Any]]:
@@ -260,6 +264,7 @@ def create_equipment_router(
         dependencies=[Depends(dependency) for dependency in cfg.read_dependencies],
     )
     writes = [Depends(dependency) for dependency in cfg.write_dependencies]
+    tests = [*writes, *(Depends(dependency) for dependency in cfg.test_dependencies)]
 
     def service(unit_of_work: Any = Depends(cfg.get_unit_of_work)) -> EquipmentService:
         return EquipmentService(
@@ -282,7 +287,7 @@ def create_equipment_router(
     @router.post(
         "/test",
         response_model=ConnectionTestOut,
-        dependencies=writes,
+        dependencies=tests,
         responses=_responses(
             EQUIPMENT_PROVIDER_UNKNOWN,
             EQUIPMENT_CONFIG_INVALID,
@@ -372,7 +377,7 @@ def create_equipment_router(
     @router.post(
         "/{equipment_id}/test",
         response_model=ConnectionTestOut,
-        dependencies=writes,
+        dependencies=tests,
         responses=_responses(
             EQUIPMENT_NOT_FOUND, EQUIPMENT_PROVIDER_UNAVAILABLE, EQUIPMENT_TEST_UNSUPPORTED
         ),

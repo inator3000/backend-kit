@@ -229,8 +229,10 @@ body `{"detail": {"code", "message", "params"?}}`, rendered by the routes from
 | `GET /equipment/status/events` | | SSE, event `status`, data `{items: [{id, state}]}` |
 
 `read_dependencies` guard every route; `write_dependencies` also guard
-create, update, delete and both tests. The provider of stored equipment
-cannot change (create new equipment instead).
+create, update, delete and both tests; `test_dependencies` guard the two
+tests alone, after the others (a rate limit, since a test connects to a
+device). The provider of stored equipment cannot change (create new equipment
+instead).
 
 ```text
 ProviderManifest {
