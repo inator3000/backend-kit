@@ -3,6 +3,24 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 2.41.0 — 2026-12-28
+
+A minor release with one addition. No migration; nothing changes for a route
+that does not use it.
+
+### Added
+
+- `stream_request_body(request, held_bytes=...)`: reads the raw body of a route
+  that writes it to disk as it arrives. Since 2.38.0 such a body counted with
+  its whole size as held in memory, so while an import of more than about
+  100 MB arrived, and until its request ended, other uploads and large saves
+  waited and were refused with 503 after 30 s. Read this way it counts with
+  what the route really keeps, 4 MiB by default. An application with such a
+  route replaces `request.stream()` there. It works only inside the handler,
+  after the sign-in was checked, and only for a body not read before; the
+  route's size limit and the timeouts stay.
+  See the README, "Request-body limits".
+
 ## 2.40.0 — 2026-12-28
 
 A minor release with one optional setting. No migration, nothing to change.

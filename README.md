@@ -236,6 +236,9 @@ No Starlette or multipart internals are patched.
     follows what really arrives.
   - A body larger than a whole budget is let through alone. That one body is
     then the only bound, so keep a route's own cap near what it needs.
+  - A route that writes a large body to disk as it arrives reads it with
+    `stream_request_body(request)` (below). It then counts with what the route
+    keeps in memory, not with its size.
   - `multipart/form-data` counts toward the bytes only; Starlette reads it
     piece by piece. A route that calls `request.json()` itself should refuse
     other content types first.
@@ -303,6 +306,36 @@ async def upload_photo(request: Request, ...):
     finally:
         await form.close()
 ```
+
+A route that takes a large file as its raw body and writes it to disk as it
+arrives reads it with `stream_request_body`. With `request.stream()` the body
+counts with its whole size, because the kit cannot see what becomes of it, so
+while a 1 GiB import arrives and is read, every other large body waits and is
+refused with 503 after 30 s.
+
+```python
+from inator_backend_kit import stream_request_body
+
+
+@router.post("/imports")
+@request_body_limit(1024 * MiB)
+async def upload_import(request: Request, user: User = Depends(get_current_user)):
+    async for piece in stream_request_body(request):
+        ...  # collect 1 MiB, write it to disk
+```
+
+The body counts with at most `held_bytes` (default 4 MiB) in `max_held_bytes`
+and not at all in `max_parsed_bytes`, until the request ends. `held_bytes` is
+what the route keeps at its peak, copies included; the default suits one that
+collects 1 MiB before each write. With the default budgets some thirty such
+uploads run at once, and more wait for their turn. The route's cap, the
+timeouts and the 408 for a body that stopped while others wait stay.
+
+It is a call and not a marker so that it holds only once the dependencies have
+let the request in, and only for a body nobody has read before: on a route
+with a body parameter, which FastAPI reads whole before the sign-in is checked,
+it changes nothing. A route that keeps the body or parses it in memory uses
+`request.body()`; a multipart form with files counts in full as before.
 
 ### Refusals in the OpenAPI document
 
@@ -671,6 +704,7 @@ return stored_file_response(
 | `DeliveryConfig` / `production_spa_delivery` | opt-in gzip, cache and browser headers |
 | `inator_spa_delivery` | canonical Inator CSP, Permissions-Policy, HSTS and delivery |
 | `RequestBodyLimits` / `request_body_limit` | default-on 413/408/503 request-body caps and shared memory budgets, enforced before parsing and auth |
+| `stream_request_body` | reads a raw body a route writes to disk as it arrives; it counts in the shared budget with what the route keeps in memory |
 | `read_multipart_form` | parses a route's own multipart form, keeping the 413/408 instead of calling it a malformed form |
 | `OutboundTargetPolicy` | refuses loopback, private, link-local, metadata and other internal targets for user-supplied URLs and hosts (SSRF) |
 | `outbound_policy_from_env` / `ntfy_policy_from_env` | an `OutboundTargetPolicy` an operator widens with `<PREFIX>_ALLOWED_NETWORKS`, narrows with `<PREFIX>_BLOCKED_NETWORKS` (NTFY for ntfy topic URLs) |

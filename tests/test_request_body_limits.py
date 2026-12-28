@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import tracemalloc
 from collections.abc import AsyncIterator
@@ -34,6 +35,7 @@ from inator_backend_kit.request_body_limits import (
     install_request_body_limits,
     read_multipart_form,
     request_body_limit,
+    stream_request_body,
 )
 from inator_backend_kit.testing import asgi_client
 from starlette.types import Message, Receive, Scope, Send
@@ -875,6 +877,7 @@ LARGE = 200 * 1024
 # 1.5 bytes a value: the densest JSON, some 14 MB by the kit's estimate.
 DENSE = b"[" + b"{}," * (LARGE // 3) + b"{}]"
 DENSE_COST = parsed_json_bytes(len(DENSE), json_value_bound(DENSE))
+STREAM_HOLDS = 50_000
 
 
 class Held:
@@ -904,6 +907,20 @@ class Held:
         @request_body_limit(16 * MiB)
         async def take_raw(request: Request) -> dict[str, bool]:
             await request.body()
+            return await stay()
+
+        @app.post("/stream")
+        @request_body_limit(16 * MiB)
+        async def take_stream(request: Request) -> dict[str, bool]:
+            async for _ in stream_request_body(request, held_bytes=STREAM_HOLDS):
+                pass
+            return await stay()
+
+        @app.post("/read-before-stream")
+        @request_body_limit(16 * MiB)
+        async def take_read(request: Request, payload: Any = Body()) -> dict[str, bool]:
+            async for _ in stream_request_body(request, held_bytes=STREAM_HOLDS):
+                pass
             return await stay()
 
         @app.post("/form")
@@ -1391,6 +1408,168 @@ async def test_a_share_granted_to_a_request_cancelled_in_the_same_turn_comes_bac
 
     assert waiting.cancelled()
     assert pool.used == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True])
+async def test_a_streamed_body_leaves_room_for_the_others(chunked: bool) -> None:
+    held = Held(
+        max_held_bytes=2 * LARGE,
+        max_parsed_bytes=DENSE_COST + parsed_json_bytes(LARGE, 0),
+        wait_seconds=0.2,
+    )
+    large = DENSE * 10
+    held.post("/stream", _chunked(large) if chunked else large, "application/zip")
+    await held.settle(1)
+
+    # Neither its bytes nor what they would parse into are in the way.
+    held.post("/raw", b"x" * LARGE, "text/plain")
+    held.post("/json", DENSE)
+    await held.settle(3)
+
+    assert await held.finish() == [200] * 3
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_body_leaves_room_while_it_arrives() -> None:
+    held = Held(max_held_bytes=2 * LARGE, wait_seconds=0.2)
+    held.release.set()
+    rest = asyncio.Event()
+
+    async def upload() -> AsyncIterator[bytes]:
+        yield b"x" * LARGE
+        await rest.wait()
+        yield b"x" * (9 * LARGE)
+
+    slow = held.post("/stream", upload(), "application/zip", declared=10 * LARGE)
+    await asyncio.sleep(0.05)
+
+    assert (await held.post("/raw", b"x" * LARGE, "text/plain")).status_code == 200
+    assert not slow.done()
+    rest.set()
+    assert (await slow).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_mounted_application_with_limits_of_its_own_can_stream_too() -> None:
+    limits = RequestBodyLimits(max_held_bytes=2 * LARGE, wait_seconds=0.2)
+    inner, outer = FastAPI(), FastAPI()
+    arrived, rest = asyncio.Event(), asyncio.Event()
+
+    @inner.post("/stream")
+    @request_body_limit(16 * MiB)
+    async def take_stream(request: Request) -> int:
+        size = 0
+        async for piece in stream_request_body(request, held_bytes=STREAM_HOLDS):
+            size += len(piece)
+            arrived.set()
+        return size
+
+    @outer.post("/raw")
+    async def take_raw(request: Request) -> int:
+        return len(await request.body())
+
+    outer.mount("/inner", inner)
+    install_request_body_limits(inner, limits)
+    install_request_body_limits(
+        outer, dataclasses.replace(limits, default_max_bytes=16 * MiB)
+    )
+
+    async def upload() -> AsyncIterator[bytes]:
+        yield b"x" * LARGE
+        await rest.wait()
+        yield b"x" * (9 * LARGE)
+
+    async with asgi_client(outer) as client:
+        slow = asyncio.create_task(client.post("/inner/stream", content=upload()))
+        await asyncio.wait_for(arrived.wait(), 5)
+
+        beside = await client.post("/raw", content=b"x" * LARGE)
+        rest.set()
+
+        assert beside.status_code == 200
+        assert (await slow).json() == 10 * LARGE
+
+
+@pytest.mark.asyncio
+async def test_streamed_bodies_are_bounded_together_by_what_each_holds() -> None:
+    held = Held(max_held_bytes=2 * STREAM_HOLDS)
+    for _ in range(6):
+        held.post("/stream", _chunked(b"x" * LARGE), "application/zip")
+
+    await held.settle(2)
+
+    assert await held.finish() == [200] * 6
+
+
+@pytest.mark.asyncio
+async def test_a_body_that_was_parsed_first_counts_in_full() -> None:
+    # A body parameter is read, whole, before the dependencies and the handler.
+    held = Held(max_parsed_bytes=DENSE_COST)
+    for _ in range(3):
+        held.post("/read-before-stream", DENSE)
+
+    await held.settle(1)
+
+    assert await held.finish() == [200] * 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declared", [False, True])
+async def test_a_streamed_body_keeps_the_cap_of_its_route(declared: bool) -> None:
+    held = Held()
+    size = 16 * MiB + 1
+    body = _chunked(b"x" * size, MiB)
+
+    refused = await held.post(
+        "/stream", body, "application/zip", declared=size if declared else None
+    )
+
+    assert refused.status_code == 413
+    assert refused.json() == _too_large(16 * MiB)
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_body_that_stopped_does_not_keep_its_room(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(limits_module, "_CONTESTED_PAUSE_SECONDS", 0.2)
+    monkeypatch.setattr(limits_module, "_CONTESTED_CHECK_SECONDS", 0.05)
+    held = Held(max_held_bytes=STREAM_HOLDS, wait_seconds=5)
+    held.release.set()
+
+    async def half() -> AsyncIterator[bytes]:
+        yield b"x" * LARGE
+        await asyncio.sleep(30)
+
+    stopped = held.post("/stream", half(), "application/zip", declared=2 * LARGE)
+    await asyncio.sleep(0.05)
+    whole = await asyncio.wait_for(held.post("/stream", b"x" * LARGE, "a/b"), 5)
+
+    assert whole.status_code == 200
+    assert (await stopped).status_code == 408
+
+
+@pytest.mark.asyncio
+async def test_a_body_is_streamed_without_the_limits_too() -> None:
+    app = FastAPI()
+
+    @app.post("/stream")
+    async def take(request: Request) -> int:
+        return sum([len(piece) async for piece in stream_request_body(request)])
+
+    async with asgi_client(app) as client:
+        assert (await client.post("/stream", content=b"x" * LARGE)).json() == LARGE
+
+
+@pytest.mark.parametrize(
+    ("value", "error"), [(0, ValueError), (True, TypeError), (1.5, TypeError)]
+)
+def test_what_a_streaming_route_holds_is_validated(
+    value: Any, error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        stream_request_body(Request({"type": "http"}), held_bytes=value)
 
 
 @pytest.mark.asyncio

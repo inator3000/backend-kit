@@ -190,6 +190,7 @@ if TYPE_CHECKING:
         install_request_body_limits,
         read_multipart_form,
         request_body_limit,
+        stream_request_body,
     )
     from .errors import (
         ApplicationError,
@@ -829,6 +830,7 @@ __all__ = [
     "install_request_body_limits",
     "read_multipart_form",
     "request_body_limit",
+    "stream_request_body",
     "AsyncDatabaseRegistry",
     "AsyncSessionBundle",
     "DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS",
@@ -1430,6 +1432,7 @@ _MODULE_EXPORTS = {
         "install_request_body_limits",
         "read_multipart_form",
         "request_body_limit",
+        "stream_request_body",
     ),
     "database": (
         "AsyncDatabaseRegistry",

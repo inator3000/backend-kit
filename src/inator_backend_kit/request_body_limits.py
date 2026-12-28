@@ -18,7 +18,9 @@ wraps ``receive``:
 
 A route that parses a multipart form itself reads it with
 :func:`read_multipart_form`, which keeps those refusals instead of taking
-them for a malformed form.
+them for a malformed form. A route that writes a large body to disk as it
+arrives reads it with :func:`stream_request_body`, and then takes part in the
+budget only with what it keeps in memory.
 
 The cap is decided on the first ``receive`` call.  By then the router has
 chosen the endpoint and recorded it in the standard ``scope["endpoint"]`` key,
@@ -31,7 +33,7 @@ including one read by middleware before routing, gets
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -56,6 +58,9 @@ DEFAULT_REQUEST_BODY_MIN_BYTES_PER_SECOND = 4096.0
 DEFAULT_REQUEST_BODY_MAX_HELD_BYTES = 128 * MiB
 DEFAULT_REQUEST_BODY_MAX_PARSED_BYTES = 128 * MiB
 DEFAULT_REQUEST_BODY_WAIT_SECONDS = 30.0
+# What a route that collects a mebibyte before each write to disk keeps at its
+# peak: the pieces, the last one over the mark, and their joined copy.
+DEFAULT_STREAMED_BODY_HELD_BYTES = 4 * MiB
 
 # A body takes a share of the budgets only past these, so a sign-in or a saved
 # form never waits for an upload or an import. The first is what the server
@@ -79,6 +84,8 @@ REQUEST_CAPACITY_BUSY = "request_capacity_busy"
 # request on HTTP/1.1.
 _CLOSE_HEADERS = {"Connection": "close"}
 _BUSY_HEADERS = {**_CLOSE_HEADERS, "Retry-After": "5"}
+
+_BODY_READING_KEY = "inator_backend_kit.body_reading"
 
 
 def _validate_max_bytes(value: object, *, name: str) -> int:
@@ -247,6 +254,15 @@ class RequestBodyRejected(HTTPException):
         )
 
 
+@dataclass(slots=True)
+class _BodyReading:
+    """How the body of one request is read, kept in its ASGI scope."""
+
+    started: bool = False
+    # Set by a route that streams its body: the most it keeps in memory.
+    held_bytes: int | None = None
+
+
 class _BodyMemory:
     """The two budgets of one application (see :class:`RequestBodyLimits`)."""
 
@@ -305,6 +321,10 @@ class _LimitedReceive:
     ) -> None:
         self._memory = memory
         self._parsed_pool = None if _is_multipart(scope) else memory.parsed
+        # Shared with a second middleware around a mounted application.
+        self._reading: _BodyReading = scope.setdefault(
+            _BODY_READING_KEY, _BodyReading()
+        )
         self._values = 0
         self._receive = receive
         self._scope = scope
@@ -348,6 +368,10 @@ class _LimitedReceive:
             )
             if allowed is not None:
                 self._read_deadline = anyio.current_time() + allowed
+            self._reading.started = True
+            if self._reading.held_bytes is not None:
+                # The route gets it in pieces; nothing parses the whole.
+                self._parsed_pool = None
 
         message = await self._receive_within_timeout()
         if message["type"] != "http.request":
@@ -359,7 +383,7 @@ class _LimitedReceive:
             raise RequestBodyRejected(413, _too_large_detail(max_bytes))
         await self._hold(max_bytes)
         if self._reserved and self._memory.held is not None:
-            arrived = self._received - _UNSHARED_BODY_BYTES
+            arrived = self._share_of(self._received)
             if arrived > self._share or not message.get("more_body", False):
                 self._share = arrived
                 self._memory.held.resize(self, arrived)
@@ -387,6 +411,13 @@ class _LimitedReceive:
         if self._memory.held is not None:
             self._memory.held.release(self)
 
+    def _share_of(self, body_bytes: int) -> int:
+        """What a body of this size counts for in the budget of held bytes."""
+
+        share = body_bytes - _UNSHARED_BODY_BYTES
+        held = self._reading.held_bytes
+        return share if held is None else min(share, held)
+
     async def _hold(self, max_bytes: int) -> None:
         """Reserve room for the whole body once it passes what is free; the
         client is not read further until there is some. All at once, so bodies
@@ -399,7 +430,7 @@ class _LimitedReceive:
         # What a client declares is only the first guess; `__call__` corrects
         # the share to the bytes that arrive.
         expected = max_bytes if self._declared_length is None else self._declared_length
-        self._share = max(expected, self._received) - _UNSHARED_BODY_BYTES
+        self._share = self._share_of(max(expected, self._received))
         started = anyio.current_time()
         if not await pool.acquire(self, self._share, timeout=self._memory.wait_seconds):
             self._body_complete = True
@@ -635,6 +666,41 @@ def install_request_body_limits(
         raise TypeError("limits must be a RequestBodyLimits instance")
     app.add_middleware(RequestBodyLimitMiddleware, limits=resolved)
     return resolved
+
+
+def stream_request_body(
+    request: Request, *, held_bytes: int = DEFAULT_STREAMED_BODY_HELD_BYTES
+) -> AsyncIterator[bytes]:
+    """Read a body in pieces, for a route that does not keep it in memory.
+
+    The bodies in flight share :attr:`RequestBodyLimits.max_held_bytes`, and a
+    body counts there with its whole size, because the kit cannot see what
+    becomes of it. A 1 GiB upload written to disk as it arrives would keep
+    every other large body waiting that way. Read through this function it
+    counts with ``held_bytes`` at most, and takes no share of
+    ``max_parsed_bytes``::
+
+        @router.post("/imports")
+        @request_body_limit(1024 * MiB)
+        async def upload(request: Request, user: User = Depends(get_user)):
+            async for piece in stream_request_body(request):
+                ...  # write it to disk
+
+    ``held_bytes`` is what the route really keeps at its peak, copies
+    included; the default suits one that collects 1 MiB before each write. A
+    route that keeps the body, or parses it in memory, uses
+    ``request.body()`` or a body parameter instead.
+
+    The route says so by reading, not with a marker, so it holds only after
+    its dependencies let the request in, and only for a body nobody has read
+    before. The route's cap, the timeouts and the wait for room stay.
+    """
+
+    _validate_max_bytes(held_bytes, name="held_bytes")
+    reading = request.scope.get(_BODY_READING_KEY)
+    if reading is not None and not reading.started:
+        reading.held_bytes = held_bytes
+    return request.stream()
 
 
 async def read_multipart_form(
