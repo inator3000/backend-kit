@@ -9,6 +9,12 @@ generated secrets) and the Compose files, starts the app, waits for
 (`inator_backend_kit.accounts`). Run again in the same directory, it shows
 the settings, keeps every secret and changes only what it is told.
 
+Use a dedicated directory for uploads. Starting the service hands ownership
+of its contents to the app. Never mount a project, a home directory or the
+root filesystem. The installer checks physical directories and accepts
+`..` only as a leading path component. The ownership handoff also refuses
+standard Compose filenames at the store root, including for manual setups.
+
 What it refuses or says before it changes anything:
 
 - an address the app would not start with: a public `http://` one (local names

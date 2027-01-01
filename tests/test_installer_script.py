@@ -668,7 +668,7 @@ def test_a_home_relative_directory_is_in_the_home_directory(
     home = tmp_path / "home"
     home.mkdir()
     for number, (typed, expected) in enumerate(
-        [("~/photos", f"{home}/photos"), ("~", str(home)), ("photos", "./photos")]
+        [("~/photos", f"{home}/photos"), ("photos", "./photos")]
     ):
         target = tmp_path / f"app{number}"
         _run(
@@ -1265,3 +1265,23 @@ def test_on_a_terminal_a_wrong_answer_is_asked_again(script: Path, tmp_path: Pat
     assert env["APP_PORT"] == "9200"
     assert env["EXAMPLE_FILES_HOST_DIR"] == f"{home}/photos"
     assert env["DATABASE_URL"] == "postgresql+asyncpg://u:p%40ss@h/db?sslmode=require"
+
+
+@pytest.mark.parametrize("choice", [".", "..", "/", "alias", "~/", "missing/..", "other-project"])
+def test_uploads_require_a_dedicated_directory(
+    script: Path, tmp_path: Path, choice: str
+) -> None:
+    target = tmp_path / "app"
+    target.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    (target / "alias").symlink_to(target)
+    project = target / "other-project"
+    project.mkdir()
+    (project / "compose.yaml").touch()
+    refused = _run(
+        script, target, *HTTPS, "--files", choice, env=_clean_env(HOME=str(home)), check=False
+    )
+    assert refused.returncode != 0
+    assert "dedicated" in refused.stderr
+    assert not (target / ".env").exists()

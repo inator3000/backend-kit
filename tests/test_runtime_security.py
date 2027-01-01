@@ -477,3 +477,21 @@ def test_runtime_identity_drop_fails_closed_on_post_transition_authority(
 def test_runtime_status_validator_requires_complete_mapping() -> None:
     with pytest.raises(RuntimeSecurityError, match="complete"):
         validate_runtime_security_status({"CapEff": 0})
+
+
+def test_a_compose_project_is_not_handed_to_the_app(tmp_path: Path) -> None:
+    (tmp_path / ".env").touch()
+    (tmp_path / "docker-compose.yml").touch()
+    changed: list[int] = []
+    with pytest.raises(RuntimeSecurityError, match="Compose"):
+        prepare_fd_pinned_ownership(
+            tmp_path,
+            target_uid=os.getuid() + 1,
+            target_gid=os.getgid(),
+            mountinfo_reader=_mountinfo_reader,
+            operations=replace(
+                system_runtime_filesystem_operations(),
+                fchown=lambda fd, uid, gid: changed.append(fd),
+            ),
+        )
+    assert not changed

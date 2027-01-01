@@ -238,6 +238,7 @@ def _prepare_directory(
     storage_name: str,
     error_factory: RuntimeSecurityErrorFactory,
     operations: RuntimeFilesystemOperations,
+    is_root: bool = False,
 ) -> tuple[int, int]:
     opened_directory = operations.fstat(directory_fd)
     _validate_storage_stat(
@@ -251,6 +252,10 @@ def _prepare_directory(
         _changed(storage_name, error_factory)
 
     names = sorted(operations.listdir(directory_fd))
+    if is_root and not {
+        "compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"
+    }.isdisjoint(names):
+        _fail(error_factory, f"{storage_name} looks like a Compose project; mount a dedicated directory")
     directories = 1
     files = 0
     for name in names:
@@ -436,7 +441,8 @@ def prepare_fd_pinned_ownership(
     accepted.  Entries are opened relative to pinned directory descriptors and
     their device/inode identities are checked before and after ownership
     changes.  Directory membership and mountinfo are checked at both ends of
-    the traversal so observed concurrent replacements fail closed.
+    the traversal so observed concurrent replacements fail closed. A standard
+    Compose file at the root indicates a mis-mounted project, not a store.
 
     The returned pair is ``(directory_count, regular_file_count)`` and includes
     the root directory.
@@ -510,6 +516,7 @@ def prepare_fd_pinned_ownership(
         )
         counts = _prepare_directory(
             root_fd,
+            is_root=True,
             root_device=opened.st_dev,
             target_uid=target_uid,
             target_gid=target_gid,

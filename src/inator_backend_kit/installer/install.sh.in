@@ -89,7 +89,8 @@ variable shown in brackets.
                        behind a reverse proxy, 0.0.0.0 for all
                        interfaces   [${OPT_PREFIX}_BIND]
   --port PORT          the host port (default $APP_DEFAULT_PORT)   [${OPT_PREFIX}_PORT]
-  --files DIR          where $APP_FILES_WHAT are kept
+  --files DIR          a dedicated directory for $APP_FILES_WHAT;
+                       the app takes ownership of its contents
                        (default $APP_FILES_DEFAULT); ~/ is your home
                        directory   [$APP_FILES_KEY]
   --database bundled   run PostgreSQL alongside the app (the default)
@@ -494,6 +495,46 @@ check_files() {
 check_path() {
 	case $1 in '' | *[:\"\'\$\\\`]* | *[[:cntrl:]]*) return 1 ;; esac
 }
+# Resolve existing directories physically, without creating the requested
+# store. Compose can clean a/.. before resolving a symlink; avoid ambiguous
+# paths by accepting .. only at the start of a relative path.
+store_path() (
+	rest=$1
+	child=
+	suffix=
+	case $rest in /*) cd / || exit 1 ;; esac
+	while [ -n "$rest" ]; do
+		part=${rest%%/*}
+		case $rest in */*) rest=${rest#*/} ;; *) rest= ;; esac
+		case $part in
+		'' | .) continue ;;
+		..) [ -z "$child" ] || exit 1 ;;
+		*) child=1 ;;
+		esac
+		if [ -n "$suffix" ]; then
+			suffix=$suffix/$part
+		elif [ -d "./$part" ]; then
+			cd -P "./$part" || exit 1
+		else
+			[ ! -e "./$part" ] && [ ! -L "./$part" ] || exit 1
+			suffix=/$part
+		fi
+	done
+	base=$(pwd -P) || exit 1
+	if [ -n "$suffix" ]; then printf '%s%s' "${base%/}" "$suffix"; else printf '%s' "$base"; fi
+)
+dedicated_store() {
+	store=$(store_path "$1") || return 1
+	case $(pwd -P)/ in "$store"/*) return 1 ;; esac
+	[ "$store" != / ] || return 1
+	if [ -n "${HOME:-}" ]; then
+		home_path=$(store_path "$HOME") || return 1
+		case $home_path/ in "$store"/*) return 1 ;; esac
+	fi
+	for marker in .env .git compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+		[ ! -e "$store/$marker" ] || return 1
+	done
+}
 # database_url_problem URL: what is wrong with it, or nothing.
 database_url_problem() {
 	case $1 in
@@ -779,6 +820,8 @@ check_bind "$bind" || die "not an address: $bind"
 check_port "$port" || die "not a port: $port"
 check_files "$files" || die "invalid directory: $files"
 files=$(normalize_files "$files")
+dedicated_store "$files" || die "choose a dedicated directory for $APP_FILES_WHAT, not a project, home directory or parent: the app takes ownership of the contents"
+say "The app takes ownership of the files under $files. Use this directory only for $APP_FILES_WHAT."
 if [ "$database" = external ]; then
 	problem=$(database_url_problem "$database_url")
 	[ -z "$problem" ] || die "the database URL: $problem"
