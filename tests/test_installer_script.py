@@ -1285,3 +1285,35 @@ def test_uploads_require_a_dedicated_directory(
     assert refused.returncode != 0
     assert "dedicated" in refused.stderr
     assert not (target / ".env").exists()
+
+
+@pytest.mark.parametrize(
+    ("raw", "path"),
+    [
+        ("./archive # photos", "./archive"),
+        ("'./family # album' # folder", "./family # album"),
+        ('"./archive #2" # photos', "./archive #2"),
+        ("./archive#2 # second", "./archive#2"),
+    ],
+)
+def test_comments_do_not_become_part_of_the_upload_directory(
+    script: Path, tmp_path: Path, raw: str, path: str
+) -> None:
+    _run(script, tmp_path, *HTTPS)
+    env = tmp_path / ".env"
+    key = "EXAMPLE_FILES_HOST_DIR"
+    env.write_text(env.read_text().replace(f"{key}=./example-files", f"{key}={raw}"))
+    _run(script, tmp_path)
+    assert _env(tmp_path)[key] == path
+
+
+@pytest.mark.parametrize("raw", [" './broken", "'./album' junk", "./album$USER"])
+def test_an_ambiguous_upload_path_is_not_rewritten(
+    script: Path, tmp_path: Path, raw: str
+) -> None:
+    _run(script, tmp_path, *HTTPS)
+    env = tmp_path / ".env"
+    before = env.read_text().replace("=./example-files", f"={raw}")
+    env.write_text(before)
+    assert _run(script, tmp_path, check=False).returncode != 0
+    assert env.read_text() == before

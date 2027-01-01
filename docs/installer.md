@@ -15,6 +15,10 @@ root filesystem. The installer checks physical directories and accepts
 `..` only as a leading path component. The ownership handoff also refuses
 standard Compose filenames at the store root, including for manual setups.
 
+Use a plain, single-line assignment for the upload directory in `.env`.
+An inline comment after whitespace is not part of the path. Quote the
+whole path if it contains a space followed by a literal `#`.
+
 What it refuses or says before it changes anything:
 
 - an address the app would not start with: a public `http://` one (local names

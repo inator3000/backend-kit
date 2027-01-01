@@ -272,6 +272,30 @@ env_get() {
 		}' .env
 }
 
+# Compose ignores comments after quoted values or whitespace. The store
+# must be a literal, single-line path; never guess at other dotenv syntax.
+env_files() {
+	[ -f .env ] || return 0
+	K=$APP_FILES_KEY awk '
+		BEGIN { k = ENVIRON["K"] }
+		$0 ~ "^[[:space:]]*(export[[:space:]]+)?" k "([[:space:]]*[:=]|[[:space:]]*$)" {
+			if (index($0, k "=") != 1) exit 1
+			v = substr($0, length(k) + 2)
+			sub(/^[[:space:]]+/, "", v)
+			q = substr(v, 1, 1)
+			if (q == "\047" || q == "\"") {
+				v = substr(v, 2)
+				end = index(v, q)
+				if (!end || substr(v, end + 1) !~ /^[[:space:]]*(#.*)?$/) exit 1
+				v = substr(v, 1, end - 1)
+			} else {
+				sub(/[[:space:]]+#.*/, "", v)
+				sub(/[[:space:]]+$/, "", v)
+			}
+		}
+		END { print v }' .env
+}
+
 # env_set KEY VALUE: replace the active KEY= line, else the commented-out
 # example "# KEY=" from .env.example, else add it at the end.
 env_set() {
@@ -581,7 +605,8 @@ cur_others=$(env_get BROWSER_SESSION_ALLOWED_ORIGINS)
 cur_bind=$(env_get APP_BIND_ADDRESS)
 cur_port=$(env_get APP_PORT)
 cur_trusted=$(env_get FORWARDED_ALLOW_IPS)
-cur_files=$(env_get "$APP_FILES_KEY")
+cur_files=$(env_files) || die "use a plain $APP_FILES_KEY=path in .env"
+[ -z "$cur_files" ] || check_files "$cur_files" || die "use a literal directory for $APP_FILES_KEY in .env"
 cur_image=$(env_get APP_IMAGE)
 cur_database_url=$(env_get DATABASE_URL)
 cur_compose_file=$(env_get COMPOSE_FILE)
