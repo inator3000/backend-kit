@@ -1396,3 +1396,26 @@ def test_an_empty_store_can_be_used_and_then_filled(script: Path, tmp_path: Path
     (store / "photo").touch()
     _run(script, target)
     assert _env(target)["EXAMPLE_FILES_HOST_DIR"] == str(store)
+
+
+def test_an_unreadable_store_is_not_mistaken_for_an_empty_one(
+    script: Path, tmp_path: Path
+) -> None:
+    store = tmp_path / "existing"
+    store.mkdir()
+    (store / "photo").touch()
+    target = tmp_path / "app"
+    env = _clean_env()
+    # Search is allowed so the path resolves; listing the contents is not.
+    store.chmod(0o100)
+    try:
+        if os.access(store, os.R_OK):
+            # A privileged test runner can read even an execute-only directory.
+            _stub(tmp_path, "ls", None)
+            env["PATH"] = f"{tmp_path}:{env['PATH']}"
+        refused = _run(script, target, *HTTPS, "--files", str(store), env=env, check=False)
+    finally:
+        store.chmod(0o700)
+    assert refused.returncode != 0
+    assert not (target / ".env").exists()
+    assert "empty" in refused.stderr
