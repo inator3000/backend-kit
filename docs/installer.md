@@ -19,6 +19,11 @@ Use a plain, single-line assignment for the upload directory in `.env`.
 An inline comment after whitespace is not part of the path. Quote the
 whole path if it contains a space followed by a literal `#`.
 
+Changing the upload directory does **not** move any files. Stop the app,
+back up the old directory and database, copy the contents to the new
+location and verify the copy. Then confirm the change interactively or
+pass `--files-moved` with `--files DIR`; `--yes` alone is not confirmation.
+
 What it refuses or says before it changes anything:
 
 - an address the app would not start with: a public `http://` one (local names

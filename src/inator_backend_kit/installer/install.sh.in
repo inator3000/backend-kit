@@ -93,6 +93,8 @@ variable shown in brackets.
                        the app takes ownership of its contents
                        (default $APP_FILES_DEFAULT); ~/ is your home
                        directory   [$APP_FILES_KEY]
+  --files-moved        confirm that the app is stopped and the files
+                       are ready in the new directory (not implied by --yes)
   --database bundled   run PostgreSQL alongside the app (the default)
   --database external  use your own PostgreSQL server   [${OPT_PREFIX}_DATABASE]
                        its URL can only be set in the environment:
@@ -134,6 +136,7 @@ opt_image=$(env_opt IMAGE)
 opt_source=$(env_opt SOURCE)
 opt_admin=$(env_opt ADMIN)
 opt_admin_password=$(env_opt ADMIN_PASSWORD)
+opt_files_moved=0
 opt_yes=0
 opt_start=1
 
@@ -147,6 +150,7 @@ while [ "$#" -gt 0 ]; do
 	--other-urls) need_arg "$@"; opt_other_urls=$2; shift ;;
 	--bind) need_arg "$@"; opt_bind=$2; shift ;;
 	--port) need_arg "$@"; opt_port=$2; shift ;;
+	--files-moved) opt_files_moved=1 ;;
 	--files) need_arg "$@"; opt_files=$2; shift ;;
 	--database) need_arg "$@"; opt_database=$2; shift ;;
 	--image) need_arg "$@"; opt_image=$2; shift ;;
@@ -739,11 +743,7 @@ ask_settings() {
 		tell "  Enter a path without colons, quotes or \$; a leading ~/ is your home directory."
 		[ "$interactive" = 1 ] || die "invalid directory: $answer"
 	done
-	new_files=$(normalize_files "$answer")
-	if [ "$first_install" = 0 ] && [ "$new_files" != "$files" ]; then
-		tell "  Existing files are not moved: move them from $files to $new_files yourself before the app restarts."
-	fi
-	files=$new_files
+	files=$answer
 
 	if [ "$first_install" = 1 ] && [ -z "$opt_database" ] && [ "$interactive" = 1 ]; then
 		tell ""
@@ -846,6 +846,15 @@ check_port "$port" || die "not a port: $port"
 check_files "$files" || die "invalid directory: $files"
 files=$(normalize_files "$files")
 dedicated_store "$files" || die "choose a dedicated directory for $APP_FILES_WHAT, not a project, home directory or parent: the app takes ownership of the contents"
+if [ "$first_install" = 0 ]; then
+	previous=$(normalize_files "${cur_files:-$APP_FILES_DEFAULT}")
+	old_store=$(store_path "$previous") || die "cannot determine the previous directory; check $APP_FILES_KEY in .env"
+	if [ "$store" != "$old_store" ]; then
+		warn "changing $previous to $files does not move existing files. Stop the app, back up the old directory and copy its contents to the new one before restarting."
+		[ "$opt_files_moved" = 1 ] || confirm "Is the app stopped and the new directory ready?" n ||
+			die "directory unchanged; only after the move, rerun with --files-moved"
+	fi
+fi
 say "The app takes ownership of the files under $files. Use this directory only for $APP_FILES_WHAT."
 if [ "$database" = external ]; then
 	problem=$(database_url_problem "$database_url")

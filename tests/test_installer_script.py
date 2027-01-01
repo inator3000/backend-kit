@@ -1317,3 +1317,24 @@ def test_an_ambiguous_upload_path_is_not_rewritten(
     env.write_text(before)
     assert _run(script, tmp_path, check=False).returncode != 0
     assert env.read_text() == before
+
+
+def test_switching_upload_stores_needs_confirmation_even_with_yes(
+    script: Path, tmp_path: Path
+) -> None:
+    _run(script, tmp_path, *HTTPS, "--files", "old")
+    source = tmp_path / "old"
+    source.mkdir()
+    (source / "photo").touch()
+    _run(script, tmp_path, "--files", "./old/")
+    before = (tmp_path / ".env").read_bytes()
+    refused = _run(script, tmp_path, "--files", "new", check=False)
+    assert refused.returncode != 0
+    assert (tmp_path / ".env").read_bytes() == before
+    assert all(word in refused.stderr for word in ("./old", "./new", "--files-moved"))
+    assert (source / "photo").exists()
+    assert not (tmp_path / "new").exists()
+
+    source.rename(tmp_path / "new")
+    _run(script, tmp_path, "--files", "new", "--files-moved")
+    assert _env(tmp_path)["EXAMPLE_FILES_HOST_DIR"] == "./new"
