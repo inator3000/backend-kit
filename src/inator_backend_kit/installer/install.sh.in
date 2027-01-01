@@ -501,6 +501,34 @@ reached_directly() {
 }
 check_bind() {
 	case $1 in '' | *[!0-9a-fA-F.:]*) return 1 ;; esac
+	# Four decimal octets, or eight hex groups. A single :: replaces one
+	# or more groups; a dotted tail counts as the last two.
+	printf '%s\n' "$1" | awk '
+		function ipv4(s,    i, octets) {
+			if (split(s, octets, "[.]") != 4) return 0
+			for (i = 1; i <= 4; i++)
+				if (octets[i] !~ /^(0|[1-9][0-9]?[0-9]?)$/ || octets[i] > 255) return 0
+			return 1
+		}
+		function groups(s,    n, i, items) {
+			if (!length(s)) return 0
+			n = split(s, items, ":")
+			for (i = 1; i <= n; i++)
+				if (items[i] !~ /^[[:xdigit:]]+$/ || length(items[i]) > 4) exit 1
+			return n
+		}
+		!/:/ { exit !ipv4($0) }
+		/[.]/ {
+			tail = $0
+			sub(/^.*:/, "", tail)
+			if (!ipv4(tail)) exit 1
+			sub(/[^:]+$/, "0:0")
+		}
+		{
+			gap = index($0, "::")
+			if (!gap) exit (groups($0) != 8)
+			exit (groups(substr($0, 1, gap-1)) + groups(substr($0, gap+2)) >= 8)
+		}'
 }
 # A bind mount needs a path: "photos" alone would be a named volume. No shell
 # expands a ~ typed at the prompt, and Compose would make a directory called ~.
@@ -842,6 +870,13 @@ fi
 # Whatever set them (an answer, an option, .env), the app must accept them.
 check_url "$url" || die "not an address the app accepts: $url ($URL_RULES)"
 check_bind "$bind" || die "not an address: $bind"
+case $url in
+'http://[::1]' | 'http://[::1]:'*)
+	case $bind in
+	::1 | ::) ;;
+	*) die "IPv6 loopback needs an IPv6 listener; use http://127.0.0.1:$port with --bind 127.0.0.1 or explicitly --bind ::1" ;;
+	esac ;;
+esac
 check_port "$port" || die "not a port: $port"
 check_files "$files" || die "invalid directory: $files"
 files=$(normalize_files "$files")

@@ -29,6 +29,9 @@ What it refuses or says before it changes anything:
 - an address the app would not start with: a public `http://` one (local names
   are single-label ones, `.localhost`, `.local`, `.lan` and `.home.arpa`), a
   port out of range, a path; in a first install, in a re-run and in `--other-urls`;
+- an invalid IPv4 or IPv6 listen address, or an HTTP loopback URL using
+  `[::1]` with the default IPv4 listener (choose `127.0.0.1` or explicitly
+  `--bind ::1` on an IPv6 setup);
 - an external database URL that cannot work (another scheme, spaces, an
   unencoded `@` in the password, a bad port), with `--yes` too.
   `<PREFIX>_DATABASE_URL` implies `--database external` and contradicts

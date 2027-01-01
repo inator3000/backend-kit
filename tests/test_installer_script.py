@@ -1338,3 +1338,35 @@ def test_switching_upload_stores_needs_confirmation_even_with_yes(
     source.rename(tmp_path / "new")
     _run(script, tmp_path, "--files", "new", "--files-moved")
     assert _env(tmp_path)["EXAMPLE_FILES_HOST_DIR"] == "./new"
+
+
+@pytest.mark.parametrize(
+    "bind", ["999.999.999.999", "127.1", "1.2.3.04", "dead", ":::", "a::b::c", "1:2:3", ":1"]
+)
+def test_invalid_bind_addresses_are_not_written(
+    script: Path, tmp_path: Path, bind: str
+) -> None:
+    refused = _run(script, tmp_path, *HTTPS, "--bind", bind, check=False)
+    assert refused.returncode != 0
+    assert not (tmp_path / ".env").exists()
+
+
+@pytest.mark.parametrize("bind", ["::", "2001:db8::abcd", "1:2:3:4:5:6:7:8", "::ffff:192.0.2.1"])
+def test_ipv6_bind_addresses_remain_available(
+    script: Path, tmp_path: Path, bind: str
+) -> None:
+    _run(script, tmp_path, *HTTPS, "--bind", bind)
+    assert _env(tmp_path)["APP_BIND_ADDRESS"] == bind
+
+
+def test_ipv6_loopback_does_not_offer_an_unreachable_ipv4_install(
+    script: Path, tmp_path: Path
+) -> None:
+    refused = _run(script, tmp_path, "--url", "http://[::1]:9081", check=False)
+    assert refused.returncode != 0
+    assert "127.0.0.1" in refused.stderr
+    assert not (tmp_path / ".env").exists()
+
+    _run(script, tmp_path, "--url", "http://[::1]:9081", "--bind", "::1")
+    assert _env(tmp_path)["APP_BIND_ADDRESS"] == "::1"
+    assert _env(tmp_path)["APP_PORT"] == "9081"
