@@ -9,7 +9,9 @@ generated secrets) and the Compose files, starts the app, waits for
 (`inator_backend_kit.accounts`). Run again in the same directory, it shows
 the settings, keeps every secret and changes only what it is told.
 
-Use a dedicated directory for uploads. Starting the service hands ownership
+Use a dedicated directory for uploads. On first installation choose a new
+or empty directory, including no hidden files. On reruns the existing store
+can contain uploaded files. Starting the service hands ownership
 of its contents to the app. Never mount a project, a home directory or the
 root filesystem. The installer checks physical directories and accepts
 `..` only as a leading path component. The ownership handoff also refuses

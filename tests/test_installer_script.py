@@ -1230,6 +1230,7 @@ def test_on_a_terminal_a_wrong_answer_is_asked_again(script: Path, tmp_path: Pat
             ("Other addresses (", ""),
             ("Listen address [0.0.0.0]", ""),
             ("Port [9100]", ""),
+            ("Directory [", "."),
             ("Directory [", "~/photos"),
             ("Database (", "external"),
             ("Database URL: ", "postgresql://u:p@ss@h/db"),
@@ -1370,3 +1371,28 @@ def test_ipv6_loopback_does_not_offer_an_unreachable_ipv4_install(
     _run(script, tmp_path, "--url", "http://[::1]:9081", "--bind", "::1")
     assert _env(tmp_path)["APP_BIND_ADDRESS"] == "::1"
     assert _env(tmp_path)["APP_PORT"] == "9081"
+
+
+@pytest.mark.parametrize("entry", [".profile", "project/compose.yaml", "data"])
+def test_a_first_install_cannot_claim_an_existing_tree(
+    script: Path, tmp_path: Path, entry: str
+) -> None:
+    store = tmp_path / "existing"
+    marker = store / entry
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    target = tmp_path / "app"
+    refused = _run(script, target, *HTTPS, "--files", str(store), check=False)
+    assert refused.returncode != 0
+    assert not (target / ".env").exists()
+    assert "empty" in refused.stderr
+
+
+def test_an_empty_store_can_be_used_and_then_filled(script: Path, tmp_path: Path) -> None:
+    store = tmp_path / "uploads"
+    store.mkdir()
+    target = tmp_path / "app"
+    _run(script, target, *HTTPS, "--files", str(store))
+    (store / "photo").touch()
+    _run(script, target)
+    assert _env(target)["EXAMPLE_FILES_HOST_DIR"] == str(store)

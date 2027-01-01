@@ -90,7 +90,7 @@ variable shown in brackets.
                        interfaces   [${OPT_PREFIX}_BIND]
   --port PORT          the host port (default $APP_DEFAULT_PORT)   [${OPT_PREFIX}_PORT]
   --files DIR          a dedicated directory for $APP_FILES_WHAT;
-                       the app takes ownership of its contents
+                       start with an empty one: the app takes ownership
                        (default $APP_FILES_DEFAULT); ~/ is your home
                        directory   [$APP_FILES_KEY]
   --files-moved        confirm that the app is stopped and the files
@@ -579,6 +579,7 @@ store_path() (
 	base=$(pwd -P) || exit 1
 	if [ -n "$suffix" ]; then printf '%s%s' "${base%/}" "$suffix"; else printf '%s' "$base"; fi
 )
+store_help="choose a dedicated directory for $APP_FILES_WHAT, empty or new on first setup: the app takes ownership of the contents"
 dedicated_store() {
 	store=$(store_path "$1") || return 1
 	case $(pwd -P)/ in "$store"/*) return 1 ;; esac
@@ -586,6 +587,13 @@ dedicated_store() {
 	if [ -n "${HOME:-}" ]; then
 		home_path=$(store_path "$HOME") || return 1
 		case $home_path/ in "$store"/*) return 1 ;; esac
+	fi
+	# An unrelated home, system tree or parent of another project might
+	# have no marker at its root. Count hidden entries too, and fail closed
+	# on a read error. A rerun expects the application's files to be there.
+	if [ "$first_install" = 1 ] && [ -d "$store" ]; then
+		bytes=$( { ls -A "$store" || echo unreadable; } | wc -c)
+		[ "$bytes" -eq 0 ] || return 1
 	fi
 	for marker in .env .git compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
 		[ ! -e "$store/$marker" ] || return 1
@@ -767,7 +775,12 @@ ask_settings() {
 	tell "The directory on this machine for $APP_FILES_WHAT (back it up together with the database)."
 	while :; do
 		ask "Directory" "$files"
-		check_files "$answer" && break
+		if check_files "$answer"; then
+			dedicated_store "$(normalize_files "$answer")" && break
+			[ "$interactive" = 1 ] || die "$store_help"
+			tell "  $store_help"
+			continue
+		fi
 		tell "  Enter a path without colons, quotes or \$; a leading ~/ is your home directory."
 		[ "$interactive" = 1 ] || die "invalid directory: $answer"
 	done
@@ -880,7 +893,7 @@ esac
 check_port "$port" || die "not a port: $port"
 check_files "$files" || die "invalid directory: $files"
 files=$(normalize_files "$files")
-dedicated_store "$files" || die "choose a dedicated directory for $APP_FILES_WHAT, not a project, home directory or parent: the app takes ownership of the contents"
+dedicated_store "$files" || die "$store_help"
 if [ "$first_install" = 0 ]; then
 	previous=$(normalize_files "${cur_files:-$APP_FILES_DEFAULT}")
 	old_store=$(store_path "$previous") || die "cannot determine the previous directory; check $APP_FILES_KEY in .env"
