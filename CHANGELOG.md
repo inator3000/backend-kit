@@ -3,6 +3,35 @@
 Releases before this file existed are described in their
 `release: prepare backend kit <version>` commit messages.
 
+## 2.42.0 — 2027-01-02
+
+A minor release for applications with a self-hosted installer. No migration.
+The installer does not move uploaded files.
+
+### Added
+
+- When changing the upload directory, confirm the move separately. Stop
+  the app, back up the database and files, copy the files to a dedicated
+  directory and verify the copy. Then confirm at the prompt or pass
+  `--files-moved` with `--files DIR`. The `--yes` flag alone no longer
+  accepts a switch.
+
+### Fixed
+
+- A first installation needs a new or empty upload directory. A rerun
+  can keep using a populated store. The installer rejects unsafe paths
+  and distinguishes comments from quoted hashes in the stored path.
+  The ownership check also refuses a store with a standard Compose
+  filename at its root, including in manual setups.
+- The installer rejects malformed listen addresses and an HTTP loopback
+  URL using `[::1]` with the default IPv4 listener.
+
+### Upgrading
+
+Regenerate the installer and include it in the application release.
+Check automated setups against [the installer guide](docs/installer.md),
+especially first installs and changes of upload directory.
+
 ## 2.41.0 — 2026-12-28
 
 A minor release with one addition. No migration; nothing changes for a route
